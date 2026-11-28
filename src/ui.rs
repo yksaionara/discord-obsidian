@@ -1326,8 +1326,11 @@ struct Layout {
     last_voice: Option<String>,
     /// When animations play.
     animate: Animate,
-    /// Appearance's "Reduce motion": the window's transitions take no time.
+    /// Accessibility's "Enable Reduced Motion": the window's transitions
+    /// take no time.
     reduce_motion: bool,
+    /// Accessibility's Role Colors: 0 in names, 1 beside them, 2 not shown.
+    role_colors: u8,
     /// Game Mode, while a game runs; on unless turned off.
     game_mode: Option<bool>,
     /// Discord's Streamer Mode and what it hides.
@@ -1753,6 +1756,10 @@ impl Layout {
         ANIMATE.set(self.animate);
         show_motion(window);
         window.set_reduce_motion(self.reduce_motion);
+        window.set_role_colors(i32::from(self.role_colors.min(2)));
+        window
+            .global::<obsidian_ui::Theme>()
+            .set_role_colors(i32::from(self.role_colors.min(2)));
         window.set_game_mode(self.game_mode.unwrap_or(true));
         window
             .global::<obsidian_ui::Theme>()

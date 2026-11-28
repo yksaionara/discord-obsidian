@@ -212,7 +212,7 @@ errors make it taller than the minimum window. SSO and OAuth are still pending.
   still on the frame they were showing, and go on from there when the
   window has the focus again. Animated emoji stop too when nobody has
   touched the window for 15 seconds and while it is minimised, and go on
-  from the frame they stopped on. Settings' "Play GIFs, emoji and stickers",
+  from the frame they stopped on. Accessibility's "Play GIFs, emoji and stickers",
   at Always, plays them unfocused, but not while minimised, and at Never
   keeps them all still.
 - Who reacted, as in Discord's client: half a second on a reaction shows a
@@ -729,13 +729,29 @@ the problem pastes it to whoever can look.
 
 ## Mute and deafen shortcuts
 
-Voice settings record a shortcut each for toggling mute and deafen: a key
+Voice settings record a shortcut each for toggling mute and deafen, and so
+does Keybinds, Discord's page for them, with the push-to-talk key: a key
 with any of Ctrl, Shift and Alt (`src/hotkeys.rs`). On Windows a low-level
 keyboard hook hears them in every app, games included, and passes the key on;
 it runs only while one is set, so nothing more runs at startup otherwise. While
 Discord Obsidian's own window is in front the hook leaves the key to the
 window, which hears it among its key events as it does on every other system,
-so a press toggles once.
+so a press toggles once. Below them Keybinds lists the keys Discord Obsidian
+always has: Ctrl+K, zoom, Enter and Shift+Enter, Up to edit, Alt+Up, Ctrl+G
+and Ctrl+E, Shift's quick actions, the mouse's back and forward, and Escape.
+
+## Settings pages
+
+Settings follow Discord's: User Settings (My Account, Devices), App Settings
+(Appearance, Accessibility, Voice & Video, Chat, Notifications, Keybinds,
+Sounds, Streamer Mode, Advanced), Activity Settings (Activity Privacy,
+Registered Games), then Discord Obsidian's own (Discord, Add-ons). Chat is
+what Discord called Text & Images. Accessibility has Discord's Role Colors:
+in names, as a dot beside them, or not at all (`role_colors` in
+`layout.json`), which messages, replies, the member list, search and forum
+posts follow; and the motion settings, Enable Reduced Motion and "Play GIFs,
+emoji and stickers". Activity Privacy shares detected games; Registered
+Games has Game Mode and the games named by hand.
 
 ## Volumes and share presets
 

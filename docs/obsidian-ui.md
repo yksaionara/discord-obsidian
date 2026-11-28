@@ -44,7 +44,7 @@ Transitions take their time from `Theme` in `ui/theme.slint`: `quick`
 place, `slow` (320 ms) for larger pieces, and `Popup.duration` (160 ms, easing
 out like Discord's modals from 90% of the card's size). Buttons give a little
 under the pointer, the Home logo lifts on hover, and the rail's Read all pill
-grows in and folds away. Appearance's "Reduce motion" (`reduce_motion` in
+grows in and folds away. Accessibility's "Enable Reduced Motion" (`reduce_motion` in
 `layout.json`) makes every one of them take no time, so nothing redraws for an
 animation. Animations only cost while they run: nothing is drawn between them,
 and no picture is kept for one.

@@ -279,12 +279,15 @@ export component MemberPanel inherits Rectangle {
                         HorizontalLayout {
                             alignment: start; spacing: 4px;
                             if member.name-style.length == 0: Text {
-                                text: member.name; color: member.has-color ? member.color : Theme.secondary; font-size: 16px; font-weight: 500; overflow: elide;
+                                text: member.name; color: member.has-color && Theme.names-colored ? member.color : Theme.secondary; font-size: 16px; font-weight: 500; overflow: elide;
                                 opacity: member.presence == "offline" ? 0.5 : 1;
                             }
                             if member.name-style.length > 0: StyledName {
-                                text: member.name; styles: member.name-style; ink: member.has-color ? member.color : Theme.secondary; font-size: 16px; font-weight: 500;
+                                text: member.name; styles: member.name-style; ink: member.has-color && Theme.names-colored ? member.color : Theme.secondary; font-size: 16px; font-weight: 500;
                                 opacity: member.presence == "offline" ? 0.5 : 1;
+                            }
+                            if member.has-color && Theme.role-dots: Middle {
+                                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: member.color; opacity: member.presence == "offline" ? 0.5 : 1; accessible-role: none; }
                             }
                             if member.role-icon != "": Middle {
                                 RoleIcon { url: member.role-icon; size: 16px; opacity: member.presence == "offline" ? 0.5 : 1; }

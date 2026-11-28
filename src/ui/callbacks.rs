@@ -2021,6 +2021,10 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
         ANIMATE.set(layout.animate);
         show_motion(&window);
         layout.reduce_motion = window.get_reduce_motion();
+        layout.role_colors = window.get_role_colors().clamp(0, 2) as u8;
+        window
+            .global::<obsidian_ui::Theme>()
+            .set_role_colors(i32::from(layout.role_colors));
         layout.game_mode = Some(window.get_game_mode());
         window
             .global::<obsidian_ui::Theme>()

@@ -148,7 +148,7 @@ component PostCard inherits Rectangle {
                 HorizontalLayout {
                     spacing: 0px; height: 18px;
                     if root.entry.person != "": Text {
-                        text: root.entry.person; color: root.entry.has-color ? root.entry.color : Theme.secondary;
+                        text: root.entry.person; color: root.entry.has-color && Theme.names-colored ? root.entry.color : Theme.secondary;
                         font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 0;
                     }
                     Text {

@@ -68,9 +68,14 @@ export global Theme {
     in-out property <color> avatar: #6b7280;
     /// Whether the theme is dark, for the std-widgets that follow the system's scheme.
     in-out property <bool> dark: true;
-    /// Appearance's "Reduce motion": every transition below takes no time,
+    /// Accessibility's "Enable Reduced Motion": every transition below takes no time,
     /// so nothing redraws for an animation.
     in-out property <bool> reduce-motion;
+    /// Accessibility's Role Colors: 0 in names, 1 as a dot beside them, 2 not
+    /// at all.
+    in-out property <int> role-colors;
+    out property <bool> names-colored: self.role-colors == 0;
+    out property <bool> role-dots: self.role-colors == 1;
     /// A hover or press.
     out property <duration> quick: self.reduce-motion ? 0ms : 120ms;
     /// Something moving or growing into place.

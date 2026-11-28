@@ -333,6 +333,7 @@ component ShortcutRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> key;
     in property <bool> recording;
+    in property <bool> clearable: true;
     callback record(bool);
     callback clear;
     spacing: 8px; alignment: start;
@@ -354,7 +355,7 @@ component ShortcutRow inherits HorizontalLayout {
         danger: root.recording;
         clicked => { root.record(!root.recording); }
     }
-    if root.key != "" && !root.recording: ActionButton {
+    if root.clearable && root.key != "" && !root.recording: ActionButton {
         text: "Clear"; ghost: true;
         clicked => { root.clear(); }
     }
@@ -384,9 +385,10 @@ export component SettingsCard inherits Rectangle {
 
 // This device's settings, in a SettingsFrame on a SettingsCard.
 export component SettingsScreen inherits Rectangle {
-    /// The section showing: 0 account, 1 voice and video, 2 messages,
+    /// The section showing: 0 account, 1 voice and video, 2 chat,
     /// 3 notifications, 4 Discord, 5 sounds, 6 advanced, 7 appearance,
-    /// 8 game activity.
+    /// 8 Activity Privacy, 9 add-ons, 10 Streamer Mode, 11 devices,
+    /// 12 accessibility, 13 keybinds, 14 Registered Games.
     in-out property <int> settings-section;
     in property <bool> discord-build;
     in property <bool> preview;
@@ -404,12 +406,15 @@ export component SettingsScreen inherits Rectangle {
         { heading: true, text: "SETTINGS" },
         { text: "My account", icon: @image-url("icons/user.svg"), id: 0 },
         { text: "Appearance", icon: @image-url("icons/palette.svg"), id: 7 },
+        { text: "Accessibility", icon: @image-url("icons/eye.svg"), id: 12 },
         { text: "Voice & video", icon: @image-url("icons/headphones.svg"), id: 1 },
-        { text: "Messages", icon: @image-url("icons/message-circle.svg"), id: 2 },
+        { text: "Chat", icon: @image-url("icons/message-circle.svg"), id: 2 },
         { text: "Notifications", icon: @image-url("icons/bell.svg"), id: 3 },
+        { text: "Keybinds", icon: @image-url("icons/square.svg"), id: 13 },
         { text: "Sounds", icon: @image-url("icons/volume-2.svg"), id: 5 },
         { text: "Discord", icon: @image-url("icons/discord.svg"), id: 4 },
-        { text: "Game activity", icon: @image-url("icons/play.svg"), id: 8 },
+        { text: "Activity Privacy", icon: @image-url("icons/shield.svg"), id: 8 },
+        { text: "Registered Games", icon: @image-url("icons/gamepad.svg"), id: 14 },
         { text: "Streamer Mode", icon: @image-url("icons/video.svg"), id: 10 },
         { text: "Devices", icon: @image-url("icons/monitor.svg"), id: 11 },
         { text: "Add-ons", icon: @image-url("icons/puzzle.svg"), id: 9 },
@@ -419,9 +424,11 @@ export component SettingsScreen inherits Rectangle {
         { heading: true, text: "SETTINGS" },
         { text: "My account", icon: @image-url("icons/user.svg"), id: 0 },
         { text: "Appearance", icon: @image-url("icons/palette.svg"), id: 7 },
+        { text: "Accessibility", icon: @image-url("icons/eye.svg"), id: 12 },
         { text: "Voice & video", icon: @image-url("icons/headphones.svg"), id: 1 },
-        { text: "Messages", icon: @image-url("icons/message-circle.svg"), id: 2 },
+        { text: "Chat", icon: @image-url("icons/message-circle.svg"), id: 2 },
         { text: "Notifications", icon: @image-url("icons/bell.svg"), id: 3 },
+        { text: "Keybinds", icon: @image-url("icons/square.svg"), id: 13 },
         { text: "Sounds", icon: @image-url("icons/volume-2.svg"), id: 5 },
         { text: "Add-ons", icon: @image-url("icons/puzzle.svg"), id: 9 },
         { text: "Advanced", icon: @image-url("icons/settings.svg"), id: 6 },
@@ -433,12 +440,13 @@ export component SettingsScreen inherits Rectangle {
         SettingsFrame {
             discord-layout: ClientStyle.enabled;
             page-title: root.settings-section == 0 ? "My Account" : root.settings-section == 1 ? "Voice & Video"
-                : root.settings-section == 2 ? "Messages" : root.settings-section == 3 ? "Notifications"
+                : root.settings-section == 2 ? "Chat" : root.settings-section == 3 ? "Notifications"
                 : root.settings-section == 4 ? "Discord" : root.settings-section == 5 ? "Sounds"
                 : root.settings-section == 6 ? "Advanced" : root.settings-section == 7 ? "Appearance"
                 : root.settings-section == 9 ? "Add-ons" : root.settings-section == 10 ? "Streamer Mode"
-                : root.settings-section == 11 ? "Devices"
-                : root.settings-section == 42 ? "Vice City" : "Game Activity";
+                : root.settings-section == 11 ? "Devices" : root.settings-section == 12 ? "Accessibility"
+                : root.settings-section == 13 ? "Keybinds" : root.settings-section == 14 ? "Registered Games"
+                : root.settings-section == 42 ? "Vice City" : "Activity Privacy";
             account-name: root.account-name; account-initial: root.account-initial;
             account-tint: root.account-tint; account-picture: root.account-picture;
             with-discord: root.discord-build && !root.preview;
@@ -1300,7 +1308,6 @@ component ThemeColourRow inherits Rectangle {
 export component AppearanceSettings inherits VerticalLayout {
     callback preferences-changed();
     in-out property <bool> show-nameplates;
-    in-out property <bool> reduce-motion;
     /// Discord's Default Themes and Color Themes, as swatches, and the rest
     /// as cards; the one shown by its id, and whether it follows the system.
     in property <[ThemeCard]> default-themes;
@@ -1405,12 +1412,6 @@ export component AppearanceSettings inherits VerticalLayout {
         description: "Your desktop draws the window's title bar and buttons, as on its other windows. Off, Discord draws its own.";
         checked <=> root.system-title-bar;
         toggled => { root.title-bar-toggled(); }
-    }
-    if !root.editor: SettingsSwitch {
-        text: "Reduce motion";
-        description: "Turns off the window's animations: menus, buttons and lists move at once. A little lighter on the processor while you play.";
-        checked <=> root.reduce-motion;
-        toggled => { root.preferences-changed(); }
     }
     if !root.editor: SettingsSwitch {
         text: "Show nameplates";
@@ -1641,8 +1642,6 @@ export component MessageSettings inherits VerticalLayout {
     in-out property <int> text-size;
     in-out property <bool> link-previews;
     in-out property <bool> share-typing;
-    /// When animations play: 0 while Discord Obsidian has the focus, 1 always, 2 never.
-    in-out property <int> animate;
     in-out property <bool> reply-ping;
     in-out property <bool> strip-tracking;
     /// The networks in use, which the descriptions name.
@@ -1650,7 +1649,7 @@ export component MessageSettings inherits VerticalLayout {
     in property <bool> discord;
     callback preferences-changed;
     spacing: 16px;
-    SettingsTitle { text: "Messages"; }
+    SettingsTitle { text: "Chat"; }
     // A message as the chosen text size and clock show it.
     Rectangle {
         border-radius: 8px; border-width: 1px; border-color: Theme.line;
@@ -1698,15 +1697,6 @@ export component MessageSettings inherits VerticalLayout {
             label: "DATE FORMAT"; options: ["Day/Month/Year", "Month/Day/Year", "Year-Month-Day"];
             current: root.date-format >= 0 ? root.date-format : root.twelve-hour-clock ? 1 : 0;
             chosen(index) => { root.date-format = index; root.preferences-changed(); }
-        }
-    }
-    VerticalLayout {
-        spacing: 8px;
-        SettingsHeading { text: "PLAY GIFS, EMOJI AND STICKERS"; }
-        Choices {
-            label: "Play GIFs, emoji and stickers"; options: ["While Discord is focused", "Always", "Never"];
-            current <=> root.animate;
-            chosen => { root.preferences-changed(); }
         }
     }
     Rectangle { height: 1px; background: Theme.line; }
@@ -1932,6 +1922,8 @@ export struct GameExecutable { executable: string, text: string }
 
 // Settings: detected games and Rich Presence.
 export component GameActivitySettings inherits VerticalLayout {
+    /// Which page: 0 Activity Privacy, 1 Registered Games.
+    in property <int> part;
     /// The Discord account shares the game it plays, as its settings say.
     in property <bool> shown;
     in property <bool> linked;
@@ -1948,14 +1940,23 @@ export component GameActivitySettings inherits VerticalLayout {
     in property <bool> gaming;
     callback game-mode-toggled();
     spacing: 16px;
-    SettingsTitle { text: "Game activity"; }
-    SettingsSwitch {
+    SettingsTitle { text: root.part == 0 ? "Activity Privacy" : "Registered Games"; }
+    if root.part == 0: SettingsSwitch {
+        text: "Share your detected activities with others";
+        description: "This app looks for games among the programs running, and on Linux takes the Rich Presence games send. Your Discord account keeps this setting, so it's the same in Discord's apps.";
+        checked: root.shown;
+        controlled: true;
+        enabled: root.linked;
+        locked-tip: "Link a Discord account first.";
+        toggled(shown) => { root.toggled(shown); }
+    }
+    if root.part == 1: SettingsSwitch {
         text: "Game Mode";
         description: "While you play, only calls, mentions and DMs make a sound or a notification, GIFs and animations hold still, and Discord gives memory back so your game has it. It turns on by itself when Discord sees a game, and off when you stop.";
         checked <=> root.game-mode;
         toggled => { root.game-mode-toggled(); }
     }
-    if root.gaming && root.game-mode: Rectangle {
+    if root.part == 1 && root.gaming && root.game-mode: Rectangle {
         height: 36px; border-radius: 8px; background: Theme.live.with-alpha(0.14);
         border-width: 1px; border-color: Theme.live.with-alpha(0.4);
         HorizontalLayout {
@@ -1964,40 +1965,142 @@ export component GameActivitySettings inherits VerticalLayout {
             Text { text: "Game Mode is on"; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; }
         }
     }
-    SettingsSwitch {
-        text: "Share the game you play";
-        description: "This app looks for games among the programs running, and on Linux takes the Rich Presence games send. Your Discord account keeps this setting, so it's the same in Discord's apps.";
-        checked: root.shown;
-        controlled: true;
-        enabled: root.linked;
-        locked-tip: "Link a Discord account first.";
-        toggled(shown) => { root.toggled(shown); }
-    }
-    SettingsHeading { text: "CUSTOM GAMES"; }
-    Label { text: "Name a game by its executable, a file name or a full path, and what to show after Playing. These come before the games this app knows, but a game's Rich Presence comes first."; }
-    for game[index] in root.executables: VerticalLayout {
-        spacing: 4px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: game.text; color: Theme.text; font-size: 15px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
-            ActionButton { text: "Edit"; small: true; clicked => { root.editing-game = index; root.executable-draft = game.executable; root.text-draft = game.text; root.invalid-game = false; } }
-            ActionButton { text: "Remove"; small: true; clicked => { root.editing-game = -1; root.executable-draft = ""; root.text-draft = ""; root.remove(index); } }
-        }
-        Text { text: game.executable; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-    }
-    TextField { text <=> root.executable-draft; label: "Game executable"; placeholder: "Executable name or full path"; }
-    TextField { text <=> root.text-draft; label: "Game activity text"; placeholder: "Text after Playing (up to 128 characters)"; }
-    if root.invalid-game: Label { text: "Enter an executable and a name of up to 128 characters, without line breaks."; }
-    HorizontalLayout {
-        ActionButton {
-            text: root.editing-game < 0 ? "Add game" : "Save game"; enabled: root.executable-draft != "" && root.text-draft != "";
-            clicked => {
-                root.invalid-game = !root.save(root.editing-game, root.executable-draft, root.text-draft);
-                if !root.invalid-game { root.editing-game = -1; root.executable-draft = ""; root.text-draft = ""; }
+    if root.part == 1: VerticalLayout {
+        spacing: 16px;
+        SettingsHeading { text: "CUSTOM GAMES"; }
+        Label { text: "Name a game by its executable, a file name or a full path, and what to show after Playing. These come before the games this app knows, but a game's Rich Presence comes first."; }
+        for game[index] in root.executables: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: game.text; color: Theme.text; font-size: 15px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                ActionButton { text: "Edit"; small: true; clicked => { root.editing-game = index; root.executable-draft = game.executable; root.text-draft = game.text; root.invalid-game = false; } }
+                ActionButton { text: "Remove"; small: true; clicked => { root.editing-game = -1; root.executable-draft = ""; root.text-draft = ""; root.remove(index); } }
             }
+            Text { text: game.executable; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
         }
-        if root.editing-game >= 0: ActionButton { text: "Cancel"; clicked => { root.editing-game = -1; root.executable-draft = ""; root.text-draft = ""; root.invalid-game = false; } }
-        Rectangle { horizontal-stretch: 1; }
+        TextField { text <=> root.executable-draft; label: "Game executable"; placeholder: "Executable name or full path"; }
+        TextField { text <=> root.text-draft; label: "Game activity text"; placeholder: "Text after Playing (up to 128 characters)"; }
+        if root.invalid-game: Label { text: "Enter an executable and a name of up to 128 characters, without line breaks."; }
+        HorizontalLayout {
+            ActionButton {
+                text: root.editing-game < 0 ? "Add game" : "Save game"; enabled: root.executable-draft != "" && root.text-draft != "";
+                clicked => {
+                    root.invalid-game = !root.save(root.editing-game, root.executable-draft, root.text-draft);
+                    if !root.invalid-game { root.editing-game = -1; root.executable-draft = ""; root.text-draft = ""; }
+                }
+            }
+            if root.editing-game >= 0: ActionButton { text: "Cancel"; clicked => { root.editing-game = -1; root.executable-draft = ""; root.text-draft = ""; root.invalid-game = false; } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+// Settings: Discord's Accessibility page: role colours, and motion.
+export component AccessibilitySettings inherits VerticalLayout {
+    /// 0 in names, 1 beside them, 2 not at all; see Theme.role-colors.
+    in-out property <int> role-colors;
+    in-out property <bool> reduce-motion;
+    /// When animations play: 0 while Discord Obsidian has the focus, 1 always, 2 never.
+    in-out property <int> animate;
+    callback preferences-changed;
+    spacing: 16px;
+    SettingsTitle { text: "Accessibility"; }
+    VerticalLayout {
+        spacing: 12px;
+        SettingsHeading { text: "ROLE COLORS"; }
+        for option[index] in [
+            { name: "Show role colors in names", description: "Names in messages and the member list take their top role's colour." },
+            { name: "Show role colors next to names", description: "Names stay plain, with their role's colour in a dot beside them." },
+            { name: "Don't show role colors", description: "Every name is the same colour." },
+        ]: ProfileRadio {
+            text: option.name; description: option.description; checked: root.role-colors == index;
+            clicked => { root.role-colors = index; root.preferences-changed(); }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+    SettingsHeading { text: "REDUCED MOTION"; }
+    SettingsSwitch {
+        text: "Enable Reduced Motion";
+        description: "Turns off the window's animations: menus, buttons and lists move at once. A little lighter on the processor while you play.";
+        checked <=> root.reduce-motion;
+        toggled => { root.preferences-changed(); }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        SettingsHeading { text: "PLAY GIFS, EMOJI AND STICKERS"; }
+        Choices {
+            label: "Play GIFs, emoji and stickers"; options: ["While Discord is focused", "Always", "Never"];
+            current <=> root.animate;
+            chosen => { root.preferences-changed(); }
+        }
+    }
+}
+
+// A keybind Discord Obsidian always has, as Keybinds lists them.
+component DefaultKeybind inherits HorizontalLayout {
+    in property <string> action;
+    in property <string> keys;
+    spacing: 16px;
+    Text { text: root.action; color: Theme.text; font-size: 14px; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
+    Rectangle {
+        width: keys-text.preferred-width + 16px; height: 26px; border-radius: 4px; background: Theme.sunken;
+        keys-text := Text { text: root.keys; color: Theme.secondary; font-size: 13px; font-weight: 600; }
+    }
+}
+
+// Settings: Discord's Keybinds page: the shortcuts one records, the same as
+// Voice & Video's, then the ones built in.
+export component KeybindsSettings inherits VerticalLayout {
+    in property <string> talk-key;
+    in property <bool> talk-recording;
+    callback record-talk-key(bool);
+    in property <string> mute-key;
+    in property <string> deafen-key;
+    in-out property <int> shortcut-recording;
+    in property <string> shortcut-note;
+    callback clear-shortcut(int);
+    spacing: 16px;
+    SettingsTitle { text: "Keybinds"; }
+    VerticalLayout {
+        spacing: 8px;
+        SettingsHeading { text: "KEYBINDS"; }
+        ShortcutRow {
+            label: "Push to Talk"; key: root.talk-key; recording: root.talk-recording; clearable: false;
+            record(on) => { root.record-talk-key(on); }
+        }
+        ShortcutRow {
+            label: "Toggle Mute"; key: root.mute-key; recording: root.shortcut-recording == 1;
+            record(on) => { root.shortcut-recording = on ? 1 : 0; }
+            clear => { root.clear-shortcut(1); }
+        }
+        ShortcutRow {
+            label: "Toggle Deafen"; key: root.deafen-key; recording: root.shortcut-recording == 2;
+            record(on) => { root.shortcut-recording = on ? 2 : 0; }
+            clear => { root.clear-shortcut(2); }
+        }
+        Label {
+            text: root.talk-recording ? "Press the key to hold while you talk. Escape stops without changing it."
+                : root.shortcut-recording != 0 ? "Press the shortcut, with Ctrl, Shift or Alt if you like. Escape stops without changing it."
+                : root.shortcut-note != "" ? root.shortcut-note
+                : "Push to talk works while Voice & Video's input mode is Push to Talk.";
+        }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+    VerticalLayout {
+        spacing: 10px;
+        SettingsHeading { text: "DEFAULT KEYBINDS"; }
+        DefaultKeybind { action: "Find or start a conversation"; keys: "Ctrl+K"; }
+        DefaultKeybind { action: "Zoom in, out, or back to 100%"; keys: "Ctrl and +, - or 0"; }
+        DefaultKeybind { action: "Send a message"; keys: "Enter"; }
+        DefaultKeybind { action: "Start a new line"; keys: "Shift+Enter"; }
+        DefaultKeybind { action: "Edit your last message"; keys: "Up, in an empty box"; }
+        DefaultKeybind { action: "Move through the messages"; keys: "Alt+Up"; }
+        DefaultKeybind { action: "Open the GIF picker"; keys: "Ctrl+G"; }
+        DefaultKeybind { action: "Open the emoji picker"; keys: "Ctrl+E"; }
+        DefaultKeybind { action: "Quick actions on a message"; keys: "Hold Shift"; }
+        DefaultKeybind { action: "Go back or forward"; keys: "Mouse back and forward"; }
+        DefaultKeybind { action: "Close a popup or a menu"; keys: "Escape"; }
     }
 }
 
@@ -2333,7 +2436,7 @@ export component AddonsSettings inherits VerticalLayout {
             }
             SettingsSwitch {
                 text: "Turn on Game Activity Toggle";
-                description: "The controller is struck through in red while your game is hidden. It changes the same setting as Game Activity's \"Share the game you play\".";
+                description: "The controller is struck through in red while your game is hidden. It changes the same setting as Activity Privacy's \"Share your detected activities with others\".";
                 checked <=> root.game-toggle;
                 toggled => { root.preferences-changed(); }
             }

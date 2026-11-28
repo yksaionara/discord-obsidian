@@ -149,7 +149,7 @@ export component FoundCard inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px; padding-right: 52px;
                     Text {
-                        text: root.found.author; color: root.found.has-color ? root.found.color : Theme.text;
+                        text: root.found.author; color: root.found.has-color && Theme.names-colored ? root.found.color : Theme.text;
                         font-size: 15px; font-weight: 600; overflow: elide; horizontal-stretch: 0;
                     }
                     Text { text: root.found.when; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
@@ -326,7 +326,7 @@ component ThreadEntry inherits Rectangle {
                     if root.entry.person != "" || root.entry.archived: Rectangle { width: 6px; }
                     if root.entry.lead != "": Text { text: root.entry.lead; color: Theme.muted; font-size: 13px; vertical-alignment: center; horizontal-stretch: 0; }
                     if root.entry.person != "": Text {
-                        text: root.entry.person; color: root.entry.has-color ? root.entry.color : Theme.secondary;
+                        text: root.entry.person; color: root.entry.has-color && Theme.names-colored ? root.entry.color : Theme.secondary;
                         font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; horizontal-stretch: 0;
                     }
                     // As wide as it is, short of the row; the time follows it.

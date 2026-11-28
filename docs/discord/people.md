@@ -693,7 +693,7 @@ presence change does.
 
 ## Game detection
 
-Settings → Game activity → Share the game you play is the account's own
+Settings → Activity Privacy → Share your detected activities with others is the account's own
 `show_current_game` setting, which Discord's apps change too. Discord Obsidian reads
 it from READY and settings updates and writes it with
 `PATCH /users/@me/settings-proto/1`; it's on unless the account turned it
@@ -715,14 +715,14 @@ game's name, its application id and when it started go to Discord.
 
 ### Game Mode
 
-While a game is detected, Game Mode (Settings → Game activity, on unless
+While a game is detected, Game Mode (Settings → Registered Games, on unless
 turned off; `game_mode` in `layout.json`) keeps Discord Obsidian out of the
 game's way (`src/ui/game_mode.rs`): only calls, mentions and DMs sound or
 notify, animated pictures and emoji hold still, the window's transitions take
 no time, and on entering it the heap is compacted and the working set emptied
 (`shell::release_memory`), as closing the window does. Against the fake
 Discord the working set went from 81 MiB to 36 MiB on entering it. It ends
-when the game does, and Game activity says while it's on. It works whether or
+when the game does, and Registered Games says while it's on. It works whether or
 not the account shares the game.
 
 ### Streamer Mode

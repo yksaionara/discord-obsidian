@@ -8633,13 +8633,15 @@ fn obsidian_settings_navigation_and_header_keep_the_existing_actions() {
             });
     };
     // Reference geometry: a 1400px card, 72px outer inset, 266px navigation.
-    click(350., 500.);
+    // Appearance and Voice & Video, under App Settings after My Account and
+    // Devices.
+    click(350., 380.);
     assert_eq!(
         window.get_settings_section(),
         7,
         "Appearance remains reachable"
     );
-    click(350., 340.);
+    click(350., 460.);
     assert_eq!(window.get_settings_section(), 1);
     assert_eq!(refreshed.get(), 1, "Voice still refreshes the device list");
     click(350., 180.);

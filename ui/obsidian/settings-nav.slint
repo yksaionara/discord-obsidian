@@ -59,26 +59,30 @@ export component SettingsNavigation inherits Rectangle {
                 for entry in [
                     { heading: true, text: "Account", id: -1 },
                     { text: "My Account", icon: @image-url("../icons/user.svg"), id: 0 },
-                    { heading: true, text: "Experience", id: -1 },
-                    { text: "Voice & Video", icon: @image-url("../icons/mic.svg"), id: 1 },
-                    { text: "Messages", icon: @image-url("../icons/message-circle.svg"), id: 2 },
-                    { text: "Notifications", icon: @image-url("../icons/bell.svg"), id: 3 },
-                    { text: "Sounds", icon: @image-url("../icons/volume-2.svg"), id: 5 },
-                    { text: "Appearance", icon: @image-url("../icons/palette.svg"), id: 7 },
-                    { heading: true, text: "App Settings", id: -1 },
-                    { text: "Discord", icon: @image-url("../icons/discord.svg"), id: 4 },
-                    { text: "Game Activity", icon: @image-url("../icons/play.svg"), id: 8 },
-                    { text: "Streamer Mode", icon: @image-url("../icons/video.svg"), id: 10 },
                     { text: "Devices", icon: @image-url("../icons/monitor.svg"), id: 11 },
-                    { text: "Add-ons", icon: @image-url("../icons/puzzle.svg"), id: 9 },
+                    { heading: true, text: "App Settings", id: -1 },
+                    { text: "Appearance", icon: @image-url("../icons/palette.svg"), id: 7 },
+                    { text: "Accessibility", icon: @image-url("../icons/eye.svg"), id: 12 },
+                    { text: "Voice & Video", icon: @image-url("../icons/mic.svg"), id: 1 },
+                    { text: "Chat", icon: @image-url("../icons/message-circle.svg"), id: 2 },
+                    { text: "Notifications", icon: @image-url("../icons/bell.svg"), id: 3 },
+                    { text: "Keybinds", icon: @image-url("../icons/square.svg"), id: 13 },
+                    { text: "Sounds", icon: @image-url("../icons/volume-2.svg"), id: 5 },
+                    { text: "Streamer Mode", icon: @image-url("../icons/video.svg"), id: 10 },
                     { text: "Advanced", icon: @image-url("../icons/settings.svg"), id: 6 },
+                    { heading: true, text: "Activity Settings", id: -1 },
+                    { text: "Activity Privacy", icon: @image-url("../icons/shield.svg"), id: 8 },
+                    { text: "Registered Games", icon: @image-url("../icons/gamepad.svg"), id: 14 },
+                    { heading: true, text: "Discord Obsidian", id: -1 },
+                    { text: "Discord", icon: @image-url("../icons/discord.svg"), id: 4 },
+                    { text: "Add-ons", icon: @image-url("../icons/puzzle.svg"), id: 9 },
                 ]: VerticalLayout {
                     if entry.heading && root.query == "": VerticalLayout {
                         padding-top: entry.text == "Account" ? 0px : 16px;
                         height: entry.text == "Account" ? 24px : 40px;
                         Text { x: 8px; text: entry.text; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                     }
-                    if !entry.heading && root.matches(entry.text) && (root.with-discord || (entry.id != 4 && entry.id != 8 && entry.id != 10 && entry.id != 11)): ChannelRow {
+                    if !entry.heading && root.matches(entry.text) && (root.with-discord || (entry.id != 4 && entry.id != 8 && entry.id != 10 && entry.id != 11 && entry.id != 14)): ChannelRow {
                         height: 40px; text: entry.text; icon: entry.icon;
                         selected: root.selected == entry.id;
                         clicked => { root.chose(entry.id); }
