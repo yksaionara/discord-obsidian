@@ -1049,6 +1049,8 @@ export struct ModalRow {
     options: [ModalChoice],
     // A select menu's box: its chosen options, or its placeholder.
     summary: string, open: bool, checked: bool,
+    // A user, role, mentionable or channel menu, which its search narrows.
+    searchable: bool,
     // Why it can't go as it is.
     problem: string,
 }
@@ -1104,6 +1106,8 @@ export component ModalDialog inherits Rectangle {
     callback text-edited(int, string);
     callback picked(int, int);
     callback menu(int);
+    /// The open menu's search.
+    callback search(string);
     /// A file field's Choose Files, by its place.
     callback files(int);
     callback submit;
@@ -1201,8 +1205,17 @@ export component ModalDialog inherits Rectangle {
                                 if row.open: Rectangle {
                                     border-radius: 6px; background: Theme.panel; border-width: 1px; border-color: Theme.edge;
                                     VerticalLayout {
-                                        padding: 4px;
+                                        padding: 4px; spacing: 4px;
+                                        if row.searchable: TextField {
+                                            init => { self.focus-input(); }
+                                            placeholder: "Search"; label: "Search " + row.label; text-size: 14px; min-height: 36px; pad: 10px;
+                                            edited(text) => { root.search(text); }
+                                        }
                                         for choice[option] in row.options: ModalOption { choice: choice; shape: 0; picked => { root.picked(index, option); } }
+                                        if row.searchable && row.options.length == 0: Text {
+                                            text: "No results found"; color: Theme.muted; font-size: 14px;
+                                            horizontal-alignment: center; height: 36px; vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }

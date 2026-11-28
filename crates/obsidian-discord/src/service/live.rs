@@ -86,6 +86,33 @@ pub(super) fn live_events(
             })
             .into_iter()
             .collect(),
+        // Only this account's own application, once it's decided.
+        Event::GuildJoinRequestUpdate => {
+            let request = &data["request"];
+            let status = data["status"]
+                .as_str()
+                .or_else(|| request["application_status"].as_str());
+            match (
+                data["guild_id"]
+                    .as_str()
+                    .or_else(|| request["guild_id"].as_str()),
+                status,
+            ) {
+                (Some(guild), Some(status @ ("APPROVED" | "REJECTED")))
+                    if request["user_id"] == me =>
+                {
+                    vec![Live::Application {
+                        guild: guild.to_owned(),
+                        approved: status == "APPROVED",
+                        reason: request["rejection_reason"]
+                            .as_str()
+                            .filter(|reason| !reason.is_empty())
+                            .map(str::to_owned),
+                    }]
+                }
+                _ => vec![],
+            }
+        }
         Event::ChannelPinsUpdate => vec![Live::PinsChanged {
             guild: data["guild_id"].as_str().unwrap_or(PRIVATE).to_owned(),
             channel: channel(),

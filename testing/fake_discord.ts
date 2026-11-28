@@ -232,7 +232,9 @@
 // /guilds/{id}/onboarding-responses and PUT /guilds/{id}/requests/@me take
 // the answers, which GET /_control/onboarding-responses and
 // /_control/membership-requests list. The form is taken at once unless the
-// short answer is "review", which holds it as SUBMITTED.
+// short answer is "review", which holds it as SUBMITTED. POST
+// /_control/decide-application with `{approved, reason?}` decides the held
+// one, sending GUILD_JOIN_REQUEST_UPDATE as Discord does.
 // GET /auth/sessions lists Alice's devices, this one by READY's
 // auth_session_id_hash and a phone; POST /auth/sessions/logout logs them out
 // by hash, which /_control/logged-out-sessions lists.
@@ -9309,6 +9311,18 @@ const server = Bun.serve<SocketData>({
     if (path === "/_control/stage-changes") return Response.json(stageChanges);
     if (path === "/_control/stage-instances") return Response.json(stageInstances);
     if (path === "/_control/logged-out-sessions") return Response.json(loggedOutSessions);
+    if (req.method === "POST" && path === "/_control/decide-application") {
+      const body: any = await req.json();
+      const status = body.approved ? "APPROVED" : "REJECTED";
+      dispatch("GUILD_JOIN_REQUEST_UPDATE", {
+        guild_id: GUILD, status,
+        request: {
+          id: "7200", guild_id: GUILD, user_id: ALICE, application_status: status,
+          rejection_reason: body.reason ?? null, created_at: new Date().toISOString(),
+        },
+      });
+      return new Response(`the application is ${status}\n`);
+    }
     if (req.method === "POST" && path === "/_control/invite-form") {
       inviteForm = true;
       return new Response("the next join by an invite has a form to fill in\n");

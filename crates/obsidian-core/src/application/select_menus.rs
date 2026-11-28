@@ -222,13 +222,15 @@ impl Application {
     }
 
     /// The people, roles or channels of `room` a menu of `kind` offers, as
-    /// a message's select menu lists them, `picked` marked.
+    /// a message's select menu lists them, `picked` marked, those `query`
+    /// finds when it has one.
     pub(super) fn entity_choices(
         &self,
         room: &str,
         kind: SelectKind,
         channel_types: &[u64],
         picked: &[String],
+        query: &str,
     ) -> Vec<SelectChoice> {
         let open = OpenSelect {
             room: room.to_owned(),
@@ -244,9 +246,9 @@ impl Application {
             }),
             picked: picked.to_vec(),
             opened_with: Vec::new(),
-            query: String::new(),
+            query: query.to_owned(),
         };
-        self.select_choices_of(&open, false)
+        self.select_choices_of(&open, !query.is_empty())
     }
 
     fn select_choices_of(&self, open: &OpenSelect, searched: bool) -> Vec<SelectChoice> {

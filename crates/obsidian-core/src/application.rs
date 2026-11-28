@@ -1541,6 +1541,8 @@ pub enum Action {
     ModalPick(usize, usize),
     /// A select menu of the app's modal was opened or closed.
     ModalMenu(Option<usize>),
+    /// The open user, role or channel menu of the app's modal was searched.
+    ModalSearch(String),
     /// Files picked for a file field of the app's modal, by its place.
     ModalFiles(usize, Vec<PathBuf>),
     SubmitModal,
@@ -3128,6 +3130,8 @@ impl Application {
             #[cfg(feature = "discord")]
             Action::ModalMenu(index) => self.modal_menu(index),
             #[cfg(feature = "discord")]
+            Action::ModalSearch(query) => self.modal_search(query),
+            #[cfg(feature = "discord")]
             Action::ModalFiles(index, files) => self.modal_files(index, files),
             #[cfg(feature = "discord")]
             Action::SubmitModal => self.submit_modal(),
@@ -3142,6 +3146,7 @@ impl Application {
             | Action::ModalText(..)
             | Action::ModalPick(..)
             | Action::ModalMenu(_)
+            | Action::ModalSearch(_)
             | Action::ModalFiles(..)
             | Action::SubmitModal
             | Action::CloseModal => vec![],
@@ -4365,6 +4370,14 @@ impl Application {
             } => self.stickers_changed(server, form, result, stickers),
             Event::ServerStickers { server, stickers } => self.server_stickers(server, stickers),
             Event::PinsChanged { room } => return self.pins_changed(room),
+            #[cfg(feature = "discord")]
+            Event::ApplicationDecided {
+                server,
+                approved,
+                reason,
+            } => return self.application_decided(&server, approved, reason),
+            #[cfg(not(feature = "discord"))]
+            Event::ApplicationDecided { .. } => {}
             Event::ServerBan {
                 server,
                 ban,

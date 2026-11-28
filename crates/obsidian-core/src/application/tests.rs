@@ -10049,12 +10049,30 @@ fn a_server_joined_asks_its_onboarding_questions_then_its_form() {
         Effect::Backend(Command::Discord(DiscordCommand::RequestMembership { body, .. }))
             if body["form_fields"][0]["response"] == true
     )));
-    // Taken at once, it closes, and the channel opens once it lists.
+    // Held for the moderators, it waits; their approval closes it, says
+    // so, and the channel opens once it lists, as one taken at once does.
     app.apply(Event::MembershipRequested {
         server: "discord:30".into(),
-        result: Ok(true),
+        result: Ok(false),
+    });
+    assert_eq!(
+        app.state.joining.as_ref().unwrap().step,
+        crate::application::JoinStep::Pending
+    );
+    app.apply(Event::ApplicationDecided {
+        server: "discord:30".into(),
+        approved: true,
+        reason: None,
     });
     assert!(app.state.joining.is_none());
+    assert!(
+        app.state
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("was approved")),
+        "{:?}",
+        app.state.notice
+    );
 }
 
 #[test]

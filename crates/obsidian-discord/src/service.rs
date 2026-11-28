@@ -536,6 +536,13 @@ pub enum Live {
     /// This account saved a message, here or on another of its devices: a
     /// bookmark, or a reminder.
     Saved(Box<crate::saved::Saved>),
+    /// The server's moderators approved or rejected this account's
+    /// membership application, with their reason for a rejection.
+    Application {
+        guild: String,
+        approved: bool,
+        reason: Option<String>,
+    },
     /// This account removed a bookmark or a reminder.
     Unsaved {
         channel: String,

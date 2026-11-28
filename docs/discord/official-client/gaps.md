@@ -60,7 +60,9 @@ features. The ones a chat-and-voice client shows to users:
 - `RECENT_MENTION_DELETE`: removing an item from the inbox's mentions
 - `LAST_MESSAGES`: the answer to op 34
 - `FORUM_UNREADS`: the answer to op 28
-- `GUILD_JOIN_REQUEST_*`: membership screening / applications
+- `GUILD_JOIN_REQUEST_CREATE` and `DELETE`: the moderators' list of
+  applications, which Discord Obsidian has no page for. `UPDATE` is
+  handled for this account's own application.
 - `WEBHOOKS_UPDATE`, `GUILD_INTEGRATIONS_UPDATE`: server settings pages
 - `USER_CONNECTIONS_UPDATE`: connected accounts on profiles
 
@@ -81,8 +83,6 @@ sends 1–6, 8, 13, 18–22, 31, 37, 40 and 43 (`gateway.rs`). Of the rest:
 The rest of the way to the official client, by how often someone using
 Discord meets it. Each lands with its own doc section when it's done.
 
-1. A search over a modal's user, role and channel menus, and the Apps
-   menu's per-app submenus (its commands list under each app's name).
 8. Server privacy settings, and the server settings pages not done yet:
    Integrations and webhooks, Soundboard, AutoMod, Server Template,
    Community and Discovery.

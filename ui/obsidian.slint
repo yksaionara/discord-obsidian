@@ -1104,6 +1104,7 @@ export component ObsidianWindow inherits Window {
     callback modal-text(int, string);
     callback modal-pick(int, int);
     callback modal-menu(int);
+    callback modal-search(string);
     /// A file field of the app's modal wants its files picked.
     callback modal-files(int);
     callback submit-modal;
@@ -5056,6 +5057,7 @@ export component ObsidianWindow inherits Window {
         text-edited(index, text) => { root.modal-text(index, text); }
         picked(index, option) => { root.modal-pick(index, option); }
         menu(index) => { root.modal-menu(index); }
+        search(query) => { root.modal-search(query); }
         files(index) => { root.modal-files(index); }
         submit => { root.submit-modal(); }
         close => { root.close-modal(); }

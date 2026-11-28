@@ -849,8 +849,10 @@ select menus (type 3) that open their options under them, radio groups
 mentionable and channel menus (types 5 to 8) and file uploads (type 19). A
 required field's label has a red asterisk. A user, role, mentionable or
 channel menu lists the server's people, roles or channels as a message's
-select menu does, up to 50, channels of the kinds it names; Discord's has a
-search over them, which Discord Obsidian's doesn't yet. A file upload has
+select menu does, up to 50, channels of the kinds it names. As Discord's,
+it opens with a search field, which lists those whose name, or username,
+holds what's typed, or "No results found"; a pick takes what the search
+found, and the search empties as the menu closes. A file upload has
 Choose Files and names the files picked. A component Discord Obsidian
 doesn't know says it can't be filled in, and a required one keeps the form
 from going. Fields start with what the app gave them: a text input's value,
@@ -988,7 +990,9 @@ As Discord's (module 173500 in web build 673764), the submenu starts with
 a "Search commands" field, then "Frequently Used Commands", with each
 command's app icon, then "Apps": each app's name and icon over its
 commands. Discord nests each app's commands in a submenu of its own;
-Discord Obsidian lists them under the app's name, in one submenu. Typing in the
+Discord Obsidian lists them under the app's name, in one submenu, on
+purpose: a command is one move nearer, and the menus need no third level.
+Typing in the
 field lists up to 10 commands whose name or app match, those whose name
 starts with it first, or "No Commands Available"; the field keeps what's
 typed as the rows under it change.

@@ -786,6 +786,19 @@ pub fn live(
     {
         return;
     }
+    if let Ok(Live::Application {
+        guild,
+        approved,
+        reason,
+    }) = &event
+    {
+        let _ = events.send(Event::ApplicationDecided {
+            server: discord::server_id(guild),
+            approved: *approved,
+            reason: reason.clone(),
+        });
+        return;
+    }
     if let Ok(Live::PinsChanged { guild, channel }) = &event {
         let _ = events.send(Event::PinsChanged {
             room: discord::room_id(guild, channel),

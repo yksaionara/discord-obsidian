@@ -318,6 +318,43 @@ impl Application {
         self.open_joined(&joining.server, joining.room)
     }
 
+    /// The server's moderators decided this account's application: the
+    /// window says so, and a pending dialog for it goes.
+    pub(super) fn application_decided(
+        &mut self,
+        server: &str,
+        approved: bool,
+        reason: Option<String>,
+    ) -> Vec<Effect> {
+        let name = self
+            .state
+            .servers
+            .iter()
+            .find(|known| known.id == server)
+            .map(|known| known.name.clone())
+            .or_else(|| self.joining_for(server).map(|joining| joining.name.clone()))
+            .unwrap_or_else(|| "the server".to_owned());
+        self.state.notice = Some(match (approved, reason) {
+            (true, _) => {
+                format!("Your application to {name} was approved. You can talk there now.")
+            }
+            (false, Some(reason)) => format!("Your application to {name} was rejected: {reason}"),
+            (false, None) => format!("Your application to {name} was rejected."),
+        });
+        if self
+            .joining_for(server)
+            .is_some_and(|joining| joining.step == JoinStep::Pending)
+        {
+            return if approved {
+                self.finish_joining()
+            } else {
+                self.state.joining = None;
+                vec![]
+            };
+        }
+        vec![]
+    }
+
     fn joining_for(&mut self, server: &str) -> Option<&mut Joining> {
         self.state
             .joining

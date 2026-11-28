@@ -623,11 +623,25 @@ fn a_modals_channel_menu_lists_the_servers_channels_and_its_files_go_with_it() {
         listed.iter().any(|choice| choice.label == "general"),
         "{listed:?}"
     );
-    let at = listed
+    assert!(listed.len() > 1, "{listed:?}");
+    // Its search finds the channel, and a pick takes what it found.
+    app.dispatch(Action::ModalMenu(Some(0)));
+    app.dispatch(Action::ModalSearch("GENER".into()));
+    let found = app.modal_entities(0);
+    assert!(
+        found.iter().all(|choice| choice.label.contains("general")),
+        "{found:?}"
+    );
+    let at = found
         .iter()
         .position(|choice| choice.label == "general")
         .unwrap();
     app.dispatch(Action::ModalPick(0, at));
+    assert_eq!(
+        app.state.modal.as_ref().unwrap().query,
+        "",
+        "the menu closed"
+    );
     app.dispatch(Action::ModalFiles(1, vec!["/tmp/shot.png".into()]));
     let form = app.state.modal.as_ref().unwrap();
     assert_eq!(form.answers[0], Answer::Chosen(vec!["11".into()]));

@@ -26,6 +26,8 @@ pub struct ModalForm {
     pub sending: Option<String>,
     /// The select menu open, by its field.
     pub open: Option<usize>,
+    /// What the open user, role or channel menu's search holds.
+    pub query: String,
 }
 
 impl Application {
@@ -39,6 +41,7 @@ impl Application {
             error: None,
             sending: None,
             open: None,
+            query: String::new(),
         });
     }
 
@@ -78,7 +81,8 @@ impl Application {
                 let value = if let Some(kind) = entity_kind(*kind) {
                     let room = form.room.clone();
                     let (types, picked) = (channel_types.clone(), chosen.clone());
-                    let listed = self.entity_choices(&room, kind, &types, &picked);
+                    let query = form.query.clone();
+                    let listed = self.entity_choices(&room, kind, &types, &picked, &query);
                     let Some(value) = listed.get(option).map(|choice| choice.value.clone()) else {
                         return vec![];
                     };
@@ -98,6 +102,7 @@ impl Application {
                     if max <= 1 {
                         *chosen = vec![value];
                         form.open = None;
+                        form.query.clear();
                     } else if let Some(at) = chosen.iter().position(|known| *known == value) {
                         chosen.remove(at);
                     } else if chosen.len() < max {
@@ -149,7 +154,14 @@ impl Application {
                 }),
                 Some(Answer::Chosen(chosen)),
             ) => match entity_kind(*kind) {
-                Some(kind) => self.entity_choices(&form.room, kind, channel_types, chosen),
+                Some(kind) => {
+                    let query = if form.open == Some(index) {
+                        form.query.as_str()
+                    } else {
+                        ""
+                    };
+                    self.entity_choices(&form.room, kind, channel_types, chosen, query)
+                }
                 None => vec![],
             },
             _ => vec![],
@@ -172,6 +184,15 @@ impl Application {
     pub(super) fn modal_menu(&mut self, index: Option<usize>) -> Vec<Effect> {
         if let Some(form) = &mut self.state.modal {
             form.open = if form.open == index { None } else { index };
+            form.query.clear();
+        }
+        vec![]
+    }
+
+    /// The open user, role or channel menu's search.
+    pub(super) fn modal_search(&mut self, query: String) -> Vec<Effect> {
+        if let Some(form) = &mut self.state.modal {
+            form.query = query;
         }
         vec![]
     }

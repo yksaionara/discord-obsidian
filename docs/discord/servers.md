@@ -228,6 +228,12 @@ Discord's client does (`joining.rs`, `application/joining.rs`,
   "Answer the required questions first.". A form of rules alone is taken at
   once; others wait for the server's moderators (`application_status`
   SUBMITTED), and the dialog says "Your application is pending review."
+  When they decide, GUILD_JOIN_REQUEST_UPDATE carries this account's
+  request with `status` APPROVED or REJECTED and any `rejection_reason`
+  (sent to moderators too, so only the account's own counts): the window
+  says "Your application to Name was approved. You can talk there now.",
+  or that it was rejected and why, and a pending dialog for it goes, the
+  channel opening on approval.
 
 Closing either leaves it for later: the server is joined, and its channel
 opens. A voice

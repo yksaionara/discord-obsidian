@@ -79,6 +79,7 @@ impl Adapter {
                             _ => 2,
                         };
                         row.required = *required && *min > 0;
+                        row.searchable = obsidian_core::obsidian_discord::modal::picks_entities(*kind);
                         // A user, role, mentionable or channel menu lists the
                         // server's, as a message's select menu does.
                         let entities = self.app.modal_entities(index);
@@ -178,6 +179,7 @@ pub(super) fn bind(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapter>>) {
     act!(on_modal_text(at, text) => Action::ModalText(index(at), text.into()));
     act!(on_modal_pick(at, option) => Action::ModalPick(index(at), index(option)));
     act!(on_modal_menu(at) => Action::ModalMenu(Some(index(at))));
+    act!(on_modal_search(query) => Action::ModalSearch(query.into()));
     // A file field picks its files, as many as it takes.
     let state = adapter.clone();
     window.on_modal_files(move |at| {

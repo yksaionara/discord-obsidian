@@ -4223,6 +4223,13 @@ pub enum Event {
     PinsChanged {
         room: String,
     },
+    /// The server's moderators decided this account's membership
+    /// application, by its server id.
+    ApplicationDecided {
+        server: String,
+        approved: bool,
+        reason: Option<String>,
+    },
     /// A server's stickers changed, as GUILD_STICKERS_UPDATE gives them,
     /// for an open Stickers.
     ServerStickers {

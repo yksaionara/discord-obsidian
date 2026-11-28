@@ -4911,6 +4911,7 @@ async fn answers_a_servers_onboarding_and_form() {
         guild,
         ..
     } = Fixture::start("answers_a_servers_onboarding_and_form").await;
+    let mut live = discord.live();
     let onboarding = discord.onboarding(&guild).await.unwrap();
     assert!(onboarding.asks());
     assert_eq!(onboarding.prompts[0].title, "What brings you here?");
@@ -4956,6 +4957,23 @@ async fn answers_a_servers_onboarding_and_form() {
     assert_eq!(sent[0]["version"], "2026-11-01T10:00:00.000000+00:00");
     assert_eq!(sent[0]["form_fields"][0]["response"], true);
     assert_eq!(sent[0]["form_fields"][1]["response"], "A friend");
+    // The moderators' rejection of the held one comes back, with why.
+    control(
+        server,
+        "POST",
+        "/_control/decide-application",
+        r#"{"approved": false, "reason": "Tell us more"}"#,
+    );
+    let decided = live_where(&mut live, |event| match event {
+        Live::Application {
+            guild: decided,
+            approved,
+            reason,
+        } if decided == guild => Some((approved, reason)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(decided, (false, Some("Tell us more".into())));
 }
 
 #[tokio::test(flavor = "multi_thread")]

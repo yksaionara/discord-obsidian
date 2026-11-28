@@ -130,6 +130,9 @@ events! {
     SavedMessageCreate = "SAVED_MESSAGE_CREATE",
     /// This account removed a saved message: `{channel_id, message_id}`.
     SavedMessageDelete = "SAVED_MESSAGE_DELETE",
+    /// A membership application changed: `{guild_id, status, request}`,
+    /// to the applicant and to the server's moderators.
+    GuildJoinRequestUpdate = "GUILD_JOIN_REQUEST_UPDATE",
     /// A stage went live, changed its topic or ended: a stage instance.
     StageInstanceCreate = "STAGE_INSTANCE_CREATE",
     StageInstanceUpdate = "STAGE_INSTANCE_UPDATE",
@@ -278,6 +281,7 @@ mod tests {
             ("CHANNEL_PINS_UPDATE", Event::ChannelPinsUpdate),
             ("SAVED_MESSAGE_CREATE", Event::SavedMessageCreate),
             ("SAVED_MESSAGE_DELETE", Event::SavedMessageDelete),
+            ("GUILD_JOIN_REQUEST_UPDATE", Event::GuildJoinRequestUpdate),
             ("STAGE_INSTANCE_CREATE", Event::StageInstanceCreate),
             ("STAGE_INSTANCE_UPDATE", Event::StageInstanceUpdate),
             ("STAGE_INSTANCE_DELETE", Event::StageInstanceDelete),
