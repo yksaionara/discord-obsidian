@@ -7890,3 +7890,38 @@ async fn changes_a_servers_privacy_settings() {
         .unwrap();
     assert!(shown.direct_messages && !shown.activity);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn lists_makes_changes_and_deletes_webhooks() {
+    let Fixture {
+        _fake,
+        discord,
+        guild,
+        general,
+        ..
+    } = Fixture::start("lists_makes_changes_and_deletes_webhooks").await;
+    let listed = discord.webhooks(&guild).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Deploys");
+    assert!(listed[0].url.as_deref().unwrap().ends_with("/deploytoken"));
+    discord.create_webhook(&general).await.unwrap();
+    let listed = discord.webhooks(&guild).await.unwrap();
+    let new = listed
+        .iter()
+        .find(|webhook| webhook.name != "Deploys")
+        .unwrap();
+    assert!(
+        obsidian_discord::webhooks::NAMES.contains(&new.name.as_str()),
+        "{}",
+        new.name
+    );
+    discord
+        .change_webhook(&new.id, Some("Alerts"), None)
+        .await
+        .unwrap();
+    discord.delete_webhook(&listed[0].id).await.unwrap();
+    let listed = discord.webhooks(&guild).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Alerts");
+}

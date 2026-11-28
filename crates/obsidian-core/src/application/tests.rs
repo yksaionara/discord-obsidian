@@ -10719,6 +10719,8 @@ mod server_settings;
 mod slash;
 #[cfg(feature = "discord")]
 mod voice_messages;
+#[cfg(feature = "discord")]
+mod webhooks;
 
 #[test]
 fn a_video_call_joins_then_turns_the_camera_on_once_connected_and_forgets_a_failed_join() {

@@ -84,7 +84,7 @@ The rest of the way to the official client, by how often someone using
 Discord meets it. Each lands with its own doc section when it's done.
 
 8. The server settings pages not done yet:
-   Integrations and webhooks, Soundboard, AutoMod, Server Template,
+   Integrations' apps and bots, Soundboard, AutoMod, Server Template,
    Community and Discovery.
 
 Nitro, the Shop, Quests and billing are left out on purpose, and so are

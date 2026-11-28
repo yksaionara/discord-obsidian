@@ -62,6 +62,7 @@ fn bits(permission: Permission) -> u64 {
         Permission::ViewAuditLog => permission::VIEW_AUDIT_LOG,
         Permission::ManageExpressions => permission::MANAGE_GUILD_EXPRESSIONS,
         Permission::CreateExpressions => permission::CREATE_GUILD_EXPRESSIONS,
+        Permission::ManageWebhooks => permission::MANAGE_WEBHOOKS,
     }
 }
 

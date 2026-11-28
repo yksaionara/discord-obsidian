@@ -1693,6 +1693,50 @@ impl Discord {
         Ok(server_settings::parse_guild(&settings))
     }
 
+    /// A server's webhooks, as Discord lists them.
+    pub async fn webhooks(&self, guild: &str) -> Result<Vec<crate::webhooks::Webhook>> {
+        let listed = self.api.guild_webhooks(guild).await?;
+        Ok(crate::webhooks::Webhook::list(&listed))
+    }
+
+    /// New Webhook in `channel`, with one of Discord's names at random; a
+    /// refusal says why in Discord's client's words.
+    pub async fn create_webhook(&self, channel: &str) -> Result<()> {
+        let names = crate::webhooks::NAMES;
+        let name = names[rand::random_range(0..names.len())];
+        match self.api.create_webhook(channel, name).await {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let refused = crate::webhooks::create_error(api::code(&error), 0);
+                Err(error.context(refused))
+            }
+        }
+    }
+
+    /// Renames a webhook, or moves it to another channel.
+    pub async fn change_webhook(
+        &self,
+        webhook: &str,
+        name: Option<&str>,
+        channel: Option<&str>,
+    ) -> Result<()> {
+        let mut body = serde_json::Map::new();
+        if let Some(name) = name {
+            body.insert("name".into(), name.into());
+        }
+        if let Some(channel) = channel {
+            body.insert("channel_id".into(), channel.into());
+        }
+        self.api
+            .modify_webhook(webhook, &Value::Object(body))
+            .await
+            .map(drop)
+    }
+
+    pub async fn delete_webhook(&self, webhook: &str) -> Result<()> {
+        self.api.delete_webhook(webhook).await
+    }
+
     /// Up to [`api::BANS_PAGE`] of a server's bans, after a user's id.
     pub async fn bans(
         &self,

@@ -175,6 +175,10 @@ pub(super) fn command(
                         .bans(&guild, None)
                         .await
                         .map(|bans| ServerSettingsPage::Bans(bans.into_iter().map(ban).collect())),
+                    SettingsSection::Webhooks => discord
+                        .webhooks(&guild)
+                        .await
+                        .map(|listed| ServerSettingsPage::Webhooks(webhooks(listed))),
                 };
                 let result = result.map_err(|error| {
                     tracing::warn!(
@@ -506,4 +510,23 @@ mod tests {
                    "verification_level": 2})
         );
     }
+}
+
+/// A server's webhooks, as Webhooks lists them.
+pub(super) fn webhooks(
+    listed: Vec<obsidian_discord::webhooks::Webhook>,
+) -> Vec<crate::chat::ServerWebhook> {
+    listed
+        .into_iter()
+        .map(|webhook| crate::chat::ServerWebhook {
+            id: webhook.id,
+            name: webhook.name,
+            channel: webhook.channel,
+            avatar: webhook.avatar,
+            creator: webhook.creator,
+            created_ms: webhook.created_ms,
+            url: webhook.url,
+            source: webhook.source,
+        })
+        .collect()
 }

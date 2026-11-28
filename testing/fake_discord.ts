@@ -238,6 +238,9 @@
 // GET /auth/sessions lists Alice's devices, this one by READY's
 // auth_session_id_hash and a phone; POST /auth/sessions/logout logs them out
 // by hash, which /_control/logged-out-sessions lists.
+// GET /guilds/{id}/webhooks lists "Server"'s webhooks, one in #general to
+// start with; POST /channels/{id}/webhooks makes one, PATCH and DELETE
+// /webhooks/{id} rename, move or delete one.
 // POST /stage-instances starts a stage, PATCH and DELETE
 // /stage-instances/{channel} change its topic or end it, each sending
 // STAGE_INSTANCE_CREATE, UPDATE or DELETE; /_control/stage-instances lists
@@ -4911,6 +4914,11 @@ const onboardingResponses: unknown[] = [];
 const membershipRequests: unknown[] = [];
 const stageChanges: unknown[] = [];
 const stageInstances: unknown[] = [];
+let nextWebhook = 7400;
+const webhooks: any[] = [{
+  id: "1400000000000007300", type: 1, guild_id: GUILD, channel_id: GENERAL, name: "Deploys",
+  avatar: null, token: "deploytoken", application_id: null, user: users.alice,
+}];
 /** Alice's devices, and the hashes logged out. */
 const AUTH_SESSION = "fake-session-hash=";
 let authSessions = [
@@ -7357,6 +7365,28 @@ async function api(req: Request, path: string, origin: string): Promise<Response
   if (method === "PATCH" && (m = path.match(new RegExp(`^/guilds/${GUILD}/voice-states/(@me|\\d+)$`)))) {
     stageChanges.push({ user: m[1], ...(await req.json() as any) });
     return empty();
+  }
+  if (method === "GET" && path === `/guilds/${GUILD}/webhooks`) return json(webhooks);
+  if (method === "POST" && (m = path.match(/^\/channels\/(\d+)\/webhooks$/))) {
+    const body: any = await req.json();
+    const webhook = {
+      id: `140000000000000${nextWebhook++}`, type: 1, guild_id: GUILD, channel_id: m[1],
+      name: body.name, avatar: null, token: `token${nextWebhook}`, application_id: null, user: users.alice,
+    };
+    webhooks.push(webhook);
+    return json(webhook);
+  }
+  if ((method === "PATCH" || method === "DELETE") && (m = path.match(/^\/webhooks\/(\d+)$/))) {
+    const at = webhooks.findIndex((webhook) => webhook.id === m![1]);
+    if (at < 0) return json({ code: 10015, message: "Unknown Webhook" }, 404);
+    if (method === "DELETE") {
+      webhooks.splice(at, 1);
+      return empty();
+    }
+    const body: any = await req.json();
+    if (body.name !== undefined) webhooks[at].name = body.name;
+    if (body.channel_id !== undefined) webhooks[at].channel_id = body.channel_id;
+    return json(webhooks[at]);
   }
   if (method === "POST" && path === "/stage-instances") {
     const body: any = await req.json();

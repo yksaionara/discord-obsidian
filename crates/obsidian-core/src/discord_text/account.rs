@@ -377,6 +377,48 @@ pub(super) fn command(
         }
         return None;
     }
+    if let Command::Discord(DiscordCommand::Webhooks { server, action }) = command {
+        let events = events.clone();
+        let made = matches!(action, crate::chat::WebhooksAction::Create { .. });
+        match (discord, discord::parse_server(&server).map(str::to_owned)) {
+            (Ok(discord), Some(guild)) => {
+                let discord = discord.clone();
+                tokio::spawn(async move {
+                    use crate::chat::WebhooksAction;
+                    let done = match &action {
+                        WebhooksAction::Create { channel } => discord.create_webhook(channel).await,
+                        WebhooksAction::Change { id, name, channel } => {
+                            discord
+                                .change_webhook(id, name.as_deref(), channel.as_deref())
+                                .await
+                        }
+                        WebhooksAction::Delete(id) => discord.delete_webhook(id).await,
+                    };
+                    let result = match done {
+                        Ok(()) => discord
+                            .webhooks(&guild)
+                            .await
+                            .map(super::server_settings::webhooks)
+                            .map_err(|error| format!("{error:#}")),
+                        Err(error) => Err(format!("{error:#}")),
+                    };
+                    let _ = events.send(Event::WebhooksChanged {
+                        server,
+                        made,
+                        result,
+                    });
+                });
+            }
+            (discord, _) => {
+                let _ = events.send(Event::WebhooksChanged {
+                    server,
+                    made,
+                    result: Err(discord.err().unwrap_or(NOT_DISCORD).into()),
+                });
+            }
+        }
+        return None;
+    }
     if let Command::Discord(DiscordCommand::ServerPrivacy { guild, change }) = command {
         let events = events.clone();
         let server = discord::server_id(&guild);

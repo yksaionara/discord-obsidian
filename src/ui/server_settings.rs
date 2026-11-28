@@ -10,7 +10,8 @@ use obsidian_core::{
         MfaRule, Ownership, OwnershipInput, PAUSE_HOURS, PermissionLock, PictureEdit, ROLE_COLORS,
         ROLE_PERMISSIONS, RoleConfirm, RoleInput, RoleLock, RoleRules, RoleTab, RolesPage,
         SETUP_TIPS, SafetyChoice, SafetyPage, SettingsChoice, SettingsPage, SettingsText,
-        SettingsToggle, StickerInput, StickersPage, WELCOME, WELCOME_STICKER,
+        SettingsToggle, StickerInput, StickersPage, WELCOME, WELCOME_STICKER, WebhookInput,
+        WebhooksPage,
     },
     chat::{
         JoinMethod, MfaMethod, Permission, RoleManager, RoleMember, ServerPicture, ServerRole,
@@ -35,6 +36,7 @@ fn section_id(section: SettingsSection) -> i32 {
         SettingsSection::Invites => 8,
         SettingsSection::Emoji => 9,
         SettingsSection::Stickers => 10,
+        SettingsSection::Webhooks => 11,
     }
 }
 
@@ -51,6 +53,7 @@ fn section(id: i32) -> Option<SettingsSection> {
         8 => Some(SettingsSection::Invites),
         9 => Some(SettingsSection::Emoji),
         10 => Some(SettingsSection::Stickers),
+        11 => Some(SettingsSection::Webhooks),
         _ => None,
     }
 }
@@ -144,6 +147,7 @@ impl Adapter {
                 SettingsSection::Safety | SettingsSection::AuditLog | SettingsSection::Bans => {
                     "MODERATION"
                 }
+                SettingsSection::Webhooks => "APPS",
                 _ => "",
             };
             if heading != group {
@@ -166,6 +170,7 @@ impl Adapter {
                 SettingsSection::Bans => ("Bans", &self.icons.ban),
                 SettingsSection::Emoji => ("Emoji", &self.icons.emoji),
                 SettingsSection::Stickers => ("Stickers", &self.icons.note),
+                SettingsSection::Webhooks => ("Webhooks", &self.icons.apps),
             };
             rows.push(SettingsRow {
                 heading: false,
@@ -326,6 +331,10 @@ impl Adapter {
             Some(SettingsPage::Stickers(page)) => {
                 prompt.stickers =
                     stickers_prompt(page, &self.app.expression_rules(&settings.server));
+            }
+            Some(SettingsPage::Webhooks(page)) => {
+                let channels = self.app.webhook_channels(&settings.server);
+                prompt.webhooks = webhooks_prompt(page, &channels);
             }
             None => {}
         }
@@ -779,6 +788,10 @@ fn keep_lists(old: &ServerSettingsPrompt, new: &mut ServerSettingsPrompt) {
         row.code.clone()
     });
     keep!(emoji.rows);
+    new.webhooks.rows = same_rows(&old.webhooks.rows, new.webhooks.rows.clone(), |row| {
+        row.id.clone()
+    });
+    keep!(webhooks.channels);
     // A card's tiles first, so that its card may stay too.
     for (index, card) in new.stickers.cards.iter().enumerate() {
         if let Some(old) = old.stickers.cards.row_data(index) {
@@ -1203,6 +1216,72 @@ fn invites_prompt(page: &InvitesPage, roles: &[ServerRole], may_create: bool) ->
 
 /// What Invites and Security Actions sent: what was done, with a text or a
 /// number.
+/// Webhooks: each webhook, the open one with its name and channel.
+fn webhooks_prompt(page: &WebhooksPage, channels: &[(String, String)]) -> WebhooksPrompt {
+    let rows: Vec<WebhookRow> = page
+        .webhooks
+        .iter()
+        .map(|webhook| {
+            let created = clock::date(webhook.created_ms / 1000)
+                .map(|date| date.format("%b %-d, %Y").to_string())
+                .unwrap_or_default();
+            WebhookRow {
+                id: webhook.id.as_str().into(),
+                name: webhook.name.as_str().into(),
+                avatar_url: webhook.avatar.as_str().into(),
+                initial: initials(&webhook.name),
+                created: match &webhook.creator {
+                    Some(creator) => format!("Created on {created} by {creator}"),
+                    None => format!("Created on {created}"),
+                }
+                .into(),
+                channel: channels
+                    .iter()
+                    .position(|(id, _)| *id == webhook.channel)
+                    .map_or(-1, |at| at as i32),
+                url: webhook.url.as_deref().unwrap_or_default().into(),
+                source: webhook.source.as_deref().unwrap_or_default().into(),
+                open: page.open.as_deref() == Some(webhook.id.as_str()),
+            }
+        })
+        .collect();
+    WebhooksPrompt {
+        rows: ModelRc::new(VecModel::from(rows)),
+        channels: ModelRc::new(VecModel::from(
+            channels
+                .iter()
+                .map(|(_, name)| SharedString::from(format!("#{name}")))
+                .collect::<Vec<_>>(),
+        )),
+        name: page.name.as_str().into(),
+        deleting: page.deleting,
+        busy: page.busy,
+        error: page.error.as_deref().unwrap_or_default().into(),
+        may_create: !channels.is_empty(),
+    }
+}
+
+/// What Webhooks' act reports, as the core takes it; a channel by its
+/// place among those listed.
+fn webhook_input(
+    what: i32,
+    text: SharedString,
+    number: i32,
+    channels: &[(String, String)],
+) -> Option<WebhookInput> {
+    Some(match what {
+        0 => WebhookInput::Create,
+        1 => WebhookInput::Open(text.into()),
+        2 => WebhookInput::Name(text.into()),
+        3 => WebhookInput::SaveName,
+        4 => WebhookInput::Channel(channels.get(usize::try_from(number).ok()?)?.0.clone()),
+        6 => WebhookInput::Delete,
+        7 => WebhookInput::ConfirmDelete,
+        8 => WebhookInput::CancelDelete,
+        _ => return None,
+    })
+}
+
 fn invite_input(what: i32, text: SharedString, number: i32) -> Option<InviteInput> {
     Some(match what {
         0 => InviteInput::Revoke(text.into()),
@@ -1631,6 +1710,29 @@ pub(super) fn bind(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapter>>) {
     act!(on_ban_input(what, text, number) => ban_input(what, text, number).map(Action::Bans));
     act!(on_members_input(what, text, number) => member_input(what, text, number));
     act!(on_invites_input(what, text, number) => invite_input(what, text, number).map(Action::Invites));
+    {
+        let state = adapter.clone();
+        let weak = window.as_weak();
+        window.on_webhooks_input(move |what, text, number| {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            let input = {
+                let adapter = state.borrow();
+                let channels = adapter
+                    .app
+                    .state
+                    .server_settings
+                    .as_ref()
+                    .map(|settings| adapter.app.webhook_channels(&settings.server))
+                    .unwrap_or_default();
+                webhook_input(what, text, number, &channels)
+            };
+            if let Some(input) = input {
+                state.borrow_mut().action(&window, Action::Webhooks(input));
+            }
+        });
+    }
     act!(on_emoji_input(what, id, name) => emoji_input(what, id, name).map(Action::Emoji));
     act!(on_stickers_input(what, text) => sticker_input(what, text).map(Action::Stickers));
     {

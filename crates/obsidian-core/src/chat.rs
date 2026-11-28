@@ -564,6 +564,7 @@ pub enum Permission {
     /// them and change one's own.
     ManageExpressions,
     CreateExpressions,
+    ManageWebhooks,
 }
 
 /// Which messages notify, in a Discord server or channel.
@@ -3090,6 +3091,11 @@ pub enum DiscordCommand {
         server: String,
         action: InvitesAction,
     },
+    /// What Webhooks asks of Discord; [`Event::WebhooksChanged`] follows.
+    Webhooks {
+        server: String,
+        action: WebhooksAction,
+    },
     /// What Emoji asks of Discord; [`Event::EmojisChanged`] follows.
     Emoji {
         server: String,
@@ -3257,6 +3263,8 @@ pub enum SettingsSection {
     Safety,
     AuditLog,
     Bans,
+    /// Integrations › Webhooks.
+    Webhooks,
 }
 
 /// A picture of a Discord server's.
@@ -3282,6 +3290,7 @@ pub enum ServerSettingsPage {
     Roles(ServerRoles),
     /// The first batch of the server's bans.
     Bans(Vec<Ban>),
+    Webhooks(Vec<ServerWebhook>),
     /// The audit log's newest page.
     AuditLog(AuditLog),
     /// The newest members, as Members first finds them, and how many there
@@ -3523,6 +3532,36 @@ pub struct ServerSticker {
     pub user: Option<RoleMember>,
     /// Its picture's address; none for Lottie, which isn't drawn.
     pub picture: Option<String>,
+}
+
+/// A Discord server's webhook, as Integrations › Webhooks lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerWebhook {
+    pub id: String,
+    pub name: String,
+    /// The channel it posts to, by its Discord id.
+    pub channel: String,
+    pub avatar: String,
+    pub creator: Option<String>,
+    pub created_ms: u64,
+    /// Its address, for one that takes messages.
+    pub url: Option<String>,
+    /// What a channel follower posts from: "Server #channel".
+    pub source: Option<String>,
+}
+
+/// What Webhooks asks of Discord, which answers with the list again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebhooksAction {
+    Create {
+        channel: String,
+    },
+    Change {
+        id: String,
+        name: Option<String>,
+        channel: Option<String>,
+    },
+    Delete(String),
 }
 
 /// An invite to a Discord server, as Invites lists it.
@@ -4186,6 +4225,13 @@ pub enum Event {
     MembersIndexing {
         server: String,
         query: MembersQuery,
+    },
+    /// A server's webhooks after a change, or why it didn't go; `made`
+    /// when it was New Webhook.
+    WebhooksChanged {
+        server: String,
+        made: bool,
+        result: Result<Vec<ServerWebhook>, String>,
     },
     /// A server's invites again, or why not.
     InvitesLoaded {

@@ -310,6 +310,7 @@ export component ObsidianWindow inherits Window {
     callback audit-log-input(int, int);
     callback members-input(int, string, int);
     callback invites-input(int, string, int);
+    callback webhooks-input(int, string, int);
     /// Something done on Emoji or Stickers; see ServerSettingsScreen.
     callback emoji-input(int, string, string);
     callback stickers-input(int, string);
@@ -4641,6 +4642,8 @@ export component ObsidianWindow inherits Window {
         audit-log(what, number) => { root.audit-log-input(what, number); }
         member(what, text, number) => { root.members-input(what, text, number); }
         invite(what, text, number) => { root.invites-input(what, text, number); }
+        // Copy Webhook URL copies here.
+        webhook(what, text, number) => { if what == 5 { root.copy-text(text); } else { root.webhooks-input(what, text, number); } }
         emoji(what, id, name) => { root.emoji-input(what, id, name); }
         sticker(what, text) => { root.stickers-input(what, text); }
         ownership(what, text) => { root.ownership-input(what, text); }

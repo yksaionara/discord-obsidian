@@ -1,0 +1,161 @@
+import { ScrollView } from "scrollview.slint";
+import { Theme, Middle, Label, Popup } from "theme.slint";
+import { ActionButton, Avatar, TextField } from "controls.slint";
+import { Picker, SettingsTitle } from "settings.slint";
+
+/// A webhook as Webhooks lists it.
+export struct WebhookRow {
+    id: string,
+    name: string,
+    avatar-url: string,
+    initial: string,
+    /// "Created on Nov 28, 2026 by Alice".
+    created: string,
+    /// Its channel among the page's channels, -1 for one not listed.
+    channel: int,
+    /// Its address, for one that takes messages.
+    url: string,
+    /// What a channel follower posts from.
+    source: string,
+    open: bool,
+}
+
+/// What Webhooks shows.
+export struct WebhooksPrompt {
+    rows: [WebhookRow],
+    /// The server's channels a webhook may post to, as "#name".
+    channels: [string],
+    /// The open webhook's name as typed.
+    name: string,
+    deleting: bool,
+    busy: bool,
+    error: string,
+    /// New Webhook has a channel to make one in.
+    may-create: bool,
+}
+
+/// Integrations › Webhooks, as Discord's server settings show it.
+export component WebhooksSection inherits VerticalLayout {
+    in property <WebhooksPrompt> page;
+    /// 0 New Webhook, 1 open a row by id, 2 the name typed, 3 save the name,
+    /// 4 a channel by place, 5 copy a URL, 6 Delete Webhook, 7 confirm, 8
+    /// cancel.
+    callback act(int, string, int);
+    spacing: 16px;
+    SettingsTitle { text: "Webhooks"; }
+    Label { text: "Webhooks are a simple way to post messages from other apps and websites into Discord using internet magic."; }
+    HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: "New Webhook"; primary: true; enabled: root.page.may-create && !root.page.busy;
+            clicked => { root.act(0, "", 0); }
+        }
+    }
+    if root.page.error != "": Text { text: root.page.error; color: Theme.danger; font-size: 14px; wrap: word-wrap; }
+    if root.page.rows.length == 0: Label { text: "There are no webhooks here yet."; }
+    ScrollView {
+        vertical-stretch: 1;
+        rows := VerticalLayout {
+            spacing: 8px; alignment: start;
+            for webhook in root.page.rows: Rectangle {
+                border-radius: 8px; background: Theme.sidebar;
+                border-width: 1px; border-color: webhook.open ? Theme.edge : transparent;
+                VerticalLayout {
+                    padding: 12px; spacing: 12px;
+                    Rectangle {
+                        height: 44px;
+                        accessible-role: button; accessible-label: webhook.name; accessible-expanded: webhook.open;
+                        accessible-action-default => { root.act(1, webhook.id, 0); }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.act(1, webhook.id, 0); } }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Middle { Avatar { size: 40px; initial: webhook.initial; picture-url: webhook.avatar-url; } }
+                            VerticalLayout {
+                                alignment: center; spacing: 2px; horizontal-stretch: 1;
+                                Text { text: webhook.name; color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
+                                Text { text: webhook.source != "" ? "Follows " + webhook.source : webhook.created; color: Theme.muted; font-size: 13px; overflow: elide; }
+                            }
+                            Middle {
+                                Image { source: @image-url("icons/chevron-down.svg"); width: 18px; colorize: Theme.secondary; transform-rotation: webhook.open ? 180deg : 0deg; }
+                            }
+                        }
+                    }
+                    if webhook.open: VerticalLayout {
+                        spacing: 12px;
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                spacing: 6px; horizontal-stretch: 1;
+                                Text { text: "NAME"; color: Theme.secondary; font-size: 12px; font-weight: 700; }
+                                TextField {
+                                    property <string> shown: root.page.name;
+                                    init => { self.text = self.shown; }
+                                    label: "Name"; text-size: 15px; min-height: 40px;
+                                    enabled: !root.page.busy;
+                                    edited(text) => { root.act(2, text, 0); }
+                                    accepted => { root.act(3, "", 0); }
+                                    changed focused => { if !self.focused { root.act(3, "", 0); } }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 6px; horizontal-stretch: 1;
+                                Text { text: "CHANNEL"; color: Theme.secondary; font-size: 12px; font-weight: 700; }
+                                Picker {
+                                    model: root.page.channels; chosen: webhook.channel;
+                                    enabled: !root.page.busy && webhook.source == "";
+                                    accessible-label: "Channel";
+                                    selected => { root.act(4, webhook.id, self.current-index); }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            if webhook.url != "": ActionButton {
+                                text: "Copy Webhook URL";
+                                clicked => { root.act(5, webhook.url, 0); }
+                            }
+                            ActionButton {
+                                text: "Delete Webhook"; danger: true; ghost: true; enabled: !root.page.busy;
+                                clicked => { root.act(6, webhook.id, 0); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Delete Webhook's question.
+export component DeleteWebhookDialog inherits Rectangle {
+    in property <string> name;
+    in property <bool> busy;
+    callback confirm;
+    callback cancel;
+    background: rgba(0, 0, 0, 0.6);
+    TouchArea { clicked => { root.cancel(); } }
+    Rectangle {
+        width: min(440px, root.width - 48px); height: content.preferred-height;
+        background: Theme.raised; border-color: Theme.edge; border-width: 1px; border-radius: 12px;
+        drop-shadow-blur: 32px; drop-shadow-color: #00000066; drop-shadow-offset-y: 12px;
+        accessible-role: groupbox; accessible-label: "Delete " + root.name;
+        TouchArea { }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+            content := VerticalLayout {
+                padding: 20px; spacing: 16px;
+                Text { text: "Delete " + root.name; color: Theme.text; font-size: 20px; font-weight: 700; wrap: word-wrap; }
+                Text { text: "Are you sure you want to delete " + root.name + "? This action cannot be undone."; color: Theme.secondary; font-size: 15px; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    ActionButton { text: "Cancel"; ghost: true; clicked => { root.cancel(); } }
+                    ActionButton { text: "Delete"; danger: true; enabled: !root.busy; clicked => { root.confirm(); } }
+                }
+            }
+        }
+    }
+}

@@ -125,7 +125,7 @@ pub use server_settings::{
     RoleLock, RoleRules, RoleTab, RolesPage, SETUP_TIPS, STICKER_DESCRIPTION_LIMIT,
     STICKER_NAME_LIMIT, SafetyChoice, SafetyPage, SecurityDraft, ServerSettings, SettingsChoice,
     SettingsText, SettingsToggle, StickerCard, StickerDraft, StickerInput, StickersPage,
-    TransferAsk, WELCOME, WELCOME_STICKER, emoji_name,
+    TransferAsk, WELCOME, WELCOME_STICKER, WebhookInput, WebhooksPage, emoji_name,
 };
 #[cfg(feature = "discord")]
 pub use slash::{
@@ -2164,6 +2164,8 @@ pub enum Action {
     Invites(InviteInput),
     /// Something done on Bans in a server's settings.
     Bans(BanInput),
+    /// Something done on Webhooks in a server's settings.
+    Webhooks(WebhookInput),
     /// Something done on Audit Log in a server's settings.
     AuditLog(AuditInput),
     /// Answer the two-factor prompt: use another method, or with none
@@ -2593,7 +2595,8 @@ fn pictures_on_screen<'a>(
                     | server_settings::Page::Invites(_)
                     | server_settings::Page::Safety(_)
                     | server_settings::Page::AuditLog(_)
-                    | server_settings::Page::Bans(_),
+                    | server_settings::Page::Bans(_)
+                    | server_settings::Page::Webhooks(_),
                 )
                 | None => (None, None),
             };
@@ -3687,6 +3690,7 @@ impl Application {
             Action::Members(input) => self.member_input(input),
             Action::Ownership(input) => self.ownership_input(input),
             Action::Invites(input) => self.invite_input(input),
+            Action::Webhooks(input) => self.webhook_input(input),
             Action::Bans(input) => self.ban_input(input),
             Action::AuditLog(input) => self.audit_log_input(input),
             Action::CloseServerSettings => {
@@ -4386,6 +4390,11 @@ impl Application {
             } => return self.members_found(server, query, result),
             Event::MembersIndexing { server, query } => self.members_indexing(server, query),
             Event::InvitesLoaded { server, result } => self.invites_loaded(server, result),
+            Event::WebhooksChanged {
+                server,
+                made,
+                result,
+            } => self.webhooks_changed(server, made, result),
             Event::InviteRevoked {
                 server,
                 code,

@@ -1508,6 +1508,34 @@ impl Api {
             .await
     }
 
+    /// A server's webhooks, as Integrations › Webhooks lists them; it takes
+    /// Manage Webhooks.
+    pub async fn guild_webhooks(&self, guild: &str) -> Result<Value> {
+        let path = format!("/guilds/{guild}/webhooks");
+        self.json(self.request(Method::GET, &path)).await
+    }
+
+    /// Makes a webhook in a channel, named as Discord's client names it.
+    pub async fn create_webhook(&self, channel: &str, name: &str) -> Result<Value> {
+        let path = format!("/channels/{channel}/webhooks");
+        let body = json!({"name": name});
+        self.json(with_json(self.request(Method::POST, &path), &body))
+            .await
+    }
+
+    /// Renames a webhook or moves it to another channel: `body` holds
+    /// `name` or `channel_id`.
+    pub async fn modify_webhook(&self, webhook: &str, body: &Value) -> Result<Value> {
+        let path = format!("/webhooks/{webhook}");
+        self.json(with_json(self.request(Method::PATCH, &path), body))
+            .await
+    }
+
+    pub async fn delete_webhook(&self, webhook: &str) -> Result<()> {
+        let path = format!("/webhooks/{webhook}");
+        self.empty(self.request(Method::DELETE, &path)).await
+    }
+
     /// Up to [`BANS_PAGE`] of a server's bans, after a user's id, as Bans
     /// fetches them; it takes Ban Members or View Audit Log.
     pub async fn bans(&self, guild: &str, after: Option<&str>) -> Result<Value> {

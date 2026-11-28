@@ -37,6 +37,8 @@ permission:
   what in the server.
 - [Bans](#bans), with Ban Members or View Audit Log, under Moderation: the
   server's bans, and revoking one, which takes Ban Members.
+- [Webhooks](#webhooks), with Manage Webhooks, under Apps: the server's
+  webhooks, making, renaming, moving and deleting them.
 - [Delete Server](#delete-server-and-transfer-ownership), last, in red
   after a line, for the owner: deleting the server.
 
@@ -48,7 +50,7 @@ purpose; the plan is kept outside the repository.
 
 Only the open page's settings are held, from when it opens to when it
 closes: opening a page asks Discord for it, and leaving it drops it. Each
-page but Members, Invites, Safety Setup, Audit Log and Bans, which act at
+page but Members, Invites, Safety Setup, Audit Log, Bans and Webhooks, which act at
 once as Discord's do, edits a draft against what Discord sent. Once the draft differs,
 Discord's bar shows over the bottom of the page, "Careful — you have
 unsaved changes!", with Reset and Save Changes; until one is chosen,
@@ -401,6 +403,25 @@ the list once Discord lifts it, and a refusal shows in the dialog. While
 Bans is open, GUILD_BAN_ADD adds a ban made elsewhere, without a reason as
 in Discord's client, and GUILD_BAN_REMOVE takes one off. The page holds the
 bans fetched, and only the page shown has rows and asks for avatars.
+
+## Webhooks
+
+Webhooks is Discord's Integrations › Webhooks (`webhooks.rs`,
+`server_settings/webhooks.rs`, `ui/webhooks.slint`): New Webhook, then each
+webhook with its avatar, name, and "Created on Nov 28, 2026 by Name", or
+what a channel follower follows. `GET /guilds/{id}/webhooks` lists them.
+New Webhook sends `POST /channels/{id}/webhooks` to the server's first text
+channel this account may manage webhooks in, named "Spidey Bot" or "Captain
+Hook" at random as Discord's client names it, and the new one opens. A
+refusal says so in Discord's words, such as "You have reached the maximum
+number of webhooks." (30007). A webhook opens to its NAME, saved with
+`PATCH /webhooks/{id}` `{name}` on Enter or as the field loses focus, where
+Discord's client waits for its bar's Save Changes; its CHANNEL, among the
+server's text channels, saved as it's picked (`channel_id`); Copy Webhook
+URL, for one that takes messages, `https://discord.com/api/webhooks/{id}/{token}`;
+and Delete Webhook, which asks first and sends `DELETE /webhooks/{id}`.
+After each change Discord Obsidian asks for the list again, which is small, and
+holds only that while the page is open.
 
 ## Delete Server and Transfer Ownership
 

@@ -62,5 +62,6 @@ pub mod token;
 pub mod unread;
 pub mod voice;
 mod voice_connection;
+pub mod webhooks;
 pub use voice_connection::set_quality_of_service;
 mod websocket;
