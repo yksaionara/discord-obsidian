@@ -5889,11 +5889,18 @@ fn server_settings_open_from_the_menu_and_hold_their_changes_until_saved() {
             (false, "Server Profile".into()),
             (false, "Engagement".into()),
             (false, "Boost Perks".into()),
+            (false, "Server Template".into()),
             (true, "PEOPLE".into()),
             (false, "Members".into()),
             (false, "Invites".into()),
             (true, "MODERATION".into()),
-            (false, "Safety Setup".into())
+            (false, "Safety Setup".into()),
+            (false, "AutoMod".into()),
+            (true, "APPS".into()),
+            (false, "Apps".into()),
+            (true, "COMMUNITY".into()),
+            (false, "Community".into()),
+            (false, "Discovery".into())
         ]
     );
 
@@ -6033,9 +6040,10 @@ fn moderation_shows_safety_setup_and_bans_as_discords_pages_do() {
         .iter()
         .map(|row| row.text.to_string())
         .collect();
+    let moderation = rows.iter().position(|row| row == "MODERATION").unwrap();
     assert_eq!(
-        rows[rows.len() - 3..],
-        ["MODERATION", "Safety Setup", "Bans"]
+        rows[moderation..moderation + 4],
+        ["MODERATION", "Safety Setup", "AutoMod", "Bans"]
     );
 
     // Safety Setup: Discord's levels, and the 2FA switch only its owner moves.

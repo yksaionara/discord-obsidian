@@ -3091,6 +3091,37 @@ pub enum DiscordCommand {
         server: String,
         action: InvitesAction,
     },
+    /// What Community or Discovery asks of Discord, with the server's
+    /// features and verification level as the page has them;
+    /// [`Event::CommunityChanged`] follows.
+    Community {
+        server: String,
+        action: CommunityAction,
+        features: Vec<String>,
+        verification: u8,
+    },
+    /// Remove an app from a server, by its integration's id;
+    /// [`Event::AppsChanged`] follows.
+    RemoveApp {
+        server: String,
+        app: String,
+    },
+    /// What AutoMod asks of Discord; [`Event::AutoModChanged`] follows.
+    AutoMod {
+        server: String,
+        action: AutoModAction,
+    },
+    /// What Soundboard asks of Discord; [`Event::SoundsChanged`] follows.
+    Sounds {
+        server: String,
+        action: SoundsAction,
+    },
+    /// What Server Template asks of Discord; [`Event::TemplateChanged`]
+    /// follows.
+    Template {
+        server: String,
+        action: TemplateAction,
+    },
     /// What Webhooks asks of Discord; [`Event::WebhooksChanged`] follows.
     Webhooks {
         server: String,
@@ -3265,6 +3296,12 @@ pub enum SettingsSection {
     Bans,
     /// Integrations › Webhooks.
     Webhooks,
+    Template,
+    Sounds,
+    AutoMod,
+    Community,
+    Discovery,
+    Apps,
 }
 
 /// A picture of a Discord server's.
@@ -3291,6 +3328,20 @@ pub enum ServerSettingsPage {
     /// The first batch of the server's bans.
     Bans(Vec<Ban>),
     Webhooks(Vec<ServerWebhook>),
+    Template(Option<ServerTemplate>),
+    AutoMod(Vec<AutoModRule>),
+    /// The server's settings, and Discovery's requirements if Discord gave
+    /// them, which it does for a Community server.
+    Discovery {
+        settings: GuildSettings,
+        requirements: Option<DiscoveryRequirements>,
+    },
+    Apps(Vec<ServerApp>),
+    /// The server's sounds, and its boost level, which gives their slots.
+    Sounds {
+        sounds: Vec<ServerSound>,
+        premium_tier: u8,
+    },
     /// The audit log's newest page.
     AuditLog(AuditLog),
     /// The newest members, as Members first finds them, and how many there
@@ -3534,6 +3585,139 @@ pub struct ServerSticker {
     pub picture: Option<String>,
 }
 
+/// What Server Discovery takes, and whether the server has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiscoveryRequirements {
+    pub sufficient: bool,
+    pub size: bool,
+    pub minimum_size: u64,
+    pub age: bool,
+    pub minimum_age_weeks: u64,
+    pub safe_environment: bool,
+    pub healthy: bool,
+}
+
+/// An app in a Discord server, as Apps lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerApp {
+    /// Its integration's id, which removing it takes.
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub added_by: Option<String>,
+}
+
+/// What Community or Discovery asks of Discord, which answers with the
+/// server's settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommunityAction {
+    Enable {
+        rules: String,
+        updates: String,
+    },
+    Channels {
+        rules: Option<String>,
+        updates: Option<String>,
+    },
+    Disable,
+    Discoverable(bool),
+}
+
+/// A Discord server's AutoMod rule, as AutoMod's cards list it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoModRule {
+    pub id: String,
+    pub name: String,
+    /// Discord's `trigger_type`: 1 custom words, 3 suspected spam, 4
+    /// commonly flagged words, 5 mention spam, 6 words in profile names.
+    pub trigger: u8,
+    pub enabled: bool,
+    pub keywords: Vec<String>,
+    pub presets: Vec<u64>,
+    pub mention_limit: Option<u64>,
+}
+
+/// What AutoMod asks of Discord, which answers with the rules again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoModAction {
+    Create {
+        trigger: u8,
+        keywords: Vec<String>,
+        presets: Vec<u64>,
+        mention_limit: u64,
+    },
+    Change {
+        id: String,
+        keywords: Vec<String>,
+        presets: Vec<u64>,
+        mention_limit: Option<u64>,
+    },
+    Enable {
+        id: String,
+        enabled: bool,
+    },
+    Delete(String),
+}
+
+/// A Discord server's own soundboard sound, as Soundboard lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerSound {
+    pub id: String,
+    pub name: String,
+    /// Its Unicode emoji; empty for none or a custom one.
+    pub emoji: String,
+    /// From 0 to 100.
+    pub volume: u8,
+    pub uploader: Option<String>,
+    pub available: bool,
+}
+
+/// What Soundboard asks of Discord, which answers with the sounds again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SoundsAction {
+    Create {
+        name: String,
+        emoji: String,
+        volume: u8,
+        file: std::path::PathBuf,
+    },
+    Change {
+        id: String,
+        name: String,
+        emoji: String,
+        volume: u8,
+    },
+    Delete(String),
+}
+
+/// A Discord server's template, as Server Template shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerTemplate {
+    pub code: String,
+    pub name: String,
+    pub description: String,
+    pub link: String,
+    pub usage_count: u64,
+    /// The server changed since it was synced.
+    pub dirty: bool,
+}
+
+/// What Server Template asks of Discord, which answers with the template.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateAction {
+    Create {
+        name: String,
+        description: String,
+    },
+    Change {
+        code: String,
+        name: String,
+        description: String,
+    },
+    Sync(String),
+    Delete(String),
+}
+
 /// A Discord server's webhook, as Integrations › Webhooks lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerWebhook {
@@ -3562,6 +3746,8 @@ pub enum WebhooksAction {
         channel: Option<String>,
     },
     Delete(String),
+    /// The list again, after a change made elsewhere.
+    Reload,
 }
 
 /// An invite to a Discord server, as Invites lists it.
@@ -3627,6 +3813,9 @@ pub struct GuildSettings {
     pub dms_paused_until: Option<u64>,
     /// The emoji slots its boosts add to each kind's 50, when Discord says.
     pub extra_emoji_slots: Option<u16>,
+    /// A Community server's rules and updates channels, by Discord id.
+    pub rules_channel: Option<String>,
+    pub updates_channel: Option<String>,
 }
 
 impl GuildSettings {
@@ -4226,6 +4415,33 @@ pub enum Event {
         server: String,
         query: MembersQuery,
     },
+    /// A server's settings after Community or Discovery changed, or why
+    /// they didn't.
+    CommunityChanged {
+        server: String,
+        result: Result<GuildSettings, String>,
+    },
+    /// A server's apps after one was removed, or why it wasn't.
+    AppsChanged {
+        server: String,
+        result: Result<Vec<ServerApp>, String>,
+    },
+    /// A server's AutoMod rules after a change, or why it didn't go.
+    AutoModChanged {
+        server: String,
+        result: Result<Vec<AutoModRule>, String>,
+    },
+    /// A server's sounds after a change, or why it didn't go.
+    SoundsChanged {
+        server: String,
+        result: Result<Vec<ServerSound>, String>,
+    },
+    /// A server's template after a change, none once deleted, or why it
+    /// didn't go.
+    TemplateChanged {
+        server: String,
+        result: Result<Option<ServerTemplate>, String>,
+    },
     /// A server's webhooks after a change, or why it didn't go; `made`
     /// when it was New Webhook.
     WebhooksChanged {
@@ -4275,6 +4491,12 @@ pub enum Event {
     /// A message was pinned or unpinned in this room, for its pins if open.
     PinsChanged {
         room: String,
+    },
+    /// A server's webhooks (`webhooks`) or apps changed elsewhere, by its
+    /// server id.
+    ServerListChanged {
+        server: String,
+        webhooks: bool,
     },
     /// The server's moderators decided this account's membership
     /// application, by its server id.

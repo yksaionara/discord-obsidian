@@ -114,7 +114,8 @@ pub(super) fn command(
                         .map(|profile| ServerSettingsPage::Profile(server_profile(profile))),
                     SettingsSection::Engagement
                     | SettingsSection::BoostPerks
-                    | SettingsSection::Safety => discord
+                    | SettingsSection::Safety
+                    | SettingsSection::Community => discord
                         .guild_settings(&guild)
                         .await
                         .map(|settings| ServerSettingsPage::Guild(guild_settings(settings))),
@@ -175,6 +176,39 @@ pub(super) fn command(
                         .bans(&guild, None)
                         .await
                         .map(|bans| ServerSettingsPage::Bans(bans.into_iter().map(ban).collect())),
+                    SettingsSection::Discovery => {
+                        let (settings, needs) = tokio::join!(
+                            discord.guild_settings(&guild),
+                            discord.discovery_requirements(&guild)
+                        );
+                        settings.map(|settings| ServerSettingsPage::Discovery {
+                            settings: guild_settings(settings),
+                            requirements: needs.ok().map(discovery_requirements),
+                        })
+                    }
+                    SettingsSection::Apps => discord
+                        .guild_apps(&guild)
+                        .await
+                        .map(|apps| ServerSettingsPage::Apps(server_apps(apps))),
+                    SettingsSection::AutoMod => discord
+                        .automod_rules(&guild)
+                        .await
+                        .map(|rules| ServerSettingsPage::AutoMod(automod_rules(rules))),
+                    SettingsSection::Sounds => {
+                        let (sounds, settings) = tokio::join!(
+                            discord.guild_sounds(&guild),
+                            discord.guild_settings(&guild)
+                        );
+                        sounds.and_then(|sounds| {
+                            Ok(ServerSettingsPage::Sounds {
+                                sounds: server_sounds(sounds),
+                                premium_tier: guild_settings(settings?).premium_tier,
+                            })
+                        })
+                    }
+                    SettingsSection::Template => discord.template(&guild).await.map(|template| {
+                        ServerSettingsPage::Template(template.map(server_template))
+                    }),
                     SettingsSection::Webhooks => discord
                         .webhooks(&guild)
                         .await
@@ -395,6 +429,8 @@ pub(super) fn guild_settings(settings: DiscordSettings) -> GuildSettings {
         invites_paused_until: settings.invites_paused_until,
         dms_paused_until: settings.dms_paused_until,
         extra_emoji_slots: settings.extra_emoji_slots,
+        rules_channel: settings.rules_channel,
+        updates_channel: settings.updates_channel,
     }
 }
 
@@ -527,6 +563,85 @@ pub(super) fn webhooks(
             created_ms: webhook.created_ms,
             url: webhook.url,
             source: webhook.source,
+        })
+        .collect()
+}
+
+/// A server's template, as Server Template shows it.
+pub(super) fn server_template(
+    template: obsidian_discord::templates::Template,
+) -> crate::chat::ServerTemplate {
+    crate::chat::ServerTemplate {
+        link: template.link(),
+        code: template.code,
+        name: template.name,
+        description: template.description,
+        usage_count: template.usage_count,
+        dirty: template.dirty,
+    }
+}
+
+/// A server's sounds, as Soundboard lists them.
+pub(super) fn server_sounds(
+    sounds: Vec<obsidian_discord::server_sounds::ServerSound>,
+) -> Vec<crate::chat::ServerSound> {
+    sounds
+        .into_iter()
+        .map(|listed| crate::chat::ServerSound {
+            emoji: match listed.sound.emoji_id {
+                Some(_) => String::new(),
+                None => listed.sound.emoji_name.unwrap_or_default(),
+            },
+            volume: (listed.sound.volume * 100.0).round() as u8,
+            uploader: listed.uploader,
+            available: listed.sound.available,
+            id: listed.sound.id,
+            name: listed.sound.name,
+        })
+        .collect()
+}
+
+/// A server's AutoMod rules, as AutoMod's cards list them.
+pub(super) fn automod_rules(
+    rules: Vec<obsidian_discord::automod::Rule>,
+) -> Vec<crate::chat::AutoModRule> {
+    rules
+        .into_iter()
+        .map(|rule| crate::chat::AutoModRule {
+            trigger: rule.trigger.code() as u8,
+            id: rule.id,
+            name: rule.name,
+            enabled: rule.enabled,
+            keywords: rule.keywords,
+            presets: rule.presets,
+            mention_limit: rule.mention_limit,
+        })
+        .collect()
+}
+
+pub(super) fn discovery_requirements(
+    needs: obsidian_discord::community::Requirements,
+) -> crate::chat::DiscoveryRequirements {
+    crate::chat::DiscoveryRequirements {
+        sufficient: needs.sufficient,
+        size: needs.size,
+        minimum_size: needs.minimum_size,
+        age: needs.age,
+        minimum_age_weeks: needs.minimum_age_weeks,
+        safe_environment: needs.safe_environment,
+        healthy: needs.healthy,
+    }
+}
+
+pub(super) fn server_apps(
+    apps: Vec<obsidian_discord::community::App>,
+) -> Vec<crate::chat::ServerApp> {
+    apps.into_iter()
+        .map(|app| crate::chat::ServerApp {
+            id: app.id,
+            name: app.name,
+            icon: app.icon,
+            added_by: app.added_by,
         })
         .collect()
 }

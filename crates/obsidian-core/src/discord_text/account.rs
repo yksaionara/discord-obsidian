@@ -377,6 +377,260 @@ pub(super) fn command(
         }
         return None;
     }
+    if let Command::Discord(DiscordCommand::Community {
+        server,
+        action,
+        features,
+        verification,
+    }) = command
+    {
+        let events = events.clone();
+        match (discord, discord::parse_server(&server).map(str::to_owned)) {
+            (Ok(discord), Some(guild)) => {
+                let discord = discord.clone();
+                tokio::spawn(async move {
+                    use crate::chat::CommunityAction;
+                    use obsidian_discord::community::{
+                        disable_body, discoverable_body, enable_body,
+                    };
+                    let body = match &action {
+                        CommunityAction::Enable { rules, updates } => {
+                            enable_body(&features, verification, rules, updates)
+                        }
+                        CommunityAction::Channels { rules, updates } => {
+                            let mut body = serde_json::Map::new();
+                            if let Some(rules) = rules {
+                                body.insert("rules_channel_id".into(), rules.as_str().into());
+                            }
+                            if let Some(updates) = updates {
+                                body.insert(
+                                    "public_updates_channel_id".into(),
+                                    updates.as_str().into(),
+                                );
+                            }
+                            serde_json::Value::Object(body)
+                        }
+                        CommunityAction::Disable => disable_body(&features),
+                        CommunityAction::Discoverable(on) => discoverable_body(&features, *on),
+                    };
+                    let result = discord
+                        .save_guild_settings(&guild, &body)
+                        .await
+                        .map(super::server_settings::guild_settings)
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = events.send(Event::CommunityChanged { server, result });
+                });
+            }
+            (discord, _) => {
+                let _ = events.send(Event::CommunityChanged {
+                    server,
+                    result: Err(discord.err().unwrap_or(NOT_DISCORD).into()),
+                });
+            }
+        }
+        return None;
+    }
+    if let Command::Discord(DiscordCommand::RemoveApp { server, app }) = command {
+        let events = events.clone();
+        match (discord, discord::parse_server(&server).map(str::to_owned)) {
+            (Ok(discord), Some(guild)) => {
+                let discord = discord.clone();
+                tokio::spawn(async move {
+                    let result = match discord.remove_app(&guild, &app).await {
+                        Ok(()) => discord
+                            .guild_apps(&guild)
+                            .await
+                            .map(super::server_settings::server_apps)
+                            .map_err(|error| format!("{error:#}")),
+                        Err(error) => Err(format!("{error:#}")),
+                    };
+                    let _ = events.send(Event::AppsChanged { server, result });
+                });
+            }
+            (discord, _) => {
+                let _ = events.send(Event::AppsChanged {
+                    server,
+                    result: Err(discord.err().unwrap_or(NOT_DISCORD).into()),
+                });
+            }
+        }
+        return None;
+    }
+    if let Command::Discord(DiscordCommand::AutoMod { server, action }) = command {
+        let events = events.clone();
+        match (discord, discord::parse_server(&server).map(str::to_owned)) {
+            (Ok(discord), Some(guild)) => {
+                let discord = discord.clone();
+                tokio::spawn(async move {
+                    use crate::chat::AutoModAction;
+                    use obsidian_discord::automod::Trigger;
+                    let done = match &action {
+                        AutoModAction::Create {
+                            trigger,
+                            keywords,
+                            presets,
+                            mention_limit,
+                        } => match Trigger::from_code(u64::from(*trigger)) {
+                            Some(trigger) => {
+                                discord
+                                    .create_automod_rule(
+                                        &guild,
+                                        trigger,
+                                        keywords,
+                                        presets,
+                                        *mention_limit,
+                                    )
+                                    .await
+                            }
+                            None => {
+                                Err(anyhow::anyhow!("Discord Obsidian can't set up that rule."))
+                            }
+                        },
+                        AutoModAction::Change {
+                            id,
+                            keywords,
+                            presets,
+                            mention_limit,
+                        } => {
+                            discord
+                                .change_automod_rule(&guild, id, keywords, presets, *mention_limit)
+                                .await
+                        }
+                        AutoModAction::Enable { id, enabled } => {
+                            discord.enable_automod_rule(&guild, id, *enabled).await
+                        }
+                        AutoModAction::Delete(id) => discord.delete_automod_rule(&guild, id).await,
+                    };
+                    let result = match done {
+                        Ok(()) => discord
+                            .automod_rules(&guild)
+                            .await
+                            .map(super::server_settings::automod_rules)
+                            .map_err(|error| format!("{error:#}")),
+                        Err(error) => Err(format!("{error:#}")),
+                    };
+                    let _ = events.send(Event::AutoModChanged { server, result });
+                });
+            }
+            (discord, _) => {
+                let _ = events.send(Event::AutoModChanged {
+                    server,
+                    result: Err(discord.err().unwrap_or(NOT_DISCORD).into()),
+                });
+            }
+        }
+        return None;
+    }
+    if let Command::Discord(DiscordCommand::Sounds { server, action }) = command {
+        let events = events.clone();
+        match (discord, discord::parse_server(&server).map(str::to_owned)) {
+            (Ok(discord), Some(guild)) => {
+                let discord = discord.clone();
+                tokio::spawn(async move {
+                    use crate::chat::SoundsAction;
+                    use obsidian_discord::server_sounds::SoundEmoji;
+                    let emoji = |text: &str| SoundEmoji {
+                        id: None,
+                        name: (!text.is_empty()).then(|| text.to_owned()),
+                    };
+                    let volume = |percent: u8| f32::from(percent) / 100.0;
+                    let done = match &action {
+                        SoundsAction::Create {
+                            name,
+                            emoji: chosen,
+                            volume: percent,
+                            file,
+                        } => {
+                            discord
+                                .save_guild_sound(
+                                    &guild,
+                                    None,
+                                    name,
+                                    volume(*percent),
+                                    &emoji(chosen),
+                                    Some(file),
+                                )
+                                .await
+                        }
+                        SoundsAction::Change {
+                            id,
+                            name,
+                            emoji: chosen,
+                            volume: percent,
+                        } => {
+                            discord
+                                .save_guild_sound(
+                                    &guild,
+                                    Some(id),
+                                    name,
+                                    volume(*percent),
+                                    &emoji(chosen),
+                                    None,
+                                )
+                                .await
+                        }
+                        SoundsAction::Delete(id) => discord.delete_guild_sound(&guild, id).await,
+                    };
+                    let result = match done {
+                        Ok(()) => discord
+                            .guild_sounds(&guild)
+                            .await
+                            .map(super::server_settings::server_sounds)
+                            .map_err(|error| format!("{error:#}")),
+                        Err(error) => Err(format!("{error:#}")),
+                    };
+                    let _ = events.send(Event::SoundsChanged { server, result });
+                });
+            }
+            (discord, _) => {
+                let _ = events.send(Event::SoundsChanged {
+                    server,
+                    result: Err(discord.err().unwrap_or(NOT_DISCORD).into()),
+                });
+            }
+        }
+        return None;
+    }
+    if let Command::Discord(DiscordCommand::Template { server, action }) = command {
+        let events = events.clone();
+        match (discord, discord::parse_server(&server).map(str::to_owned)) {
+            (Ok(discord), Some(guild)) => {
+                let discord = discord.clone();
+                tokio::spawn(async move {
+                    use crate::chat::TemplateAction;
+                    let done = match &action {
+                        TemplateAction::Create { name, description } => {
+                            discord.save_template(&guild, None, name, description).await
+                        }
+                        TemplateAction::Change {
+                            code,
+                            name,
+                            description,
+                        } => {
+                            discord
+                                .save_template(&guild, Some(code), name, description)
+                                .await
+                        }
+                        TemplateAction::Sync(code) => discord.sync_template(&guild, code).await,
+                        TemplateAction::Delete(code) => {
+                            discord.delete_template(&guild, code).await.map(|()| None)
+                        }
+                    };
+                    let result = done
+                        .map(|template| template.map(super::server_settings::server_template))
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = events.send(Event::TemplateChanged { server, result });
+                });
+            }
+            (discord, _) => {
+                let _ = events.send(Event::TemplateChanged {
+                    server,
+                    result: Err(discord.err().unwrap_or(NOT_DISCORD).into()),
+                });
+            }
+        }
+        return None;
+    }
     if let Command::Discord(DiscordCommand::Webhooks { server, action }) = command {
         let events = events.clone();
         let made = matches!(action, crate::chat::WebhooksAction::Create { .. });
@@ -393,6 +647,7 @@ pub(super) fn command(
                                 .await
                         }
                         WebhooksAction::Delete(id) => discord.delete_webhook(id).await,
+                        WebhooksAction::Reload => Ok(()),
                     };
                     let result = match done {
                         Ok(()) => discord

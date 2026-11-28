@@ -219,6 +219,38 @@ impl Application {
         }
     }
 
+    /// A server's webhooks or apps changed elsewhere: its open Webhooks
+    /// or Apps asks again, unless its own change is on its way, whose
+    /// answer is the list.
+    pub(in crate::application) fn server_list_changed(
+        &mut self,
+        server: &str,
+        webhooks: bool,
+    ) -> Vec<Effect> {
+        let Some(settings) = self
+            .state
+            .server_settings
+            .as_ref()
+            .filter(|settings| settings.server == server)
+        else {
+            return vec![];
+        };
+        match &settings.page {
+            Some(Page::Webhooks(page)) if webhooks && !page.busy => {
+                vec![Effect::Backend(Command::Discord(
+                    DiscordCommand::Webhooks {
+                        server: server.to_owned(),
+                        action: WebhooksAction::Reload,
+                    },
+                ))]
+            }
+            Some(Page::Apps(page)) if !webhooks && !page.busy => {
+                load(server.to_owned(), SettingsSection::Apps)
+            }
+            _ => vec![],
+        }
+    }
+
     pub(in crate::application) fn webhooks_changed(
         &mut self,
         server: String,

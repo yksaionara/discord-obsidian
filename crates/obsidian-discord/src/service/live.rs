@@ -86,6 +86,14 @@ pub(super) fn live_events(
             })
             .into_iter()
             .collect(),
+        Event::WebhooksUpdate | Event::GuildIntegrationsUpdate => data["guild_id"]
+            .as_str()
+            .map(|guild| Live::SettingsListChanged {
+                guild: guild.to_owned(),
+                webhooks: *event == Event::WebhooksUpdate,
+            })
+            .into_iter()
+            .collect(),
         // Only this account's own application, once it's decided.
         Event::GuildJoinRequestUpdate => {
             let request = &data["request"];

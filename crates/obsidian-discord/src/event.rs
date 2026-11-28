@@ -133,6 +133,10 @@ events! {
     /// A membership application changed: `{guild_id, status, request}`,
     /// to the applicant and to the server's moderators.
     GuildJoinRequestUpdate = "GUILD_JOIN_REQUEST_UPDATE",
+    /// A channel's webhooks changed: `{guild_id, channel_id}`.
+    WebhooksUpdate = "WEBHOOKS_UPDATE",
+    /// A server's apps changed: `{guild_id}`.
+    GuildIntegrationsUpdate = "GUILD_INTEGRATIONS_UPDATE",
     /// A stage went live, changed its topic or ended: a stage instance.
     StageInstanceCreate = "STAGE_INSTANCE_CREATE",
     StageInstanceUpdate = "STAGE_INSTANCE_UPDATE",
@@ -282,6 +286,8 @@ mod tests {
             ("SAVED_MESSAGE_CREATE", Event::SavedMessageCreate),
             ("SAVED_MESSAGE_DELETE", Event::SavedMessageDelete),
             ("GUILD_JOIN_REQUEST_UPDATE", Event::GuildJoinRequestUpdate),
+            ("WEBHOOKS_UPDATE", Event::WebhooksUpdate),
+            ("GUILD_INTEGRATIONS_UPDATE", Event::GuildIntegrationsUpdate),
             ("STAGE_INSTANCE_CREATE", Event::StageInstanceCreate),
             ("STAGE_INSTANCE_UPDATE", Event::StageInstanceUpdate),
             ("STAGE_INSTANCE_DELETE", Event::StageInstanceDelete),

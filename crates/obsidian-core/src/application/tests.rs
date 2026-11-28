@@ -10700,7 +10700,11 @@ mod arrange;
 #[cfg(feature = "discord")]
 mod audit_log;
 #[cfg(feature = "discord")]
+mod automod;
+#[cfg(feature = "discord")]
 mod channel_settings;
+#[cfg(feature = "discord")]
+mod community;
 #[cfg(feature = "discord")]
 mod expressions;
 #[cfg(feature = "discord")]
@@ -10717,6 +10721,10 @@ mod select_menus;
 mod server_settings;
 #[cfg(feature = "discord")]
 mod slash;
+#[cfg(feature = "discord")]
+mod sounds;
+#[cfg(feature = "discord")]
+mod template;
 #[cfg(feature = "discord")]
 mod voice_messages;
 #[cfg(feature = "discord")]

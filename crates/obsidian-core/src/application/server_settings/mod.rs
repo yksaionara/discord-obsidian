@@ -15,8 +15,10 @@ use crate::{
 };
 
 mod audit_log;
+mod automod;
 mod bans;
 mod boost;
+mod community;
 mod engagement;
 mod expressions;
 mod invites;
@@ -28,6 +30,8 @@ mod profile;
 mod role_input;
 mod roles;
 mod safety;
+mod sounds;
+mod template;
 mod webhooks;
 
 use audit_log::Known;
@@ -35,8 +39,10 @@ pub use audit_log::{
     AUDIT_ACTIONS, AUDIT_PAGE, AuditInput, AuditKind, AuditLine, AuditLogPage, AuditRow,
     Span as AuditSpan, Words as AuditWords,
 };
+pub use automod::{AUTOMOD_KINDS, AutoModInput, AutoModPage, MENTION_LIMIT_MAX, RuleDraft};
 pub use bans::{BANS_BATCH, BANS_PER_PAGE, BanInput, BansPage};
 pub use boost::BoostPage;
+pub use community::{AppInput, AppsPage, CommunityInput, CommunityPage};
 pub use engagement::{AFK_TIMEOUTS, BOOSTED, EngagementPage, SETUP_TIPS, WELCOME, WELCOME_STICKER};
 pub use expressions::{
     EMOJI_NAME_LIMIT, EmojiInput, EmojiPage, EmojiUpload, ExpressionRules, LEVEL_BOOSTS,
@@ -55,6 +61,8 @@ pub use roles::{
     RolesPage,
 };
 pub use safety::{FILTER_ALL, HIGHEST_VERIFICATION, MfaRule, SafetyChoice, SafetyPage};
+pub use sounds::{SOUND_NAME_LIMIT, SOUND_SLOTS, SoundDraft, SoundInput, SoundsPage};
+pub use template::{TEMPLATE_DESCRIPTION_LIMIT, TEMPLATE_NAME_LIMIT, TemplateInput, TemplatePage};
 pub use webhooks::{WebhookInput, WebhooksPage};
 
 /// The settings of a Discord server, while they're open.
@@ -92,6 +100,12 @@ pub enum Page {
     AuditLog(Box<AuditLogPage>),
     Bans(Box<BansPage>),
     Webhooks(Box<WebhooksPage>),
+    Template(Box<TemplatePage>),
+    Sounds(Box<SoundsPage>),
+    AutoMod(Box<AutoModPage>),
+    Community(Box<CommunityPage>),
+    Discovery(Box<CommunityPage>),
+    Apps(Box<AppsPage>),
 }
 
 /// A switch of a settings page: one of Engagement's system messages, by
@@ -143,7 +157,13 @@ impl ServerSettings {
             | Page::Safety(_)
             | Page::AuditLog(_)
             | Page::Bans(_)
-            | Page::Webhooks(_) => None,
+            | Page::Webhooks(_)
+            | Page::Template(_)
+            | Page::Sounds(_)
+            | Page::AutoMod(_)
+            | Page::Community(_)
+            | Page::Discovery(_)
+            | Page::Apps(_) => None,
         }
     }
 
@@ -159,6 +179,12 @@ impl ServerSettings {
                 | SettingsSection::AuditLog
                 | SettingsSection::Bans
                 | SettingsSection::Webhooks
+                | SettingsSection::Template
+                | SettingsSection::Sounds
+                | SettingsSection::AutoMod
+                | SettingsSection::Community
+                | SettingsSection::Discovery
+                | SettingsSection::Apps
         )
     }
 
@@ -176,7 +202,13 @@ impl ServerSettings {
             | Page::Safety(_)
             | Page::AuditLog(_)
             | Page::Bans(_)
-            | Page::Webhooks(_) => None,
+            | Page::Webhooks(_)
+            | Page::Template(_)
+            | Page::Sounds(_)
+            | Page::AutoMod(_)
+            | Page::Community(_)
+            | Page::Discovery(_)
+            | Page::Apps(_) => None,
         }
     }
 
@@ -200,13 +232,18 @@ impl Application {
                 SettingsSection::Profile,
                 SettingsSection::Engagement,
                 SettingsSection::BoostPerks,
+                SettingsSection::Template,
             ]);
         }
         // Discord's Expression.
         if self.may(server, Permission::ManageExpressions)
             || self.may(server, Permission::CreateExpressions)
         {
-            sections.extend([SettingsSection::Emoji, SettingsSection::Stickers]);
+            sections.extend([
+                SettingsSection::Emoji,
+                SettingsSection::Stickers,
+                SettingsSection::Sounds,
+            ]);
         }
         // Discord's People.
         let moderates = [
@@ -228,7 +265,7 @@ impl Application {
         }
         // Discord's Moderation.
         if self.may(server, Permission::ManageServer) {
-            sections.push(SettingsSection::Safety);
+            sections.extend([SettingsSection::Safety, SettingsSection::AutoMod]);
         }
         if self.may(server, Permission::ViewAuditLog) {
             sections.push(SettingsSection::AuditLog);
@@ -237,8 +274,15 @@ impl Application {
             sections.push(SettingsSection::Bans);
         }
         // Discord's Apps.
+        if self.may(server, Permission::ManageServer) {
+            sections.push(SettingsSection::Apps);
+        }
         if self.may(server, Permission::ManageWebhooks) {
             sections.push(SettingsSection::Webhooks);
+        }
+        // Discord's Community.
+        if self.may(server, Permission::ManageServer) {
+            sections.extend([SettingsSection::Community, SettingsSection::Discovery]);
         }
         sections
     }
@@ -876,7 +920,13 @@ impl Application {
                 | Page::Safety(_)
                 | Page::AuditLog(_)
                 | Page::Bans(_)
-                | Page::Webhooks(_),
+                | Page::Webhooks(_)
+                | Page::Template(_)
+                | Page::Sounds(_)
+                | Page::AutoMod(_)
+                | Page::Community(_)
+                | Page::Discovery(_)
+                | Page::Apps(_),
             )
             | None => {}
         }
@@ -964,7 +1014,13 @@ impl Application {
                 | Page::Roles(_)
                 | Page::AuditLog(_)
                 | Page::Bans(_)
-                | Page::Webhooks(_),
+                | Page::Webhooks(_)
+                | Page::Template(_)
+                | Page::Sounds(_)
+                | Page::AutoMod(_)
+                | Page::Community(_)
+                | Page::Discovery(_)
+                | Page::Apps(_),
             )
             | None => {}
         }
@@ -1064,6 +1120,32 @@ impl Page {
             }
             (SettingsSection::Webhooks, ServerSettingsPage::Webhooks(webhooks)) => {
                 Self::Webhooks(Box::new(WebhooksPage::new(webhooks)))
+            }
+            (SettingsSection::Template, ServerSettingsPage::Template(template)) => {
+                Self::Template(Box::new(TemplatePage::new(template)))
+            }
+            (
+                SettingsSection::Sounds,
+                ServerSettingsPage::Sounds {
+                    sounds,
+                    premium_tier,
+                },
+            ) => Self::Sounds(Box::new(SoundsPage::new(sounds, premium_tier))),
+            (SettingsSection::AutoMod, ServerSettingsPage::AutoMod(rules)) => {
+                Self::AutoMod(Box::new(AutoModPage::new(rules)))
+            }
+            (SettingsSection::Community, ServerSettingsPage::Guild(settings)) => {
+                Self::Community(Box::new(CommunityPage::new(settings, None)))
+            }
+            (
+                SettingsSection::Discovery,
+                ServerSettingsPage::Discovery {
+                    settings,
+                    requirements,
+                },
+            ) => Self::Discovery(Box::new(CommunityPage::new(settings, requirements))),
+            (SettingsSection::Apps, ServerSettingsPage::Apps(apps)) => {
+                Self::Apps(Box::new(AppsPage::new(apps)))
             }
             _ => return None,
         })

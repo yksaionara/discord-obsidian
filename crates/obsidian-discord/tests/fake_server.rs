@@ -7925,3 +7925,219 @@ async fn lists_makes_changes_and_deletes_webhooks() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "Alerts");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn makes_syncs_and_deletes_a_server_template() {
+    let Fixture {
+        _fake,
+        discord,
+        server,
+        guild,
+        ..
+    } = Fixture::start("makes_syncs_and_deletes_a_server_template").await;
+    assert_eq!(discord.template(&guild).await.unwrap(), None);
+    let made = discord
+        .save_template(&guild, None, "Friends", "")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(made.link(), "https://discord.new/hgM48av5Q69A");
+    let renamed = discord
+        .save_template(&guild, Some(&made.code), "Pals", "For us")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (renamed.name.as_str(), renamed.description.as_str()),
+        ("Pals", "For us")
+    );
+    control(server, "POST", "/_control/template-dirty", "");
+    assert!(discord.template(&guild).await.unwrap().unwrap().dirty);
+    let synced = discord
+        .sync_template(&guild, &made.code)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!synced.dirty);
+    discord.delete_template(&guild, &made.code).await.unwrap();
+    assert_eq!(discord.template(&guild).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn adds_changes_and_deletes_a_servers_sounds() {
+    use obsidian_discord::server_sounds::SoundEmoji;
+    let Fixture {
+        _fake,
+        discord,
+        guild,
+        ..
+    } = Fixture::start("adds_changes_and_deletes_a_servers_sounds").await;
+    assert!(discord.guild_sounds(&guild).await.unwrap().is_empty());
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("horn.mp3");
+    std::fs::write(&file, b"ID3 not really a sound").unwrap();
+    let party = SoundEmoji {
+        id: None,
+        name: Some("\u{1F389}".into()),
+    };
+    discord
+        .save_guild_sound(&guild, None, "horn", 0.5, &party, Some(&file))
+        .await
+        .unwrap();
+    let listed = discord.guild_sounds(&guild).await.unwrap();
+    assert_eq!(listed[0].sound.name, "horn");
+    assert_eq!(listed[0].sound.emoji_name.as_deref(), Some("\u{1F389}"));
+    assert_eq!(listed[0].uploader.as_deref(), Some("Alice"));
+    // Only MP3 and Ogg go.
+    let wave = directory.path().join("horn.wav");
+    std::fs::write(&wave, b"RIFF").unwrap();
+    assert!(
+        discord
+            .save_guild_sound(
+                &guild,
+                None,
+                "wave",
+                1.0,
+                &SoundEmoji::default(),
+                Some(&wave)
+            )
+            .await
+            .is_err()
+    );
+    let id = listed[0].sound.id.clone();
+    discord
+        .save_guild_sound(
+            &guild,
+            Some(&id),
+            "air horn",
+            1.0,
+            &SoundEmoji::default(),
+            None,
+        )
+        .await
+        .unwrap();
+    let listed = discord.guild_sounds(&guild).await.unwrap();
+    assert_eq!(
+        (listed[0].sound.name.as_str(), listed[0].sound.volume),
+        ("air horn", 1.0)
+    );
+    discord.delete_guild_sound(&guild, &id).await.unwrap();
+    assert!(discord.guild_sounds(&guild).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn sets_up_changes_and_deletes_automod_rules() {
+    use obsidian_discord::automod::Trigger;
+    let Fixture {
+        _fake,
+        discord,
+        guild,
+        ..
+    } = Fixture::start("sets_up_changes_and_deletes_automod_rules").await;
+    assert!(discord.automod_rules(&guild).await.unwrap().is_empty());
+    discord
+        .create_automod_rule(&guild, Trigger::Keyword, &["spoiler".into()], &[], 20)
+        .await
+        .unwrap();
+    discord
+        .create_automod_rule(&guild, Trigger::MentionSpam, &[], &[], 20)
+        .await
+        .unwrap();
+    let rules = discord.automod_rules(&guild).await.unwrap();
+    let words = rules
+        .iter()
+        .find(|rule| rule.trigger == Trigger::Keyword)
+        .unwrap();
+    assert_eq!(words.name, "Block Custom Words");
+    assert!(words.enabled);
+    discord
+        .change_automod_rule(&guild, &words.id, &["one".into(), "two".into()], &[], None)
+        .await
+        .unwrap();
+    discord
+        .enable_automod_rule(&guild, &words.id, false)
+        .await
+        .unwrap();
+    let rules = discord.automod_rules(&guild).await.unwrap();
+    let words = rules
+        .iter()
+        .find(|rule| rule.trigger == Trigger::Keyword)
+        .unwrap();
+    assert_eq!(words.keywords, ["one", "two"]);
+    assert!(!words.enabled);
+    let mentions = rules
+        .iter()
+        .find(|rule| rule.trigger == Trigger::MentionSpam)
+        .unwrap();
+    assert_eq!(mentions.mention_limit, Some(20));
+    discord
+        .delete_automod_rule(&guild, &mentions.id)
+        .await
+        .unwrap();
+    assert_eq!(discord.automod_rules(&guild).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn turns_community_and_discovery_on_and_removes_apps() {
+    use obsidian_discord::community::{disable_body, discoverable_body, enable_body};
+    let Fixture {
+        _fake,
+        discord,
+        server,
+        guild,
+        general,
+        ..
+    } = Fixture::start("turns_community_and_discovery_on_and_removes_apps").await;
+    let settings = discord.guild_settings(&guild).await.unwrap();
+    assert!(
+        !settings
+            .features
+            .iter()
+            .any(|feature| feature == "COMMUNITY")
+    );
+    // Without a server that qualifies, Discovery refuses.
+    assert!(discord.discovery_requirements(&guild).await.is_err());
+    let on = discord
+        .save_guild_settings(
+            &guild,
+            &enable_body(&settings.features, 0, &general, &general),
+        )
+        .await
+        .unwrap();
+    assert!(on.features.iter().any(|feature| feature == "COMMUNITY"));
+    assert_eq!(on.rules_channel.as_deref(), Some(general.as_str()));
+    assert_eq!((on.verification_level, on.explicit_content_filter), (1, 2));
+    let needs = discord.discovery_requirements(&guild).await.unwrap();
+    assert!(!needs.sufficient && !needs.size);
+    assert!(
+        discord
+            .save_guild_settings(&guild, &discoverable_body(&on.features, true))
+            .await
+            .is_err()
+    );
+    control(server, "POST", "/_control/discoverable", "");
+    let listed = discord
+        .save_guild_settings(&guild, &discoverable_body(&on.features, true))
+        .await
+        .unwrap();
+    assert!(
+        listed
+            .features
+            .iter()
+            .any(|feature| feature == "DISCOVERABLE")
+    );
+    let off = discord
+        .save_guild_settings(&guild, &disable_body(&listed.features))
+        .await
+        .unwrap();
+    assert!(off.features.is_empty());
+    let apps = discord.guild_apps(&guild).await.unwrap();
+    assert_eq!(apps[0].name, "Helper");
+    assert_eq!(apps[0].added_by.as_deref(), Some("Bob"));
+    discord.remove_app(&guild, &apps[0].id).await.unwrap();
+    assert!(discord.guild_apps(&guild).await.unwrap().is_empty());
+}

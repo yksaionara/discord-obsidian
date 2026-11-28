@@ -311,6 +311,11 @@ export component ObsidianWindow inherits Window {
     callback members-input(int, string, int);
     callback invites-input(int, string, int);
     callback webhooks-input(int, string, int);
+    callback template-input(int, string);
+    callback sounds-input(int, string, int);
+    callback automod-input(int, string, int);
+    callback community-input(int, int);
+    callback apps-input(int, string);
     /// Something done on Emoji or Stickers; see ServerSettingsScreen.
     callback emoji-input(int, string, string);
     callback stickers-input(int, string);
@@ -4643,6 +4648,12 @@ export component ObsidianWindow inherits Window {
         member(what, text, number) => { root.members-input(what, text, number); }
         invite(what, text, number) => { root.invites-input(what, text, number); }
         // Copy Webhook URL copies here.
+        sound(what, text, number) => { root.sounds-input(what, text, number); }
+        automod(what, text, number) => { root.automod-input(what, text, number); }
+        community(what, number) => { root.community-input(what, number); }
+        apps(what, text) => { root.apps-input(what, text); }
+        // Copy copies the template's link here.
+        template(what, text) => { if what == 5 { root.copy-text(text); } else { root.template-input(what, text); } }
         webhook(what, text, number) => { if what == 5 { root.copy-text(text); } else { root.webhooks-input(what, text, number); } }
         emoji(what, id, name) => { root.emoji-input(what, id, name); }
         sticker(what, text) => { root.stickers-input(what, text); }

@@ -1,0 +1,137 @@
+import { Theme, Middle, Label } from "theme.slint";
+import { ActionButton, TextField } from "controls.slint";
+import { SettingsTitle, SettingsHeading } from "settings.slint";
+
+/// What Server Template shows.
+export struct TemplatePrompt {
+    /// The server has a template, at this link, used this many times.
+    exists: bool,
+    link: string,
+    uses: string,
+    /// The server changed since the template was synced.
+    dirty: bool,
+    name: string,
+    description: string,
+    may-save: bool,
+    deleting: bool,
+    busy: bool,
+    error: string,
+}
+
+/// Server Template, as Discord's server settings show it.
+export component TemplateSection inherits VerticalLayout {
+    in property <TemplatePrompt> page;
+    /// 0 the title typed, 1 the description typed, 2 Generate Template or
+    /// Save Changes, 3 Sync Template, 4 Delete Template, 5 copy the link.
+    callback act(int, string);
+    spacing: 16px;
+    SettingsTitle { text: "Server Template"; }
+    Label { text: "Templates are an easy way to share your server setup and help anyone create a server instantly. When someone uses your server template link, they create a new server pre-filled with the same channels, roles, permissions, and settings as yours."; }
+    HorizontalLayout {
+        spacing: 24px;
+        VerticalLayout {
+            spacing: 6px; horizontal-stretch: 1;
+            Text { text: "Templates will copy:"; color: Theme.text; font-size: 14px; font-weight: 600; }
+            for line in ["Channels and channel topics", "Roles and permissions", "Default server settings"]: Text {
+                text: "\u{2713} " + line; color: Theme.secondary; font-size: 14px;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px; horizontal-stretch: 1;
+            Text { text: "Templates will not copy:"; color: Theme.text; font-size: 14px; font-weight: 600; }
+            for line in ["Messages or any content", "Members or bots", "Your server icon, Boosts, or other perks"]: Text {
+                text: "\u{2715} " + line; color: Theme.secondary; font-size: 14px;
+            }
+        }
+    }
+    if root.page.exists && root.page.dirty: Rectangle {
+        border-radius: 8px; background: Theme.loud.with-alpha(0.12); border-width: 1px; border-color: Theme.loud.with-alpha(0.4);
+        HorizontalLayout {
+            padding: 12px; spacing: 12px;
+            Text { text: "Your server is out of sync with your server template. Sync template?"; color: Theme.text; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+            ActionButton { text: "Sync Template"; primary: true; enabled: !root.page.busy; clicked => { root.act(3, ""); } }
+        }
+    }
+    if root.page.exists: VerticalLayout {
+        spacing: 8px;
+        SettingsHeading { text: "TEMPLATE LINK"; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1; height: 40px; border-radius: 8px; background: Theme.sunken;
+                Text { x: 12px; width: parent.width - 24px; text: root.page.link; color: Theme.text; font-size: 15px; vertical-alignment: center; overflow: elide; }
+            }
+            ActionButton { text: "Copy"; primary: true; clicked => { root.act(5, root.page.link); } }
+        }
+        if root.page.uses != "": Label { text: root.page.uses; }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        SettingsHeading { text: "TEMPLATE TITLE"; }
+        TextField {
+            property <string> shown: root.page.name;
+            init => { self.text = self.shown; }
+            changed shown => { if self.text != self.shown { self.text = self.shown; } }
+            placeholder: "Who is this server for? E.g. School Club, Artists' Community"; label: "Template Title"; text-size: 15px;
+            enabled: !root.page.busy;
+            edited(text) => { root.act(0, text); }
+        }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        SettingsHeading { text: "TEMPLATE DESCRIPTION"; }
+        TextField {
+            property <string> shown: root.page.description;
+            init => { self.text = self.shown; }
+            changed shown => { if self.text != self.shown { self.text = self.shown; } }
+            placeholder: "What can people do in this server?"; label: "Template Description"; text-size: 15px;
+            min-height: 72px; enabled: !root.page.busy;
+            edited(text) => { root.act(1, text); }
+        }
+    }
+    if root.page.error != "": Text { text: root.page.error; color: Theme.danger; font-size: 14px; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        ActionButton {
+            text: root.page.exists ? "Save Changes" : "Generate Template"; primary: true; enabled: root.page.may-save;
+            clicked => { root.act(2, ""); }
+        }
+        if root.page.exists: ActionButton {
+            text: "Delete Template"; danger: true; ghost: true; enabled: !root.page.busy;
+            clicked => { root.act(4, ""); }
+        }
+    }
+}
+
+/// Delete Template's question.
+export component DeleteTemplateDialog inherits Rectangle {
+    in property <bool> busy;
+    callback confirm;
+    callback cancel;
+    background: rgba(0, 0, 0, 0.6);
+    TouchArea { clicked => { root.cancel(); } }
+    Rectangle {
+        width: min(440px, root.width - 48px); height: content.preferred-height;
+        background: Theme.raised; border-color: Theme.edge; border-width: 1px; border-radius: 12px;
+        drop-shadow-blur: 32px; drop-shadow-color: #00000066; drop-shadow-offset-y: 12px;
+        accessible-role: groupbox; accessible-label: "Delete Template";
+        TouchArea { }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+            content := VerticalLayout {
+                padding: 20px; spacing: 16px;
+                Text { text: "Delete Template"; color: Theme.text; font-size: 20px; font-weight: 700; }
+                Text { text: "Are you sure you want to delete your template? This will prevent anyone with the link from using it."; color: Theme.secondary; font-size: 15px; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    ActionButton { text: "Cancel"; ghost: true; clicked => { root.cancel(); } }
+                    ActionButton { text: "Delete Template"; danger: true; enabled: !root.busy; clicked => { root.confirm(); } }
+                }
+            }
+        }
+    }
+}

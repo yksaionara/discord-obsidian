@@ -4,14 +4,15 @@
 
 use obsidian_core::{
     application::{
-        AFK_TIMEOUTS, AUDIT_ACTIONS, AuditInput, AuditKind, AuditLogPage, AuditSpan, AuditWords,
-        BOOSTED, BanInput, BansPage, DEFAULT_ROLE_COLOR, EmojiInput, EmojiPage, ExpressionRules,
-        InviteInput, InvitesPage, LEVEL_BOOSTS, MEMBER_PAGE_SIZES, MemberInput, MembersPage,
-        MfaRule, Ownership, OwnershipInput, PAUSE_HOURS, PermissionLock, PictureEdit, ROLE_COLORS,
-        ROLE_PERMISSIONS, RoleConfirm, RoleInput, RoleLock, RoleRules, RoleTab, RolesPage,
-        SETUP_TIPS, SafetyChoice, SafetyPage, SettingsChoice, SettingsPage, SettingsText,
-        SettingsToggle, StickerInput, StickersPage, WELCOME, WELCOME_STICKER, WebhookInput,
-        WebhooksPage,
+        AFK_TIMEOUTS, AUDIT_ACTIONS, AUTOMOD_KINDS, AppInput, AppsPage, AuditInput, AuditKind,
+        AuditLogPage, AuditSpan, AuditWords, AutoModInput, AutoModPage, BOOSTED, BanInput,
+        BansPage, CommunityInput, CommunityPage, DEFAULT_ROLE_COLOR, EmojiInput, EmojiPage,
+        ExpressionRules, InviteInput, InvitesPage, LEVEL_BOOSTS, MEMBER_PAGE_SIZES, MemberInput,
+        MembersPage, MfaRule, Ownership, OwnershipInput, PAUSE_HOURS, PermissionLock, PictureEdit,
+        ROLE_COLORS, ROLE_PERMISSIONS, RoleConfirm, RoleInput, RoleLock, RoleRules, RoleTab,
+        RolesPage, RuleDraft, SETUP_TIPS, SafetyChoice, SafetyPage, SettingsChoice, SettingsPage,
+        SettingsText, SettingsToggle, SoundInput, SoundsPage, StickerInput, StickersPage,
+        TemplateInput, TemplatePage, WELCOME, WELCOME_STICKER, WebhookInput, WebhooksPage,
     },
     chat::{
         JoinMethod, MfaMethod, Permission, RoleManager, RoleMember, ServerPicture, ServerRole,
@@ -37,6 +38,12 @@ fn section_id(section: SettingsSection) -> i32 {
         SettingsSection::Emoji => 9,
         SettingsSection::Stickers => 10,
         SettingsSection::Webhooks => 11,
+        SettingsSection::Template => 12,
+        SettingsSection::Sounds => 13,
+        SettingsSection::AutoMod => 14,
+        SettingsSection::Community => 15,
+        SettingsSection::Discovery => 16,
+        SettingsSection::Apps => 17,
     }
 }
 
@@ -54,6 +61,12 @@ fn section(id: i32) -> Option<SettingsSection> {
         9 => Some(SettingsSection::Emoji),
         10 => Some(SettingsSection::Stickers),
         11 => Some(SettingsSection::Webhooks),
+        12 => Some(SettingsSection::Template),
+        13 => Some(SettingsSection::Sounds),
+        14 => Some(SettingsSection::AutoMod),
+        15 => Some(SettingsSection::Community),
+        16 => Some(SettingsSection::Discovery),
+        17 => Some(SettingsSection::Apps),
         _ => None,
     }
 }
@@ -140,14 +153,18 @@ impl Adapter {
         for section in self.app.settings_sections(&settings.server) {
             // Under Discord's Expression, People and Moderation.
             let heading = match section {
-                SettingsSection::Emoji | SettingsSection::Stickers => "EXPRESSION",
+                SettingsSection::Emoji | SettingsSection::Stickers | SettingsSection::Sounds => {
+                    "EXPRESSION"
+                }
                 SettingsSection::Members | SettingsSection::Roles | SettingsSection::Invites => {
                     "PEOPLE"
                 }
-                SettingsSection::Safety | SettingsSection::AuditLog | SettingsSection::Bans => {
-                    "MODERATION"
-                }
-                SettingsSection::Webhooks => "APPS",
+                SettingsSection::Safety
+                | SettingsSection::AutoMod
+                | SettingsSection::AuditLog
+                | SettingsSection::Bans => "MODERATION",
+                SettingsSection::Webhooks | SettingsSection::Apps => "APPS",
+                SettingsSection::Community | SettingsSection::Discovery => "COMMUNITY",
                 _ => "",
             };
             if heading != group {
@@ -171,6 +188,12 @@ impl Adapter {
                 SettingsSection::Emoji => ("Emoji", &self.icons.emoji),
                 SettingsSection::Stickers => ("Stickers", &self.icons.note),
                 SettingsSection::Webhooks => ("Webhooks", &self.icons.apps),
+                SettingsSection::Template => ("Server Template", &self.icons.duplicate),
+                SettingsSection::Sounds => ("Soundboard", &self.icons.soundboard),
+                SettingsSection::AutoMod => ("AutoMod", &self.icons.timeout),
+                SettingsSection::Community => ("Community", &self.icons.members),
+                SettingsSection::Discovery => ("Discovery", &self.icons.show),
+                SettingsSection::Apps => ("Apps", &self.icons.apps),
             };
             rows.push(SettingsRow {
                 heading: false,
@@ -332,6 +355,15 @@ impl Adapter {
                 prompt.stickers =
                     stickers_prompt(page, &self.app.expression_rules(&settings.server));
             }
+            Some(SettingsPage::Template(page)) => prompt.template = template_prompt(page),
+            Some(SettingsPage::Sounds(page)) => prompt.sounds = sounds_prompt(page),
+            Some(SettingsPage::AutoMod(page)) => prompt.automod = automod_prompt(page),
+            Some(SettingsPage::Community(page) | SettingsPage::Discovery(page)) => {
+                let channels = self.app.text_channels(&settings.server);
+                let discovery = settings.section == SettingsSection::Discovery;
+                prompt.community = community_prompt(page, &channels, discovery);
+            }
+            Some(SettingsPage::Apps(page)) => prompt.apps = apps_prompt(page),
             Some(SettingsPage::Webhooks(page)) => {
                 let channels = self.app.webhook_channels(&settings.server);
                 prompt.webhooks = webhooks_prompt(page, &channels);
@@ -788,6 +820,9 @@ fn keep_lists(old: &ServerSettingsPrompt, new: &mut ServerSettingsPrompt) {
         row.code.clone()
     });
     keep!(emoji.rows);
+    new.sounds.rows = same_rows(&old.sounds.rows, new.sounds.rows.clone(), |row| {
+        row.id.clone()
+    });
     new.webhooks.rows = same_rows(&old.webhooks.rows, new.webhooks.rows.clone(), |row| {
         row.id.clone()
     });
@@ -1216,6 +1251,315 @@ fn invites_prompt(page: &InvitesPage, roles: &[ServerRole], may_create: bool) ->
 
 /// What Invites and Security Actions sent: what was done, with a text or a
 /// number.
+/// Community, or Discovery: its checklist and channels.
+fn community_prompt(
+    page: &CommunityPage,
+    channels: &[(String, String)],
+    discovery: bool,
+) -> CommunityPrompt {
+    let at = |chosen: &Option<String>| {
+        chosen
+            .as_ref()
+            .and_then(|chosen| channels.iter().position(|(id, _)| id == chosen))
+            .map_or(-1, |at| at as i32)
+    };
+    let check = |text: String, met: bool| CommunityCheck {
+        text: text.into(),
+        met,
+    };
+    let checks: Vec<CommunityCheck> = if discovery {
+        match &page.requirements {
+            Some(needs) => vec![
+                check(
+                    format!("At least {} members", needs.minimum_size),
+                    needs.size,
+                ),
+                check(
+                    format!("At least {} weeks old", needs.minimum_age_weeks),
+                    needs.age,
+                ),
+                check("A safe environment".to_owned(), needs.safe_environment),
+                check("Healthy engagement".to_owned(), needs.healthy),
+            ],
+            None => vec![],
+        }
+    } else {
+        vec![
+            check(
+                "Verified email required: members need a verified email to talk".to_owned(),
+                page.settings.verification_level >= 1,
+            ),
+            check(
+                "Scan media content from all members".to_owned(),
+                page.settings.explicit_content_filter == 2,
+            ),
+        ]
+    };
+    CommunityPrompt {
+        community: page.community(),
+        discoverable: page.discoverable(),
+        channels: ModelRc::new(VecModel::from(
+            channels
+                .iter()
+                .map(|(_, name)| SharedString::from(format!("#{name}")))
+                .collect::<Vec<_>>(),
+        )),
+        rules: at(&page.rules),
+        updates: at(&page.updates),
+        checks: ModelRc::new(VecModel::from(checks)),
+        sufficient: page
+            .requirements
+            .as_ref()
+            .is_some_and(|needs| needs.sufficient),
+        may_enable: page.may_enable(),
+        disabling: page.disabling,
+        busy: page.busy,
+        error: page.error.as_deref().unwrap_or_default().into(),
+    }
+}
+
+fn apps_prompt(page: &AppsPage) -> AppsPrompt {
+    let rows: Vec<ServerAppRow> = page
+        .apps
+        .iter()
+        .map(|app| ServerAppRow {
+            id: app.id.as_str().into(),
+            name: app.name.as_str().into(),
+            icon: app.icon.as_deref().unwrap_or_default().into(),
+            initial: initials(&app.name),
+            added_by: app
+                .added_by
+                .as_deref()
+                .map(|who| format!("Added by {who}"))
+                .unwrap_or_default()
+                .into(),
+        })
+        .collect();
+    AppsPrompt {
+        rows: ModelRc::new(VecModel::from(rows)),
+        removing: page
+            .removing
+            .as_ref()
+            .and_then(|id| page.apps.iter().find(|app| app.id == *id))
+            .map_or("", |app| app.name.as_str())
+            .into(),
+        busy: page.busy,
+        error: page.error.as_deref().unwrap_or_default().into(),
+    }
+}
+
+/// AutoMod: a card for each kind of rule, with its rules, and the dialog.
+fn automod_prompt(page: &AutoModPage) -> AutoModPrompt {
+    use obsidian_core::obsidian_discord::automod::{PRESETS, Trigger};
+    let description = |trigger: u8| match trigger {
+        4 => {
+            "Block messages with words from Discord's lists of profanity, sexual content and slurs."
+        }
+        5 => "Block messages with too many unique role and user mentions.",
+        3 => "Block messages Discord detects as spam.",
+        1 => "Block messages with words or phrases you choose.",
+        _ => "Keep members from using words you choose in their names until they change them.",
+    };
+    let kinds: Vec<AutoModKind> = AUTOMOD_KINDS
+        .iter()
+        .map(|&trigger| {
+            let rules: Vec<AutoModRuleRow> = page
+                .of(trigger)
+                .map(|rule| AutoModRuleRow {
+                    id: rule.id.as_str().into(),
+                    name: rule.name.as_str().into(),
+                    summary: match trigger {
+                        1 | 6 => match rule.keywords.len() {
+                            0 => String::new(),
+                            1 => "1 word".to_owned(),
+                            words => format!("{words} words"),
+                        },
+                        4 => PRESETS
+                            .iter()
+                            .filter(|(code, _)| rule.presets.contains(code))
+                            .map(|(_, name)| *name)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        5 => rule
+                            .mention_limit
+                            .map(|limit| format!("Over {limit} mentions"))
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    }
+                    .into(),
+                    enabled: rule.enabled,
+                })
+                .collect();
+            AutoModKind {
+                trigger: i32::from(trigger),
+                title: Trigger::from_code(u64::from(trigger))
+                    .map_or("", Trigger::title)
+                    .into(),
+                description: description(trigger).into(),
+                rules: ModelRc::new(VecModel::from(rules)),
+                may_set_up: page.may_set_up(trigger),
+            }
+        })
+        .collect();
+    let draft = page.draft.as_ref();
+    AutoModPrompt {
+        kinds: ModelRc::new(VecModel::from(kinds)),
+        error: page.error.as_deref().unwrap_or_default().into(),
+        busy: page.busy,
+        deleting: page
+            .deleting
+            .as_ref()
+            .and_then(|id| page.rules.iter().find(|rule| rule.id == *id))
+            .map_or("", |rule| rule.name.as_str())
+            .into(),
+        dialog: draft.is_some(),
+        trigger: draft.map_or(0, |draft| i32::from(draft.trigger)),
+        title: draft
+            .and_then(|draft| Trigger::from_code(u64::from(draft.trigger)))
+            .map_or("", Trigger::title)
+            .into(),
+        words: draft.map_or("", |draft| draft.words.as_str()).into(),
+        presets: ModelRc::new(VecModel::from(
+            PRESETS
+                .iter()
+                .map(|(code, name)| AutoModPreset {
+                    code: *code as i32,
+                    name: (*name).into(),
+                    on: draft.is_some_and(|draft| draft.presets.contains(code)),
+                })
+                .collect::<Vec<_>>(),
+        )),
+        limit: draft.map_or("", |draft| draft.limit.as_str()).into(),
+        may_save: draft.is_some_and(RuleDraft::ready),
+        saving: draft.is_some_and(|draft| draft.saving),
+        dialog_error: draft
+            .and_then(|draft| draft.error.as_deref())
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+fn automod_input(what: i32, text: SharedString, number: i32) -> Option<AutoModInput> {
+    Some(match what {
+        0 => AutoModInput::SetUp(u8::try_from(number).ok()?),
+        1 => AutoModInput::Edit(text.into()),
+        2 => AutoModInput::Enable(text.into(), true),
+        3 => AutoModInput::Enable(text.into(), false),
+        4 => AutoModInput::Delete(text.into()),
+        10 => AutoModInput::Words(text.into()),
+        11 => AutoModInput::Preset(u64::try_from(number).ok()?),
+        12 => AutoModInput::Limit(text.into()),
+        13 => AutoModInput::Save,
+        14 => AutoModInput::Cancel,
+        20 => AutoModInput::ConfirmDelete,
+        21 => AutoModInput::CancelDelete,
+        _ => return None,
+    })
+}
+
+/// Soundboard: the server's sounds in their slots, and the dialog.
+fn sounds_prompt(page: &SoundsPage) -> SoundsPrompt {
+    let rows: Vec<ServerSoundRow> = page
+        .sounds
+        .iter()
+        .map(|sound| ServerSoundRow {
+            id: sound.id.as_str().into(),
+            name: sound.name.as_str().into(),
+            emoji: sound.emoji.as_str().into(),
+            uploader: sound
+                .uploader
+                .as_deref()
+                .map(|uploader| format!("Added by {uploader}"))
+                .unwrap_or_default()
+                .into(),
+            available: sound.available,
+        })
+        .collect();
+    let draft = page.draft.as_ref();
+    SoundsPrompt {
+        slots: format!("{} of {} slots used", page.sounds.len(), page.slots()).into(),
+        may_upload: page.sounds.len() < page.slots() && !page.busy,
+        error: page.error.as_deref().unwrap_or_default().into(),
+        deleting: page
+            .deleting
+            .as_ref()
+            .and_then(|id| page.sounds.iter().find(|sound| sound.id == *id))
+            .map_or("", |sound| sound.name.as_str())
+            .into(),
+        busy: page.busy,
+        dialog: draft.is_some(),
+        editing: draft.is_some_and(|draft| draft.editing.is_some()),
+        name: draft.map_or("", |draft| draft.name.as_str()).into(),
+        emoji: draft.map_or("", |draft| draft.emoji.as_str()).into(),
+        volume: draft.map_or(100, |draft| i32::from(draft.volume)),
+        file_name: draft
+            .map(|draft| draft.file_name())
+            .unwrap_or_default()
+            .into(),
+        may_save: draft.is_some_and(|draft| draft.ready()),
+        saving: draft.is_some_and(|draft| draft.saving),
+        dialog_error: draft
+            .and_then(|draft| draft.error.as_deref())
+            .unwrap_or_default()
+            .into(),
+        rows: ModelRc::new(VecModel::from(rows)),
+    }
+}
+
+/// What Soundboard's page and dialogs report, as the core takes it; 10, a
+/// file, is chosen by the window.
+fn sound_input(what: i32, text: SharedString, number: i32) -> Option<SoundInput> {
+    Some(match what {
+        0 => SoundInput::Upload,
+        1 => SoundInput::Edit(text.into()),
+        2 => SoundInput::Delete(text.into()),
+        11 => SoundInput::Name(text.into()),
+        12 => SoundInput::Emoji(text.into()),
+        13 => SoundInput::Volume(u8::try_from(number.clamp(0, 100)).ok()?),
+        14 => SoundInput::Save,
+        15 => SoundInput::Cancel,
+        20 => SoundInput::ConfirmDelete,
+        21 => SoundInput::CancelDelete,
+        _ => return None,
+    })
+}
+
+/// Server Template: its link once there's one, and its fields.
+fn template_prompt(page: &TemplatePage) -> TemplatePrompt {
+    let template = page.template.as_ref();
+    TemplatePrompt {
+        exists: template.is_some(),
+        link: template
+            .map_or("", |template| template.link.as_str())
+            .into(),
+        uses: match template.map_or(0, |template| template.usage_count) {
+            0 => SharedString::default(),
+            1 => "Used once".into(),
+            uses => format!("Used {uses} times").into(),
+        },
+        dirty: template.is_some_and(|template| template.dirty),
+        name: page.name.as_str().into(),
+        description: page.description.as_str().into(),
+        may_save: page.may_save(),
+        deleting: page.deleting,
+        busy: page.busy,
+        error: page.error.as_deref().unwrap_or_default().into(),
+    }
+}
+
+fn template_input(what: i32, text: SharedString) -> Option<TemplateInput> {
+    Some(match what {
+        0 => TemplateInput::Name(text.into()),
+        1 => TemplateInput::Description(text.into()),
+        2 => TemplateInput::Save,
+        3 => TemplateInput::Sync,
+        4 => TemplateInput::Delete,
+        6 => TemplateInput::ConfirmDelete,
+        7 => TemplateInput::CancelDelete,
+        _ => return None,
+    })
+}
+
 /// Webhooks: each webhook, the open one with its name and channel.
 fn webhooks_prompt(page: &WebhooksPage, channels: &[(String, String)]) -> WebhooksPrompt {
     let rows: Vec<WebhookRow> = page
@@ -1710,6 +2054,78 @@ pub(super) fn bind(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapter>>) {
     act!(on_ban_input(what, text, number) => ban_input(what, text, number).map(Action::Bans));
     act!(on_members_input(what, text, number) => member_input(what, text, number));
     act!(on_invites_input(what, text, number) => invite_input(what, text, number).map(Action::Invites));
+    act!(on_template_input(what, text) => template_input(what, text).map(Action::Template));
+    act!(on_automod_input(what, text, number) => automod_input(what, text, number).map(Action::AutoMod));
+    act!(on_apps_input(what, text) => match what {
+        0 => Some(Action::Apps(AppInput::Remove(text.into()))),
+        1 => Some(Action::Apps(AppInput::ConfirmRemove)),
+        2 => Some(Action::Apps(AppInput::CancelRemove)),
+        _ => None,
+    });
+    {
+        let state = adapter.clone();
+        let weak = window.as_weak();
+        window.on_community_input(move |what, number| {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            let input = {
+                let adapter = state.borrow();
+                let channel = || {
+                    let server = adapter.app.state.server_settings.as_ref()?.server.clone();
+                    let channels = adapter.app.text_channels(&server);
+                    Some(channels.get(usize::try_from(number).ok()?)?.0.clone())
+                };
+                match what {
+                    0 => channel().map(CommunityInput::Rules),
+                    1 => channel().map(CommunityInput::Updates),
+                    2 => Some(CommunityInput::Enable),
+                    3 => Some(CommunityInput::Disable),
+                    4 => Some(CommunityInput::Discoverable(true)),
+                    5 => Some(CommunityInput::Discoverable(false)),
+                    6 => Some(CommunityInput::ConfirmDisable),
+                    7 => Some(CommunityInput::CancelDisable),
+                    _ => None,
+                }
+            };
+            if let Some(input) = input {
+                state.borrow_mut().action(&window, Action::Community(input));
+            }
+        });
+    }
+    {
+        // The dialog's Browse picks the sound's file.
+        let state = adapter.clone();
+        let weak = window.as_weak();
+        window.on_sounds_input(move |what, text, number| {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            if what != 10 {
+                if let Some(input) = sound_input(what, text, number) {
+                    state.borrow_mut().action(&window, Action::Sounds(input));
+                }
+                return;
+            }
+            let weak = Rc::downgrade(&state);
+            state.borrow_mut().dialog(async move {
+                let file = rfd::AsyncFileDialog::new()
+                    .set_title("Upload a Sound")
+                    .add_filter("Sounds", &["mp3", "ogg", "oga", "opus"])
+                    .pick_file()
+                    .await;
+                if let (Some(file), Some(adapter)) = (file, weak.upgrade()) {
+                    let window = adapter.borrow().window.upgrade();
+                    if let Some(window) = window {
+                        adapter.borrow_mut().action(
+                            &window,
+                            Action::Sounds(SoundInput::File(file.path().to_owned())),
+                        );
+                    }
+                }
+            });
+        });
+    }
     {
         let state = adapter.clone();
         let weak = window.as_weak();

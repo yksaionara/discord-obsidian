@@ -98,10 +98,15 @@ fn server_settings_open_only_with_a_page_she_may_change() {
             SettingsSection::Profile,
             SettingsSection::Engagement,
             SettingsSection::BoostPerks,
+            SettingsSection::Template,
             SettingsSection::Members,
             SettingsSection::Roles,
             SettingsSection::Invites,
-            SettingsSection::Safety
+            SettingsSection::Safety,
+            SettingsSection::AutoMod,
+            SettingsSection::Apps,
+            SettingsSection::Community,
+            SettingsSection::Discovery
         ]
     );
 

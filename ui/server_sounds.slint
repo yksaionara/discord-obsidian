@@ -1,0 +1,219 @@
+import { ScrollView } from "scrollview.slint";
+import { Theme, Middle, Label } from "theme.slint";
+import { ActionButton, IconButton, TextField, VolumeSlider } from "controls.slint";
+import { SettingsTitle, SettingsHeading } from "settings.slint";
+
+/// A sound as Soundboard lists it.
+export struct ServerSoundRow {
+    id: string,
+    name: string,
+    emoji: string,
+    /// "Added by Alice".
+    uploader: string,
+    /// Out of the server's boost level's slots.
+    available: bool,
+}
+
+/// What Soundboard shows, and its dialog while it's open.
+export struct SoundsPrompt {
+    rows: [ServerSoundRow],
+    /// "3 of 8 slots used".
+    slots: string,
+    may-upload: bool,
+    error: string,
+    /// The sound Delete asks about, by name, while it asks.
+    deleting: string,
+    busy: bool,
+    /// The dialog: open, for a sound there is, and what it holds.
+    dialog: bool,
+    editing: bool,
+    name: string,
+    emoji: string,
+    volume: int,
+    file-name: string,
+    may-save: bool,
+    saving: bool,
+    dialog-error: string,
+}
+
+/// Soundboard, as Discord's server settings show it.
+export component SoundsSection inherits VerticalLayout {
+    in property <SoundsPrompt> page;
+    /// 0 Upload Sound, 1 edit a sound by id, 2 delete one by id.
+    callback act(int, string);
+    spacing: 16px;
+    SettingsTitle { text: "Soundboard"; }
+    Label { text: "Upload custom sound reactions that anyone in this server can use. MP3 or Ogg files of up to 512 KB."; }
+    HorizontalLayout {
+        spacing: 8px;
+        Middle { horizontal-stretch: 1; SettingsHeading { text: root.page.slots; } }
+        ActionButton {
+            text: "Upload Sound"; primary: true; enabled: root.page.may-upload;
+            clicked => { root.act(0, ""); }
+        }
+    }
+    if root.page.error != "": Text { text: root.page.error; color: Theme.danger; font-size: 14px; wrap: word-wrap; }
+    if root.page.rows.length == 0: Label { text: "No sounds yet."; }
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: 4px; alignment: start;
+            for sound in root.page.rows: Rectangle {
+                height: 52px; border-radius: 6px;
+                opacity: sound.available ? 1 : 0.5;
+                background: hover.has-hover ? Theme.overlay.with-alpha(0.06) : transparent;
+                hover := TouchArea { }
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px; spacing: 12px;
+                    Middle {
+                        Rectangle {
+                            width: 32px; height: 32px; border-radius: 16px; background: Theme.sunken;
+                            Text { text: sound.emoji != "" ? sound.emoji : "\u{1F50A}"; font-size: 18px; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center; spacing: 1px; horizontal-stretch: 1;
+                        Text { text: sound.name; color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
+                        if sound.uploader != "": Text { text: sound.uploader; color: Theme.muted; font-size: 13px; overflow: elide; }
+                    }
+                    Middle {
+                        IconButton {
+                            icon: @image-url("icons/pencil.svg"); label: "Edit " + sound.name; size: 32px; glyph: 18px;
+                            clicked => { root.act(1, sound.id); }
+                        }
+                    }
+                    Middle {
+                        IconButton {
+                            icon: @image-url("icons/trash-2.svg"); label: "Delete " + sound.name; size: 32px; glyph: 18px; danger: true;
+                            clicked => { root.act(2, sound.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Upload Sound, or a sound's edit: its file, name, related emoji and
+/// volume.
+export component SoundDialog inherits Rectangle {
+    in property <SoundsPrompt> page;
+    /// 0 choose a file, 1 the name, 2 the emoji, 3 the volume, 4 save, 5
+    /// cancel.
+    callback act(int, string, int);
+    background: rgba(0, 0, 0, 0.6);
+    TouchArea { clicked => { root.act(5, "", 0); } }
+    Rectangle {
+        width: min(440px, root.width - 48px); height: content.preferred-height;
+        background: Theme.raised; border-color: Theme.edge; border-width: 1px; border-radius: 12px;
+        drop-shadow-blur: 32px; drop-shadow-color: #00000066; drop-shadow-offset-y: 12px;
+        accessible-role: groupbox; accessible-label: root.page.editing ? "Edit Sound" : "Upload a Sound";
+        TouchArea { }
+        FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape { root.act(5, "", 0); return accept; }
+                return reject;
+            }
+            content := VerticalLayout {
+                padding: 20px; spacing: 14px;
+                HorizontalLayout {
+                    Text { text: root.page.editing ? "Edit Sound" : "Upload a Sound"; color: Theme.text; font-size: 20px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    IconButton {
+                        icon: @image-url("icons/x.svg"); label: "Close"; size: 28px; glyph: 18px;
+                        clicked => { root.act(5, "", 0); }
+                    }
+                }
+                if !root.page.editing: VerticalLayout {
+                    spacing: 6px;
+                    SettingsHeading { text: "FILE"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            horizontal-stretch: 1; height: 40px; border-radius: 8px; background: Theme.sunken;
+                            Text {
+                                x: 12px; width: parent.width - 24px; overflow: elide; vertical-alignment: center; font-size: 14px;
+                                text: root.page.file-name != "" ? root.page.file-name : "MP3 or Ogg, up to 512 KB";
+                                color: root.page.file-name != "" ? Theme.text : Theme.muted;
+                            }
+                        }
+                        ActionButton { text: "Browse"; clicked => { root.act(0, "", 0); } }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    SettingsHeading { text: "SOUND NAME"; }
+                    TextField {
+                        property <string> shown: root.page.name;
+                        init => { self.text = self.shown; self.focus-input(); }
+                        changed shown => { if self.text != self.shown { self.text = self.shown; } }
+                        label: "Sound Name"; text-size: 15px; min-height: 40px;
+                        edited(text) => { root.act(1, text, 0); }
+                        accepted => { root.act(4, "", 0); }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    SettingsHeading { text: "RELATED EMOJI"; }
+                    TextField {
+                        property <string> shown: root.page.emoji;
+                        init => { self.text = self.shown; }
+                        placeholder: "An emoji, such as \u{1F389}"; label: "Related Emoji"; text-size: 15px; min-height: 40px;
+                        edited(text) => { root.act(2, text, 0); }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    SettingsHeading { text: "SOUND VOLUME"; }
+                    VolumeSlider {
+                        label: "Sound Volume"; maximum: 100; value: root.page.volume;
+                        changed(volume) => { root.act(3, "", volume); }
+                    }
+                }
+                if root.page.dialog-error != "": Text { text: root.page.dialog-error; color: Theme.danger; font-size: 14px; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    ActionButton { text: "Cancel"; ghost: true; clicked => { root.act(5, "", 0); } }
+                    ActionButton {
+                        text: root.page.saving ? "Saving..." : root.page.editing ? "Save" : "Upload"; primary: true;
+                        enabled: root.page.may-save;
+                        clicked => { root.act(4, "", 0); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Delete's question.
+export component DeleteSoundDialog inherits Rectangle {
+    in property <string> name;
+    in property <bool> busy;
+    callback confirm;
+    callback cancel;
+    background: rgba(0, 0, 0, 0.6);
+    TouchArea { clicked => { root.cancel(); } }
+    Rectangle {
+        width: min(440px, root.width - 48px); height: content.preferred-height;
+        background: Theme.raised; border-color: Theme.edge; border-width: 1px; border-radius: 12px;
+        drop-shadow-blur: 32px; drop-shadow-color: #00000066; drop-shadow-offset-y: 12px;
+        accessible-role: groupbox; accessible-label: "Delete Sound";
+        TouchArea { }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if event.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+            content := VerticalLayout {
+                padding: 20px; spacing: 16px;
+                Text { text: "Delete Sound"; color: Theme.text; font-size: 20px; font-weight: 700; }
+                Text { text: "Are you sure you want to delete " + root.name + "? It's gone from the server's soundboard for everyone."; color: Theme.secondary; font-size: 15px; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    ActionButton { text: "Cancel"; ghost: true; clicked => { root.cancel(); } }
+                    ActionButton { text: "Delete"; danger: true; enabled: !root.busy; clicked => { root.confirm(); } }
+                }
+            }
+        }
+    }
+}

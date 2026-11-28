@@ -238,6 +238,22 @@
 // GET /auth/sessions lists Alice's devices, this one by READY's
 // auth_session_id_hash and a phone; POST /auth/sessions/logout logs them out
 // by hash, which /_control/logged-out-sessions lists.
+// PATCH /guilds/{id} takes `features` for COMMUNITY, with its rules and
+// updates channels, and DISCOVERABLE, once GET
+// /guilds/{id}/discovery-requirements says "Server" qualifies, which
+// /_control/discoverable makes it. GET /guilds/{id}/integrations lists its
+// apps, Helper to begin with, and DELETE /guilds/{id}/integrations/{id}
+// removes one.
+// GET /guilds/{id}/auto-moderation/rules lists "Server"'s AutoMod rules,
+// none to start with; POST there sets one up, and PATCH and DELETE
+// /guilds/{id}/auto-moderation/rules/{rule} change or delete one, PATCH
+// merging the fields it's given, as Discord does.
+// GET /guilds/{id}/soundboard-sounds lists "Server"'s own sounds, `{items}`;
+// POST there adds one from its data URI, and PATCH and DELETE
+// /guilds/{id}/soundboard-sounds/{sound} change or delete one.
+// GET /guilds/{id}/templates lists "Server"'s template, none to start
+// with; POST there makes it, and PATCH, PUT and DELETE
+// /guilds/{id}/templates/{code} rename, sync and delete it.
 // GET /guilds/{id}/webhooks lists "Server"'s webhooks, one in #general to
 // start with; POST /channels/{id}/webhooks makes one, PATCH and DELETE
 // /webhooks/{id} rename, move or delete one.
@@ -2455,6 +2471,9 @@ const SERVER_SETTINGS = {
   premium_progress_bar_enabled: false,
   premium_tier: 0,
   features: [] as string[],
+  // A Community server's channels, which PATCH /guilds/{id} sets.
+  rules_channel_id: null as string | null,
+  public_updates_channel_id: null as string | null,
   verification_level: 0,
   explicit_content_filter: 0,
   owner: users.bob.id,
@@ -2465,6 +2484,19 @@ const SERVER_SETTINGS = {
   pincode: null as string | null,
 };
 const serverSettings = { ...SERVER_SETTINGS };
+let discoverable = false;
+const discoveryRequirements = () => ({
+  guild_id: GUILD, sufficient: discoverable, sufficient_without_grace_period: discoverable,
+  size: discoverable, minimum_size: 1000, age: discoverable, minimum_age: 56,
+  safe_environment: true, healthy: true, health_score_pending: false, valid_rules_channel: true,
+  nsfw_properties: {}, protected: true, retention_healthy: true, engagement_healthy: true,
+});
+const integrations: any[] = [{
+  id: "1400000000000007700", type: "discord", name: "Helper", enabled: true,
+  account: { id: "100", name: "Helper" },
+  application: { id: "100", name: "Helper", icon: null, description: "", bot: { id: "100", username: "Helper", bot: true } },
+  user: { id: "1400000000000000002", username: "bob", global_name: "Bob" },
+}];
 
 // "Server"'s emoji and stickers, with who uploaded each: Bob's :talk: and
 // :party: to begin with, and the pictures of those uploaded since.
@@ -2598,6 +2630,8 @@ function guild() {
     premium_progress_bar_enabled: serverSettings.premium_progress_bar_enabled,
     system_channel_id: serverSettings.system_channel_id,
     system_channel_flags: serverSettings.system_channel_flags,
+    rules_channel_id: serverSettings.rules_channel_id,
+    public_updates_channel_id: serverSettings.public_updates_channel_id,
     afk_channel_id: serverSettings.afk_channel_id,
     afk_timeout: serverSettings.afk_timeout,
     incidents_data: incidents(),
@@ -4914,6 +4948,11 @@ const onboardingResponses: unknown[] = [];
 const membershipRequests: unknown[] = [];
 const stageChanges: unknown[] = [];
 const stageInstances: unknown[] = [];
+let template: any = null;
+let nextSound = 7500;
+let nextRule = 7600;
+const automodRules: any[] = [];
+const guildSounds: any[] = [];
 let nextWebhook = 7400;
 const webhooks: any[] = [{
   id: "1400000000000007300", type: 1, guild_id: GUILD, channel_id: GENERAL, name: "Deploys",
@@ -5651,6 +5690,20 @@ async function api(req: Request, path: string, origin: string): Promise<Response
     }
   }
 
+  // Discovery's requirements, which "Server" meets once /_control/discoverable
+  // says so; and its apps, Helper to begin with.
+  if (method === "GET" && path === `/guilds/${GUILD}/discovery-requirements`) {
+    if (!serverSettings.features.includes("COMMUNITY")) return json({ message: "Missing Access", code: 50001 }, 403);
+    return json(discoveryRequirements());
+  }
+  if (method === "GET" && path === `/guilds/${GUILD}/integrations`) return json(integrations);
+  if (method === "DELETE" && (m = path.match(new RegExp(`^/guilds/${GUILD}/integrations/(\\d+)$`)))) {
+    const at = integrations.findIndex((integration) => integration.id === m![1]);
+    if (at < 0) return json({ message: "Unknown Integration", code: 10005 }, 404);
+    integrations.splice(at, 1);
+    return empty();
+  }
+
   // "Server" itself: Engagement and Boost Perks in Server Settings. A
   // banner needs boost level 2 or BANNER, a GIF one level 3 or
   // ANIMATED_BANNER, and an invite background level 1 or INVITE_SPLASH;
@@ -5689,6 +5742,34 @@ async function api(req: Request, path: string, origin: string): Promise<Response
         changes.default_message_notifications = body.default_message_notifications;
       }
       if ("premium_progress_bar_enabled" in body) changes.premium_progress_bar_enabled = !!body.premium_progress_bar_enabled;
+      // Community and Discovery: only those two features change here.
+      for (const key of ["rules_channel_id", "public_updates_channel_id"] as const) {
+        if (!(key in body)) continue;
+        if (!channel(body[key], 0)) return invalid(key, "CHANNEL_TYPE_INVALID", "Invalid channel type");
+        changes[key] = body[key];
+      }
+      if ("features" in body) {
+        const wanted: string[] = body.features ?? [];
+        const kept = serverSettings.features.filter((feature) => !["COMMUNITY", "DISCOVERABLE"].includes(feature));
+        const community = wanted.includes("COMMUNITY");
+        if (community && !has("COMMUNITY")) {
+          const rules = body.rules_channel_id ?? serverSettings.rules_channel_id;
+          const updates = body.public_updates_channel_id ?? serverSettings.public_updates_channel_id;
+          const level = body.verification_level ?? serverSettings.verification_level;
+          const filter = body.explicit_content_filter ?? serverSettings.explicit_content_filter;
+          if (!rules || !updates || level < 1 || filter !== 2) {
+            return invalid("features", "GUILD_COMMUNITY_REQUIREMENTS", "This server doesn't meet Community's requirements.");
+          }
+        }
+        if (wanted.includes("DISCOVERABLE") && !discoveryRequirements().sufficient) {
+          return invalid("features", "GUILD_DISCOVERY_REQUIREMENTS", "This server doesn't meet Discovery's requirements.");
+        }
+        changes.features = [
+          ...kept,
+          ...(community ? ["COMMUNITY"] : []),
+          ...(community && wanted.includes("DISCOVERABLE") ? ["DISCOVERABLE"] : []),
+        ];
+      }
       // Safety Setup's; a Community server can't go below its lowest.
       const community = has("COMMUNITY");
       if ("verification_level" in body) {
@@ -7365,6 +7446,84 @@ async function api(req: Request, path: string, origin: string): Promise<Response
   if (method === "PATCH" && (m = path.match(new RegExp(`^/guilds/${GUILD}/voice-states/(@me|\\d+)$`)))) {
     stageChanges.push({ user: m[1], ...(await req.json() as any) });
     return empty();
+  }
+  if (method === "GET" && path === `/guilds/${GUILD}/auto-moderation/rules`) return json(automodRules);
+  if (method === "POST" && path === `/guilds/${GUILD}/auto-moderation/rules`) {
+    const body: any = await req.json();
+    if (body.trigger_type !== 1 && automodRules.some((rule) => rule.trigger_type === body.trigger_type)) {
+      return json({ code: 20022, message: "Maximum number of rules of this type reached" }, 400);
+    }
+    const rule = { id: `140000000000000${nextRule++}`, guild_id: GUILD, creator_id: ALICE, ...body };
+    automodRules.push(rule);
+    return json(rule);
+  }
+  if ((m = path.match(new RegExp(`^/guilds/${GUILD}/auto-moderation/rules/(\\d+)$`)))) {
+    const at = automodRules.findIndex((rule) => rule.id === m![1]);
+    if (at < 0) return json({ code: 10066, message: "Unknown auto moderation rule" }, 404);
+    if (method === "DELETE") {
+      automodRules.splice(at, 1);
+      return empty();
+    }
+    if (method === "PATCH") {
+      Object.assign(automodRules[at], await req.json());
+      return json(automodRules[at]);
+    }
+  }
+  if (method === "GET" && path === `/guilds/${GUILD}/soundboard-sounds`) return json({ items: guildSounds });
+  if (method === "POST" && path === `/guilds/${GUILD}/soundboard-sounds`) {
+    const body: any = await req.json();
+    if (!/^data:audio\/(mpeg|ogg);base64,/.test(body.sound ?? "")) {
+      return json({ code: 50035, message: "Invalid Form Body" }, 400);
+    }
+    const sound = {
+      sound_id: `140000000000000${nextSound++}`, name: body.name, volume: body.volume ?? 1,
+      emoji_id: body.emoji_id ?? null, emoji_name: body.emoji_name ?? null, guild_id: GUILD,
+      available: true, user: users.alice,
+    };
+    guildSounds.push(sound);
+    return json(sound);
+  }
+  if ((m = path.match(new RegExp(`^/guilds/${GUILD}/soundboard-sounds/(\\d+)$`)))) {
+    const at = guildSounds.findIndex((sound) => sound.sound_id === m![1]);
+    if (at < 0) return json({ code: 10097, message: "Unknown Sound" }, 404);
+    if (method === "DELETE") {
+      guildSounds.splice(at, 1);
+      return empty();
+    }
+    if (method === "PATCH") {
+      const body: any = await req.json();
+      for (const key of ["name", "volume", "emoji_id", "emoji_name"]) {
+        if (body[key] !== undefined) guildSounds[at][key] = body[key];
+      }
+      return json(guildSounds[at]);
+    }
+  }
+  if (method === "GET" && path === `/guilds/${GUILD}/templates`) return json(template ? [template] : []);
+  if (method === "POST" && path === `/guilds/${GUILD}/templates`) {
+    const body: any = await req.json();
+    if (template) return json({ code: 30031, message: "A server can only have a single template." }, 400);
+    template = {
+      code: "hgM48av5Q69A", name: body.name, description: body.description ?? null, usage_count: 0,
+      creator_id: ALICE, source_guild_id: GUILD, is_dirty: null,
+    };
+    return json(template);
+  }
+  if ((m = path.match(new RegExp(`^/guilds/${GUILD}/templates/(\\w+)$`))) && template && m[1] === template.code) {
+    if (method === "DELETE") {
+      const gone = template;
+      template = null;
+      return json(gone);
+    }
+    if (method === "PUT") {
+      template.is_dirty = null;
+      return json(template);
+    }
+    if (method === "PATCH") {
+      const body: any = await req.json();
+      if (body.name !== undefined) template.name = body.name;
+      if (body.description !== undefined) template.description = body.description;
+      return json(template);
+    }
   }
   if (method === "GET" && path === `/guilds/${GUILD}/webhooks`) return json(webhooks);
   if (method === "POST" && (m = path.match(/^\/channels\/(\d+)\/webhooks$/))) {
@@ -9341,6 +9500,14 @@ const server = Bun.serve<SocketData>({
     if (path === "/_control/stage-changes") return Response.json(stageChanges);
     if (path === "/_control/stage-instances") return Response.json(stageInstances);
     if (path === "/_control/logged-out-sessions") return Response.json(loggedOutSessions);
+    if (req.method === "POST" && path === "/_control/discoverable") {
+      discoverable = true;
+      return new Response("Server meets Discovery's requirements\n");
+    }
+    if (req.method === "POST" && path === "/_control/template-dirty" && template) {
+      template.is_dirty = true;
+      return new Response("the template is out of sync\n");
+    }
     if (req.method === "POST" && path === "/_control/decide-application") {
       const body: any = await req.json();
       const status = body.approved ? "APPROVED" : "REJECTED";

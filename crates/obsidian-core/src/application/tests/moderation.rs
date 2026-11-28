@@ -87,9 +87,14 @@ fn moderation_lists_safety_setup_with_manage_server_the_log_with_its_permission_
             SettingsSection::Profile,
             SettingsSection::Engagement,
             SettingsSection::BoostPerks,
+            SettingsSection::Template,
             SettingsSection::Members,
             SettingsSection::Invites,
-            SettingsSection::Safety
+            SettingsSection::Safety,
+            SettingsSection::AutoMod,
+            SettingsSection::Apps,
+            SettingsSection::Community,
+            SettingsSection::Discovery
         ]
     );
 }

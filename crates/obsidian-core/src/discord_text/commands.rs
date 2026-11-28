@@ -786,6 +786,13 @@ pub fn live(
     {
         return;
     }
+    if let Ok(Live::SettingsListChanged { guild, webhooks }) = &event {
+        let _ = events.send(Event::ServerListChanged {
+            server: discord::server_id(guild),
+            webhooks: *webhooks,
+        });
+        return;
+    }
     if let Ok(Live::Application {
         guild,
         approved,

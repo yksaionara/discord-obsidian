@@ -1508,6 +1508,120 @@ impl Api {
             .await
     }
 
+    /// What Server Discovery takes of a server, and whether it has it.
+    pub async fn discovery_requirements(&self, guild: &str) -> Result<Value> {
+        let path = format!("/guilds/{guild}/discovery-requirements");
+        self.json(self.request(Method::GET, &path)).await
+    }
+
+    /// A server's integrations: its apps, and Twitch and YouTube links.
+    pub async fn guild_integrations(&self, guild: &str) -> Result<Value> {
+        let path = format!("/guilds/{guild}/integrations");
+        self.json(self.request(Method::GET, &path)).await
+    }
+
+    /// Removes an app from a server, by its integration's id.
+    pub async fn delete_integration(&self, guild: &str, integration: &str) -> Result<()> {
+        let path = format!("/guilds/{guild}/integrations/{integration}");
+        self.empty(self.request(Method::DELETE, &path)).await
+    }
+
+    /// A server's AutoMod rules; AutoMod takes Manage Server.
+    pub async fn automod_rules(&self, guild: &str) -> Result<Value> {
+        let path = format!("/guilds/{guild}/auto-moderation/rules");
+        self.json(self.request(Method::GET, &path)).await
+    }
+
+    /// Sets up an AutoMod rule, or changes the one `rule` names.
+    pub async fn save_automod_rule(
+        &self,
+        guild: &str,
+        rule: Option<&str>,
+        body: &Value,
+    ) -> Result<Value> {
+        let (method, path) = match rule {
+            Some(rule) => (
+                Method::PATCH,
+                format!("/guilds/{guild}/auto-moderation/rules/{rule}"),
+            ),
+            None => (
+                Method::POST,
+                format!("/guilds/{guild}/auto-moderation/rules"),
+            ),
+        };
+        self.json(with_json(self.request(method, &path), body))
+            .await
+    }
+
+    pub async fn delete_automod_rule(&self, guild: &str, rule: &str) -> Result<()> {
+        let path = format!("/guilds/{guild}/auto-moderation/rules/{rule}");
+        self.empty(self.request(Method::DELETE, &path)).await
+    }
+
+    /// A server's own soundboard sounds, with who added each.
+    pub async fn guild_sounds(&self, guild: &str) -> Result<Value> {
+        let path = format!("/guilds/{guild}/soundboard-sounds");
+        self.json(self.request(Method::GET, &path)).await
+    }
+
+    /// Adds a sound to the server's soundboard, or changes the one `sound`
+    /// names.
+    pub async fn save_guild_sound(
+        &self,
+        guild: &str,
+        sound: Option<&str>,
+        body: &Value,
+    ) -> Result<Value> {
+        let (method, path) = match sound {
+            Some(sound) => (
+                Method::PATCH,
+                format!("/guilds/{guild}/soundboard-sounds/{sound}"),
+            ),
+            None => (Method::POST, format!("/guilds/{guild}/soundboard-sounds")),
+        };
+        self.json(with_json(self.request(method, &path), body))
+            .await
+    }
+
+    pub async fn delete_guild_sound(&self, guild: &str, sound: &str) -> Result<()> {
+        let path = format!("/guilds/{guild}/soundboard-sounds/{sound}");
+        self.empty(self.request(Method::DELETE, &path)).await
+    }
+
+    /// A server's templates, at most one; Server Template takes Manage
+    /// Server.
+    pub async fn guild_templates(&self, guild: &str) -> Result<Value> {
+        let path = format!("/guilds/{guild}/templates");
+        self.json(self.request(Method::GET, &path)).await
+    }
+
+    /// Makes the server's template, or renames it with its `code`; `body`
+    /// holds `name` and `description`.
+    pub async fn save_template(
+        &self,
+        guild: &str,
+        code: Option<&str>,
+        body: &Value,
+    ) -> Result<Value> {
+        let (method, path) = match code {
+            Some(code) => (Method::PATCH, format!("/guilds/{guild}/templates/{code}")),
+            None => (Method::POST, format!("/guilds/{guild}/templates")),
+        };
+        self.json(with_json(self.request(method, &path), body))
+            .await
+    }
+
+    /// Syncs the template with the server as it is now.
+    pub async fn sync_template(&self, guild: &str, code: &str) -> Result<Value> {
+        let path = format!("/guilds/{guild}/templates/{code}");
+        self.json(self.request(Method::PUT, &path)).await
+    }
+
+    pub async fn delete_template(&self, guild: &str, code: &str) -> Result<Value> {
+        let path = format!("/guilds/{guild}/templates/{code}");
+        self.json(self.request(Method::DELETE, &path)).await
+    }
+
     /// A server's webhooks, as Integrations › Webhooks lists them; it takes
     /// Manage Webhooks.
     pub async fn guild_webhooks(&self, guild: &str) -> Result<Value> {

@@ -114,18 +114,21 @@ pub use server_order::Drop as ServerDrop;
 #[cfg(feature = "discord")]
 pub use server_privacy::PrivacyDialog;
 pub use server_settings::{
-    ADD_MEMBERS_LIMIT, AFK_TIMEOUTS, AUDIT_ACTIONS, AUDIT_PAGE, AddMembers, AuditInput, AuditKind,
-    AuditLine, AuditLogPage, AuditRow, AuditSpan, AuditWords, BANS_BATCH, BANS_PER_PAGE, BOOSTED,
-    BanInput, BansPage, BoostPage, DEFAULT_ROLE_COLOR, DESCRIPTION_LIMIT, DeleteAsk,
+    ADD_MEMBERS_LIMIT, AFK_TIMEOUTS, AUDIT_ACTIONS, AUDIT_PAGE, AUTOMOD_KINDS, AddMembers,
+    AppInput, AppsPage, AuditInput, AuditKind, AuditLine, AuditLogPage, AuditRow, AuditSpan,
+    AuditWords, AutoModInput, AutoModPage, BANS_BATCH, BANS_PER_PAGE, BOOSTED, BanInput, BansPage,
+    BoostPage, CommunityInput, CommunityPage, DEFAULT_ROLE_COLOR, DESCRIPTION_LIMIT, DeleteAsk,
     EMOJI_NAME_LIMIT, EmojiInput, EmojiPage, EmojiUpload, EngagementPage, ExpressionRules,
     FILTER_ALL, HIGHEST_VERIFICATION, InviteInput, InvitesPage, LEVEL_BOOSTS, MEMBER_PAGE_SIZES,
-    MEMBER_SORTS, MEMBERS_CHUNK, MemberInput, MembersPage, MfaRule, Ownership, OwnershipInput,
-    PAUSE_HOURS, Page as SettingsPage, PermissionGroup, PermissionInfo, PermissionLock,
-    ProfilePage, ROLE_COLORS, ROLE_NAME_LIMIT, ROLE_PERMISSIONS, RoleConfirm, RoleDraft, RoleInput,
-    RoleLock, RoleRules, RoleTab, RolesPage, SETUP_TIPS, STICKER_DESCRIPTION_LIMIT,
-    STICKER_NAME_LIMIT, SafetyChoice, SafetyPage, SecurityDraft, ServerSettings, SettingsChoice,
-    SettingsText, SettingsToggle, StickerCard, StickerDraft, StickerInput, StickersPage,
-    TransferAsk, WELCOME, WELCOME_STICKER, WebhookInput, WebhooksPage, emoji_name,
+    MEMBER_SORTS, MEMBERS_CHUNK, MENTION_LIMIT_MAX, MemberInput, MembersPage, MfaRule, Ownership,
+    OwnershipInput, PAUSE_HOURS, Page as SettingsPage, PermissionGroup, PermissionInfo,
+    PermissionLock, ProfilePage, ROLE_COLORS, ROLE_NAME_LIMIT, ROLE_PERMISSIONS, RoleConfirm,
+    RoleDraft, RoleInput, RoleLock, RoleRules, RoleTab, RolesPage, RuleDraft, SETUP_TIPS,
+    SOUND_NAME_LIMIT, SOUND_SLOTS, STICKER_DESCRIPTION_LIMIT, STICKER_NAME_LIMIT, SafetyChoice,
+    SafetyPage, SecurityDraft, ServerSettings, SettingsChoice, SettingsText, SettingsToggle,
+    SoundDraft, SoundInput, SoundsPage, StickerCard, StickerDraft, StickerInput, StickersPage,
+    TEMPLATE_DESCRIPTION_LIMIT, TEMPLATE_NAME_LIMIT, TemplateInput, TemplatePage, TransferAsk,
+    WELCOME, WELCOME_STICKER, WebhookInput, WebhooksPage, emoji_name,
 };
 #[cfg(feature = "discord")]
 pub use slash::{
@@ -2166,6 +2169,15 @@ pub enum Action {
     Bans(BanInput),
     /// Something done on Webhooks in a server's settings.
     Webhooks(WebhookInput),
+    /// Something done on Server Template in a server's settings.
+    Template(TemplateInput),
+    /// Something done on Soundboard in a server's settings.
+    Sounds(SoundInput),
+    /// Something done on AutoMod in a server's settings.
+    AutoMod(AutoModInput),
+    /// Something done on Community or Discovery, or Apps.
+    Community(CommunityInput),
+    Apps(AppInput),
     /// Something done on Audit Log in a server's settings.
     AuditLog(AuditInput),
     /// Answer the two-factor prompt: use another method, or with none
@@ -2596,7 +2608,13 @@ fn pictures_on_screen<'a>(
                     | server_settings::Page::Safety(_)
                     | server_settings::Page::AuditLog(_)
                     | server_settings::Page::Bans(_)
-                    | server_settings::Page::Webhooks(_),
+                    | server_settings::Page::Webhooks(_)
+                    | server_settings::Page::Template(_)
+                    | server_settings::Page::Sounds(_)
+                    | server_settings::Page::AutoMod(_)
+                    | server_settings::Page::Community(_)
+                    | server_settings::Page::Discovery(_)
+                    | server_settings::Page::Apps(_),
                 )
                 | None => (None, None),
             };
@@ -3691,6 +3709,11 @@ impl Application {
             Action::Ownership(input) => self.ownership_input(input),
             Action::Invites(input) => self.invite_input(input),
             Action::Webhooks(input) => self.webhook_input(input),
+            Action::Template(input) => self.template_input(input),
+            Action::Sounds(input) => self.sound_input(input),
+            Action::AutoMod(input) => self.automod_input(input),
+            Action::Community(input) => self.community_input(input),
+            Action::Apps(input) => self.app_input(input),
             Action::Bans(input) => self.ban_input(input),
             Action::AuditLog(input) => self.audit_log_input(input),
             Action::CloseServerSettings => {
@@ -4390,6 +4413,11 @@ impl Application {
             } => return self.members_found(server, query, result),
             Event::MembersIndexing { server, query } => self.members_indexing(server, query),
             Event::InvitesLoaded { server, result } => self.invites_loaded(server, result),
+            Event::TemplateChanged { server, result } => self.template_changed(server, result),
+            Event::SoundsChanged { server, result } => self.sounds_changed(server, result),
+            Event::AutoModChanged { server, result } => self.automod_changed(server, result),
+            Event::CommunityChanged { server, result } => self.community_changed(server, result),
+            Event::AppsChanged { server, result } => self.apps_changed(server, result),
             Event::WebhooksChanged {
                 server,
                 made,
@@ -4416,6 +4444,9 @@ impl Application {
             } => self.stickers_changed(server, form, result, stickers),
             Event::ServerStickers { server, stickers } => self.server_stickers(server, stickers),
             Event::PinsChanged { room } => return self.pins_changed(room),
+            Event::ServerListChanged { server, webhooks } => {
+                return self.server_list_changed(&server, webhooks);
+            }
             #[cfg(feature = "discord")]
             Event::ApplicationDecided {
                 server,

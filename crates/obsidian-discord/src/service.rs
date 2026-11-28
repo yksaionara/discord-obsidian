@@ -536,6 +536,12 @@ pub enum Live {
     /// This account saved a message, here or on another of its devices: a
     /// bookmark, or a reminder.
     Saved(Box<crate::saved::Saved>),
+    /// A server's webhooks (`webhooks`) or apps changed, for an open page
+    /// of its settings that lists them.
+    SettingsListChanged {
+        guild: String,
+        webhooks: bool,
+    },
     /// The server's moderators approved or rejected this account's
     /// membership application, with their reason for a rejection.
     Application {
@@ -1691,6 +1697,160 @@ impl Discord {
     ) -> Result<server_settings::GuildSettings> {
         let settings = self.api.modify_guild(guild, body).await?;
         Ok(server_settings::parse_guild(&settings))
+    }
+
+    /// What Server Discovery takes of a server, and whether it has it.
+    pub async fn discovery_requirements(
+        &self,
+        guild: &str,
+    ) -> Result<crate::community::Requirements> {
+        let needs = self.api.discovery_requirements(guild).await?;
+        Ok(crate::community::Requirements::parse(&needs))
+    }
+
+    /// A server's apps.
+    pub async fn guild_apps(&self, guild: &str) -> Result<Vec<crate::community::App>> {
+        let listed = self.api.guild_integrations(guild).await?;
+        Ok(crate::community::App::list(&listed))
+    }
+
+    pub async fn remove_app(&self, guild: &str, integration: &str) -> Result<()> {
+        self.api.delete_integration(guild, integration).await
+    }
+
+    /// A server's AutoMod rules.
+    pub async fn automod_rules(&self, guild: &str) -> Result<Vec<crate::automod::Rule>> {
+        let listed = self.api.automod_rules(guild).await?;
+        Ok(crate::automod::Rule::list(&listed))
+    }
+
+    /// Sets up a rule of `trigger`, as Discord's client sets one up.
+    pub async fn create_automod_rule(
+        &self,
+        guild: &str,
+        trigger: crate::automod::Trigger,
+        keywords: &[String],
+        presets: &[u64],
+        mention_limit: u64,
+    ) -> Result<()> {
+        let body = crate::automod::create_body(trigger, keywords, presets, mention_limit);
+        self.api
+            .save_automod_rule(guild, None, &body)
+            .await
+            .map(drop)
+    }
+
+    /// Changes what a rule looks for, keeping the rest of its trigger.
+    pub async fn change_automod_rule(
+        &self,
+        guild: &str,
+        rule: &str,
+        keywords: &[String],
+        presets: &[u64],
+        mention_limit: Option<u64>,
+    ) -> Result<()> {
+        let listed = self.automod_rules(guild).await?;
+        let Some(found) = listed.iter().find(|known| known.id == rule) else {
+            anyhow::bail!("That rule is gone.");
+        };
+        let body = found.change_body(keywords, presets, mention_limit);
+        self.api
+            .save_automod_rule(guild, Some(rule), &body)
+            .await
+            .map(drop)
+    }
+
+    pub async fn enable_automod_rule(&self, guild: &str, rule: &str, enabled: bool) -> Result<()> {
+        let body = serde_json::json!({"enabled": enabled});
+        self.api
+            .save_automod_rule(guild, Some(rule), &body)
+            .await
+            .map(drop)
+    }
+
+    pub async fn delete_automod_rule(&self, guild: &str, rule: &str) -> Result<()> {
+        self.api.delete_automod_rule(guild, rule).await
+    }
+
+    /// A server's own soundboard sounds.
+    pub async fn guild_sounds(
+        &self,
+        guild: &str,
+    ) -> Result<Vec<crate::server_sounds::ServerSound>> {
+        let listed = self.api.guild_sounds(guild).await?;
+        Ok(crate::server_sounds::list(&listed))
+    }
+
+    /// Adds a sound from `file`, which must be an MP3 or Ogg of up to 512
+    /// KB, or changes the one `sound` names.
+    pub async fn save_guild_sound(
+        &self,
+        guild: &str,
+        sound: Option<&str>,
+        name: &str,
+        volume: f32,
+        emoji: &crate::server_sounds::SoundEmoji,
+        file: Option<&std::path::Path>,
+    ) -> Result<()> {
+        use crate::server_sounds::{MAX_BYTES, change_body, create_body, mime};
+        let body = match file {
+            Some(file) => {
+                let file_name = file
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned());
+                let Some(mime) = file_name.as_deref().and_then(mime) else {
+                    anyhow::bail!("Discord takes MP3 and Ogg sounds.");
+                };
+                let size = tokio::fs::metadata(file).await?.len();
+                if size > MAX_BYTES {
+                    anyhow::bail!("That file is over 512 KB, the most a sound may be.");
+                }
+                let bytes = tokio::fs::read(file).await?;
+                create_body(name, volume, emoji, mime, &bytes)
+            }
+            None => change_body(name, volume, emoji),
+        };
+        self.api
+            .save_guild_sound(guild, sound, &body)
+            .await
+            .map(drop)
+    }
+
+    pub async fn delete_guild_sound(&self, guild: &str, sound: &str) -> Result<()> {
+        self.api.delete_guild_sound(guild, sound).await
+    }
+
+    /// A server's template, if it has one.
+    pub async fn template(&self, guild: &str) -> Result<Option<crate::templates::Template>> {
+        let listed = self.api.guild_templates(guild).await?;
+        Ok(crate::templates::Template::first(&listed))
+    }
+
+    /// Makes the server's template, or renames the one with `code`, and
+    /// gives it as Discord answers.
+    pub async fn save_template(
+        &self,
+        guild: &str,
+        code: Option<&str>,
+        name: &str,
+        description: &str,
+    ) -> Result<Option<crate::templates::Template>> {
+        let body = serde_json::json!({"name": name, "description": description});
+        let saved = self.api.save_template(guild, code, &body).await?;
+        Ok(crate::templates::Template::parse(&saved))
+    }
+
+    pub async fn sync_template(
+        &self,
+        guild: &str,
+        code: &str,
+    ) -> Result<Option<crate::templates::Template>> {
+        let synced = self.api.sync_template(guild, code).await?;
+        Ok(crate::templates::Template::parse(&synced))
+    }
+
+    pub async fn delete_template(&self, guild: &str, code: &str) -> Result<()> {
+        self.api.delete_template(guild, code).await.map(drop)
     }
 
     /// A server's webhooks, as Discord lists them.

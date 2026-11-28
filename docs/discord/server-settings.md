@@ -20,9 +20,11 @@ permission:
 - Boost Perks, with Manage Server: the server's banner and invite
   background, each locked until its boost level, and the boost progress
   bar.
-- [Emoji](#emoji) and [Stickers](#stickers), under Expression, with
-  Manage Expressions or Create Expressions: the server's custom emoji and
-  stickers.
+- [Server Template](#server-template), with Manage Server: the server's
+  template and its link.
+- [Emoji](#emoji), [Stickers](#stickers) and [Soundboard](#soundboard),
+  under Expression, with Manage Expressions or Create Expressions: the
+  server's custom emoji, stickers and sounds.
 - [Members](#members), under People, with any of Manage Server, Kick, Ban
   or Time Out Members, Manage Roles and Manage Nicknames: the server's
   members, found by name or id.
@@ -33,24 +35,33 @@ permission:
 - [Safety Setup](#safety-setup), with Manage Server, under Moderation: the
   verification level, whether moderators need two-factor authentication,
   and the sensitive content filter.
+- [AutoMod](#automod), with Manage Server, under Moderation: rules that
+  block messages and keep words out of members' names.
 - [Audit Log](#audit-log), with View Audit Log, under Moderation: who did
   what in the server.
 - [Bans](#bans), with Ban Members or View Audit Log, under Moderation: the
   server's bans, and revoking one, which takes Ban Members.
 - [Webhooks](#webhooks), with Manage Webhooks, under Apps: the server's
   webhooks, making, renaming, moving and deleting them.
+- [Apps](#apps), with Manage Server, under Apps: the server's apps and
+  bots, and removing one.
+- [Community and Discovery](#community-and-discovery), with Manage Server,
+  under Community: turning Community on, its channels, and listing the
+  server in Discovery.
 - [Delete Server](#delete-server-and-transfer-ownership), last, in red
   after a line, for the owner: deleting the server.
 
 A heading with no page under it doesn't show, so someone who may only
 manage roles sees People alone.
 
-Discord's other pages, from Server Tag to Templates, are left out on
-purpose; the plan is kept outside the repository.
+Discord's other pages, Server Tag, Widget, Onboarding, Server Insights,
+Server Subscriptions and the App Directory, are left out on purpose: they
+are Discord's own products and its analytics, or open Discord's web
+pages.
 
 Only the open page's settings are held, from when it opens to when it
 closes: opening a page asks Discord for it, and leaving it drops it. Each
-page but Members, Invites, Safety Setup, Audit Log, Bans and Webhooks, which act at
+page but Server Template, Soundboard, AutoMod, Apps, Community, Discovery, Members, Invites, Safety Setup, Audit Log, Bans and Webhooks, which act at
 once as Discord's do, edits a draft against what Discord sent. Once the draft differs,
 Discord's bar shows over the bottom of the page, "Careful — you have
 unsaved changes!", with Reset and Save Changes; until one is chosen,
@@ -404,6 +415,90 @@ Bans is open, GUILD_BAN_ADD adds a ban made elsewhere, without a reason as
 in Discord's client, and GUILD_BAN_REMOVE takes one off. The page holds the
 bans fetched, and only the page shown has rows and asks for avatars.
 
+## Apps
+
+Apps lists the server's apps and bots from `GET /guilds/{id}/integrations`,
+Discord's own kind (`type` "discord"), leaving out Twitch and YouTube links:
+each with its icon, name and who added it. Remove asks first, then sends
+`DELETE /guilds/{id}/integrations/{id}`, which takes the app and its
+commands out of the server, and the list is asked for again. An app's
+command permissions stay in Discord's own app.
+
+## Community and Discovery
+
+Community, off, is Discord's Enable Community (`community.rs`,
+`server_settings/community.rs`, `ui/community.slint`): what it sets, with a
+check for each already met, "Verified email required" (verification level
+Low or higher) and "Scan media content from all members" (explicit content
+filter 2); a RULES OR GUIDELINES CHANNEL and a COMMUNITY UPDATES CHANNEL
+picked from the server's text channels; and Enable Community once both are
+picked. It sends one `PATCH /guilds/{id}` with `COMMUNITY` added to the
+server's features, its verification level raised to Low if it was lower,
+the filter at 2, and `rules_channel_id` and `public_updates_channel_id`.
+On, the page is Community Overview: the two channels, each saved as it's
+picked, and Disable Community, which asks first and sends the features
+without `COMMUNITY`, `DISCOVERABLE` and `WELCOME_SCREEN_ENABLED`, and both
+channels null, as Discord's client does.
+
+Discovery, for a Community server, lists `GET
+/guilds/{id}/discovery-requirements`: at least `minimum_size` members, at
+least `minimum_age` (in days, shown in weeks) old, a safe environment and
+healthy engagement, each checked when met; Enable Discovery, once
+`sufficient`, adds `DISCOVERABLE` to the features, and Disable Discovery
+takes it away. Discovery's category, keywords and welcome page stay in
+Discord's own app.
+
+## AutoMod
+
+AutoMod is Discord's (`automod.rs`, `server_settings/automod.rs`,
+`ui/automod.slint`): the server's rules from
+`GET /guilds/{id}/auto-moderation/rules`, on a card for each kind, in
+Discord's order: Block Commonly Flagged Words (`trigger_type` 4, Discord's
+Profanity, Sexual Content and Slurs lists), Block Mention Spam (5, a limit
+of unique mentions up to 50, 20 by default), Block Suspected Spam Content
+(3), Block Custom Words (1, up to six rules) and Block Words in Member
+Profile Names (6). A kind with room offers Set Up, which for suspected spam
+sends `POST /guilds/{id}/auto-moderation/rules` at once, and otherwise asks
+first for the words, one to a line or between commas, the lists, or the
+limit. A new rule is on and named as its card, as Discord's client sets one
+up: it blocks the message (action 1), or for a name, the member's
+interactions (action 4), for everyone. Each rule has its switch, Edit, which
+sends `PATCH` there with the rule's `trigger_metadata` as it was and the
+words, lists or limit in place, so what Discord Obsidian doesn't show, such as an
+allow list, stays; and Delete, which asks first. Exemptions, alerts and
+timeouts stay as Discord's own app sets them.
+
+## Soundboard
+
+Soundboard is Discord's (`server_sounds.rs`, `server_settings/sounds.rs`,
+`ui/server_sounds.slint`): the server's own sounds from
+`GET /guilds/{id}/soundboard-sounds`, "3 of 8 slots used" by its boost
+level's 8, 24, 36 or 48 slots, each with its emoji, name, who added it, and
+edit and delete buttons; one out of its slots shows dimmed. Upload Sound,
+while there's a slot, opens a dialog: FILE, an MP3 or Ogg chosen with
+Browse, which names the sound after it; SOUND NAME, 2 to 32 characters;
+RELATED EMOJI, a Unicode emoji typed in, where Discord's has a picker;
+and SOUND VOLUME. Upload reads the file only then, refuses another kind or
+one over 512 KB, and sends `POST /guilds/{id}/soundboard-sounds` with it as
+a base64 data URI. A sound's edit opens the same dialog without its file,
+and Save sends `PATCH /guilds/{id}/soundboard-sounds/{sound}`; delete asks
+first, then sends `DELETE` there. Each change asks for the list again; a
+refusal shows in the dialog, or on the page for a delete.
+
+## Server Template
+
+Server Template is Discord's (`templates.rs`, `server_settings/template.rs`,
+`ui/template.slint`): what a template copies and what it doesn't, then,
+with no template, Template Title (1 to 100 characters), Template Description
+(up to 120) and Generate Template, `POST /guilds/{id}/templates`. With one,
+from `GET /guilds/{id}/templates`, its Template Link,
+`https://discord.new/{code}`, with Copy and how often it was used; the same
+fields with Save Changes, `PATCH /guilds/{id}/templates/{code}`, which waits
+for a change; "Your server is out of sync with your server template. Sync
+template?" with Sync Template, `PUT` there, while `is_dirty`; and Delete
+Template, which asks first and sends `DELETE` there. The page acts at once,
+with its own buttons where Discord's has its bar.
+
 ## Webhooks
 
 Webhooks is Discord's Integrations › Webhooks (`webhooks.rs`,
@@ -421,7 +516,9 @@ server's text channels, saved as it's picked (`channel_id`); Copy Webhook
 URL, for one that takes messages, `https://discord.com/api/webhooks/{id}/{token}`;
 and Delete Webhook, which asks first and sends `DELETE /webhooks/{id}`.
 After each change Discord Obsidian asks for the list again, which is small, and
-holds only that while the page is open.
+holds only that while the page is open; WEBHOOKS_UPDATE, for a change made
+elsewhere, asks again too, keeping the open row. On Apps,
+GUILD_INTEGRATIONS_UPDATE does the same.
 
 ## Delete Server and Transfer Ownership
 
