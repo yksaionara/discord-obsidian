@@ -142,8 +142,17 @@ pub fn is_cached(glyph: &str, px: f32, scale: f32) -> bool {
 mod tests {
     use super::*;
 
+    /// Slint's fonts come with a platform; without a display none starts on
+    /// its own, so the tests start Slint's testing one, each on its thread.
+    fn platform() {
+        let _ = slint::platform::set_platform(Box::new(
+            i_slint_backend_testing::TestingBackend::new(Default::default()),
+        ));
+    }
+
     #[test]
     fn an_emoji_becomes_a_picture_of_the_size_the_display_needs() {
+        platform();
         let drawn = picture("🍕", 36., 1.).expect("the system emoji font draws a pizza");
         assert_eq!(
             (drawn.size().width, drawn.size().height),
@@ -158,6 +167,7 @@ mod tests {
 
     #[test]
     fn a_sequence_the_font_shapes_keeps_its_glyphs() {
+        platform();
         // A family is joined by shaping, which this picture path does not do.
         assert!(picture("👨‍👩‍👧", 36., 1.).is_none());
         // So is a flag, made of two letters the font joins.

@@ -709,9 +709,17 @@ mod linux {
                 0o600
             );
 
-            // As in a read-only store, the setting fails and the list stays.
+            // As in a read-only store, the setting fails and the list stays;
+            // root writes past a mode of 400, so there's nothing to see as it.
             let before = read(&target);
             std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400)).unwrap();
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .open(&target)
+                .is_ok()
+            {
+                return;
+            }
             assert!(apply(&folders.list, &folders.previous, false).is_err());
             assert_eq!(read(&target), before);
             assert!(
