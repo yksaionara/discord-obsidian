@@ -41,7 +41,7 @@ pub fn devices(value: &Value) -> Vec<Device> {
             })
         })
         .collect();
-    devices.sort_by(|a, b| b.last_used_ms.cmp(&a.last_used_ms));
+    devices.sort_by_key(|device| std::cmp::Reverse(device.last_used_ms));
     devices
 }
 
