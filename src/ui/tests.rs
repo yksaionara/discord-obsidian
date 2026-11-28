@@ -5110,6 +5110,7 @@ fn a_discord_servers_menus_show_and_change_its_notifications() {
             "Mute server",
             "Notification settings",
             "Hide muted channels",
+            "Privacy settings",
             "Edit server profile",
             "Leave server",
             "Copy link",
@@ -5153,6 +5154,7 @@ fn a_discord_servers_menus_show_and_change_its_notifications() {
         texts(window.get_menu_rows()),
         [
             "Notification settings",
+            "Privacy settings",
             "Edit server profile",
             "Hide muted channels",
             "Leave server"

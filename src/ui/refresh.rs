@@ -2852,6 +2852,8 @@ impl Adapter {
         self.show_joining(window);
         #[cfg(feature = "discord")]
         self.show_devices(window);
+        #[cfg(feature = "discord")]
+        self.show_server_privacy(window);
         let state = &self.app.state;
         let add_friend = state.add_friend.as_ref();
         if add_friend.is_some() && !window.get_add_friend_open() {

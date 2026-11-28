@@ -234,6 +234,7 @@ pub(super) fn menu(adapter: &Adapter, id: &str, person: bool) -> Menu {
                 // Its own group, as in Discord's.
                 MenuChoice::TransferOwnership => 9,
                 MenuChoice::ServerSettings
+                | MenuChoice::PrivacySettings
                 | MenuChoice::EditServerProfile
                 | MenuChoice::CreateChannel
                 | MenuChoice::CreateCategory
@@ -467,6 +468,7 @@ fn label(icons: &Icons, choice: MenuChoice, in_call: bool) -> (&'static str, &sl
         MenuChoice::LeaveThread => ("Leave thread", &icons.leave),
         MenuChoice::EditServerProfile => ("Edit server profile", &icons.rename),
         MenuChoice::ServerSettings => ("Server settings", &icons.settings),
+        MenuChoice::PrivacySettings => ("Privacy settings", &icons.roles),
     }
 }
 
@@ -1179,6 +1181,7 @@ pub(super) fn choose(
             }
         }
         MenuChoice::ServerSettings => Some(Action::OpenServerSettings(target)),
+        MenuChoice::PrivacySettings => Some(Action::OpenServerPrivacy(target)),
         // A server's notifications change above; their rows are submenus.
         MenuChoice::MuteServer
         | MenuChoice::UnmuteServer
@@ -1231,7 +1234,7 @@ pub(super) fn server_change(
     }
 }
 
-const CHOICES: [MenuChoice; 76] = [
+const CHOICES: [MenuChoice; 77] = [
     MenuChoice::MarkRead,
     MenuChoice::MoveUp,
     MenuChoice::MoveDown,
@@ -1294,6 +1297,7 @@ const CHOICES: [MenuChoice; 76] = [
     MenuChoice::LeaveThread,
     MenuChoice::EditServerProfile,
     MenuChoice::ServerSettings,
+    MenuChoice::PrivacySettings,
     MenuChoice::LocalMute,
     MenuChoice::SoundboardMute,
     MenuChoice::SelfMute,
@@ -1375,6 +1379,7 @@ fn choice_id(choice: MenuChoice) -> &'static str {
         MenuChoice::LeaveThread => "leave-thread",
         MenuChoice::EditServerProfile => "edit-server-profile",
         MenuChoice::ServerSettings => "server-settings",
+        MenuChoice::PrivacySettings => "privacy-settings",
         MenuChoice::LocalMute => "local-mute",
         MenuChoice::SoundboardMute => "soundboard-mute",
         MenuChoice::SelfMute => "self-mute",

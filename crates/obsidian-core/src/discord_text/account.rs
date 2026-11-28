@@ -377,6 +377,29 @@ pub(super) fn command(
         }
         return None;
     }
+    if let Command::Discord(DiscordCommand::ServerPrivacy { guild, change }) = command {
+        let events = events.clone();
+        let server = discord::server_id(&guild);
+        match discord {
+            Ok(discord) => {
+                let discord = discord.clone();
+                tokio::spawn(async move {
+                    let result = discord
+                        .server_privacy(&guild, change)
+                        .await
+                        .map_err(|error| format!("{error:#}"));
+                    let _ = events.send(Event::ServerPrivacy { server, result });
+                });
+            }
+            Err(why) => {
+                let _ = events.send(Event::ServerPrivacy {
+                    server,
+                    result: Err(why.into()),
+                });
+            }
+        }
+        return None;
+    }
     if let Command::Discord(DiscordCommand::Devices | DiscordCommand::LogOutDevices(_)) = &command {
         let events = events.clone();
         match discord {

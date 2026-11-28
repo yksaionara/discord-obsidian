@@ -54,6 +54,8 @@ mod scheduled_event;
 mod select_menus;
 mod server;
 mod server_order;
+#[cfg(feature = "discord")]
+mod server_privacy;
 mod server_settings;
 mod session;
 #[cfg(feature = "discord")]
@@ -109,6 +111,8 @@ pub use saved::{
 pub use scheduled_event::EventDialog;
 pub use select_menus::{OpenSelect, SelectChoice};
 pub use server_order::Drop as ServerDrop;
+#[cfg(feature = "discord")]
+pub use server_privacy::PrivacyDialog;
 pub use server_settings::{
     ADD_MEMBERS_LIMIT, AFK_TIMEOUTS, AUDIT_ACTIONS, AUDIT_PAGE, AddMembers, AuditInput, AuditKind,
     AuditLine, AuditLogPage, AuditRow, AuditSpan, AuditWords, BANS_BATCH, BANS_PER_PAGE, BOOSTED,
@@ -480,6 +484,9 @@ pub struct AppState {
     /// Settings › Devices, while it's open.
     #[cfg(feature = "discord")]
     pub devices: Option<devices::Devices>,
+    /// A server's Privacy Settings, while they show.
+    #[cfg(feature = "discord")]
+    pub server_privacy: Option<server_privacy::PrivacyDialog>,
     /// The application a clicked authorization link opened, while its
     /// dialog is open.
     pub oauth: Option<OAuthDialog>,
@@ -2040,6 +2047,12 @@ pub enum Action {
         room: String,
         topic: Option<String>,
     },
+    /// A Discord server's Privacy Settings open, by its server id; one of
+    /// their switches turns (0 Direct Messages, 1 Message requests, 2 Share
+    /// my activity, 3 Activity joining); or they close.
+    OpenServerPrivacy(String),
+    SetServerPrivacy(u8, bool),
+    CloseServerPrivacy,
     /// Settings › Devices opened or closed.
     OpenDevices(bool),
     /// Log a device out, by its session hash, or with none every other one.
@@ -3538,6 +3551,28 @@ impl Application {
             Action::FinishJoining => self.finish_joining(),
             Action::SetStage { room, topic } => self.set_stage(room, topic),
             #[cfg(feature = "discord")]
+            Action::OpenServerPrivacy(server) => self.open_server_privacy(server),
+            #[cfg(feature = "discord")]
+            Action::SetServerPrivacy(switch, on) => {
+                use obsidian_discord::privacy::Switch;
+                let switch = match switch {
+                    0 => Switch::DirectMessages,
+                    1 => Switch::MessageRequests,
+                    2 => Switch::Activity,
+                    _ => Switch::Joining,
+                };
+                self.set_server_privacy(switch, on)
+            }
+            #[cfg(feature = "discord")]
+            Action::CloseServerPrivacy => {
+                self.state.server_privacy = None;
+                vec![]
+            }
+            #[cfg(not(feature = "discord"))]
+            Action::OpenServerPrivacy(_)
+            | Action::SetServerPrivacy(..)
+            | Action::CloseServerPrivacy => vec![],
+            #[cfg(feature = "discord")]
             Action::OpenDevices(true) => self.open_devices(),
             #[cfg(feature = "discord")]
             Action::OpenDevices(false) => {
@@ -4253,6 +4288,8 @@ impl Application {
             Event::InviteResolved { code, result } => return self.invite_resolved(code, result),
             Event::JoinCaptcha { code, page } => return self.join_captcha(code, page),
             Event::ServerJoined { code, result } => return self.server_joined(code, result),
+            #[cfg(feature = "discord")]
+            Event::ServerPrivacy { server, result } => self.server_privacy_came(server, result),
             #[cfg(feature = "discord")]
             Event::Devices(result) => self.devices_came(result),
             #[cfg(feature = "discord")]

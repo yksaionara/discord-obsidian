@@ -147,6 +147,9 @@ pub enum MenuChoice {
     /// Open a Discord server's settings, to the pages this account may
     /// change.
     ServerSettings,
+    /// A Discord server's Privacy Settings: DMs, message requests and
+    /// activity from its members.
+    PrivacySettings,
 }
 
 /// How long [`MenuChoice::Mute`] mutes for, as Discord's client offers.

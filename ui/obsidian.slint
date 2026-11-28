@@ -62,6 +62,7 @@ import { PostTag, PostRow, PostTagChoice, ForumPanel } from "forum.slint";
 import { BrowseRow, BrowseScreen } from "browse.slint";
 import { ReminderDay, ReminderDialog } from "reminder.slint";
 import { StageDialog } from "stage.slint";
+import { PrivacyDialog } from "privacy.slint";
 import { FolderDialog } from "folder.slint";
 import { JoinField, JoinOption, JoiningDialog, JoiningPrompt } from "joining.slint";
 
@@ -2503,6 +2504,17 @@ export component ObsidianWindow inherits Window {
     // In a stage call: 1 audience, 2 hand raised, 3 speaking; see CallControls.
     in property <int> stage-call;
     callback stage-action;
+    // A server's Privacy Settings, from its menu; see PrivacyDialog.
+    in property <bool> privacy-open;
+    in property <string> privacy-name;
+    in property <bool> privacy-loaded;
+    in property <bool> privacy-direct-messages;
+    in property <bool> privacy-message-requests;
+    in property <bool> privacy-activity;
+    in property <bool> privacy-joining;
+    in property <string> privacy-error;
+    callback privacy-toggled(int, bool);
+    callback close-privacy;
     // A stage moderator's Start, Edit and End Stage; see StageDialog.
     in property <bool> stage-moderator;
     in property <bool> stage-live;
@@ -5136,6 +5148,15 @@ export component ObsidianWindow inherits Window {
         pick-time(index) => { root.custom-reminder-time-pick(index); }
         save => { root.save-custom-reminder(); }
         close => { root.close-custom-reminder(); }
+    }
+    privacy-motion := PopupMotion { open: root.privacy-open; }
+    if privacy-motion.shown: PrivacyDialog {
+        motion: privacy-motion.amount;
+        name: root.privacy-name; loaded: root.privacy-loaded; error: root.privacy-error;
+        direct-messages: root.privacy-direct-messages; message-requests: root.privacy-message-requests;
+        activity: root.privacy-activity; joining: root.privacy-joining;
+        toggled(switch, on) => { root.privacy-toggled(switch, on); }
+        close => { root.close-privacy(); }
     }
     stage-motion := PopupMotion { open: root.stage-dialog > 0 && root.stage-moderator; }
     property <int> stage-shown: 1;

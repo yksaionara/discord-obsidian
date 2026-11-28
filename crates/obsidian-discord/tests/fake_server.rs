@@ -7858,3 +7858,35 @@ fn sending<'a>(nonce: &'a str, reply: Option<&'a str>) -> obsidian_discord::api:
         voice: None,
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn changes_a_servers_privacy_settings() {
+    use obsidian_discord::privacy::Switch;
+    let Fixture {
+        _fake,
+        discord,
+        guild,
+        ..
+    } = Fixture::start("changes_a_servers_privacy_settings").await;
+    let shown = discord.server_privacy(&guild, None).await.unwrap();
+    assert!(shown.direct_messages && shown.message_requests && shown.activity && shown.joining);
+    let shown = discord
+        .server_privacy(&guild, Some((Switch::DirectMessages, false)))
+        .await
+        .unwrap();
+    assert!(!shown.direct_messages);
+    // A second change keeps the first: the whole of `privacy` goes each time.
+    let shown = discord
+        .server_privacy(&guild, Some((Switch::Activity, false)))
+        .await
+        .unwrap();
+    assert!(!shown.direct_messages && !shown.activity);
+    let shown = discord.server_privacy(&guild, None).await.unwrap();
+    assert!(!shown.direct_messages && !shown.activity && shown.joining);
+    let shown = discord
+        .server_privacy(&guild, Some((Switch::DirectMessages, true)))
+        .await
+        .unwrap();
+    assert!(shown.direct_messages && !shown.activity);
+}

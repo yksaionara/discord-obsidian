@@ -83,7 +83,7 @@ sends 1–6, 8, 13, 18–22, 31, 37, 40 and 43 (`gateway.rs`). Of the rest:
 The rest of the way to the official client, by how often someone using
 Discord meets it. Each lands with its own doc section when it's done.
 
-8. Server privacy settings, and the server settings pages not done yet:
+8. The server settings pages not done yet:
    Integrations and webhooks, Soundboard, AutoMod, Server Template,
    Community and Discovery.
 

@@ -17,12 +17,13 @@ pub struct ListedCategory {
 }
 
 /// The server menu's choices its header's dropdown lists, in its order.
-const HEADER: [MenuChoice; 9] = [
+const HEADER: [MenuChoice; 10] = [
     MenuChoice::Invite,
     MenuChoice::ServerSettings,
     MenuChoice::CreateChannel,
     MenuChoice::CreateCategory,
     MenuChoice::ServerNotifications,
+    MenuChoice::PrivacySettings,
     MenuChoice::EditServerProfile,
     MenuChoice::ShowAllChannels,
     MenuChoice::HideMuted,
@@ -224,6 +225,9 @@ impl Application {
         }
         if self.state.discord_online && !self.settings_sections(id).is_empty() {
             choices.push(MenuChoice::ServerSettings);
+        }
+        if self.state.discord_online {
+            choices.push(MenuChoice::PrivacySettings);
         }
         // One's own profile there, which anyone may change something of.
         if self.state.discord_online && self.state.discord_user.is_some() {

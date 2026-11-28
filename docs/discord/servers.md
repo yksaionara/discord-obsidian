@@ -675,6 +675,22 @@ first, with Discord's words, then sends `DELETE /users/@me/guilds/{id}` with
 such a GUILD_DELETE, and Discord Obsidian goes to the DMs if it was open. The owner
 isn't offered it: Discord has them transfer or delete the server instead.
 
-A server's privacy settings, which Discord's menu also has, are left for
-later: they live in the settings protobuf's guild entries, which Discord Obsidian
-would have to read and write back whole, beyond a menu's reach.
+## Privacy settings
+
+Privacy settings, in a server's menu after Server settings and in its
+header's dropdown after Notification settings, opens Discord's "Privacy
+Settings—Name" (`privacy.rs`, `application/server_privacy.rs`,
+`ui/privacy.slint`): Direct Messages, "Allow DMs from other members in this
+server"; Message requests, "Filter messages from server members you may not
+know.", which can't change while DMs are off, as in Discord's; Share my
+activity; and Activity joining, then Done. The settings protobuf keeps each
+as a list of the servers it's off for in `PrivacySettings` (field 8):
+`restricted_guild_ids` (3), `message_request_restricted_guild_ids` (16),
+`activity_restricted_guild_ids` (13) and
+`activity_joining_restricted_guild_ids` (15), each a packed `fixed64`.
+Opening asks `GET /users/@me/settings-proto/1` and keeps nothing once it
+closes. A switch shows its new place at once, then Discord Obsidian reads the
+settings again and sends the whole of `privacy`, as Discord's client does,
+with the server added to or taken from that one list and every other field
+as it was, since a PATCH replaces each top-level field it carries. Refused,
+the switch goes back and the dialog says why.

@@ -68,6 +68,8 @@ mod polls;
 mod profile;
 mod refresh;
 mod saved;
+#[cfg(feature = "discord")]
+mod server_privacy;
 mod server_settings;
 mod shell;
 mod streamer_mode;

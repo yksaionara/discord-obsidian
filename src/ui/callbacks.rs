@@ -238,6 +238,8 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
     super::joining::bind(window, adapter);
     #[cfg(feature = "discord")]
     super::devices::bind(window, adapter);
+    #[cfg(feature = "discord")]
+    super::server_privacy::bind(window, adapter);
     super::call_link::bind(window, adapter);
     super::server_settings::bind(window, adapter);
     super::channel_settings::bind(window, adapter);

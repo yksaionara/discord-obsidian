@@ -3900,6 +3900,22 @@ impl Discord {
             .await
     }
 
+    /// What a server's Privacy Settings show, from the account's settings,
+    /// after turning one switch when `change` says.
+    pub async fn server_privacy(
+        &self,
+        guild: &str,
+        change: Option<(crate::privacy::Switch, bool)>,
+    ) -> Result<crate::privacy::ServerPrivacy> {
+        let current = self.api.user_settings().await?;
+        let Some((switch, on)) = change else {
+            return Ok(crate::privacy::read(&current, guild));
+        };
+        let written = crate::privacy::write(&current, guild, switch, on);
+        self.api.set_user_settings(&written).await?;
+        Ok(crate::privacy::read(&written, guild))
+    }
+
     /// Sets how loud the soundboard plays, from 0 to 100, for every client
     /// of the account. The settings come back in USER_SETTINGS_PROTO_UPDATE.
     pub async fn set_soundboard_volume(&self, volume: f32) -> Result<()> {

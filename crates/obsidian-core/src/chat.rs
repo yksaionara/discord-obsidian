@@ -2807,6 +2807,13 @@ pub enum DiscordCommand {
         topic: Option<String>,
         live: bool,
     },
+    /// A server's Privacy Settings, by its Discord id, after turning one
+    /// switch when `change` says; [`Event::ServerPrivacy`] follows.
+    #[cfg(feature = "discord")]
+    ServerPrivacy {
+        guild: String,
+        change: Option<(obsidian_discord::privacy::Switch, bool)>,
+    },
     /// List the Discord account's logged-in devices; [`Event::Devices`]
     /// follows.
     Devices,
@@ -4363,6 +4370,13 @@ pub enum Event {
         room: String,
         query: String,
         members: Vec<ChatMember>,
+    },
+    /// A server's Privacy Settings, by its server id, or why they didn't
+    /// come or change.
+    #[cfg(feature = "discord")]
+    ServerPrivacy {
+        server: String,
+        result: Result<obsidian_discord::privacy::ServerPrivacy, String>,
     },
     /// The Discord account's logged-in devices, or why they didn't come.
     #[cfg(feature = "discord")]

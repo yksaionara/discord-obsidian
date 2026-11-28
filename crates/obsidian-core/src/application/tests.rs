@@ -7403,6 +7403,7 @@ fn a_discord_servers_menu_and_header_offer_its_notifications() {
             HideMuted,
             // Her role manages roles.
             ServerSettings,
+            PrivacySettings,
             EditServerProfile,
             LeaveServer,
             CopyLink,
@@ -7414,6 +7415,7 @@ fn a_discord_servers_menu_and_header_offer_its_notifications() {
         [
             ServerSettings,
             ServerNotifications,
+            PrivacySettings,
             EditServerProfile,
             HideMuted,
             LeaveServer
@@ -7673,7 +7675,7 @@ fn discord_channels_and_categories_are_made_changed_and_deleted_from_their_menus
     );
     assert!(!app.may_create_channel(""));
     assert_eq!(
-        app.menu_choices("discord:10")[6..],
+        app.menu_choices("discord:10")[7..],
         [CreateChannel, CreateCategory, LeaveServer, CopyLink, CopyId]
     );
     assert_eq!(
@@ -7683,6 +7685,7 @@ fn discord_channels_and_categories_are_made_changed_and_deleted_from_their_menus
             CreateChannel,
             CreateCategory,
             ServerNotifications,
+            PrivacySettings,
             EditServerProfile,
             HideMuted,
             LeaveServer
@@ -7975,6 +7978,7 @@ fn a_server_profile_is_edited_as_discords_per_server_profile_editor_does() {
         [
             ServerSettings,
             ServerNotifications,
+            PrivacySettings,
             EditServerProfile,
             HideMuted,
             LeaveServer
@@ -10966,4 +10970,57 @@ fn devices_list_this_one_first_and_log_the_others_out() {
         app.apply(Event::DevicesLoggedOut(Ok(()))).as_slice(),
         [Effect::Backend(Command::Discord(DiscordCommand::Devices))]
     ));
+}
+
+#[test]
+#[cfg(feature = "discord")]
+fn a_servers_privacy_settings_load_change_and_come_back_when_refused() {
+    use obsidian_discord::privacy::{ServerPrivacy, Switch};
+    let mut app = discord_server();
+    let effects = app.dispatch(Action::OpenServerPrivacy("discord:10".into()));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Backend(Command::Discord(DiscordCommand::ServerPrivacy { guild, change: None }))]
+            if guild == "10"
+    ));
+    // Nothing changes before Discord's settings came.
+    assert!(app.dispatch(Action::SetServerPrivacy(2, false)).is_empty());
+    let all = ServerPrivacy {
+        direct_messages: true,
+        message_requests: true,
+        activity: true,
+        joining: true,
+    };
+    app.apply(Event::ServerPrivacy {
+        server: "discord:10".into(),
+        result: Ok(all),
+    });
+    let effects = app.dispatch(Action::SetServerPrivacy(0, false));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Backend(Command::Discord(
+            DiscordCommand::ServerPrivacy {
+                change: Some((Switch::DirectMessages, false)),
+                ..
+            }
+        ))]
+    ));
+    let dialog = app.state.server_privacy.as_ref().unwrap();
+    assert!(!dialog.privacy.unwrap().direct_messages, "it shows at once");
+    // Without DMs, Message requests can't change, as in Discord's.
+    assert!(!dialog.enabled(Switch::MessageRequests));
+    assert!(app.dispatch(Action::SetServerPrivacy(1, false)).is_empty());
+    // Refused, the switch comes back and says why.
+    app.apply(Event::ServerPrivacy {
+        server: "discord:10".into(),
+        result: Err("offline".into()),
+    });
+    let dialog = app.state.server_privacy.as_ref().unwrap();
+    assert!(dialog.privacy.unwrap().direct_messages);
+    assert_eq!(
+        dialog.error.as_deref(),
+        Some("Couldn't change your privacy settings: offline")
+    );
+    app.dispatch(Action::CloseServerPrivacy);
+    assert!(app.state.server_privacy.is_none());
 }
