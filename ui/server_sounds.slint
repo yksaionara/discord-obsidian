@@ -163,7 +163,6 @@ export component SoundDialog inherits Rectangle {
                 }
                 VerticalLayout {
                     spacing: 6px;
-                    SettingsHeading { text: "SOUND VOLUME"; }
                     VolumeSlider {
                         label: "Sound Volume"; maximum: 100; value: root.page.volume;
                         changed(volume) => { root.act(3, "", volume); }

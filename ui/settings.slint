@@ -262,7 +262,11 @@ export component SettingsFrame inherits Rectangle {
             }
             if !root.discord-layout: Rectangle {
                 background: Theme.sidebar; horizontal-stretch: 0; min-width: 232px;
-                HorizontalLayout {
+                // It scrolls once its pages are more than the window is tall.
+                nav-scroll := ScrollView {
+                    content-height: nav.preferred-height;
+                    nav := HorizontalLayout {
+                    width: nav-scroll.visible-width;
                     alignment: end;
                     VerticalLayout {
                         width: 232px; padding: 16px; padding-top: 56px; spacing: 2px; alignment: start;
@@ -280,6 +284,7 @@ export component SettingsFrame inherits Rectangle {
                                 selected: root.selected == row.id; clicked => { root.chose(row.id); }
                             }
                         }
+                    }
                     }
                 }
             }

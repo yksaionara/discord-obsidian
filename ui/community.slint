@@ -31,10 +31,13 @@ component Check inherits HorizontalLayout {
     in property <CommunityCheck> check;
     spacing: 10px;
     Middle {
+        // Met: Discord's green tick; not yet: an empty ring.
         Rectangle {
             width: 20px; height: 20px; border-radius: 10px;
-            background: root.check.met ? Theme.live : Theme.sunken;
-            Image { source: @image-url("icons/check.svg"); width: 14px; height: 14px; colorize: root.check.met ? #ffffff : Theme.muted; }
+            background: root.check.met ? Theme.live : transparent;
+            border-width: root.check.met ? 0px : 2px; border-color: Theme.muted;
+            accessible-role: checkbox; accessible-checked: root.check.met; accessible-label: root.check.text;
+            if root.check.met: Image { source: @image-url("icons/check.svg"); width: 14px; height: 14px; colorize: #ffffff; }
         }
     }
     Text { text: root.check.text; color: Theme.text; font-size: 14px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
@@ -62,7 +65,7 @@ export component CommunitySection inherits VerticalLayout {
     VerticalLayout {
         spacing: 6px;
         SettingsHeading { text: "RULES OR GUIDELINES CHANNEL"; }
-        Label { text: "Where Discord shows your server's rules, and moderators find them."; }
+        Label { text: "Where Discord shows your server's rules, and moderators find them. Pick one to enable Community."; }
         Picker {
             model: root.page.channels; chosen: root.page.rules; enabled: !root.page.busy;
             accessible-label: "Rules or Guidelines Channel";

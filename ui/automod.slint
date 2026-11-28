@@ -136,7 +136,7 @@ export component AutoModDialog inherits Rectangle {
                 }
                 if root.page.trigger == 1 || root.page.trigger == 6: VerticalLayout {
                     spacing: 6px;
-                    SettingsHeading { text: root.page.trigger == 6 ? "BLOCK WORDS IN NAMES" : "BLOCK CUSTOM WORDS"; }
+                    SettingsHeading { text: "WORDS"; }
                     Label { text: "Separate words or phrases with a comma. Use * at the start or end of a word to match parts of words."; }
                     TextField {
                         property <string> shown: root.page.words;

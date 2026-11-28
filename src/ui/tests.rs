@@ -5040,7 +5040,10 @@ fn discord_server_window_changed(
         ready::{self, permission},
         service::{Snapshot, Status},
     };
-    i_slint_backend_testing::init_no_event_loop();
+    // A review snapshot sets its own platform, which renders, first.
+    if !REVIEWING.get() {
+        i_slint_backend_testing::init_no_event_loop();
+    }
     let directory = tempfile::tempdir().unwrap();
     let window = classic_window();
     let adapter = Adapter::new(
@@ -9492,4 +9495,252 @@ fn review_reminder_snapshots() {
     });
     save("joining-form.png");
     window.hide().unwrap();
+}
+
+thread_local! {
+    /// A review snapshot set the platform, so the helpers leave it.
+    static REVIEWING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Privacy Settings and the server settings pages added with them, each as
+/// the window shows it with a little sample data, as PNGs in
+/// `OBSIDIAN_REVIEW_DIR`. Run it alone, as it sets the testing platform.
+#[test]
+#[cfg(feature = "discord")]
+#[ignore = "writes review snapshots to OBSIDIAN_REVIEW_DIR"]
+fn review_server_settings_snapshots() {
+    use obsidian_core::{
+        chat::{
+            AutoModRule, DiscoveryRequirements, GuildSettings, ServerApp, ServerSettingsPage,
+            ServerSound, ServerTemplate, ServerWebhook, SettingsSection,
+        },
+        obsidian_discord::{privacy::ServerPrivacy, ready::permission},
+    };
+    let Some(directory) = std::env::var_os("OBSIDIAN_REVIEW_DIR") else {
+        return;
+    };
+    let directory = std::path::PathBuf::from(directory);
+    slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("skia".into()),
+        },
+    )))
+    .unwrap();
+    REVIEWING.set(true);
+    let (window, adapter, _directory) = discord_server_window_granting(
+        permission::MANAGE_GUILD
+            | permission::MANAGE_WEBHOOKS
+            | permission::MANAGE_GUILD_EXPRESSIONS,
+    );
+    Layout {
+        theme: Some("dark".into()),
+        ..Layout::default()
+    }
+    .apply_appearance(&window);
+    window.show().unwrap();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(1280., 800.));
+    let save = |name: &str| {
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+            window.window().take_snapshot().unwrap();
+        }
+        let frame = window.window().take_snapshot().unwrap();
+        image::save_buffer(
+            directory.join(name),
+            frame.as_bytes(),
+            frame.width(),
+            frame.height(),
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    };
+    let load = |section: SettingsSection, page: ServerSettingsPage| {
+        let mut adapter = adapter.borrow_mut();
+        adapter.app.apply(Event::ServerSettingsLoaded {
+            server: "discord:10".into(),
+            section,
+            result: Ok(page),
+        });
+        adapter.refresh(&window);
+    };
+    // Privacy Settings, from the server's menu.
+    window.invoke_prepare_menu("discord:10".into(), false);
+    window.invoke_choose_menu("discord:10".into(), false, "privacy-settings".into());
+    {
+        let mut adapter = adapter.borrow_mut();
+        adapter.app.apply(Event::ServerPrivacy {
+            server: "discord:10".into(),
+            result: Ok(ServerPrivacy {
+                direct_messages: false,
+                message_requests: true,
+                activity: true,
+                joining: false,
+            }),
+        });
+        adapter.refresh(&window);
+    }
+    save("privacy.png");
+    window.invoke_close_privacy();
+    // The settings, at each new page.
+    window.invoke_prepare_menu("header:discord:10".into(), false);
+    window.invoke_choose_menu("header:discord:10".into(), false, "server-settings".into());
+    let pages: Vec<(i32, SettingsSection, ServerSettingsPage, &str)> = vec![
+        (
+            12,
+            SettingsSection::Template,
+            ServerSettingsPage::Template(Some(ServerTemplate {
+                code: "hgM48av5Q69A".into(),
+                name: "Friends".into(),
+                description: "Where we hang out".into(),
+                link: "https://discord.new/hgM48av5Q69A".into(),
+                usage_count: 3,
+                dirty: true,
+            })),
+            "template.png",
+        ),
+        (
+            13,
+            SettingsSection::Sounds,
+            ServerSettingsPage::Sounds {
+                sounds: vec![
+                    ServerSound {
+                        id: "7".into(),
+                        name: "air horn".into(),
+                        emoji: "\u{1F4EF}".into(),
+                        volume: 80,
+                        uploader: Some("Alice".into()),
+                        available: true,
+                    },
+                    ServerSound {
+                        id: "8".into(),
+                        name: "drum roll".into(),
+                        volume: 100,
+                        uploader: Some("Bob".into()),
+                        available: true,
+                        ..Default::default()
+                    },
+                ],
+                premium_tier: 0,
+            },
+            "soundboard.png",
+        ),
+        (
+            14,
+            SettingsSection::AutoMod,
+            ServerSettingsPage::AutoMod(vec![
+                AutoModRule {
+                    id: "1".into(),
+                    name: "Block Custom Words".into(),
+                    trigger: 1,
+                    enabled: true,
+                    keywords: vec!["spoiler".into(), "leak*".into()],
+                    ..Default::default()
+                },
+                AutoModRule {
+                    id: "2".into(),
+                    name: "Block Mention Spam".into(),
+                    trigger: 5,
+                    enabled: false,
+                    mention_limit: Some(20),
+                    ..Default::default()
+                },
+            ]),
+            "automod.png",
+        ),
+        (
+            11,
+            SettingsSection::Webhooks,
+            ServerSettingsPage::Webhooks(vec![ServerWebhook {
+                id: "1400000000000007300".into(),
+                name: "Deploys".into(),
+                channel: "11".into(),
+                avatar: String::new(),
+                creator: Some("Alice".into()),
+                created_ms: 1_795_000_000_000,
+                url: Some("https://discord.com/api/webhooks/900/token".into()),
+                source: None,
+            }]),
+            "webhooks.png",
+        ),
+        (
+            17,
+            SettingsSection::Apps,
+            ServerSettingsPage::Apps(vec![ServerApp {
+                id: "5".into(),
+                name: "Helper".into(),
+                icon: None,
+                added_by: Some("Bob".into()),
+            }]),
+            "apps.png",
+        ),
+        (
+            15,
+            SettingsSection::Community,
+            ServerSettingsPage::Guild(GuildSettings::default()),
+            "community.png",
+        ),
+        (
+            16,
+            SettingsSection::Discovery,
+            ServerSettingsPage::Discovery {
+                settings: GuildSettings {
+                    features: vec!["COMMUNITY".into()],
+                    ..Default::default()
+                },
+                requirements: Some(DiscoveryRequirements {
+                    minimum_size: 1000,
+                    minimum_age_weeks: 8,
+                    safe_environment: true,
+                    healthy: true,
+                    ..Default::default()
+                }),
+            },
+            "discovery.png",
+        ),
+    ];
+    for (id, section, page, name) in pages {
+        window.invoke_server_settings_section(id);
+        load(section, page);
+        save(name);
+    }
+    // Two dialogs: Upload a Sound, and setting up Custom Words.
+    window.invoke_server_settings_section(13);
+    load(
+        SettingsSection::Sounds,
+        ServerSettingsPage::Sounds {
+            sounds: vec![],
+            premium_tier: 1,
+        },
+    );
+    window.invoke_sounds_input(0, SharedString::default(), 0);
+    adapter.borrow_mut().refresh(&window);
+    save("sound-dialog.png");
+    window.invoke_sounds_input(15, SharedString::default(), 0);
+    window.invoke_server_settings_section(14);
+    load(
+        SettingsSection::AutoMod,
+        ServerSettingsPage::AutoMod(vec![]),
+    );
+    window.invoke_automod_input(0, SharedString::default(), 1);
+    adapter.borrow_mut().refresh(&window);
+    save("automod-dialog.png");
+    window.invoke_automod_input(14, SharedString::default(), 0);
+    adapter.borrow_mut().refresh(&window);
+    // The sidebar scrolls to its last pages.
+    let position = slint::LogicalPosition::new(220., 600.);
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.,
+            delta_y: -600.,
+        });
+    save("sidebar-scrolled.png");
 }
