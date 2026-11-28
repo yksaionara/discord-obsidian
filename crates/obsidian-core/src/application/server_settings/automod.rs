@@ -258,7 +258,7 @@ impl Application {
         match page.input(input) {
             Some(action) => vec![Effect::Backend(Command::Discord(DiscordCommand::AutoMod {
                 server,
-                action,
+                action: Box::new(action),
             }))],
             None => vec![],
         }

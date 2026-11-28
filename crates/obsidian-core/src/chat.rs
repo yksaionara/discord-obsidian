@@ -2583,7 +2583,8 @@ pub enum DiscordCommand {
     SubmitModal {
         room: String,
         application: String,
-        data: serde_json::Value,
+        /// Boxed, as the largest of the commands would make every one larger.
+        data: Box<serde_json::Value>,
         nonce: String,
         /// The files its file fields hold, in their order.
         files: Vec<PathBuf>,
@@ -3096,7 +3097,7 @@ pub enum DiscordCommand {
     /// [`Event::CommunityChanged`] follows.
     Community {
         server: String,
-        action: CommunityAction,
+        action: Box<CommunityAction>,
         features: Vec<String>,
         verification: u8,
     },
@@ -3109,12 +3110,12 @@ pub enum DiscordCommand {
     /// What AutoMod asks of Discord; [`Event::AutoModChanged`] follows.
     AutoMod {
         server: String,
-        action: AutoModAction,
+        action: Box<AutoModAction>,
     },
     /// What Soundboard asks of Discord; [`Event::SoundsChanged`] follows.
     Sounds {
         server: String,
-        action: SoundsAction,
+        action: Box<SoundsAction>,
     },
     /// What Server Template asks of Discord; [`Event::TemplateChanged`]
     /// follows.

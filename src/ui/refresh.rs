@@ -5645,6 +5645,7 @@ fn follow_recording(
 /// Keeps the screen on and the computer awake while this account streams or
 /// watches a stream, as Discord's client does, so neither idles into sleep
 /// mid-stream; lets them go once it doesn't. Asks Windows only on a change.
+#[cfg_attr(not(windows), allow(clippy::needless_return))]
 fn stay_awake(on: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static AWAKE: AtomicBool = AtomicBool::new(false);

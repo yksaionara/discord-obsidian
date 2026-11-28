@@ -24,9 +24,12 @@ pub struct Shortcut {
     pub alt: bool,
 }
 
-/// Held modifiers, as bits.
+/// Held modifiers, as bits, which Windows' hook compares.
+#[cfg_attr(not(windows), allow(dead_code))]
 const CTRL: u32 = 1;
+#[cfg_attr(not(windows), allow(dead_code))]
 const SHIFT: u32 = 2;
+#[cfg_attr(not(windows), allow(dead_code))]
 const ALT: u32 = 4;
 
 impl Shortcut {
@@ -71,6 +74,7 @@ impl Shortcut {
         name + self.key.name.as_str()
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn modifiers(&self) -> u32 {
         (u32::from(self.ctrl) * CTRL)
             | (u32::from(self.shift) * SHIFT)

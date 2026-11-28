@@ -393,7 +393,7 @@ pub(super) fn command(
                     use obsidian_discord::community::{
                         disable_body, discoverable_body, enable_body,
                     };
-                    let body = match &action {
+                    let body = match action.as_ref() {
                         CommunityAction::Enable { rules, updates } => {
                             enable_body(&features, verification, rules, updates)
                         }
@@ -464,7 +464,7 @@ pub(super) fn command(
                 tokio::spawn(async move {
                     use crate::chat::AutoModAction;
                     use obsidian_discord::automod::Trigger;
-                    let done = match &action {
+                    let done = match action.as_ref() {
                         AutoModAction::Create {
                             trigger,
                             keywords,
@@ -534,7 +534,7 @@ pub(super) fn command(
                         name: (!text.is_empty()).then(|| text.to_owned()),
                     };
                     let volume = |percent: u8| f32::from(percent) / 100.0;
-                    let done = match &action {
+                    let done = match action.as_ref() {
                         SoundsAction::Create {
                             name,
                             emoji: chosen,

@@ -36,7 +36,7 @@ fn asked(effects: &[Effect]) -> Option<&AutoModAction> {
         [Effect::Backend(Command::Discord(DiscordCommand::AutoMod { server, action }))]
             if server == SERVER =>
         {
-            Some(action)
+            Some(action.as_ref())
         }
         _ => None,
     }

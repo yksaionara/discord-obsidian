@@ -357,7 +357,8 @@ pub(super) fn remake_window() {
     }
 }
 
-/// The window open now, if one is.
+/// The window open now, if one is; Windows' updater asks.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn current_window() -> Option<ObsidianWindow> {
     SHELL
         .with(|shell| shell.borrow().upgrade())

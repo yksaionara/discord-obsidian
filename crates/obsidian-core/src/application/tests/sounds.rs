@@ -49,7 +49,7 @@ fn asked(effects: &[Effect]) -> Option<&SoundsAction> {
         [Effect::Backend(Command::Discord(DiscordCommand::Sounds { server, action }))]
             if server == SERVER =>
         {
-            Some(action)
+            Some(action.as_ref())
         }
         _ => None,
     }

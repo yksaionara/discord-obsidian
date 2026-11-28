@@ -259,7 +259,7 @@ impl Application {
             Some(action) => vec![Effect::Backend(Command::Discord(
                 DiscordCommand::Community {
                     server,
-                    action,
+                    action: Box::new(action),
                     features,
                     verification,
                 },

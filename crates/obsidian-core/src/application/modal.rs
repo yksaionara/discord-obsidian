@@ -217,7 +217,7 @@ impl Application {
             DiscordCommand::SubmitModal {
                 room: form.room.clone(),
                 application: form.modal.app_id.clone(),
-                data: form.modal.data(&form.answers),
+                data: Box::new(form.modal.data(&form.answers)),
                 nonce,
                 files: form.modal.files(&form.answers),
             },

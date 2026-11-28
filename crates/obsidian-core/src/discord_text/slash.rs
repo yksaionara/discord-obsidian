@@ -50,7 +50,7 @@ pub(super) fn command(
                 channels.submitting.pop_front();
             }
             channels.submitting.push_back(nonce.clone());
-            submit(room, application, data, nonce, files, discord, events);
+            submit(room, application, *data, nonce, files, discord, events);
             None
         }
         Command::Discord(DiscordCommand::Suggest {

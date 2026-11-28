@@ -539,7 +539,7 @@ impl Application {
                 (score > 0).then(|| (score, command.clone()))
             })
             .collect();
-        frequent.sort_by(|a, b| b.0.cmp(&a.0));
+        frequent.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         frequent.truncate(MENU_COMMANDS_SHOWN);
         let mut apps: Vec<(String, Option<String>, Vec<MenuCommand>)> = Vec::new();
         for command in commands {
