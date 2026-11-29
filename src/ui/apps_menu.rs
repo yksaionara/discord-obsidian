@@ -2,8 +2,9 @@
 //! the apps' message or user commands in the room, which run on the message
 //! or the person. It opens with the menu, says so while the room's commands
 //! load, and fills in when they come. As Discord's, a search field heads it,
-//! then Frequently Used Commands and each app's commands under its name; a
-//! search lists the commands whose name or app match.
+//! then Frequently Used Commands and the apps, each of which opens its own
+//! commands in the menu's place, under a row that goes back; a search lists
+//! the commands of every app whose name or app match.
 
 use obsidian_core::application::{AppsMenu, MESSAGE_COMMANDS, MenuCommand, USER_COMMANDS};
 
@@ -11,6 +12,9 @@ use super::*;
 
 /// What a command's row reports when it's chosen, before the command's id.
 pub(super) const APP_COMMAND: &str = "app-command:";
+/// What an app's row reports, before the app's name, and the row back.
+pub(super) const APP_OPEN: &str = "app-open:";
+pub(super) const APP_BACK: &str = "app-back";
 
 /// An Apps submenu showing: what its commands run on, and its rows, which
 /// fill in once the room's commands come.
@@ -22,6 +26,8 @@ pub(super) struct OpenApps {
     loading: bool,
     /// What its search field holds.
     query: String,
+    /// The app whose commands show, by its name.
+    app: Option<String>,
 }
 
 /// The id of the search field's row, and of a group's label; see MenuRows.
@@ -32,6 +38,17 @@ const HEADING: &str = "menu-heading";
 /// holds, and whether they wait for the room's commands. The search field
 /// heads them, but while they load or there are none to search.
 pub(super) fn rows(adapter: &Adapter, room: &str, kind: u64, query: &str) -> (Vec<MenuRow>, bool) {
+    rows_of(adapter, room, kind, query, None)
+}
+
+/// [`rows`], with one app's commands showing in place of the apps.
+fn rows_of(
+    adapter: &Adapter,
+    room: &str,
+    kind: u64,
+    query: &str,
+    app: Option<&str>,
+) -> (Vec<MenuRow>, bool) {
     let note = |text: &str| MenuRow {
         text: text.into(),
         disabled: true,
@@ -74,7 +91,7 @@ pub(super) fn rows(adapter: &Adapter, room: &str, kind: u64, query: &str) -> (Ve
                 .apps_layout(room, kind, query)
                 .unwrap_or_default();
             let mut rows = vec![search_row()];
-            rows.extend(listed(layout, &note, &heading, &command));
+            rows.extend(listed(adapter, layout, app, &note, &heading, &command));
             (rows, false)
         }
     }
@@ -91,9 +108,12 @@ fn search_row() -> MenuRow {
     }
 }
 
-/// The rows under the search field.
+/// The rows under the search field: what a search found; one app's
+/// commands, under the row back; or the frequent ones and the apps.
 fn listed(
+    adapter: &Adapter,
     layout: obsidian_core::application::AppsLayout,
+    app: Option<&str>,
     note: &dyn Fn(&str) -> MenuRow,
     heading: &dyn Fn(&str) -> MenuRow,
     command: &dyn Fn(MenuCommand, bool) -> MenuRow,
@@ -117,16 +137,33 @@ fn listed(
                 .map(|found| command(found, true)),
         );
     }
-    rows.push(heading("Apps"));
-    for (app, icon, commands) in layout.apps {
-        rows.push(MenuRow {
-            text: app.as_str().into(),
-            initial: initial(&app),
+    if let Some((name, icon, commands)) = app
+        .and_then(|open| layout.apps.iter().find(|(name, ..)| name == open))
+        .cloned()
+    {
+        let mut rows = vec![MenuRow {
+            id: APP_BACK.into(),
+            text: name.as_str().into(),
+            initial: initial(&name),
             picture: icon.unwrap_or_default().into(),
-            disabled: true,
+            trailing: adapter.icons.back.clone(),
+            opens: true,
+            ..Default::default()
+        }];
+        rows.extend(commands.into_iter().map(|found| command(found, false)));
+        return rows;
+    }
+    rows.push(heading("Apps"));
+    for (name, icon, _) in layout.apps {
+        rows.push(MenuRow {
+            id: format!("{APP_OPEN}{name}").into(),
+            text: name.as_str().into(),
+            initial: initial(&name),
+            picture: icon.unwrap_or_default().into(),
+            trailing: adapter.icons.forth.clone(),
+            opens: true,
             ..Default::default()
         });
-        rows.extend(commands.into_iter().map(|found| command(found, false)));
     }
     rows
 }
@@ -185,6 +222,7 @@ impl Adapter {
             rows,
             loading,
             query: String::new(),
+            app: None,
         });
         if loading {
             self.action(window, Action::LoadCommands(room));
@@ -196,7 +234,13 @@ impl Adapter {
         let Some(open) = self.apps.as_ref().filter(|open| open.loading) else {
             return;
         };
-        let (rows, loading) = rows(self, &open.room, open.kind, &open.query);
+        let (rows, loading) = rows_of(
+            self,
+            &open.room,
+            open.kind,
+            &open.query,
+            open.app.as_deref(),
+        );
         if loading {
             return;
         }
@@ -215,8 +259,13 @@ impl Adapter {
             return;
         };
         open.query = query.to_owned();
-        let (room, kind, query) = (open.room.clone(), open.kind, open.query.clone());
-        let (rows, loading) = rows(self, &room, kind, &query);
+        let (room, kind, query, app) = (
+            open.room.clone(),
+            open.kind,
+            open.query.clone(),
+            open.app.clone(),
+        );
+        let (rows, loading) = rows_of(self, &room, kind, &query, app.as_deref());
         let Some(open) = self.apps.as_ref() else {
             return;
         };
@@ -233,8 +282,28 @@ impl Adapter {
         model.extend(rows.into_iter().skip(1));
     }
 
-    /// Runs the command whose row was chosen on what its menu is about.
+    /// Runs the command whose row was chosen on what its menu is about;
+    /// or opens an app's commands, or goes back to the apps.
     pub(super) fn run_app_command(&mut self, window: &ObsidianWindow, id: &str) {
+        let opened = if let Some(app) = id.strip_prefix(APP_OPEN) {
+            Some(Some(app.to_owned()))
+        } else if id == APP_BACK {
+            Some(None)
+        } else {
+            None
+        };
+        if let Some(app) = opened {
+            if let Some(open) = self.apps.as_mut() {
+                open.app = app;
+            }
+            let query = self
+                .apps
+                .as_ref()
+                .map(|open| open.query.clone())
+                .unwrap_or_default();
+            self.search_apps(&query);
+            return;
+        }
         let Some(command) = id.strip_prefix(APP_COMMAND) else {
             return;
         };

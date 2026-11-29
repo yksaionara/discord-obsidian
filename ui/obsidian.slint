@@ -2688,7 +2688,10 @@ export component ObsidianWindow inherits Window {
                     searched(text) => { root.search-apps(text); }
                     hovered(index) => { message-menu.apps-current = index; }
                     clicked(index) => {
-                        if !message-menu.side-rows[index].disabled {
+                        if message-menu.side-rows[index].opens {
+                            // An app's commands, or back to the apps.
+                            root.run-app-command(message-menu.side-rows[index].id);
+                        } else if !message-menu.side-rows[index].disabled {
                             if message-menu.reminder-side {
                                 root.choose-reminder(root.menu-message.item, message-menu.side-rows[index].id);
                             } else {

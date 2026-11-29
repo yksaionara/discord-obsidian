@@ -1132,6 +1132,9 @@ export struct MenuRow {
     initial: string,
     /// An icon at its end: the send arrow on an app's command.
     trailing: image,
+    /// It shows other rows in its menu's place, as an app's row in Apps
+    /// shows the app's commands; choosing it leaves the menu open.
+    opens: bool,
     // A row whose id is "user-volume" is drawn as Discord's User Volume
     // slider, set from the ContextMenu's `slider-value`.
 }
@@ -1284,7 +1287,7 @@ export component ContextMenu inherits Rectangle {
     }
     function pick(row: MenuRow) {
         if row.disabled { return; }
-        if row.checkbox { root.toggled(row.id); } else { root.chose(row.click-id == "" ? row.id : row.click-id); }
+        if row.checkbox || row.opens { root.toggled(row.id); } else { root.chose(row.click-id == "" ? row.id : row.click-id); }
     }
     // Where a menu that scrolls goes to show the row lit `y` down it and
     // `height` tall, as the keys move to it.

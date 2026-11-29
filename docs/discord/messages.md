@@ -988,11 +988,10 @@ command's has: its `interaction_metadata` has `command_type` 2 or 3, and
 
 As Discord's (module 173500 in web build 673764), the submenu starts with
 a "Search commands" field, then "Frequently Used Commands", with each
-command's app icon, then "Apps": each app's name and icon over its
-commands. Discord nests each app's commands in a submenu of its own;
-Discord Obsidian lists them under the app's name, in one submenu, on
-purpose: a command is one move nearer, and the menus need no third level.
-Typing in the
+command's app icon, then "Apps": each app's name and icon with an arrow.
+As Discord nests each app's commands in a submenu of its own, an app's row
+opens its commands in the menu's place, under a row with its name that
+goes back, and the menu stays open (`opens` on the row). Typing in the
 field lists up to 10 commands whose name or app match, those whose name
 starts with it first, or "No Commands Available"; the field keeps what's
 typed as the rows under it change.

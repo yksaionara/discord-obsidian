@@ -2152,6 +2152,59 @@ fn a_server_members_menu_follows_permissions_and_ticks_roles() {
         .map(|row| row.text.to_string())
         .collect();
     assert_eq!(rows, ["No Commands Available"]);
+    // With commands, each app opens its own in the menu's place, under a
+    // row back, as Discord nests them.
+    let room = adapter.borrow().app.state.selected.clone().unwrap();
+    adapter.borrow_mut().apply(Event::Commands {
+        room,
+        index: Ok(Arc::new(
+            obsidian_core::obsidian_discord::app_commands::CommandIndex::parse(&serde_json::json!({
+                "applications": [
+                    {"id": "100", "name": "Helper", "icon": null},
+                    {"id": "200", "name": "Archive", "icon": null},
+                ],
+                "application_commands": [
+                    {"id": "5", "type": 3, "application_id": "100", "version": "9", "name": "Translate"},
+                    {"id": "8", "type": 3, "application_id": "100", "version": "9", "name": "Quote"},
+                    {"id": "6", "type": 3, "application_id": "200", "version": "10", "name": "Save"},
+                ],
+            })),
+        )),
+    });
+    window.invoke_open_message_apps("d:99".into());
+    let rows = |window: &ObsidianWindow| -> Vec<(String, bool)> {
+        window
+            .get_menu_apps()
+            .iter()
+            .map(|row| (row.text.to_string(), row.opens))
+            .collect()
+    };
+    let row = |text: &str, opens| (text.to_owned(), opens);
+    assert_eq!(
+        rows(&window),
+        [
+            row("Search commands", false),
+            row("Apps", false),
+            row("Archive", true),
+            row("Helper", true)
+        ]
+    );
+    window.invoke_run_app_command("app-open:Helper".into());
+    assert_eq!(
+        rows(&window),
+        [
+            row("Search commands", false),
+            row("Helper", true),
+            row("Quote", false),
+            row("Translate", false)
+        ]
+    );
+    // A search still finds every app's commands.
+    window.invoke_search_apps("sa".into());
+    assert!(rows(&window).contains(&row("Save", false)));
+    window.invoke_search_apps("".into());
+    window.invoke_run_app_command("app-back".into());
+    assert_eq!(rows(&window).len(), 4, "the apps again");
 
     // Leads and the owner get no moderation.
     window.invoke_prepare_menu("3".into(), true);

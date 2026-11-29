@@ -2069,6 +2069,10 @@ struct Icons {
     cancel: slint::Image,
     pin: slint::Image,
     move_up: slint::Image,
+    /// An app's row in the Apps menu, which opens its commands, and the
+    /// row that goes back.
+    forth: slint::Image,
+    back: slint::Image,
     move_down: slint::Image,
     unpin: slint::Image,
     note: slint::Image,
@@ -2395,6 +2399,10 @@ impl Adapter {
             move_up: slint::Image::load_from_svg_data(include_bytes!(
                 "../ui/icons/chevron-up.svg"
             ))?,
+            forth: slint::Image::load_from_svg_data(include_bytes!(
+                "../ui/icons/chevron-right.svg"
+            ))?,
+            back: slint::Image::load_from_svg_data(include_bytes!("../ui/icons/chevron-left.svg"))?,
             move_down: slint::Image::load_from_svg_data(include_bytes!(
                 "../ui/icons/chevron-down.svg"
             ))?,

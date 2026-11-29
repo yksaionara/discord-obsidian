@@ -869,7 +869,10 @@ pub(super) fn choose(
         return;
     }
     #[cfg(feature = "discord")]
-    if id.starts_with(super::apps_menu::APP_COMMAND) {
+    if id.starts_with(super::apps_menu::APP_COMMAND)
+        || id.starts_with(super::apps_menu::APP_OPEN)
+        || id == super::apps_menu::APP_BACK
+    {
         adapter.run_app_command(window, id);
         return;
     }
