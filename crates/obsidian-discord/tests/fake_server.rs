@@ -8141,3 +8141,68 @@ async fn turns_community_and_discovery_on_and_removes_apps() {
     discord.remove_app(&guild, &apps[0].id).await.unwrap();
     assert!(discord.guild_apps(&guild).await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn counts_new_messages_in_forum_posts_read_before() {
+    let fixture = Fixture::start("counts_new_messages_in_forum_posts_read_before").await;
+    let discord = &fixture.discord;
+    let guild = fixture.guild.as_str();
+    let mut live = discord.live();
+    discord.view(guild, Some(&fixture.general));
+    let snapshot = snapshot_where(discord, |snapshot| {
+        let names: Vec<_> = snapshot.servers[0]
+            .threads
+            .iter()
+            .map(|thread| thread.name.as_str())
+            .collect();
+        names.contains(&"Dark theme for the sidebar") && names.contains(&"Welcome to #ideas")
+    })
+    .await;
+    let listed = &snapshot.servers[0];
+    let forum = listed
+        .text_channels
+        .iter()
+        .find(|channel| channel.name == "ideas")
+        .unwrap()
+        .id
+        .clone();
+    let id = |name: &str| {
+        listed
+            .threads
+            .iter()
+            .find(|thread| thread.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let (dark, welcome) = (id("Dark theme for the sidebar"), id("Welcome to #ideas"));
+    // Bob replies in the post Alice had read to its end.
+    post_control(fixture.server, "/_control/forum-reply", "");
+    live_where(&mut live, |event| match event {
+        Live::Created(message) if message.channel_id == dark => Some(()),
+        _ => None,
+    })
+    .await;
+    // Asked about both, only the one she read before and has more in goes,
+    // with the message she last read there.
+    discord.request_forum_unreads(guild, &forum, vec![dark.clone(), welcome]);
+    let counts = live_where(&mut live, |event| match event {
+        Live::ForumUnreads {
+            forum: answered,
+            counts,
+        } if answered == forum => Some(counts),
+        _ => None,
+    })
+    .await;
+    assert_eq!(counts, [(dark.clone(), 1)]);
+    let asked: serde_json::Value = serde_json::from_str(&control(
+        fixture.server,
+        "GET",
+        "/_control/forum-unreads",
+        "",
+    ))
+    .unwrap();
+    assert_eq!(asked[0]["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(asked[0]["threads"][0]["thread_id"], dark.as_str());
+}

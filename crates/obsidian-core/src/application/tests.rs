@@ -9507,8 +9507,8 @@ fn a_forum_shows_its_posts_as_discords_client_does() {
             "threads": posts,
         }))
         .unwrap();
-        // Read up to the joined post, which she opened; the newest she never
-        // opened.
+        // Read up to the joined post, which she opened and which has had
+        // messages since; the newest she never opened.
         for channel in &mut server.threads {
             if let Some(thread) = channel.thread.as_deref_mut() {
                 thread.joined = channel.id == "45";
@@ -9517,6 +9517,7 @@ fn a_forum_shows_its_posts_as_discords_client_does() {
         let server = MarkedServer::marked(server, ServerMarks::default(), |channel| ChannelMarks {
             last_read: 45,
             opened: channel.thread.is_some() && channel.id == "45",
+            unread: channel.id == "45",
             ..Default::default()
         });
         discord_event(Snapshot {
@@ -9570,6 +9571,20 @@ fn a_forum_shows_its_posts_as_discords_client_does() {
         })
         .expect("first messages asked for");
     assert_eq!(asked, [room("40"), room("45"), room("50")]);
+    // And how many new messages the one she read before, and has more in,
+    // has; once, however often the cards ask again.
+    let counted: Vec<_> = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Backend(Command::Discord(DiscordCommand::ForumUnreads { room, posts }))
+                if *room == ideas =>
+            {
+                Some(posts.clone())
+            }
+            _ => None,
+        })
+        .expect("counts asked for");
+    assert_eq!(counted, [room("45")]);
     assert!(app.state.room_ready);
     // A forum has no list of threads, pins or member list.
     assert_eq!(app.state.threads_channel(), None);
@@ -9584,6 +9599,31 @@ fn a_forum_shows_its_posts_as_discords_client_does() {
     assert_eq!(names, ["Welcome", "Joined", "Newest"]);
     let news: Vec<_> = shown.active.iter().map(|post| post.new).collect();
     assert_eq!(news, [false, false, true], "only one made since, unopened");
+    app.apply(Event::ForumUnreads {
+        forum: "15".into(),
+        counts: vec![("45".into(), 3)],
+    });
+    let counts: Vec<_> = app
+        .forum_posts()
+        .unwrap()
+        .active
+        .iter()
+        .map(|post| post.new_messages)
+        .collect();
+    assert_eq!(
+        counts,
+        [0, 3, 0],
+        "Discord's count, on the post she read before"
+    );
+    assert!(
+        !app.dispatch(Action::MorePosts)
+            .iter()
+            .any(|effect| matches!(
+                effect,
+                Effect::Backend(Command::Discord(DiscordCommand::ForumUnreads { .. }))
+            )),
+        "asked once"
+    );
     let tags: Vec<_> = shown.active[2]
         .tags
         .iter()

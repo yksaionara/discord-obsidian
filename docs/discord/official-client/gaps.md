@@ -38,6 +38,8 @@ Matched now:
 - The Apps menu of a message and of a person runs the apps' message and
   user commands on them (type 2 with `target_id`).
 
+- Op 28 `REQUEST_FORUM_UNREADS`, answered by `FORUM_UNREADS`, counts a
+  forum post's new messages for its card.
 - `GUILD_JOIN_REQUEST_UPDATE` tells this account its membership
   application was decided; `WEBHOOKS_UPDATE` and
   `GUILD_INTEGRATIONS_UPDATE` refresh an open Webhooks or Apps page.
@@ -67,7 +69,7 @@ client could show:
 - `RECENT_MENTION_DELETE`: the inbox's Mentions tab lists channels by their
   mention counts, not Discord's recent-mentions feed, so there's nothing to
   take out.
-- `LAST_MESSAGES` and `FORUM_UNREADS`: the answers to ops 34 and 28, below.
+- `LAST_MESSAGES`: the answer to op 34, below.
 - `GUILD_JOIN_REQUEST_CREATE` and `DELETE`: the moderators' list of
   applications, which stays in Discord's own app.
 - `USER_CONNECTIONS_UPDATE`: connected accounts on this account's profile,
@@ -76,12 +78,8 @@ client could show:
 ## Gateway commands Discord Obsidian doesn't send
 
 Compare with the command table in [gateway.md](gateway.md). Discord Obsidian
-sends 1–6, 8, 13, 18–22, 31, 37, 40 and 43 (`gateway.rs`). The rest:
+sends 1–6, 8, 13, 18–22, 28, 31, 37, 40 and 43 (`gateway.rs`). The rest:
 
-- 28 `REQUEST_FORUM_UNREADS`: each forum post's count of new messages. A
-  card already marks an unread post, from its read state, and a new one
-  with its NEW pill; only the count is left out, for a request each time a
-  forum opens.
 - 34 `REQUEST_LAST_MESSAGES`: the last message of many channels at once,
   for previews the channel list doesn't show; READY's and MESSAGE_CREATE's
   `last_message_id` sort the DMs.

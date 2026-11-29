@@ -612,6 +612,32 @@ impl Session<'_> {
                 Ok(())
             }
             Request::Soundboard { guilds } => gateway.request_soundboard_sounds(&guilds).await,
+            Request::ForumUnreads {
+                guild,
+                forum,
+                threads,
+            } => {
+                // Each with the message this account last read there, and
+                // only those it read and has more in.
+                let unreads = &self.tracker.unreads;
+                let threads: Vec<(String, String)> = threads
+                    .into_iter()
+                    .filter(|thread| unreads.opened(thread))
+                    .filter_map(|thread| {
+                        let read = unreads.last_read(&guild, &thread);
+                        (read > 0 && unreads.last_message(&thread) > read)
+                            .then(|| (thread, read.to_string()))
+                    })
+                    .take(180)
+                    .collect();
+                if threads.is_empty() {
+                    Ok(())
+                } else {
+                    gateway
+                        .request_forum_unreads(&guild, &forum, &threads)
+                        .await
+                }
+            }
             Request::Search {
                 guild,
                 query,

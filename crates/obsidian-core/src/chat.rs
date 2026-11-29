@@ -2671,6 +2671,12 @@ pub enum DiscordCommand {
     ViewForum {
         room: String,
     },
+    /// How many new messages the posts of the forum `room` have, by their
+    /// room ids; [`Event::ForumUnreads`] answers.
+    ForumUnreads {
+        room: String,
+        posts: Vec<String>,
+    },
     /// The first messages of a Discord forum's posts, by room id, as their
     /// cards show them, at most ten; [`Event::Posts`] follows.
     Posts {
@@ -4269,6 +4275,12 @@ pub enum Event {
         result: Result<(Vec<ListedThread>, bool), String>,
         /// In a forum, its posts' first messages.
         starters: PostStarters,
+    },
+    /// How many new messages a forum's posts have: its Discord id, and
+    /// theirs, which the open forum's server makes room ids.
+    ForumUnreads {
+        forum: String,
+        counts: Vec<(String, u64)>,
     },
     /// [`DiscordCommand::Posts`]'s first messages in the forum `room`, or
     /// why they didn't come.

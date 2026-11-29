@@ -611,9 +611,14 @@ read there, and "NEW" for a post made since the forum was last read that
 the account never opened (it has no read state of its own); the first
 message's author in their role colour and its text, or "Original message
 was deleted"; the reaction most given, with super reactions, or the
-forum's default reaction without a count; the replies; how long ago it was
-last active, or made; and its first picture, a 72px thumbnail from a file
-or an embed. Clicking a card opens the post beside the forum, as Discord's
+forum's default reaction without a count; the replies, and "3 new" for
+the messages since the account last read a post it opened before; how long
+ago it was last active, or made; and its first picture, a 72px thumbnail
+from a file or an embed. The new messages are counted as Discord's client
+counts them for the cards it shows: op 28 `REQUEST_FORUM_UNREADS` with
+each such post's id and the message last read there (`ack_message_id`), up
+to 180, asked once for each post while the forum shows, and only for posts
+with messages to read; FORUM_UNREADS answers each one's `count`. Clicking a card opens the post beside the forum, as Discord's
 does, and Shift-click in its place.
 
 First messages, as Discord's client gets them: an archived page or a

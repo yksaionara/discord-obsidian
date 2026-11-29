@@ -70,6 +70,8 @@ const STREAM_WATCH: u64 = 20;
 const STREAM_PING: u64 = 21;
 const STREAM_SET_PAUSED: u64 = 22;
 const REQUEST_SOUNDBOARD_SOUNDS: u64 = 31;
+/// The new messages in a forum's posts this account read before.
+const REQUEST_FORUM_UNREADS: u64 = 28;
 const GUILD_SUBSCRIPTIONS_BULK: u64 = 37;
 const REQUEST_CHANNEL_INFO: u64 = 43;
 /// The heartbeat the web client sends, with what [`qos`] reports, in place of
@@ -541,6 +543,27 @@ impl Gateway {
 
     /// Asks for these servers' soundboard sounds, which Discord sends as one
     /// SOUNDBOARD_SOUNDS for each.
+    /// Asks how many new messages each of a forum's posts has since the
+    /// message this account last read there, as Discord's client does for
+    /// the cards it shows: `threads` holds each post's id and that
+    /// message's. FORUM_UNREADS answers.
+    pub async fn request_forum_unreads(
+        &mut self,
+        guild_id: &str,
+        channel_id: &str,
+        threads: &[(String, String)],
+    ) -> Result<()> {
+        let threads: Vec<Value> = threads
+            .iter()
+            .map(|(thread, ack)| json!({"thread_id": thread, "ack_message_id": ack}))
+            .collect();
+        self.send(
+            REQUEST_FORUM_UNREADS,
+            json!({"guild_id": guild_id, "channel_id": channel_id, "threads": threads}),
+        )
+        .await
+    }
+
     pub async fn request_soundboard_sounds(&mut self, guild_ids: &[String]) -> Result<()> {
         self.send(REQUEST_SOUNDBOARD_SOUNDS, json!({"guild_ids": guild_ids}))
             .await

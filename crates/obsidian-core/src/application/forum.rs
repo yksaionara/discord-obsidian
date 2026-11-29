@@ -8,7 +8,7 @@
 //! pages and a search's results bring their own. All of it is kept only
 //! while the forum shows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::chat::{ForumTag, ListedThread, PostStarter, PostStarters};
@@ -31,6 +31,11 @@ pub struct ForumView {
     pub starters: HashMap<String, Option<PostStarter>>,
     /// Posts whose first messages are on their way.
     asking: Vec<String>,
+    /// How many new messages posts this account read before have, by room
+    /// id, as Discord counted them; and the posts asked about, once each
+    /// while the forum shows.
+    pub counts: HashMap<String, u64>,
+    counted: HashSet<String>,
     /// Asking failed: it waits for the list to scroll before asking again.
     stalled: bool,
     /// How many cards, from the top, want their first messages.
@@ -78,6 +83,9 @@ pub struct ForumPost {
     pub starter: Option<Option<PostStarter>>,
     /// Made since the forum was last read, and never opened.
     pub new: bool,
+    /// Opened before, with this many messages since, as Discord counted
+    /// them; 0 when it's read or not counted.
+    pub new_messages: u64,
 }
 
 /// What a forum says of its posts, besides them.
@@ -240,10 +248,68 @@ impl Application {
         self.ask_starters()
     }
 
+    /// Asks what the cards on top want: how many new messages those read
+    /// before have, and their first messages.
+    pub(super) fn ask_starters(&mut self) -> Vec<Effect> {
+        let mut effects = self.ask_counts();
+        effects.extend(self.ask_first_messages());
+        effects
+    }
+
+    /// Asks how many new messages the cards on top have, those this
+    /// account opened before and has more to read in, each once while the
+    /// forum shows, as Discord's client asks for the cards it shows.
+    fn ask_counts(&mut self) -> Vec<Effect> {
+        let wanted: Vec<String> = match self.state.forum.as_ref() {
+            Some(forum) => {
+                let posts = self.forum_posts().unwrap_or_default();
+                posts
+                    .active
+                    .iter()
+                    .chain(&posts.older)
+                    .take(forum.shown)
+                    .filter(|post| post.thread.opened && post.thread.unread)
+                    .filter(|post| !forum.counted.contains(&post.thread.room))
+                    .map(|post| post.thread.room.clone())
+                    .collect()
+            }
+            None => return vec![],
+        };
+        let Some(forum) = self.state.forum.as_mut().filter(|_| !wanted.is_empty()) else {
+            return vec![];
+        };
+        forum.counted.extend(wanted.iter().cloned());
+        vec![Effect::Backend(Command::Discord(
+            DiscordCommand::ForumUnreads {
+                room: forum.list.room.clone(),
+                posts: wanted,
+            },
+        ))]
+    }
+
+    /// Takes Discord's counts of new messages for the open forum's posts,
+    /// by the forum's and their Discord ids.
+    pub(super) fn forum_unreads_came(&mut self, id: &str, counts: Vec<(String, u64)>) {
+        let Some(forum) = self.state.forum.as_mut() else {
+            return;
+        };
+        let Some(guild) = discord::parse_room(&forum.list.room)
+            .filter(|(_, channel)| *channel == id)
+            .map(|(guild, _)| guild.to_owned())
+        else {
+            return;
+        };
+        forum.counts.extend(
+            counts
+                .into_iter()
+                .map(|(thread, count)| (discord::room_id(&guild, &thread), count)),
+        );
+    }
+
     /// Asks for the first messages the cards on top want, unless some are
     /// on their way: the posts the server's snapshot knows, as archived
     /// pages and searches bring their own.
-    pub(super) fn ask_starters(&mut self) -> Vec<Effect> {
+    fn ask_first_messages(&mut self) -> Vec<Effect> {
         let wanted: Vec<String> = match self.state.forum.as_ref() {
             Some(forum) if forum.asking.is_empty() && !forum.stalled => {
                 let posts = self.forum_posts().unwrap_or_default();
@@ -283,6 +349,11 @@ impl Application {
                 .collect(),
             starter: forum.starters.get(&thread.room).cloned(),
             new: !thread.archived && !thread.opened && created(thread) > forum.read,
+            new_messages: if thread.unread {
+                forum.counts.get(&thread.room).copied().unwrap_or(0)
+            } else {
+                0
+            },
             thread: thread.clone(),
         };
         let mut active: Vec<_> = sections

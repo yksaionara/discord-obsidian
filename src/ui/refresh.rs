@@ -5360,6 +5360,10 @@ fn post_row(
         pinned: thread.pinned,
         new: post.new,
         unread: thread.unread,
+        new_messages: match post.new_messages {
+            0 => SharedString::default(),
+            count => format!("{count} new").into(),
+        },
         tags: ModelRc::new(VecModel::from(tags)),
         more_tags: match post.tags.len().saturating_sub(TAGS) {
             0 => SharedString::default(),

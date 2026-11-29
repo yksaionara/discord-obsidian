@@ -22,6 +22,8 @@ export struct PostRow {
     /// Pinned to the top; made since the forum was last read and never
     /// opened; opened, with messages to read.
     pinned: bool, new: bool, unread: bool,
+    /// Opened before, with this many messages since: "3 new"; empty for none.
+    new-messages: string,
     /// Its first tags, and how many more it has, as "+2".
     tags: [PostTag], more-tags: string,
     /// Who wrote its first message, in their role colour, and its text; or
@@ -106,7 +108,7 @@ component PostCard inherits Rectangle {
         border-color: pointer.has-hover ? Theme.active : Theme.line;
         accessible-role: button;
         accessible-label: root.entry.name + (root.entry.new ? ", new" : "") + (root.entry.pinned ? ", pinned" : "")
-            + ", " + root.entry.replies + " replies, " + root.entry.time;
+            + ", " + root.entry.replies + " replies" + (root.entry.new-messages != "" ? ", " + root.entry.new-messages : "") + ", " + root.entry.time;
         accessible-action-default => { root.open(false); }
         pointer := TouchArea {
             mouse-cursor: MouseCursor.pointer;
@@ -175,6 +177,9 @@ component PostCard inherits Rectangle {
                         Image { source: @image-url("icons/message-circle.svg"); width: 14px; height: 14px; colorize: Theme.muted; }
                     }
                     Middle { Text { text: root.entry.replies; color: Theme.muted; font-size: 13px; font-weight: 600; } }
+                    if root.entry.new-messages != "": Middle {
+                        Text { text: root.entry.new-messages; color: Theme.accent; font-size: 13px; font-weight: 700; }
+                    }
                     Middle { Text { text: "•"; color: Theme.faint; font-size: 13px; } }
                     Middle { Text { text: root.entry.time; color: Theme.muted; font-size: 13px; } }
                     Rectangle { horizontal-stretch: 1; }
@@ -458,7 +463,7 @@ component GalleryCard inherits Rectangle {
     border-color: pointer.has-hover ? Theme.active : Theme.line;
     accessible-role: button;
     accessible-label: root.entry.name + (root.entry.new ? ", new" : "") + (root.entry.pinned ? ", pinned" : "")
-        + ", " + root.entry.replies + " replies, " + root.entry.time;
+        + ", " + root.entry.replies + " replies" + (root.entry.new-messages != "" ? ", " + root.entry.new-messages : "") + ", " + root.entry.time;
     accessible-action-default => { root.open(false); }
     pointer := TouchArea {
         mouse-cursor: MouseCursor.pointer;
@@ -505,6 +510,9 @@ component GalleryCard inherits Rectangle {
                     Image { source: @image-url("icons/message-circle.svg"); width: 14px; height: 14px; colorize: Theme.muted; }
                 }
                 Middle { Text { text: root.entry.replies; color: Theme.muted; font-size: 13px; font-weight: 600; } }
+                if root.entry.new-messages != "": Middle {
+                    Text { text: root.entry.new-messages; color: Theme.accent; font-size: 12px; font-weight: 700; }
+                }
                 Rectangle { horizontal-stretch: 1; }
                 Middle { Text { text: root.entry.time; color: Theme.muted; font-size: 12px; } }
             }

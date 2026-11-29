@@ -146,6 +146,9 @@
 // container, with a gallery of its attachments and a file. It answers with
 // the notice's id. Choosing in the menu (POST /interactions, type 3, with
 // its values) makes Status Bot say "Deploying to staging." in the channel.
+// Op 28 answers FORUM_UNREADS with each post's messages after the ack sent;
+// /_control/forum-unreads lists each op, and POST /_control/forum-reply makes
+// Bob reply in Carol's post, which Alice had read to its end.
 // POST /_control/unlooked-reply?channel=ID&to=ID makes Bob reply to a message
 // in a channel, live and in its history without `referenced_message`, as when
 // Discord didn't look the original up, and answers with the reply's id.
@@ -1966,6 +1969,9 @@ for (let index = 0; index < 3; index++) {
   makePost(`Old idea ${index + 1}`, users.carol, created, `Idea ${index + 1}, done long ago.`, { tags: [DONE, FEATURE], archived: true }, snowflake(created, 960));
 }
 
+/** Each op 28 Alice sent, as GET /_control/forum-unreads lists them. */
+const forumUnreadAsks: unknown[] = [];
+
 /** Each POST /channels/{id}/post-data's ids, as GET /_control/post-data lists them. */
 const postDataRequests: string[][] = [];
 
@@ -3389,6 +3395,18 @@ function gatewayMessage(ws: Socket, text: string) {
         not_found: ids.filter((id) => !userById.has(id)),
         ...(d.nonce ? { nonce: d.nonce } : {}),
       });
+      break;
+    }
+    case 28: {
+      // Forum unreads: each post's messages after the one Alice last read.
+      const threads = (d.threads ?? []).map((asked: any) => {
+        const all = messages.get(asked.thread_id);
+        if (!all) return { thread_id: asked.thread_id, missing: true };
+        const after = all.filter((message) => BigInt(message.id) > BigInt(asked.ack_message_id)).length;
+        return { thread_id: asked.thread_id, count: after };
+      });
+      forumUnreadAsks.push(d);
+      send(ws, 0, { guild_id: d.guild_id, channel_id: d.channel_id, threads }, "FORUM_UNREADS");
       break;
     }
     case 31:
@@ -9155,6 +9173,12 @@ const server = Bun.serve<SocketData>({
     if (req.method === "POST" && path === "/_control/components") {
       return new Response(`${postComponents(origin)}\n`);
     }
+    if (req.method === "POST" && path === "/_control/forum-reply") {
+      const reply = post(darkTheme.id, users.bob, "One more thing", Date.now());
+      dispatch("MESSAGE_CREATE", dispatched(reply, origin));
+      return new Response(reply.id);
+    }
+    if (path === "/_control/forum-unreads") return Response.json(forumUnreadAsks);
     if (req.method === "POST" && path === "/_control/unlooked-reply") {
       const channel = url.searchParams.get("channel") ?? GENERAL;
       const to = url.searchParams.get("to");

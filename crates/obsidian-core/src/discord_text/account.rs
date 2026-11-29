@@ -1204,6 +1204,16 @@ pub(super) fn command(
         }
         return None;
     }
+    if let Command::Discord(DiscordCommand::ForumUnreads { room, posts }) = &command {
+        if let (Ok(discord), Some((guild, forum))) = (discord, discord::parse_room(room)) {
+            let threads = posts
+                .iter()
+                .filter_map(|post| discord::parse_room(post).map(|(_, thread)| thread.to_owned()))
+                .collect();
+            discord.request_forum_unreads(guild, forum, threads);
+        }
+        return None;
+    }
     if let Command::Discord(DiscordCommand::ViewForum { room }) = &command {
         if let (Ok(discord), Some((guild, forum))) = (discord, discord::parse_room(room)) {
             // Its posts come with the server's threads; it has no member list.

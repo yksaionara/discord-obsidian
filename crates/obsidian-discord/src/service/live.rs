@@ -86,6 +86,24 @@ pub(super) fn live_events(
             })
             .into_iter()
             .collect(),
+        Event::ForumUnreads if data["permission_denied"] != true => data["channel_id"]
+            .as_str()
+            .map(|forum| Live::ForumUnreads {
+                forum: forum.to_owned(),
+                counts: data["threads"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|thread| {
+                        Some((
+                            thread["thread_id"].as_str()?.to_owned(),
+                            thread["count"].as_u64()?,
+                        ))
+                    })
+                    .collect(),
+            })
+            .into_iter()
+            .collect(),
         Event::WebhooksUpdate | Event::GuildIntegrationsUpdate => data["guild_id"]
             .as_str()
             .map(|guild| Live::SettingsListChanged {

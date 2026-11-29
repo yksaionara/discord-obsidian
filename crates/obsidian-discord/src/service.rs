@@ -542,6 +542,12 @@ pub enum Live {
         guild: String,
         webhooks: bool,
     },
+    /// How many new messages a forum's posts have, by their ids, as
+    /// FORUM_UNREADS answers.
+    ForumUnreads {
+        forum: String,
+        counts: Vec<(String, u64)>,
+    },
     /// The server's moderators approved or rejected this account's
     /// membership application, with their reason for a rejection.
     Application {
@@ -732,6 +738,12 @@ enum Request {
     /// Asks for these servers' soundboard sounds.
     Soundboard {
         guilds: Vec<String>,
+    },
+    /// The new messages in a forum's posts, by their ids.
+    ForumUnreads {
+        guild: String,
+        forum: String,
+        threads: Vec<String>,
     },
     /// Channels and categories moved, shown before Discord confirms it;
     /// `reply` gives where they were.
@@ -4063,6 +4075,19 @@ impl Discord {
             stream_key: stream_key.into(),
             paused,
         });
+    }
+
+    /// Asks how many new messages a forum's posts have, those this account
+    /// read before and has more to read in, up to 180 as Discord's client
+    /// asks; [`Live::ForumUnreads`] answers.
+    pub fn request_forum_unreads(&self, guild: &str, forum: &str, threads: Vec<String>) {
+        if !threads.is_empty() {
+            let _ = self.requests.send(Request::ForumUnreads {
+                guild: guild.to_owned(),
+                forum: forum.to_owned(),
+                threads,
+            });
+        }
     }
 
     /// Asks for these servers' soundboard sounds, which come as

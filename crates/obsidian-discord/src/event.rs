@@ -135,6 +135,9 @@ events! {
     GuildJoinRequestUpdate = "GUILD_JOIN_REQUEST_UPDATE",
     /// A channel's webhooks changed: `{guild_id, channel_id}`.
     WebhooksUpdate = "WEBHOOKS_UPDATE",
+    /// The answer to op 28: `{channel_id, threads: [{thread_id, count?,
+    /// missing?}], permission_denied?}`.
+    ForumUnreads = "FORUM_UNREADS",
     /// A server's apps changed: `{guild_id}`.
     GuildIntegrationsUpdate = "GUILD_INTEGRATIONS_UPDATE",
     /// A stage went live, changed its topic or ended: a stage instance.
@@ -287,6 +290,7 @@ mod tests {
             ("SAVED_MESSAGE_DELETE", Event::SavedMessageDelete),
             ("GUILD_JOIN_REQUEST_UPDATE", Event::GuildJoinRequestUpdate),
             ("WEBHOOKS_UPDATE", Event::WebhooksUpdate),
+            ("FORUM_UNREADS", Event::ForumUnreads),
             ("GUILD_INTEGRATIONS_UPDATE", Event::GuildIntegrationsUpdate),
             ("STAGE_INSTANCE_CREATE", Event::StageInstanceCreate),
             ("STAGE_INSTANCE_UPDATE", Event::StageInstanceUpdate),

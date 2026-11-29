@@ -786,6 +786,13 @@ pub fn live(
     {
         return;
     }
+    if let Ok(Live::ForumUnreads { forum, counts }) = &event {
+        let _ = events.send(Event::ForumUnreads {
+            forum: forum.clone(),
+            counts: counts.clone(),
+        });
+        return;
+    }
     if let Ok(Live::SettingsListChanged { guild, webhooks }) = &event {
         let _ = events.send(Event::ServerListChanged {
             server: discord::server_id(guild),

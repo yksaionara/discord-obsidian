@@ -4290,6 +4290,7 @@ impl Application {
                 starters,
             } => return self.threads_came(room, query, offset, result, starters),
             Event::Posts { room, result } => return self.posts_came(room, result),
+            Event::ForumUnreads { forum, counts } => self.forum_unreads_came(&forum, counts),
             Event::ThreadStarted { room, result } => return self.thread_started(room, result),
             Event::ForumPosted { room, result } => return self.forum_posted(room, result),
             Event::Found {
