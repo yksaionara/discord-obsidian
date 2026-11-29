@@ -9744,3 +9744,103 @@ fn review_server_settings_snapshots() {
         });
     save("sidebar-scrolled.png");
 }
+
+/// A forum with a post read before that has new messages since, and a
+/// new one, as PNG in `OBSIDIAN_REVIEW_DIR`. Run it alone.
+#[test]
+#[cfg(feature = "discord")]
+#[ignore = "writes review snapshots to OBSIDIAN_REVIEW_DIR"]
+fn review_forum_snapshot() {
+    use obsidian_core::obsidian_discord::ready::{self, permission};
+    let Some(directory) = std::env::var_os("OBSIDIAN_REVIEW_DIR") else {
+        return;
+    };
+    let directory = std::path::PathBuf::from(directory);
+    slint::platform::set_platform(Box::new(i_slint_backend_testing::TestingBackend::new(
+        i_slint_backend_testing::TestingBackendOptions {
+            mock_time: true,
+            threading: false,
+            renderer_name: Some("skia".into()),
+        },
+    )))
+    .unwrap();
+    REVIEWING.set(true);
+    let bits = |bits: u64| bits.to_string();
+    let post = |id: &str, name: &str, last: &str, flags: u64| {
+        serde_json::json!({
+            "id": id, "type": 11, "name": name, "parent_id": "15", "guild_id": "10",
+            "last_message_id": last, "flags": flags, "applied_tags": [], "message_count": 4,
+            "thread_metadata": {"archived": false, "locked": false},
+        })
+    };
+    let (window, adapter, _directory) = discord_server_window_changed(0, |server, marks| {
+        *server = ready::server(&serde_json::json!({
+            "id": "10", "owner_id": "99", "properties": {"name": "Test"},
+            "roles": [{"id": "10", "name": "@everyone", "position": 0, "permissions": bits(
+                permission::VIEW_CHANNEL | permission::SEND_MESSAGES
+                    | permission::READ_MESSAGE_HISTORY | permission::SEND_MESSAGES_IN_THREADS)}],
+            "channels": [
+                {"id": "11", "type": 0, "name": "general", "position": 0},
+                {"id": "15", "type": 15, "name": "ideas", "position": 1,
+                 "default_reaction_emoji": {"emoji_id": null, "emoji_name": "👍"}},
+            ],
+            "threads": [
+                post("40", "Welcome to #ideas", "41", 2),
+                post("45", "Dark theme for the sidebar", "60", 0),
+                post("50", "Keyboard shortcut list?", "50", 0),
+            ],
+        }))
+        .unwrap();
+        for channel in &mut server.threads {
+            if let Some(thread) = channel.thread.as_deref_mut() {
+                thread.joined = channel.id == "45";
+            }
+        }
+        *marks = Default::default();
+        for id in ["15", "40", "45", "50"] {
+            if let Some(channel) = marks.channel_mut(server, id) {
+                channel.last_read = 45;
+                channel.opened = id == "45";
+                channel.unread = id == "45";
+            }
+        }
+    });
+    Layout {
+        theme: Some("dark".into()),
+        ..Layout::default()
+    }
+    .apply_appearance(&window);
+    window.show().unwrap();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(1280., 800.));
+    {
+        let mut adapter = adapter.borrow_mut();
+        adapter.app.state.account = Some("Alice".into());
+        adapter.action(
+            &window,
+            Action::Navigate(obsidian_core::application::Navigation::Server(
+                "discord:10".into(),
+            )),
+        );
+        adapter.action(&window, Action::SelectRoom("discord:10:15".into()));
+        adapter.app.apply(Event::ForumUnreads {
+            forum: "15".into(),
+            counts: vec![("45".into(), 3)],
+        });
+        adapter.refresh(&window);
+    }
+    for _ in 0..3 {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+        window.window().take_snapshot().unwrap();
+    }
+    let frame = window.window().take_snapshot().unwrap();
+    image::save_buffer(
+        directory.join("forum.png"),
+        frame.as_bytes(),
+        frame.width(),
+        frame.height(),
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+}
