@@ -2630,7 +2630,7 @@ export component AddonsSettings inherits VerticalLayout {
         icon: @image-url("icons/message-square-text.svg"); tint: Theme.accent;
         SettingsSwitch {
             text: "Turn on Unindent";
-            description: "The indentation every line of a ``` block shares comes out when you send or edit it; the code keeps its shape.";
+            description: "The indentation every line of a code block shares comes out when you send or edit it; the code keeps its shape.";
             checked <=> root.unindent;
             toggled => { root.preferences-changed(); }
         }
