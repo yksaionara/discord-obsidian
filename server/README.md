@@ -33,9 +33,8 @@ You need a Cloudflare account (free, no card). From this folder:
 3. `npx wrangler d1 execute rustcord-registry --remote --file=schema.sql`
 4. `npx wrangler deploy` (prints the address, like `https://rustcord-registry.<you>.workers.dev`)
 
-Build RustCord with that address in the `RUSTCORD_REGISTRY_URL` environment variable, or put it
-on the first line of a file `registry-url.local` in the repository root (also in `.gitignore`),
-which `build-installer.cmd` reads. A build without either has no registry.
+Build Discord Obsidian with that address in the `RUSTCORD_REGISTRY_URL` environment variable. A
+build without it has no registry.
 
 If the account can't register a `workers.dev` subdomain (step 4 fails), deploy it as a Pages
 project instead, which gets a `pages.dev` address: copy `pages/wrangler.example.toml` to

@@ -1,10 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord", "apps/setup"]
-# Everything but the Windows installer: `cargo run` at the root starts RustCord,
-# and `cargo build` builds only RustCord. build-installer.cmd builds the
-# installer by name (-p rustcord-setup), and --workspace still takes it in.
-default-members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord"]
+members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
 version = "0.6.0"
