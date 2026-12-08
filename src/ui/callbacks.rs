@@ -1896,7 +1896,7 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
     let weak = window.as_weak();
     window.on_import_theme(move |source, quick| {
         if let Some(window) = weak.upgrade() {
-            import_theme(&state, &window, &source, &quick);
+            appearance::import_theme(&state, &window, &source, &quick);
         }
     });
     let state = adapter.clone();

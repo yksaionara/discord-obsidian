@@ -378,7 +378,7 @@ fn resolve_in<'a>(
             None => (inner.trim(), None),
         };
         let replacement = match vars.get_key_value(name) {
-            Some(_) if stack.iter().any(|s| *s == name) => String::new(),
+            Some(_) if stack.contains(&name) => String::new(),
             Some((key, v)) => {
                 stack.push(key.as_str());
                 let r = resolve_in(v, vars, depth + 1, stack, budget);
