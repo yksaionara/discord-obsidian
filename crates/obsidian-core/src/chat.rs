@@ -335,6 +335,9 @@ impl Refusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutgoingFile {
     pub path: PathBuf,
+    /// The name it goes under when not its file's own, as Anonymise File
+    /// Names renames it.
+    pub name: Option<String>,
     /// Marked as a spoiler, which only Discord keeps.
     pub spoiler: bool,
     /// A voice message's recording, which Discord Obsidian made and removes
@@ -346,6 +349,7 @@ impl From<PathBuf> for OutgoingFile {
     fn from(path: PathBuf) -> Self {
         Self {
             path,
+            name: None,
             spoiler: false,
             voice: None,
         }

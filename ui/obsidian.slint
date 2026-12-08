@@ -1246,6 +1246,31 @@ export component ObsidianWindow inherits Window {
     /// The Who's Watching add-on: the voice panel names who watches this
     /// account's stream; on unless turned off.
     in-out property <bool> whos-watching: true;
+    /// The add-ons that change what's sent; see Settings > Add-ons.
+    in-out property <bool> addon-text-replace;
+    in-out property <string> addon-replace-rules;
+    in-out property <bool> addon-replace-edits;
+    in-out property <bool> addon-send-timestamps;
+    in-out property <bool> addon-unindent;
+    in-out property <bool> addon-silent;
+    in-out property <bool> addon-anonymise;
+    in-out property <int> addon-anonymise-method;
+    in-out property <string> addon-anonymise-name;
+    in-out property <bool> addon-translate;
+    in-out property <string> addon-translate-language;
+    in-out property <bool> addon-image-search;
+    in-out property <int> addon-image-engine;
+    in-out property <bool> addon-always-trust;
+    /// Settings > Appearance's theme import; see AppearanceSettings.
+    in-out property <string> theme-import-source;
+    in-out property <string> theme-quick-css;
+    in-out property <bool> theme-importing;
+    in-out property <string> theme-import-note;
+    callback import-theme(string, string);
+    /// A message's text, to open in Google Translate.
+    callback addon-translate-text(string);
+    /// A picture's address, to look up with Reverse Image Search.
+    callback addon-search-image(string);
     /// Whether nameplates show, in member lists and on the account's card.
     in-out property <bool> show-nameplates: true;
     /// Accessibility's "Enable Reduced Motion".
@@ -2729,6 +2754,11 @@ export component ObsidianWindow inherits Window {
             copy-image(item, index) => { root.copy-attachment(item, index); message-menu.close(); }
             save-attachment(item, index) => { root.save-attachment(item, index); message-menu.close(); }
             open-link(link) => { root.open-link(link); message-menu.close(); }
+            translate-shown: root.addon-translate;
+            image-search-name: root.addon-image-search
+                ? ["Google Lens", "Yandex", "TinEye", "Bing", "SauceNAO", "IQDB"][root.addon-image-engine] : "";
+            translate(text) => { root.addon-translate-text(text); message-menu.close(); }
+            search-image(link) => { root.addon-search-image(link); message-menu.close(); }
         }
     }
 
@@ -4501,6 +4531,9 @@ export component ObsidianWindow inherits Window {
             save-theme => { root.save-theme(); }
             cancel-theme => { root.cancel-theme(); }
             delete-theme => { root.delete-theme(); }
+            import-source <=> root.theme-import-source; quick-css <=> root.theme-quick-css;
+            importing: root.theme-importing; import-note: root.theme-import-note;
+            import-theme(source, quick) => { root.import-theme(source, quick); }
         }
         if root.settings-section == 1: VoiceSettings {
             microphones: root.microphones; microphone-index <=> root.microphone-index;
@@ -4577,6 +4610,13 @@ export component ObsidianWindow inherits Window {
             logger-ghost-pings <=> root.logger-ghost-pings;
             game-toggle <=> root.game-toggle-button;
             whos-watching <=> root.whos-watching;
+            text-replace <=> root.addon-text-replace; replace-rules <=> root.addon-replace-rules;
+            replace-edits <=> root.addon-replace-edits; send-timestamps <=> root.addon-send-timestamps;
+            unindent <=> root.addon-unindent; silent <=> root.addon-silent; anonymise <=> root.addon-anonymise;
+            anonymise-method <=> root.addon-anonymise-method; anonymise-name <=> root.addon-anonymise-name;
+            translate <=> root.addon-translate; translate-language <=> root.addon-translate-language;
+            image-search <=> root.addon-image-search; image-engine <=> root.addon-image-engine;
+            always-trust <=> root.addon-always-trust;
             preferences-changed => { root.preferences-changed(); }
         }
         if root.settings-section == 42: GtaCountdown {

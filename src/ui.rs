@@ -1315,6 +1315,9 @@ struct Layout {
     /// The Message Logger add-on's switches.
     #[serde(default)]
     message_logger: MessageLogger,
+    /// The add-ons that change what's sent, and their settings.
+    #[serde(default)]
+    addons: Addons,
     /// Nameplates show; on unless turned off.
     nameplates: Option<bool>,
     /// The Game Activity Toggle add-on's button beside mute and deafen; on
@@ -1751,6 +1754,7 @@ impl Layout {
         window.set_reply_ping_default(self.reply_ping.unwrap_or(true));
         window.set_strip_tracking(self.strip_tracking.unwrap_or(true));
         self.message_logger.show(window);
+        self.addons.show(window);
         window.set_show_nameplates(self.nameplates.unwrap_or(true));
         window.set_game_toggle_button(self.game_toggle.unwrap_or(true));
         window.set_whos_watching(self.whos_watching.unwrap_or(true));
@@ -2469,6 +2473,7 @@ impl Adapter {
         app.dispatch(Action::SkipCallPrompt(layout.skip_call_prompt));
         app.dispatch(Action::ActivityCardsHidden(layout.activity_cards_hidden));
         app.dispatch(Action::StripTracking(layout.strip_tracking.unwrap_or(true)));
+        app.dispatch(Action::Addons(Box::new(layout.addons.applied())));
         app.dispatch(Action::HideNameplates(!layout.nameplates.unwrap_or(true)));
         app.dispatch(Action::SetPinned(layout.pinned.clone()));
         app.dispatch(Action::SetServerOrder(layout.server_order.clone()));
@@ -3648,6 +3653,99 @@ fn update_model_by_id<T: Clone + PartialEq + 'static>(
 
 #[cfg(test)]
 mod tests;
+
+/// The add-ons that change what's sent, as the layout keeps them: each off
+/// until switched on, keeping its settings while off.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Addons {
+    text_replace: bool,
+    replace_rules: String,
+    replace_edits: bool,
+    send_timestamps: bool,
+    unindent: bool,
+    silent: bool,
+    anonymise: bool,
+    /// 0 random letters, 1 always the same name, 2 the time.
+    anonymise_method: i32,
+    anonymise_name: String,
+    translate: bool,
+    /// A language code; English when empty.
+    translate_language: String,
+    image_search: bool,
+    /// An index into [`obsidian_core::addons::Engine::ALL`].
+    image_engine: i32,
+    always_trust: bool,
+}
+
+impl Addons {
+    fn show(&self, window: &ObsidianWindow) {
+        window.set_addon_text_replace(self.text_replace);
+        window.set_addon_replace_rules(self.replace_rules.as_str().into());
+        window.set_addon_replace_edits(self.replace_edits);
+        window.set_addon_send_timestamps(self.send_timestamps);
+        window.set_addon_unindent(self.unindent);
+        window.set_addon_silent(self.silent);
+        window.set_addon_anonymise(self.anonymise);
+        window.set_addon_anonymise_method(self.anonymise_method.clamp(0, 2));
+        window.set_addon_anonymise_name(self.anonymise_name.as_str().into());
+        window.set_addon_translate(self.translate);
+        window.set_addon_translate_language(self.translate_language.as_str().into());
+        window.set_addon_image_search(self.image_search);
+        window.set_addon_image_engine(self.image_engine.clamp(0, 5));
+        window.set_addon_always_trust(self.always_trust);
+    }
+
+    /// The add-ons as Settings shows them now.
+    fn chosen(window: &ObsidianWindow) -> Self {
+        Self {
+            text_replace: window.get_addon_text_replace(),
+            replace_rules: window.get_addon_replace_rules().into(),
+            replace_edits: window.get_addon_replace_edits(),
+            send_timestamps: window.get_addon_send_timestamps(),
+            unindent: window.get_addon_unindent(),
+            silent: window.get_addon_silent(),
+            anonymise: window.get_addon_anonymise(),
+            anonymise_method: window.get_addon_anonymise_method(),
+            anonymise_name: window.get_addon_anonymise_name().into(),
+            translate: window.get_addon_translate(),
+            translate_language: window.get_addon_translate_language().into(),
+            image_search: window.get_addon_image_search(),
+            image_engine: window.get_addon_image_engine(),
+            always_trust: window.get_addon_always_trust(),
+        }
+    }
+
+    /// What the application runs by them.
+    fn applied(&self) -> obsidian_core::addons::Addons {
+        use obsidian_core::addons::{Anonymise, Engine};
+        obsidian_core::addons::Addons {
+            text_replace: self.text_replace.then(|| self.replace_rules.clone()),
+            replace_edits: self.replace_edits,
+            send_timestamps: self.send_timestamps,
+            unindent: self.unindent,
+            silent: self.silent,
+            anonymise: self.anonymise.then(|| match self.anonymise_method {
+                1 => Anonymise::Same(self.anonymise_name.clone()),
+                2 => Anonymise::Time,
+                _ => Anonymise::Random,
+            }),
+            translate: self.translate.then(|| {
+                Some(self.translate_language.trim())
+                    .filter(|language| !language.is_empty())
+                    .unwrap_or("en")
+                    .to_owned()
+            }),
+            image_search: self.image_search.then(|| {
+                usize::try_from(self.image_engine)
+                    .ok()
+                    .and_then(|index| Engine::ALL.get(index).copied())
+                    .unwrap_or_default()
+            }),
+            always_trust: self.always_trust,
+        }
+    }
+}
 
 /// The Message Logger add-on's switches as the layout keeps them: on, with
 /// everything but ignoring bots, until changed.

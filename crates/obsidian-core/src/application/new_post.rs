@@ -135,8 +135,10 @@ impl Application {
             .get(&room)
             .into_iter()
             .flatten()
-            .map(|file| chat::OutgoingFile {
+            .enumerate()
+            .map(|(nth, file)| chat::OutgoingFile {
                 path: file.path.clone(),
+                name: self.state.addons.upload_name(&file.name, nth),
                 spoiler: file.spoiler,
                 voice: None,
             })

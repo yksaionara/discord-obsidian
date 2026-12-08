@@ -406,6 +406,7 @@ impl Chat {
         };
         let file = crate::chat::OutgoingFile {
             path: recorded.path,
+            name: None,
             spoiler: false,
             voice: Some(crate::chat::VoiceClip {
                 duration_ms: recorded.duration_ms,

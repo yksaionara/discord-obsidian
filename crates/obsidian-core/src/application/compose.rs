@@ -237,12 +237,19 @@ impl Application {
                 Network::of(&id) == Network::Discord
                     && !matches!(compose, Some(Compose::Edit { .. }))
             });
-        let silent = silent_text.is_some();
+        let silent = silent_text.is_some()
+            || (self.state.addons.silent && Network::of(&id) == Network::Discord && !editing);
         let text = silent_text.map_or(typed.as_str(), str::trim_start);
-        let text = if self.state.strip_tracking {
-            crate::links::without_tracking(text)
-        } else {
+        // The add-ons change messages, not an app's command and its options.
+        let text = if text.starts_with('/') {
             std::borrow::Cow::Borrowed(text)
+        } else {
+            self.state.addons.outgoing(text, editing)
+        };
+        let text = if self.state.strip_tracking {
+            crate::links::without_tracking(&text)
+        } else {
+            std::borrow::Cow::Borrowed(&*text)
         };
         let body = if self.state.preview {
             text.into_owned()
@@ -336,8 +343,10 @@ impl Application {
                     .get(&id)
                     .into_iter()
                     .flatten()
-                    .map(|file| chat::OutgoingFile {
+                    .enumerate()
+                    .map(|(nth, file)| chat::OutgoingFile {
                         path: file.path.clone(),
+                        name: self.state.addons.upload_name(&file.name, nth),
                         spoiler: file.spoiler,
                         voice: None,
                     })

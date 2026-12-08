@@ -561,6 +561,9 @@ pub struct AppState {
     pub reply_ping: bool,
     /// Tracking parameters come out of the links in sent messages.
     pub strip_tracking: bool,
+    /// The add-ons that change what's sent and add to a message's menu, as
+    /// Settings > Add-ons sets them.
+    pub addons: crate::addons::Addons,
     /// Nameplates aren't fetched or shown, in member lists or on the
     /// account's card.
     pub hide_nameplates: bool,
@@ -2305,6 +2308,8 @@ pub enum Action {
     },
     /// Take tracking parameters out of links in sent messages.
     StripTracking(bool),
+    /// Settings > Add-ons changed the add-ons that change what's sent.
+    Addons(Box<crate::addons::Addons>),
     /// Turns nameplates off, or on again.
     HideNameplates(bool),
     /// Leave out messages from people this account blocked, rather than
@@ -3932,6 +3937,10 @@ impl Application {
             }
             Action::StripTracking(strip) => {
                 self.state.strip_tracking = strip;
+                vec![]
+            }
+            Action::Addons(addons) => {
+                self.state.addons = *addons;
                 vec![]
             }
             Action::HideNameplates(hide) => {

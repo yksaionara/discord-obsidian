@@ -87,6 +87,15 @@ impl Adapter {
         self.open_theme_editor(window, theme::Editor::new(None, base, start));
     }
 
+    /// Opens the editor on a new theme of an imported theme's colours.
+    fn open_imported(&mut self, window: &ObsidianWindow, name: String, imported: theme::Theme) {
+        // As New theme does, for the list of themes to start from.
+        self.new_theme(window);
+        window.set_theme_name(name.into());
+        let editor = theme::Editor::new(None, theme::BUILT_IN[theme::DARK].id, imported);
+        self.open_theme_editor(window, editor);
+    }
+
     /// Opens the editor on one of the person's own themes.
     pub(super) fn edit_theme(&mut self, window: &ObsidianWindow, id: &str) {
         let Some(custom) = self
@@ -268,6 +277,68 @@ impl Adapter {
         let (id, _) = theme::chosen(self.layout.theme.as_deref(), &self.layout.custom_themes);
         let id = id.to_owned();
         self.choose_theme(window, &id);
+    }
+}
+
+/// Loads a Vencord or BetterDiscord theme from an `https://` address or a
+/// file, with QuickCSS laid over it, and opens the editor on its colours.
+pub(super) fn import_theme(
+    state: &Rc<RefCell<Adapter>>,
+    window: &ObsidianWindow,
+    source: &str,
+    quick: &str,
+) {
+    let source = source.trim().to_owned();
+    if window.get_theme_importing() || (source.is_empty() && quick.trim().is_empty()) {
+        return;
+    }
+    window.set_theme_importing(true);
+    window.set_theme_import_note(SharedString::default());
+    let loading = (!source.is_empty()).then(|| {
+        let source = source.clone();
+        state
+            .borrow()
+            .runtime
+            .spawn(async move { obsidian_core::css_theme::load(&source).await })
+    });
+    let (adapter, weak, quick) = (Rc::downgrade(state), window.as_weak(), quick.to_owned());
+    let task = slint::spawn_local(async move {
+        let loaded = match loading {
+            Some(task) => task
+                .await
+                .unwrap_or_else(|_| Err("The theme didn't load.".to_owned())),
+            None => Ok(String::new()),
+        };
+        let Some(window) = weak.upgrade() else { return };
+        window.set_theme_importing(false);
+        let css = match loaded {
+            Ok(css) => css + "\n" + &quick,
+            Err(problem) => {
+                window.set_theme_import_note(problem.into());
+                return;
+            }
+        };
+        let translation = obsidian_core::css_theme::translate(&css);
+        let Some(imported) = theme::imported(&translation) else {
+            window.set_theme_import_note(
+                "That theme names no colours Discord Obsidian can use.".into(),
+            );
+            return;
+        };
+        let Some(adapter) = adapter.upgrade() else {
+            return;
+        };
+        let name = if source.is_empty() {
+            "QuickCSS".to_owned()
+        } else {
+            theme::imported_name(&source)
+        };
+        adapter.borrow_mut().open_imported(&window, name, imported);
+        window.set_theme_import_source(SharedString::default());
+    });
+    if let Err(error) = task {
+        tracing::error!(%error, "could not import a theme");
+        window.set_theme_importing(false);
     }
 }
 

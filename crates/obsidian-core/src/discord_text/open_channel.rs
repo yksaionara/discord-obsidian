@@ -707,6 +707,7 @@ impl OpenChannel {
             .map(
                 |OutgoingFile {
                      path,
+                     name: renamed,
                      spoiler,
                      voice,
                  }| {
@@ -723,7 +724,7 @@ impl OpenChannel {
                         name: if voice.is_some() {
                             "voice-message.ogg".into()
                         } else {
-                            name
+                            renamed.unwrap_or(name)
                         },
                         size: metadata.len(),
                         spoiler,

@@ -1407,6 +1407,7 @@ async fn a_file_marked_as_a_spoiler_arrives_as_one() {
             options: Default::default(),
             files: vec![OutgoingFile {
                 path,
+                name: None,
                 spoiler: true,
                 voice: None,
             }],
@@ -1490,6 +1491,7 @@ async fn a_sent_picture_has_a_link_and_downloads_to_copy() {
             options: Default::default(),
             files: vec![OutgoingFile {
                 path,
+                name: None,
                 spoiler: false,
                 voice: None,
             }],

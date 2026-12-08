@@ -1609,6 +1609,13 @@ export component MessageMenu inherits Rectangle {
     callback copy-image(string, int);
     callback save-attachment(string, int);
     callback open-link(string);
+    /// The Translate add-on's row shows, on a message with text.
+    in property <bool> translate-shown;
+    /// The Reverse Image Search add-on's engine, which names its row on a
+    /// picture; empty while it's off.
+    in property <string> image-search-name;
+    callback translate(string);
+    callback search-image(string);
     background: Theme.menu; border-color: Theme.menu-line; border-width: 1px; border-radius: 8px;
     drop-shadow-blur: 24px; drop-shadow-color: #00000080; drop-shadow-offset-y: 8px;
     menu-content := VerticalLayout {
@@ -1665,6 +1672,11 @@ export component MessageMenu inherits Rectangle {
             text: "Copy text"; icon: @image-url("icons/copy.svg");
             clicked => { root.copy-text(root.menu-message.body); }
         }
+        if root.translate-shown && root.menu-message.body != "": MenuItem {
+            hovered => { root.apps-open = false; }
+            text: "Translate"; icon: @image-url("icons/external-link.svg");
+            clicked => { root.translate(root.menu-message.body); }
+        }
         if root.selection != "": MenuItem {
             hovered => { root.apps-open = false; }
             text: "Copy selection"; icon: @image-url("icons/text-select.svg");
@@ -1712,6 +1724,11 @@ export component MessageMenu inherits Rectangle {
             hovered => { root.apps-open = false; }
             text: root.media-video ? "Save Video" : "Save Image"; icon: @image-url("icons/download.svg");
             clicked => { root.save-attachment(root.menu-message.item, root.media-index); }
+        }
+        if root.image-search-name != "" && root.media-index >= 0 && root.link != "" && !root.media-video && !root.preview: MenuItem {
+            hovered => { root.apps-open = false; }
+            text: "Reverse Image Search (" + root.image-search-name + ")"; icon: @image-url("icons/search.svg");
+            clicked => { root.search-image(root.link); }
         }
         // A voice message's recording, as Discord's client saves it.
         if root.voice-file: MenuItem {

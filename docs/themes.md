@@ -57,6 +57,28 @@ card has a pencil that opens it again to rename, change or delete it;
 deleting the chosen one shows Discord's Dark. A window rebuilt while the editor is open,
 as closing to the [tray](tray.md) does, drops the unsaved edit.
 
+## Vencord and BetterDiscord themes
+
+IMPORT A VENCORD OR BETTERDISCORD THEME, under the theme cards, takes a
+theme's `https://` address or a `.css` file on the computer, and QuickCSS
+laid over it. `obsidian_core::css_theme::load` downloads the theme, at most
+2 MiB, and puts the `https://` stylesheets it `@import`s first, one level
+deep and at most eight. A `.theme.css` usually only imports its real
+stylesheet. `css_theme::translate`, ported from RustCord's Rencord, then
+reads the custom properties set on `:root`, `html`, `body` and the dark theme
+classes, ignoring light-only rules. It resolves `var()` with fallbacks,
+`calc()`, `hsl()` and `rgb()`, and gives up on variables that refer to
+themselves or fan out past 2,000 substitutions. Each of Discord's
+variables (`--background-primary`, `--text-normal`, `--brand-experiment`
+and the like, older and newer names) fills a slot. `theme::imported` makes a
+theme from the chat's background and the accent as `theme::generate` does,
+then paints each colour the theme names over it, laying a see-through one
+on the chat's background. The theme maker opens on the result, named after
+the file, to change and save like any other. Layout, fonts and pictures
+don't carry over.
+
+## Kept themes
+
 `layout.json` keeps them in `custom_themes`, in the order Appearance shows
 them after the built-in ones:
 

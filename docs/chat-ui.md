@@ -753,6 +753,40 @@ posts follow; and the motion settings, Enable Reduced Motion and "Play GIFs,
 emoji and stickers". Activity Privacy shares detected games; Registered
 Games has Game Mode and the games named by hand.
 
+## Add-ons
+
+Settings › Add-ons holds extras, each a card with its own switch, kept in
+`layout.json`. Message Logger, Game Activity Toggle and Who's Watching are
+on until turned off. The rest come from RustCord's Rencord plugins, which port
+Vencord's, and are off until turned on. Those change what this account
+sends, or add to a message's menu, in `crates/obsidian-core/src/addons.rs`.
+They run only on the message being sent, so they cost nothing between
+sends:
+
+- **Text Replace** runs `find => replace` rules, one a line, on a message
+  as it's sent, in order; lines starting `//` are notes. "Also on edits"
+  runs them on edits.
+- **Send Timestamps** makes `` `18:30` `` or `` `6:30 PM` `` a Discord
+  timestamp (`<t:…:t>`) for today, or tomorrow once that time has passed.
+  `` `24:00` `` is tomorrow's midnight.
+- **Unindent** takes the indentation every line of a ```` ``` ```` block
+  shares out of it, on sending and editing.
+- **Silent Message Toggle** sends every Discord message as `@silent` does,
+  notifying nobody.
+- **Anonymise File Names** sends Discord files under seven random letters,
+  a name chosen once, or the time in milliseconds, keeping the extension and
+  a `SPOILER_` mark.
+- **Translate** adds "Translate" to the menu of a message with text, which
+  opens it in Google Translate in the browser, in the language given (`en`
+  when none is).
+- **Reverse Image Search** adds "Reverse Image Search" to a picture's menu,
+  which opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB.
+- **Always Trust** opens a link whose text shows another address without
+  the "Leaving Discord" question.
+
+The add-ons skip a message that starts with `/`, which is an app's command.
+Tracking comes out of links after them.
+
 ## Volumes and share presets
 
 A person's voice and stream volume, from a right click on them in a call, go

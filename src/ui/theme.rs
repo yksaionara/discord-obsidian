@@ -1686,6 +1686,90 @@ pub fn generate(background: Color, accent: Color) -> Theme {
     }
 }
 
+/// The colours of a Vencord or BetterDiscord theme's palette, by its slot in
+/// [`obsidian_core::css_theme::SLOTS`], and the colours here each paints.
+const IMPORTED: &[(&str, &[&str])] = &[
+    ("bg_primary", &["chat", "stage"]),
+    ("bg_secondary", &["sidebar"]),
+    ("bg_secondary_alt", &["panel"]),
+    ("bg_tertiary", &["rail"]),
+    ("bg_floating", &["raised"]),
+    ("bg_hover", &["hover"]),
+    ("bg_selected", &["active"]),
+    ("bg_message_hover", &["row_hover"]),
+    ("input_bg", &["field"]),
+    ("text_normal", &["text"]),
+    ("header_secondary", &["secondary"]),
+    ("text_muted", &["muted"]),
+    ("text_link", &["link"]),
+    ("accent", &["accent"]),
+    ("danger", &["danger"]),
+];
+
+/// A theme from a Vencord or BetterDiscord theme's colours: made from its
+/// chat background and accent as the theme maker makes one, then with each
+/// colour it names painted over, a see-through one laid on the chat's
+/// background. `None` when it names no colour Discord Obsidian uses.
+pub fn imported(translation: &obsidian_core::css_theme::Translation) -> Option<Theme> {
+    let colour = |slot: &str| {
+        let [red, green, blue, alpha] = translation.palette.get(slot)?;
+        Some(Color::from_argb_u8(alpha, red, green, blue))
+    };
+    if !IMPORTED.iter().any(|(slot, _)| colour(slot).is_some()) {
+        return None;
+    }
+    let base = BUILT_IN[DARK].theme;
+    let mut theme = generate(
+        colour("bg_primary").unwrap_or(base.chat),
+        colour("accent").unwrap_or(base.accent),
+    );
+    let ground = theme.chat;
+    for (slot, tokens) in IMPORTED {
+        let Some(painted) = colour(slot) else {
+            continue;
+        };
+        let solid = mix(
+            ground,
+            painted.with_alpha(1.0),
+            painted.alpha() as f32 / 255.0,
+        );
+        for token in *tokens {
+            if let Some(slot) = Theme::NAMES
+                .iter()
+                .position(|name| name == token)
+                .and_then(|index| theme.colour_mut(index))
+            {
+                *slot = solid;
+            }
+        }
+    }
+    theme.dark = luminance(theme.chat) < 0.35;
+    Some(theme)
+}
+
+/// What an imported theme is called: its file's name without `.theme.css`,
+/// read as words.
+pub fn imported_name(source: &str) -> String {
+    let file = source
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    let stem = file
+        .strip_suffix(".theme.css")
+        .or_else(|| file.strip_suffix(".css"))
+        .unwrap_or(file);
+    let name = stem.replace(['-', '_', '.'], " ");
+    match name.trim() {
+        "" => "Imported theme".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod generate_tests {
     use super::*;
@@ -1759,5 +1843,37 @@ mod generate_tests {
         for name in Theme::NAMES {
             assert_ne!(label(name), "Colour", "{name} has no label");
         }
+    }
+
+    #[test]
+    fn a_vencord_theme_paints_the_colours_it_names() {
+        let translation = obsidian_core::css_theme::translate(
+            ":root { --background-primary: #102030; --brand-experiment: #ff00ff; \
+             --background-modifier-hover: rgba(255, 255, 255, 0.5); --text-normal: #eeeeee; }",
+        );
+        let theme = imported(&translation).unwrap();
+        assert_eq!(theme.chat, rgb(0x102030));
+        assert_eq!(theme.accent, rgb(0xff00ff));
+        assert_eq!(theme.text, rgb(0xeeeeee));
+        assert!(theme.dark);
+        // Half of white laid on the chat's ground.
+        assert_eq!(
+            theme.hover,
+            mix(rgb(0x102030), rgb(0xffffff), 128.0 / 255.0)
+        );
+        assert!(imported(&obsidian_core::css_theme::translate(".x { color: red; }")).is_none());
+    }
+
+    #[test]
+    fn an_imported_theme_is_named_after_its_file() {
+        assert_eq!(
+            imported_name("https://example.com/themes/midnight-blue.theme.css?v=2"),
+            "midnight blue"
+        );
+        assert_eq!(
+            imported_name("C:\\Themes\\Clear_Vision.css"),
+            "Clear Vision"
+        );
+        assert_eq!(imported_name(""), "Imported theme");
     }
 }

@@ -1353,6 +1353,13 @@ export component AppearanceSettings inherits VerticalLayout {
     in-out property <bool> system-title-bar;
     in property <bool> title-bar-choice;
     callback title-bar-toggled();
+    /// Importing a Vencord or BetterDiscord theme: where it is, QuickCSS
+    /// laid over it, whether it's loading, and what came of it.
+    in-out property <string> import-source;
+    in-out property <string> quick-css;
+    in property <bool> importing;
+    in property <string> import-note;
+    callback import-theme(string, string);
     spacing: 16px;
     SettingsTitle { text: "Appearance"; }
     if !root.editor: VerticalLayout {
@@ -1410,6 +1417,50 @@ export component AppearanceSettings inherits VerticalLayout {
                 choose => { root.choose-theme(card.id); }
                 edit => { root.edit-theme(card.id); }
             }
+        }
+    }
+    // A Vencord or BetterDiscord theme's colours, opened in the editor.
+    if !root.editor: VerticalLayout {
+        spacing: 8px;
+        SettingsHeading { text: "IMPORT A VENCORD OR BETTERDISCORD THEME"; }
+        Text {
+            text: "Its colours open as a new theme you can change before saving. Its layout, fonts and pictures don't carry over.";
+            color: Theme.secondary; font-size: 13px; wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            TextField {
+                text <=> root.import-source; label: "Theme address or file";
+                placeholder: "https://… .theme.css, or a .css file on this computer";
+                enabled: !root.importing;
+                accepted => { root.import-theme(root.import-source, root.quick-css); }
+            }
+            ActionButton {
+                text: root.importing ? "Importing…" : "Import";
+                enabled: !root.importing && (root.import-source != "" || root.quick-css != "");
+                clicked => { root.import-theme(root.import-source, root.quick-css); }
+            }
+        }
+        Text { text: "QUICKCSS"; color: Theme.secondary; font-size: 12px; font-weight: 700; }
+        Rectangle {
+            height: 96px; border-radius: 6px; background: Theme.sunken; clip: true;
+            border-width: quick.has-focus ? 1px : 0px; border-color: Theme.accent.with-alpha(0.8);
+            quick := TextInput {
+                x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
+                text <=> root.quick-css;
+                single-line: false; wrap: word-wrap;
+                font-size: 13px; color: Theme.text; font-family: "monospace";
+                selection-background-color: Theme.accent.with-alpha(0.35);
+                selection-foreground-color: Theme.text;
+                accessible-label: "QuickCSS";
+            }
+            if root.quick-css == "": Text {
+                x: 10px; y: 8px; color: Theme.muted; font-size: 13px; font-family: "monospace";
+                text: ":root { --brand-experiment: #eb459e; }";
+            }
+        }
+        if root.import-note != "": Text {
+            text: root.import-note; color: Theme.secondary; font-size: 13px; wrap: word-wrap;
         }
     }
     if !root.editor && root.title-bar-choice: SettingsSwitch {
@@ -2338,6 +2389,35 @@ export component DiscordSettings inherits VerticalLayout {
     }
 }
 
+// One add-on's card on Settings > Add-ons: its picture, name and what it
+// does, then its switches. Its border lights while it's on.
+component AddonCard inherits Rectangle {
+    in property <string> title;
+    in property <string> summary;
+    in property <image> icon;
+    in property <color> tint;
+    in property <bool> on;
+    background: Theme.sidebar; border-radius: 8px;
+    border-width: 1px; border-color: root.on ? root.tint.transparentize(0.6) : Theme.line;
+    animate border-color { duration: Theme.quick; }
+    VerticalLayout {
+        padding: 16px; spacing: 14px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 40px; height: 40px; border-radius: 10px; background: root.tint.transparentize(0.82);
+                Image { width: 22px; height: 22px; source: root.icon; colorize: root.tint; }
+            }
+            VerticalLayout {
+                alignment: center; spacing: 2px; horizontal-stretch: 1;
+                Text { text: root.title; color: Theme.text; font-size: 16px; font-weight: 700; }
+                Text { text: root.summary; color: Theme.secondary; font-size: 13px; wrap: word-wrap; }
+            }
+        }
+        @children
+    }
+}
+
 // Settings: the add-ons, each a card with its own switches. The Message
 // Logger comes first.
 export component AddonsSettings inherits VerticalLayout {
@@ -2348,6 +2428,23 @@ export component AddonsSettings inherits VerticalLayout {
     in-out property <bool> logger-ghost-pings;
     in-out property <bool> game-toggle;
     in-out property <bool> whos-watching;
+    // The add-ons that change what's sent, from RustCord's plugins.
+    in-out property <bool> text-replace;
+    in-out property <string> replace-rules;
+    in-out property <bool> replace-edits;
+    in-out property <bool> send-timestamps;
+    in-out property <bool> unindent;
+    in-out property <bool> silent;
+    in-out property <bool> anonymise;
+    /// 0 random letters, 1 always the same name, 2 the time.
+    in-out property <int> anonymise-method;
+    in-out property <string> anonymise-name;
+    in-out property <bool> translate;
+    in-out property <string> translate-language;
+    in-out property <bool> image-search;
+    /// An index into the engines, Google Lens first.
+    in-out property <int> image-engine;
+    in-out property <bool> always-trust;
     callback preferences-changed;
     spacing: 16px;
     SettingsTitle { text: "Add-ons"; }
@@ -2473,6 +2570,151 @@ export component AddonsSettings inherits VerticalLayout {
                 checked <=> root.whos-watching;
                 toggled => { root.preferences-changed(); }
             }
+        }
+    }    AddonCard {
+        title: "Text Replace"; on: root.text-replace;
+        summary: "Your own find-and-replace rules, run on what you send.";
+        icon: @image-url("icons/text-select.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Text Replace";
+            checked <=> root.text-replace;
+            toggled => { root.preferences-changed(); }
+        }
+        if root.text-replace: VerticalLayout {
+            spacing: 8px;
+            Text { text: "RULES"; color: Theme.secondary; font-size: 12px; font-weight: 700; }
+            Rectangle {
+                height: 120px; border-radius: 6px; background: Theme.sunken; clip: true;
+                border-width: rules.has-focus ? 1px : 0px; border-color: Theme.accent.with-alpha(0.8);
+                rules := TextInput {
+                    x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
+                    text <=> root.replace-rules;
+                    single-line: false; wrap: word-wrap;
+                    font-size: 14px; color: Theme.text; font-family: "monospace";
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    selection-foreground-color: Theme.text;
+                    accessible-label: "Text Replace rules";
+                    changed has-focus => { if !self.has-focus { root.preferences-changed(); } }
+                }
+                if root.replace-rules == "": Text {
+                    x: 10px; y: 8px; color: Theme.muted; font-size: 14px; font-family: "monospace";
+                    text: "teh => the\nshrug => ¯\\_(ツ)_/¯";
+                }
+            }
+            Text {
+                text: "One rule a line: find => replace. Lines starting // are notes. Mentions and custom emoji read as <@id> and <:name:id>, so a rule that matches numbers can change them.";
+                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+            }
+            SettingsSwitch {
+                text: "Also on edits";
+                description: "Run the rules on a message you edit, too.";
+                checked <=> root.replace-edits;
+                toggled => { root.preferences-changed(); }
+            }
+        }
+    }
+    AddonCard {
+        title: "Send Timestamps"; on: root.send-timestamps;
+        summary: "A time between backticks becomes a timestamp everyone reads in their own time zone.";
+        icon: @image-url("icons/clock.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Send Timestamps";
+            description: "Write `18:30` or `6:30 PM` and it goes as today at that time, or tomorrow once it has passed.";
+            checked <=> root.send-timestamps;
+            toggled => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Unindent"; on: root.unindent;
+        summary: "Code you paste into a code block loses the margin it had in your editor.";
+        icon: @image-url("icons/message-square-text.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Unindent";
+            description: "The indentation every line of a ``` block shares comes out when you send or edit it; the code keeps its shape.";
+            checked <=> root.unindent;
+            toggled => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Silent Message Toggle"; on: root.silent;
+        summary: "Every Discord message you send goes out silently, as if it started with @silent.";
+        icon: @image-url("icons/bell-off.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Silent Message Toggle";
+            description: "Nobody gets a sound or a push notification for your messages while it's on. Edits don't change it.";
+            checked <=> root.silent;
+            toggled => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Anonymise File Names"; on: root.anonymise;
+        summary: "Files you upload get a new name, so the old one can't say who or where you are.";
+        icon: @image-url("icons/file.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Anonymise File Names";
+            description: "Each file keeps its extension, and a spoiler stays a spoiler.";
+            checked <=> root.anonymise;
+            toggled => { root.preferences-changed(); }
+        }
+        if root.anonymise: HorizontalLayout {
+            spacing: 12px;
+            Text { text: "New name"; color: Theme.text; font-size: 14px; vertical-alignment: center; }
+            Picker {
+                model: ["Random letters", "Always the same name", "The time"];
+                chosen: root.anonymise-method;
+                selected => { root.anonymise-method = self.current-index; root.preferences-changed(); }
+            }
+        }
+        if root.anonymise && root.anonymise-method == 1: TextField {
+            text <=> root.anonymise-name; label: "Name every file gets"; placeholder: "image";
+            changed focused => { if !self.focused { root.preferences-changed(); } }
+            accepted => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Translate"; on: root.translate;
+        summary: "\"Translate\" in a message's menu opens its text in Google Translate.";
+        icon: @image-url("icons/external-link.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Translate";
+            description: "It opens in your browser. Discord Obsidian sends nothing to a translator itself.";
+            checked <=> root.translate;
+            toggled => { root.preferences-changed(); }
+        }
+        if root.translate: TextField {
+            text <=> root.translate-language; label: "Translate into"; placeholder: "Language code, such as en, fr, es, ar or ja";
+            changed focused => { if !self.focused { root.preferences-changed(); } }
+            accepted => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Reverse Image Search"; on: root.image-search;
+        summary: "\"Reverse Image Search\" in a picture's menu looks it up on the web.";
+        icon: @image-url("icons/search.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Reverse Image Search";
+            checked <=> root.image-search;
+            toggled => { root.preferences-changed(); }
+        }
+        if root.image-search: HorizontalLayout {
+            spacing: 12px;
+            Text { text: "Search with"; color: Theme.text; font-size: 14px; vertical-alignment: center; }
+            Picker {
+                model: ["Google Lens", "Yandex", "TinEye", "Bing", "SauceNAO", "IQDB"];
+                chosen: root.image-engine;
+                selected => { root.image-engine = self.current-index; root.preferences-changed(); }
+            }
+        }
+    }
+    AddonCard {
+        title: "Always Trust"; on: root.always-trust;
+        summary: "Links whose text shows another address open without asking first.";
+        icon: @image-url("icons/shield.svg"); tint: Theme.danger;
+        SettingsSwitch {
+            text: "Turn on Always Trust";
+            description: "Off, a link like [discord.com](somewhere-else.com) names where it really goes before it opens. On, it just opens.";
+            checked <=> root.always-trust;
+            toggled => { root.preferences-changed(); }
         }
     }
 }

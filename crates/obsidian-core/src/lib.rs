@@ -11,6 +11,7 @@ use anyhow::Context;
 #[cfg(feature = "discord")]
 pub use obsidian_discord;
 
+pub mod addons;
 pub mod application;
 mod audio_io;
 pub mod backend;
@@ -23,6 +24,7 @@ pub mod cli;
 #[cfg(feature = "discord")]
 pub mod clip;
 pub mod clock;
+pub mod css_theme;
 #[cfg(feature = "discord")]
 mod declick;
 #[cfg(feature = "discord")]

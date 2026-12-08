@@ -1821,8 +1821,13 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
             }
             return;
         }
-        // A link whose text shows something else asks first.
+        // A link whose text shows something else asks first, unless the
+        // Always Trust add-on is on.
         if let Some(masked) = links::masked(&link) {
+            if state.borrow().app.state.addons.always_trust {
+                open_web_page(masked);
+                return;
+            }
             if let Some(window) = weak.upgrade() {
                 window.set_leaving_site(links::host(masked).into());
                 window.set_leaving_link(masked.into());
@@ -1830,6 +1835,18 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
             return;
         }
         open_web_page(&link);
+    });
+    let state = adapter.clone();
+    window.on_addon_translate_text(move |text| {
+        if let Some(link) = state.borrow().app.state.addons.translate_link(&text) {
+            open_web_page(&link);
+        }
+    });
+    let state = adapter.clone();
+    window.on_addon_search_image(move |picture| {
+        if let Some(link) = state.borrow().app.state.addons.image_search_link(&picture) {
+            open_web_page(&link);
+        }
     });
     let weak = window.as_weak();
     window.on_visit_leaving_link(move || {
@@ -1873,6 +1890,13 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
         let _ = &follow;
         if let Some(window) = weak.upgrade() {
             state.borrow_mut().sync_theme(&window);
+        }
+    });
+    let state = adapter.clone();
+    let weak = window.as_weak();
+    window.on_import_theme(move |source, quick| {
+        if let Some(window) = weak.upgrade() {
+            import_theme(&state, &window, &source, &quick);
         }
     });
     let state = adapter.clone();
@@ -2016,6 +2040,7 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
         layout.strip_tracking = Some(window.get_strip_tracking());
         layout.message_logger = MessageLogger::chosen(&window);
         layout.message_logger.apply();
+        layout.addons = Addons::chosen(&window);
         layout.nameplates = Some(window.get_show_nameplates());
         layout.game_toggle = Some(window.get_game_toggle_button());
         layout.whos_watching = Some(window.get_whos_watching());
@@ -2087,6 +2112,8 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
             (window.get_reply_ping_default(), window.get_strip_tracking());
         adapter.app.dispatch(Action::ReplyPing(reply_ping));
         adapter.app.dispatch(Action::StripTracking(strip_tracking));
+        let addons = adapter.layout.addons.applied();
+        adapter.app.dispatch(Action::Addons(Box::new(addons)));
         adapter
             .app
             .dispatch(Action::HideNameplates(!window.get_show_nameplates()));
