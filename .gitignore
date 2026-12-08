@@ -1,5 +1,8 @@
 /target
 /dist
+
+# Scratch from checking the UI: screenshots, logs, test libraries.
+/.local
 **/*.rs.bk
 *.log
 
