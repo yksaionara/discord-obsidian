@@ -2449,6 +2449,7 @@ export component AddonsSettings inherits VerticalLayout {
     in-out property <bool> typing-indicator;
     in-out property <bool> nsfw-tag;
     in-out property <bool> spotify-controls;
+    in-out property <bool> speak-messages;
     callback preferences-changed;
     spacing: 16px;
     SettingsTitle { text: "Add-ons"; }
@@ -2708,6 +2709,17 @@ export component AddonsSettings inherits VerticalLayout {
                 chosen: root.image-engine;
                 selected => { root.image-engine = self.current-index; root.preferences-changed(); }
             }
+        }
+    }
+    AddonCard {
+        title: "Speak Message"; on: root.speak-messages;
+        summary: "\"Speak Message\" in a message's menu reads it aloud.";
+        icon: @image-url("icons/volume-2.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Speak Message";
+            description: "Uses your system's voice: speech-dispatcher (spd-say) on Linux, say on macOS, and Windows's own speech.";
+            checked <=> root.speak-messages;
+            toggled => { root.preferences-changed(); }
         }
     }
     AddonCard {

@@ -781,6 +781,11 @@ sends:
   when none is).
 - **Reverse Image Search** adds "Reverse Image Search" to a picture's menu,
   which opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB.
+- **Speak Message** adds "Speak Message" to the menu of a message with
+  text, which reads "Ann said …" aloud in the system's voice
+  (`src/ui/speech.rs`): speech-dispatcher's `spd-say` on Linux, `say` on
+  macOS and System.Speech through PowerShell on Windows, each started apart
+  from the app. Without that program nothing is read, and the log says why.
 - **Always Trust** opens a link whose text shows another address without
   the "Leaving Discord" question.
 

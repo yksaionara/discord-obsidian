@@ -1274,6 +1274,12 @@ thread_local! {
     /// name, links and time.
     static TEXT: Cell<u32> = const { Cell::new(0xf2f3f5) };
     static MUTED: Cell<u32> = const { Cell::new(0x949ba4) };
+    /// Whether the theme is dark, for the colours of highlighted code.
+    static DARK_THEME: Cell<bool> = const { Cell::new(true) };
+}
+
+pub fn dark() -> bool {
+    DARK_THEME.get()
 }
 
 pub fn mention_color() -> u32 {
@@ -1304,7 +1310,8 @@ impl Theme {
         let mention = MENTION.replace(mention_colour) != mention_colour;
         let text = TEXT.replace(rgb(self.text)) != rgb(self.text);
         let muted = MUTED.replace(rgb(self.muted)) != rgb(self.muted);
-        mention || text || muted
+        let dark = DARK_THEME.replace(self.dark) != self.dark;
+        mention || text || muted || dark
     }
 }
 

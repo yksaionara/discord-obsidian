@@ -323,7 +323,12 @@ an error.
   by Discord's rules, read from its web client, before anything else changes
   the text. Each is then drawn apart, spaced as Discord's client spaces them,
   with its mentions, emoji and spoilers. Code shows as typed, in the system's
-  monospace font, without highlighting. Discord shows headings and lists only
+  monospace font. When its fence names a language that
+  `crates/obsidian-core/src/highlight.rs` knows (Rust, Python, JavaScript and
+  TypeScript, C and C++, C#, Go, Java, Kotlin, Lua, shell, SQL, JSON, YAML,
+  TOML, CSS, HTML and XML, diff and others), its keywords, types, strings,
+  numbers and comments take the colours of Discord's highlighting, for a dark
+  or light theme; any other code stays one colour. Discord shows headings and lists only
   in messages from 22 March 2023; Discord Obsidian shows them in older ones too. Rules
   (`---`) and lines under a line (`===`), which Discord doesn't have, show as
   typed. Embeds' descriptions and field values, pinned messages and search

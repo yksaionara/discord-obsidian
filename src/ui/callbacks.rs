@@ -1843,6 +1843,9 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
             open_web_page(&link);
         }
     });
+    window.on_addon_speak(|author, text| {
+        super::speech::speak(&super::speech::utterance(&author, &text));
+    });
     let state = adapter.clone();
     window.on_addon_search_image(move |picture| {
         if let Some(link) = state.borrow().app.state.addons.image_search_link(&picture) {

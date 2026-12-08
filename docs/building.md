@@ -225,6 +225,7 @@ Discord Obsidian patches these crates in `vendor/`, through `[patch.crates-io]` 
 dependency in Cargo.toml:
 
 - `i-slint-core`: Slint's core at `ac7d423f` with selectable `StyledText`,
+  `StyledText::from_plain_text_coloured` for coloured code blocks,
   mentions coloured in a `TextInput`, timelines that keep their place as
   older messages load, a wheel that speeds up when spun fast, and middle-click
   autoscroll, above.

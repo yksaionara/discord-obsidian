@@ -1055,6 +1055,52 @@ fn body_blocks(
     })
 }
 
+/// Code `block`'s `typed` text, highlighted in the colours of its fence's
+/// language when it names one the highlighter knows.
+fn code_text(markdown: &str, block: &Block, typed: &str) -> slint::StyledText {
+    use obsidian_core::highlight::{Class, fence_language, highlight};
+    let language = block
+        .runs
+        .first()
+        .map_or("", |run| fence_language(markdown, run.start));
+    let spans = highlight(language, typed);
+    if spans.is_empty() {
+        return slint::StyledText::from_plain_text(typed);
+    }
+    // keyword, type, title, attribute, meta, number, string, built-in,
+    // comment, addition, deletion: Discord's code colours, as `0xrrggbb`.
+    const DARK: [u32; 11] = [
+        0xffadaa, 0xffa5e9, 0xb1c0ff, 0x9dc6fa, 0xf6b463, 0xf2b696, 0x93d0a6, 0xf6b463, 0xaeaeb6,
+        0x98d4aa, 0xffadaa,
+    ];
+    const LIGHT: [u32; 11] = [
+        0x7b1926, 0x711a5e, 0x303783, 0x0d3e7f, 0x63330f, 0x6d2a10, 0x0b4a2a, 0x63330f, 0x4d4c57,
+        0x0a4427, 0x731623,
+    ];
+    let palette = if super::theme::dark() { &DARK } else { &LIGHT };
+    let colour = |class: Class| {
+        palette[match class {
+            Class::Keyword | Class::Literal => 0,
+            Class::Type => 1,
+            Class::Title | Class::Section => 2,
+            Class::Attribute => 3,
+            Class::Meta => 4,
+            Class::Number => 5,
+            Class::String => 6,
+            Class::BuiltIn => 7,
+            Class::Comment => 8,
+            Class::Addition => 9,
+            Class::Deletion => 10,
+        }]
+    };
+    slint::StyledText::from_plain_text_coloured(
+        typed,
+        spans
+            .into_iter()
+            .map(|(range, class)| (range, 0xff00_0000 | colour(class))),
+    )
+}
+
 /// `markdown`'s blocks, each but code made Markdown with its HTML escaped
 /// by `prepare`, and spaced as Discord's client spaces them; `None` when
 /// it's text alone.
@@ -1086,7 +1132,7 @@ fn blocks_of(
         let before = index.checked_sub(1).map(|index| &blocks[index]);
         let typed = block.text(markdown);
         let text = match block.kind {
-            Kind::Code => slint::StyledText::from_plain_text(&typed),
+            Kind::Code => code_text(markdown, block, &typed),
             Kind::Heading(_) => styled_or(&format!("**{}**", prepare(block, &typed)), &typed),
             Kind::Subtext => styled_or(&prepare(block, &typed), &typed),
             // Discord's client shows every line, blank or not.

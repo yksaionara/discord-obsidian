@@ -1265,6 +1265,7 @@ export component ObsidianWindow inherits Window {
     in-out property <bool> addon-typing-indicator;
     in-out property <bool> addon-nsfw-tag;
     in-out property <bool> addon-spotify-controls;
+    in-out property <bool> addon-speak-messages;
     /// What this account's Spotify plays, for Spotify Controls: shown while
     /// the add-on is on and Spotify plays something or couldn't be asked.
     in property <bool> spotify-shown;
@@ -1286,6 +1287,8 @@ export component ObsidianWindow inherits Window {
     callback import-theme(string, string);
     /// A message's text, to open in Google Translate.
     callback addon-translate-text(string);
+    /// Reads a message aloud: its author's name, and its text.
+    callback addon-speak(string, string);
     /// A picture's address, to look up with Reverse Image Search.
     callback addon-search-image(string);
     /// Whether nameplates show, in member lists and on the account's card.
@@ -2772,6 +2775,8 @@ export component ObsidianWindow inherits Window {
             save-attachment(item, index) => { root.save-attachment(item, index); message-menu.close(); }
             open-link(link) => { root.open-link(link); message-menu.close(); }
             translate-shown: root.addon-translate;
+            speak-shown: root.addon-speak-messages;
+            speak(author, text) => { root.addon-speak(author, text); message-menu.close(); }
             image-search-name: root.addon-image-search
                 ? ["Google Lens", "Yandex", "TinEye", "Bing", "SauceNAO", "IQDB"][root.addon-image-engine] : "";
             translate(text) => { root.addon-translate-text(text); message-menu.close(); }
@@ -4647,6 +4652,7 @@ export component ObsidianWindow inherits Window {
             typing-indicator <=> root.addon-typing-indicator;
             nsfw-tag <=> root.addon-nsfw-tag;
             spotify-controls <=> root.addon-spotify-controls;
+            speak-messages <=> root.addon-speak-messages;
             preferences-changed => { root.preferences-changed(); }
         }
         if root.settings-section == 42: GtaCountdown {

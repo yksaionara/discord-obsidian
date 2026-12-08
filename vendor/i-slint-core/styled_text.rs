@@ -51,6 +51,28 @@ impl StyledText {
         }
     }
 
+    /// Plain text with runs of it in colours, each `0xAARRGGBB`, without
+    /// parsing markup: Discord Obsidian's coloured code blocks.
+    pub fn from_plain_text_coloured(
+        text: &str,
+        colours: impl IntoIterator<Item = (core::ops::Range<usize>, u32)>,
+    ) -> Self {
+        let mut paragraph = i_slint_common::styled_text::paragraph_from_plain_text(text.into());
+        paragraph.formatting = colours
+            .into_iter()
+            .filter(|(range, _)| {
+                range.start < range.end
+                    && text.is_char_boundary(range.start)
+                    && text.is_char_boundary(range.end)
+            })
+            .map(|(range, colour)| i_slint_common::styled_text::FormattedSpan {
+                range,
+                style: i_slint_common::styled_text::Style::Color(colour),
+            })
+            .collect();
+        Self { paragraphs: [paragraph].into() }
+    }
+
     /// Parses markdown into styled text.
     pub fn from_markdown(markdown: &str) -> Result<Self, StyledTextFromMarkdownError> {
         let (paragraphs, errors) = i_slint_common::styled_text::parse_interpolated::<

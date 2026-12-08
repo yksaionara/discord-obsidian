@@ -1616,6 +1616,9 @@ export component MessageMenu inherits Rectangle {
     in property <string> image-search-name;
     callback translate(string);
     callback search-image(string);
+    /// The Speak Message add-on's row shows, on a message with text.
+    in property <bool> speak-shown;
+    callback speak(string, string);
     background: Theme.menu; border-color: Theme.menu-line; border-width: 1px; border-radius: 8px;
     drop-shadow-blur: 24px; drop-shadow-color: #00000080; drop-shadow-offset-y: 8px;
     menu-content := VerticalLayout {
@@ -1676,6 +1679,11 @@ export component MessageMenu inherits Rectangle {
             hovered => { root.apps-open = false; }
             text: "Translate"; icon: @image-url("icons/external-link.svg");
             clicked => { root.translate(root.menu-message.body); }
+        }
+        if root.speak-shown && root.menu-message.body != "": MenuItem {
+            hovered => { root.apps-open = false; }
+            text: "Speak Message"; icon: @image-url("icons/volume-2.svg");
+            clicked => { root.speak(root.menu-message.author, root.menu-message.body); }
         }
         if root.selection != "": MenuItem {
             hovered => { root.apps-open = false; }

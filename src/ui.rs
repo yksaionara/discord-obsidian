@@ -72,6 +72,7 @@ mod saved;
 mod server_privacy;
 mod server_settings;
 mod shell;
+mod speech;
 mod spotify;
 mod streamer_mode;
 mod theme;
@@ -3683,6 +3684,7 @@ struct Addons {
     typing_indicator: bool,
     nsfw_tag: bool,
     spotify_controls: bool,
+    speak_messages: bool,
 }
 
 impl Addons {
@@ -3705,6 +3707,7 @@ impl Addons {
         window.set_addon_typing_indicator(self.typing_indicator);
         window.set_addon_nsfw_tag(self.nsfw_tag);
         window.set_addon_spotify_controls(self.spotify_controls);
+        window.set_addon_speak_messages(self.speak_messages);
     }
 
     /// The add-ons as Settings shows them now.
@@ -3728,6 +3731,7 @@ impl Addons {
             typing_indicator: window.get_addon_typing_indicator(),
             nsfw_tag: window.get_addon_nsfw_tag(),
             spotify_controls: window.get_addon_spotify_controls(),
+            speak_messages: window.get_addon_speak_messages(),
         }
     }
 
