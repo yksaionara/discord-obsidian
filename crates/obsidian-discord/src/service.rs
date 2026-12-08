@@ -1470,6 +1470,22 @@ impl Discord {
         self.api.pin(channel, id, pinned).await
     }
 
+    /// What this account's Spotify plays; see [`crate::spotify`].
+    pub async fn spotify_player(&self) -> Result<Option<crate::spotify::Player>> {
+        self.api.spotify_player().await
+    }
+
+    /// Plays, pauses, skips or seeks on this account's Spotify.
+    pub async fn spotify_control(&self, control: crate::spotify::Control) -> Result<()> {
+        self.api.spotify_control(control).await
+    }
+
+    /// Listen Along: a Spotify track on this account's Spotify, from
+    /// `position_ms` in.
+    pub async fn spotify_play(&self, track: &str, position_ms: u64) -> Result<()> {
+        self.api.spotify_play(track, position_ms).await
+    }
+
     /// A user's profile, in a server or with [`PRIVATE`] outside any. One
     /// fetched in the last few minutes is given again. Otherwise `kept` gets
     /// the one fetched last, if there's one, even before Discord Obsidian started,

@@ -136,6 +136,9 @@ pub struct ChatRoom {
     pub official: bool,
     /// A one-to-one DM with no messages yet, where the DM list offers to wave.
     pub empty: bool,
+    /// An age-restricted Discord channel, which the Better NSFW Tag add-on
+    /// marks in the channel list.
+    pub nsfw: bool,
     /// A Discord message request's latest message, when it's known.
     pub preview: Option<Box<RequestPreview>>,
 }
@@ -642,6 +645,34 @@ pub struct ChannelSettings {
     pub topic: String,
     pub slowmode: u32,
     pub nsfw: bool,
+}
+
+/// Something for this account's Spotify to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpotifyControl {
+    Play,
+    Pause,
+    Next,
+    Previous,
+    /// Go to this many milliseconds into the song.
+    Seek(u64),
+}
+
+/// What this account's Spotify plays, as the Spotify Controls add-on shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpotifyPlayer {
+    pub playing: bool,
+    pub track: String,
+    /// Its artists, or an episode's show.
+    pub artists: String,
+    /// The address of its cover.
+    pub art: Option<String>,
+    pub progress_ms: u64,
+    pub duration_ms: u64,
+    /// The device it plays on.
+    pub device: Option<String>,
+    /// Its page on open.spotify.com.
+    pub link: Option<String>,
 }
 
 /// A folder of servers on the rail, as Discord's server list keeps them.
@@ -3003,6 +3034,20 @@ pub enum DiscordCommand {
     /// Discord Obsidian's window came to the front, or left it, which the
     /// gateway's heartbeats report as the web client's do.
     Foreground(bool),
+    /// Show Me Your Name switched: the open conversations draw again with
+    /// usernames after their authors' names, or without.
+    ShowUsernames(bool),
+    /// What this account's Spotify plays; [`Event::Spotify`] follows.
+    SpotifyPlayer,
+    /// Play, pause, skip or seek on this account's Spotify;
+    /// [`Event::Spotify`] follows with what it plays then.
+    SpotifyControl(SpotifyControl),
+    /// Listen Along: play a Spotify track, by its id, on this account's
+    /// Spotify from `position_ms` in; [`Event::Spotify`] follows.
+    ListenAlong {
+        track: String,
+        position_ms: u64,
+    },
     /// Connect the Discord account that was just linked.
     Start,
     /// Forget the linked Discord account on this device, ending its session
@@ -4208,6 +4253,9 @@ pub enum Event {
     PersonSaved(Result<(), String>),
     /// Whether [`DiscordCommand::SetCustomStatus`] changed it, or why not.
     CustomStatusSet(Result<(), String>),
+    /// What this account's Spotify plays, none when nothing does, or why
+    /// Spotify couldn't be asked or did not do what it was told.
+    Spotify(Result<Option<SpotifyPlayer>, String>),
     /// Whether [`DiscordCommand::SetStatus`] changed it, or why not.
     StatusSet(Result<(), String>),
     /// The address of the latest preview of the stream `user` shares in

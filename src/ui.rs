@@ -72,6 +72,7 @@ mod saved;
 mod server_privacy;
 mod server_settings;
 mod shell;
+mod spotify;
 mod streamer_mode;
 mod theme;
 mod tiles;
@@ -2135,6 +2136,7 @@ struct Adapter {
     window: slint::Weak<ObsidianWindow>,
     away: away::Away,
     call_timer: call_timer::CallTimer,
+    spotify: spotify::SpotifyTicker,
     /// Ticks ActivityClock while a profile on screen times an activity.
     activity_clock: slint::Timer,
     navigation: Navigation,
@@ -2494,6 +2496,7 @@ impl Adapter {
                 window: window.as_weak(),
                 away: away::Away::default(),
                 call_timer: call_timer::CallTimer::default(),
+                spotify: spotify::SpotifyTicker::default(),
                 activity_clock: slint::Timer::default(),
                 navigation: Navigation::default(),
                 forwarding: false,
@@ -3676,6 +3679,10 @@ struct Addons {
     /// An index into [`obsidian_core::addons::Engine::ALL`].
     image_engine: i32,
     always_trust: bool,
+    show_usernames: bool,
+    typing_indicator: bool,
+    nsfw_tag: bool,
+    spotify_controls: bool,
 }
 
 impl Addons {
@@ -3694,6 +3701,10 @@ impl Addons {
         window.set_addon_image_search(self.image_search);
         window.set_addon_image_engine(self.image_engine.clamp(0, 5));
         window.set_addon_always_trust(self.always_trust);
+        window.set_addon_show_usernames(self.show_usernames);
+        window.set_addon_typing_indicator(self.typing_indicator);
+        window.set_addon_nsfw_tag(self.nsfw_tag);
+        window.set_addon_spotify_controls(self.spotify_controls);
     }
 
     /// The add-ons as Settings shows them now.
@@ -3713,6 +3724,10 @@ impl Addons {
             image_search: window.get_addon_image_search(),
             image_engine: window.get_addon_image_engine(),
             always_trust: window.get_addon_always_trust(),
+            show_usernames: window.get_addon_show_usernames(),
+            typing_indicator: window.get_addon_typing_indicator(),
+            nsfw_tag: window.get_addon_nsfw_tag(),
+            spotify_controls: window.get_addon_spotify_controls(),
         }
     }
 
@@ -3743,6 +3758,10 @@ impl Addons {
                     .unwrap_or_default()
             }),
             always_trust: self.always_trust,
+            show_usernames: self.show_usernames,
+            typing_indicator: self.typing_indicator,
+            nsfw_tag: self.nsfw_tag,
+            spotify_controls: self.spotify_controls,
         }
     }
 }

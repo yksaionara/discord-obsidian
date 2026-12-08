@@ -498,6 +498,7 @@ fn messages_render_again_once_what_they_show_changes() {
     };
     let rendering = |names: u64, server| Rendering {
         names,
+        usernames: false,
         me: "1".into(),
         blocked: vec![].into(),
         server,

@@ -771,6 +771,15 @@ pub(super) fn command(
         }
         return None;
     }
+    if let Command::Discord(
+        command @ (DiscordCommand::SpotifyPlayer
+        | DiscordCommand::SpotifyControl(_)
+        | DiscordCommand::ListenAlong { .. }),
+    ) = command
+    {
+        spotify(command, discord, events);
+        return None;
+    }
     if let Command::Discord(DiscordCommand::Foreground(foreground)) = command {
         if let Ok(discord) = discord {
             discord.set_foreground(foreground);
@@ -2508,5 +2517,69 @@ fn joining(command: Command, discord: Result<&Discord, &str>, events: &Unbounded
             _ => return,
         };
         let _ = events.send(event);
+    });
+}
+
+/// Asks this account's Spotify what it plays, or tells it what to do, and
+/// reports what it plays then; see [`obsidian_discord::spotify`].
+fn spotify(
+    command: DiscordCommand,
+    discord: Result<&Discord, &str>,
+    events: &UnboundedSender<Event>,
+) {
+    use obsidian_discord::spotify::Control;
+    let discord = match discord {
+        Ok(discord) => discord.clone(),
+        Err(why) => {
+            let _ = events.send(Event::Spotify(Err(why.to_owned())));
+            return;
+        }
+    };
+    let events = events.clone();
+    let changes = !matches!(command, DiscordCommand::SpotifyPlayer);
+    tokio::spawn(async move {
+        let done = match command {
+            DiscordCommand::SpotifyControl(control) => {
+                discord
+                    .spotify_control(match control {
+                        crate::chat::SpotifyControl::Play => Control::Play,
+                        crate::chat::SpotifyControl::Pause => Control::Pause,
+                        crate::chat::SpotifyControl::Next => Control::Next,
+                        crate::chat::SpotifyControl::Previous => Control::Previous,
+                        crate::chat::SpotifyControl::Seek(at) => Control::Seek(at),
+                    })
+                    .await
+            }
+            DiscordCommand::ListenAlong { track, position_ms } => {
+                discord.spotify_play(&track, position_ms).await
+            }
+            _ => Ok(()),
+        };
+        let result = match done {
+            Err(error) => Err(error.to_string()),
+            Ok(()) => {
+                // Spotify takes a moment to say what it does after a change.
+                if changes {
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                }
+                discord
+                    .spotify_player()
+                    .await
+                    .map(|player| {
+                        player.map(|player| crate::chat::SpotifyPlayer {
+                            playing: player.playing,
+                            track: player.track,
+                            artists: player.artists,
+                            art: player.art,
+                            progress_ms: player.progress_ms,
+                            duration_ms: player.duration_ms,
+                            device: player.device,
+                            link: player.link,
+                        })
+                    })
+                    .map_err(|error| error.to_string())
+            }
+        };
+        let _ = events.send(Event::Spotify(result));
     });
 }

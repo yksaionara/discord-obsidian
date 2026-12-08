@@ -2445,6 +2445,10 @@ export component AddonsSettings inherits VerticalLayout {
     /// An index into the engines, Google Lens first.
     in-out property <int> image-engine;
     in-out property <bool> always-trust;
+    in-out property <bool> show-usernames;
+    in-out property <bool> typing-indicator;
+    in-out property <bool> nsfw-tag;
+    in-out property <bool> spotify-controls;
     callback preferences-changed;
     spacing: 16px;
     SettingsTitle { text: "Add-ons"; }
@@ -2714,6 +2718,49 @@ export component AddonsSettings inherits VerticalLayout {
             text: "Turn on Always Trust";
             description: "Off, a link like [discord.com](somewhere-else.com) names where it really goes before it opens. On, it just opens.";
             checked <=> root.always-trust;
+            toggled => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Show Me Your Name"; on: root.show-usernames;
+        summary: "A Discord message's author shows their username after the name they go by.";
+        icon: @image-url("icons/id-filled.svg"); tint: Theme.accent;
+        SettingsSwitch {
+            text: "Turn on Show Me Your Name";
+            description: "Someone called Ann whose username is ann_99 shows as Ann (ann_99). A name that already is the username shows once.";
+            checked <=> root.show-usernames;
+            toggled => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Typing Indicator"; on: root.typing-indicator;
+        summary: "Dots by a conversation in the list while someone types there.";
+        icon: @image-url("icons/users.svg"); tint: Theme.live;
+        SettingsSwitch {
+            text: "Turn on Typing Indicator";
+            description: "Shows in the DMs and channels Discord tells this account about, other than the one open.";
+            checked <=> root.typing-indicator;
+            toggled => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Better NSFW Tag"; on: root.nsfw-tag;
+        summary: "Age-restricted channels are marked NSFW in the channel list.";
+        icon: @image-url("icons/triangle-alert.svg"); tint: Theme.danger;
+        SettingsSwitch {
+            text: "Turn on Better NSFW Tag";
+            checked <=> root.nsfw-tag;
+            toggled => { root.preferences-changed(); }
+        }
+    }
+    AddonCard {
+        title: "Spotify Controls"; on: root.spotify-controls;
+        summary: "What your Spotify plays, with its controls, above your account panel.";
+        icon: @image-url("icons/music.svg"); tint: Theme.live;
+        SettingsSwitch {
+            text: "Turn on Spotify Controls";
+            description: "Uses the Spotify account connected to Discord, and controls Spotify wherever it's open. Spotify lets only Premium accounts be controlled. Listen Along on someone's Spotify song works without this.";
+            checked <=> root.spotify-controls;
             toggled => { root.preferences-changed(); }
         }
     }

@@ -339,6 +339,9 @@ pub struct Channel {
     /// VOICE_CHANNEL_STATUS_UPDATE, as READY leaves it out.
     #[serde(default)]
     pub status: Option<Arc<str>>,
+    /// Age-restricted, as `nsfw` says.
+    #[serde(default)]
+    pub nsfw: bool,
 }
 
 /// What a thread has that a channel doesn't; see
@@ -1552,6 +1555,7 @@ fn parse_channel(channel: &Value) -> Option<Channel> {
             .as_u64()
             .and_then(|seconds| u32::try_from(seconds).ok())
             .unwrap_or_default(),
+        nsfw: channel["nsfw"].as_bool().unwrap_or(false),
         ..Default::default()
     })
 }

@@ -4,9 +4,14 @@
 //! Image Search and Always Trust. Ported from RustCord's Rencord plugins, which port Vencord's.
 //!
 //! Each runs on the text or files of one message as it's sent, so none of
-//! them costs anything between sends.
+//! them costs anything between sends. Show Me Your Name is the exception: it
+//! changes how Discord messages draw their author, through a switch the
+//! Discord backend reads as it renders them.
 
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeZone};
 
@@ -24,6 +29,9 @@ pub struct Addons {
     pub unindent: bool,
     /// Discord messages go as `@silent` ones do, notifying nobody.
     pub silent: bool,
+    /// Show Me Your Name: Discord messages show their author's username
+    /// after the name they go by.
+    pub show_usernames: bool,
     /// Files go under a new name, while it's on.
     pub anonymise: Option<Anonymise>,
     /// Translate's language, while it's on: a code such as `en` or `pt-BR`.
@@ -32,6 +40,14 @@ pub struct Addons {
     pub image_search: Option<Engine>,
     /// Masked links open without asking first.
     pub always_trust: bool,
+    /// Typing Indicator: dots by a conversation in the list while someone
+    /// types there.
+    pub typing_indicator: bool,
+    /// Better NSFW Tag: age-restricted channels are marked NSFW in the list.
+    pub nsfw_tag: bool,
+    /// Spotify Controls: what this account's Spotify plays, with its
+    /// controls, above the account panel.
+    pub spotify_controls: bool,
 }
 
 impl Addons {
@@ -157,6 +173,30 @@ impl Engine {
 /// `text` with each of `rules` applied in turn, if any matched. A rule is a
 /// line `find => replace`; blank lines, lines starting `//` and lines with
 /// nothing to find are skipped.
+// Off until the window switches it on.
+static SHOW_USERNAMES: AtomicBool = AtomicBool::new(false);
+
+/// Switches Show Me Your Name: a Discord message's author shows their
+/// username after the name they go by there.
+pub fn set_show_usernames(on: bool) {
+    SHOW_USERNAMES.store(on, Ordering::Relaxed);
+}
+
+pub fn show_usernames() -> bool {
+    SHOW_USERNAMES.load(Ordering::Relaxed)
+}
+
+/// The author line Show Me Your Name draws: `Ann (ann_99)`, or the name
+/// alone when the username says the same.
+pub fn with_username(name: String, username: Option<&str>) -> String {
+    match username {
+        Some(username) if !username.is_empty() && !username.eq_ignore_ascii_case(&name) => {
+            format!("{name} ({username})")
+        }
+        _ => name,
+    }
+}
+
 fn replace(text: &str, rules: &str) -> Option<String> {
     let mut replaced: Option<String> = None;
     for line in rules.lines() {
@@ -373,6 +413,14 @@ fn query_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_username_follows_a_name_it_differs_from() {
+        assert_eq!(with_username("Ann".into(), Some("ann_99")), "Ann (ann_99)");
+        assert_eq!(with_username("ann".into(), Some("Ann")), "ann");
+        assert_eq!(with_username("Ann".into(), None), "Ann");
+        assert_eq!(with_username("Ann".into(), Some("")), "Ann");
+    }
 
     fn at(day: u32, hour: u32, minute: u32) -> DateTime<Local> {
         Local

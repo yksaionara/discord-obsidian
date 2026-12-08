@@ -1008,6 +1008,13 @@ function picture(path: string): Uint8Array {
 
 const IRONCLAD_ICON = "/assets/content/d705628490898f2cc22d669cf8b415bc03fed1ddaf98a2a8cbd97442a509293c.svg";
 let badgeReads = 0;
+// Alice's Spotify connection and what her Spotify plays, for Spotify
+// Controls and Listen Along: Discord gives a token for the connection, and
+// the fake's /spotify/v1 stands in for Spotify's Web API. Tokens before
+// `spotifyValidFrom` have run out.
+let spotifyTokens = 0;
+let spotifyValidFrom = 1;
+const spotify = { track: "", playing: false, progress: 0 };
 // A person's profile as GET /users/{id}/profile gives it, with the server's
 // side when asked for with guild_id.
 function wireProfile(user: User, guild: string | null, origin: string) {
@@ -5217,7 +5224,80 @@ const DETECTABLE_GAMES = [{ id: "123456789012345680", name: "Detected Fixture",
     { os: "win32", name: "obsidian_detected_game.exe", is_launcher: false }
   ], third_party_skus: [] }];
 
+/** Spotify's Web API under /me/player, as far as Spotify Controls and
+ *  Listen Along use it: what plays, play (a track from a point), pause,
+ *  next, previous and seek. Nothing plays until a track is chosen, which
+ *  answers 404 NO_ACTIVE_DEVICE to the controls, as Spotify does with no
+ *  device open. */
+async function spotifyPlayer(req: Request, path: string, url: URL): Promise<Response> {
+  const token = req.headers.get("authorization")?.match(/^Bearer spotify-token-(\d+)$/);
+  if (!token || Number(token[1]) < spotifyValidFrom) {
+    return json({ error: { status: 401, message: "The access token expired" } }, 401);
+  }
+  if (req.method === "PUT" && path === "/play") {
+    const body: any = await req.json().catch(() => null);
+    const uri = body?.uris?.[0];
+    if (typeof uri === "string") {
+      spotify.track = uri.slice("spotify:track:".length);
+      spotify.progress = Number(body.position_ms) || 0;
+    }
+    if (!spotify.track) return json({ error: { status: 404, message: "Player command failed: No active device found", reason: "NO_ACTIVE_DEVICE" } }, 404);
+    spotify.playing = true;
+    return new Response(null, { status: 204 });
+  }
+  if (!spotify.track && path !== "") {
+    return json({ error: { status: 404, message: "Player command failed: No active device found", reason: "NO_ACTIVE_DEVICE" } }, 404);
+  }
+  if (req.method === "PUT" && path === "/pause") {
+    spotify.playing = false;
+    return new Response(null, { status: 204 });
+  }
+  if (req.method === "POST" && (path === "/next" || path === "/previous")) {
+    spotify.track = path === "/next" ? "4uLU6hMCjMI75M1A2tKUQC" : spotify.track;
+    spotify.progress = 0;
+    return new Response(null, { status: 204 });
+  }
+  if (req.method === "PUT" && path === "/seek") {
+    spotify.progress = Number(url.searchParams.get("position_ms")) || 0;
+    return new Response(null, { status: 204 });
+  }
+  if (req.method === "GET" && path === "") {
+    if (!spotify.track) return new Response(null, { status: 204 });
+    return json({
+      device: { id: "desk", name: "Alice's Desk", type: "Computer", volume_percent: 60, supports_volume: true },
+      is_playing: spotify.playing,
+      progress_ms: spotify.progress,
+      shuffle_state: false,
+      repeat_state: "off",
+      item: {
+        type: "track",
+        id: spotify.track,
+        name: spotify.track === "4uLU6hMCjMI75M1A2tKUQC" ? "Next Song" : "Fixture Song",
+        duration_ms: 215000,
+        artists: [{ name: "Fixture Band" }, { name: "Guest" }],
+        album: { name: "Fixture Album", images: [{ url: "https://i.scdn.co/image/fixture640", width: 640, height: 640 }, { url: "https://i.scdn.co/image/fixture64", width: 64, height: 64 }] },
+        external_urls: { spotify: `https://open.spotify.com/track/${spotify.track}` },
+      },
+    });
+  }
+  return json({ error: { status: 405, message: "Unsupported" } }, 405);
+}
+
 async function api(req: Request, path: string, origin: string): Promise<Response> {
+  // Her connected accounts, and a fresh token for the Spotify one.
+  if (req.method === "GET" && path === "/users/@me/connections") {
+    return json([
+      {
+        id: "alice-spotify", type: "spotify", name: "alice", verified: true, revoked: false,
+        visibility: 1, metadata_visibility: 1, show_activity: true, friend_sync: false,
+        two_way_link: false, integrations: [],
+      },
+    ]);
+  }
+  if (req.method === "GET" && path === "/users/@me/connections/spotify/alice-spotify/access-token") {
+    spotifyTokens += 1;
+    return json({ access_token: `spotify-token-${spotifyTokens}` });
+  }
   // A Rich Presence application and its images. Games leave out their name
   // and name images by key, which the client turns into the application's
   // name and image ids before the presence goes to the gateway.
@@ -8725,6 +8805,16 @@ const server = Bun.serve<SocketData>({
         return undefined;
       }
       return new Response("upgrade failed", { status: 400 });
+    }
+    if (path.startsWith("/spotify/v1/me/player")) {
+      return spotifyPlayer(req, path.slice("/spotify/v1/me/player".length), url);
+    }
+    if (req.method === "POST" && path === "/_control/spotify-expire") {
+      spotifyValidFrom = spotifyTokens + 1;
+      return new Response("Spotify tokens ran out\n");
+    }
+    if (path === "/_control/spotify") {
+      return Response.json({ ...spotify, tokens: spotifyTokens });
     }
     if (path.startsWith("/api/v9/")) {
       const response = await api(req, path.slice("/api/v9".length), origin);

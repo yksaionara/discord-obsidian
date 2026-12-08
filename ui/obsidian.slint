@@ -41,7 +41,7 @@ import { TitleBar, ResizeEdges } from "title_bar.slint";
 import { InboxRow, InboxPopout } from "obsidian/inbox.slint";
 import { GifPicker, GifTile, PickerTab } from "gifs.slint";
 import { ActionButton, IconButton, PingToggle, DeviceToggle, Avatar, TextField, MessagesSkeleton, ContextMenu, MenuItem, MenuRow, MenuRows, DeviceMenu, HeaderToggle, Banner, StatusText, Nameplate, AccountLook, PictureStore } from "controls.slint";
-import { PersonRow, CallLink, CallLinkCard, LinkTouch, SignalIcon, VoiceDock, GameBar, StreamPip, CallInvite, JoinVoice, ParticipantGrid, CallControls, CallMicMenu, CallCameraMenu, CallMoreMenu, StreamMenu, IncomingCall, SwitchDialog, InputLevel, ShareDialog, LiveMenu, ShareScreen, VolumeMenu, Soundboard, SoundRow, WatchedStream } from "voice.slint";
+import { PersonRow, CallLink, CallLinkCard, LinkTouch, SignalIcon, VoiceDock, GameBar, SpotifyBar, StreamPip, CallInvite, JoinVoice, ParticipantGrid, CallControls, CallMicMenu, CallCameraMenu, CallMoreMenu, StreamMenu, IncomingCall, SwitchDialog, InputLevel, ShareDialog, LiveMenu, ShareScreen, VolumeMenu, Soundboard, SoundRow, WatchedStream } from "voice.slint";
 import { ServerRow, RoomRow, StatusDot, ServerRail, ServerHeader, RoomList } from "rail.slint";
 import { StagedFile, StagedTile, Composer, MentionRow, MentionList, EmojiSuggestions, RequestBar, CommandRow, CommandChip, CommandBar, CommandList, CommandOptions } from "composer.slint";
 import { EmojiCell, EmojiRow, EmojiSection, EmojiCard, EmojiCardView, MessageRow, ReactionToggle, EmojiButton, EmojiPicker, MessageMenu, MessageGallery, MessageStickers, FileCard, MessageContent, EmbedView, BotTag, NoConversation, ConversationStart, HistoryEdge, UnreadBar, PresentBar, ImageViewer, VideoViewer, VideoPlayer, VoiceRecorder, VoiceRecorderBar, SelectMenus, SelectMenuPopup, Polls, Logged } from "messages.slint";
@@ -76,7 +76,7 @@ export { ServerRow, RoomRow, FolderServer } from "rail.slint";
 export { PictureStore, EmojiAnimations, Motion, AccountLook, NameStyleRow, NameLetter, EffectLayer } from "controls.slint";
 export { StagedFile, MentionRow, CommandRow, CommandChip, CommandBar } from "composer.slint";
 export { EmojiCell, EmojiRow, EmojiSection, EmojiCard, ReactionChip, ImageCell, FileCell, EmbedField, EmbedFieldRow, EmbedCard, CardButtonStyle, CardButton, TextBlock, CardRowKind, CardRow, ComponentCard, MessageRow, EarlierRow, VideoPlayer, VoicePlayer, VoiceCell, VoiceRecorder, SelectLine, SelectMenus, PollAction, PollAnswerRow, PollCard, Polls } from "messages.slint";
-export { MemberRow, MemberActivityRow, ProfileRole, ProfileRoleRow, ProfileServerRow, ProfileFriendRow, ProfileBadgeRow, ProfileData, ActivityRow, ActivityClock } from "people.slint";
+export { MemberRow, MemberActivityRow, ProfileRole, ProfileRoleRow, ProfileServerRow, ProfileFriendRow, ProfileBadgeRow, ProfileData, ActivityRow, ActivityClock, Spotify } from "people.slint";
 export { RequestRow, FriendRow } from "friends.slint";
 export { ContactRow, PlaceRow, ReactionPill, ReactorRow, PollAnswerDraft, ModalRow, ModalChoice } from "dialogs.slint";
 export { FoundRow, PickRow } from "header.slint";
@@ -1261,6 +1261,23 @@ export component ObsidianWindow inherits Window {
     in-out property <bool> addon-image-search;
     in-out property <int> addon-image-engine;
     in-out property <bool> addon-always-trust;
+    in-out property <bool> addon-show-usernames;
+    in-out property <bool> addon-typing-indicator;
+    in-out property <bool> addon-nsfw-tag;
+    in-out property <bool> addon-spotify-controls;
+    /// What this account's Spotify plays, for Spotify Controls: shown while
+    /// the add-on is on and Spotify plays something or couldn't be asked.
+    in property <bool> spotify-shown;
+    in property <string> spotify-track;
+    in property <string> spotify-artists;
+    in property <string> spotify-art;
+    in property <bool> spotify-playing;
+    in property <int> spotify-progress;
+    in property <int> spotify-duration;
+    in property <string> spotify-error;
+    callback spotify-control(int);
+    callback spotify-seek(int);
+    callback spotify-open();
     /// Settings > Appearance's theme import; see AppearanceSettings.
     in-out property <string> theme-import-source;
     in-out property <string> theme-quick-css;
@@ -3032,6 +3049,15 @@ export component ObsidianWindow inherits Window {
                                 can-stream: root.voice-active && (root.can-share || root.sharing);
                                 stream(x, y) => { root.open-share-menu(x, y); }
                             }
+                            if root.spotify-shown: SpotifyBar {
+                                divided: root.voice-visible || root.game-bar-shown;
+                                track: root.spotify-track; artists: root.spotify-artists; art-url: root.spotify-art;
+                                playing: root.spotify-playing; progress: root.spotify-progress; duration: root.spotify-duration;
+                                error: root.spotify-error;
+                                control(what) => { root.spotify-control(what); }
+                                seek(at) => { root.spotify-seek(at); }
+                                open-song => { root.spotify-open(); }
+                            }
                             account-panel := Rectangle {
                                 // Anywhere on the card brightens its nameplate; each part lights only itself.
                                 property <bool> hot: account-touch.has-hover || avatar-touch.has-hover || mic.hovered || ear.hovered || cog.hovered;
@@ -4617,6 +4643,10 @@ export component ObsidianWindow inherits Window {
             translate <=> root.addon-translate; translate-language <=> root.addon-translate-language;
             image-search <=> root.addon-image-search; image-engine <=> root.addon-image-engine;
             always-trust <=> root.addon-always-trust;
+            show-usernames <=> root.addon-show-usernames;
+            typing-indicator <=> root.addon-typing-indicator;
+            nsfw-tag <=> root.addon-nsfw-tag;
+            spotify-controls <=> root.addon-spotify-controls;
             preferences-changed => { root.preferences-changed(); }
         }
         if root.settings-section == 42: GtaCountdown {

@@ -4608,6 +4608,7 @@ fn friends_in_a_servers_voice_channel_show_where() {
         tag: None,
         official: false,
         empty: false,
+        nsfw: false,
         preview: None,
     };
     let mut state = AppState::default();
@@ -7380,6 +7381,7 @@ fn requests_list_someone_once_with_their_message() {
         tag: None,
         official: false,
         empty: false,
+        nsfw: false,
         preview: Some(Box::new(RequestPreview {
             text: format!("Hi from {person}"),
             at: 1_700_000_000_000,

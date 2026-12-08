@@ -232,6 +232,7 @@ pub(super) fn bind_callbacks(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapt
     super::games::bind(window, adapter);
     super::gifs::bind(window, adapter);
     super::polls::bind(window, adapter);
+    super::spotify::bind(window, adapter);
     #[cfg(feature = "discord")]
     super::modal::bind(window, adapter);
     #[cfg(feature = "discord")]

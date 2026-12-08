@@ -338,6 +338,30 @@ card is `BadgeTipCard` in `ui/people.slint`, set by `BadgeTip` in
 Discord's own values: 200px wide, 8px corners, the picture 64px high, the
 kind and progress in 14px medium and the level in 16px black.
 
+## Spotify
+
+A Spotify song's card has **Listen Along**, which plays the song on this
+account's own Spotify from where its listener is in it. Spotify Controls,
+an add-on in Settings › Add-ons, shows what this account's Spotify plays above
+the account panel, with its cover, previous, play or pause, next, and a bar
+that goes to a point on a click; the song's title opens its page. Nothing
+plays in Discord Obsidian: both drive Spotify wherever it's open, through
+Spotify's Web API (`crates/obsidian-discord/src/spotify.rs`), with the token
+Discord keeps for the account's Spotify connection, as Discord's own Listen
+Along does. That token comes from `GET /users/@me/connections`, to find the
+Spotify connection's id, then `GET
+/users/@me/connections/spotify/{id}/access-token`, and is used for 45 minutes
+of the hour it lasts; a 401 from Spotify asks for a new one once. The calls
+are `GET /me/player` for what plays (204 when nothing does), `PUT
+/me/player/play` with the track's `spotify:track:` URI and `position_ms` for
+Listen Along, and `/play`, `/pause`, `/next`, `/previous` and `/seek` for the
+controls. Spotify answers 404 `NO_ACTIVE_DEVICE` when it's open nowhere and
+403 when the account isn't Premium, and each says so. While the add-on is on,
+the bar asks what plays every 10 seconds, and after each control, and moves
+its progress on once a second in between; off, nothing runs. The fake serves
+the connection and its token, and stands in for Spotify's Web API at
+`/spotify/v1`.
+
 ## The Activity panel
 
 Above a server channel's member list, as Discord's own client, the panel shows

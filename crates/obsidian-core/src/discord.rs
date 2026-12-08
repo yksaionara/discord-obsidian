@@ -734,6 +734,7 @@ fn dm_room(snapshot: &Snapshot, dm: &Conversation, premium: u8, me: &str) -> Cha
         tag: server_tag(dm.tag.clone()),
         official: dm.official,
         empty: dm.empty,
+        nsfw: false,
         preview: dm.preview.as_ref().map(|preview| {
             Box::new(chat::RequestPreview {
                 text: match (preview.text.trim(), preview.files) {
@@ -884,6 +885,7 @@ fn server_rooms(
                 tag: None,
                 official: false,
                 empty: false,
+                nsfw: channel.nsfw,
                 preview: None,
             }
         } else {
@@ -936,6 +938,7 @@ fn server_rooms(
                 tag: None,
                 official: false,
                 empty: false,
+                nsfw: channel.nsfw,
                 preview: None,
             }
         });
@@ -1030,6 +1033,7 @@ fn thread_room(
         tag: None,
         official: false,
         empty: false,
+        nsfw: parent.nsfw,
         preview: None,
     }
 }

@@ -758,7 +758,7 @@ Games has Game Mode and the games named by hand.
 Settings › Add-ons holds extras, each a card with its own switch, kept in
 `layout.json`. Message Logger, Game Activity Toggle and Who's Watching are
 on until turned off. The rest come from RustCord's Rencord plugins, which port
-Vencord's, and are off until turned on. Those change what this account
+Vencord's, and are off until turned on. Most change what this account
 sends, or add to a message's menu, in `crates/obsidian-core/src/addons.rs`.
 They run only on the message being sent, so they cost nothing between
 sends:
@@ -786,6 +786,23 @@ sends:
 
 The add-ons skip a message that starts with `/`, which is an app's command.
 Tracking comes out of links after them.
+
+Four change how things draw:
+
+- **Show Me Your Name** puts a Discord message's author's username after
+  the name they go by, `Ann (ann_99)`, unless the two are the same. The
+  Discord backend reads the switch as it renders a message, and switching it
+  sends `DiscordCommand::ShowUsernames`, which draws the open conversation
+  and the thread beside it again. Replies and notices keep the name alone.
+- **Typing Indicator** draws three dots by a conversation in the list while
+  someone types there, for every room the app hears typing in (DMs, and the
+  channels Discord sends typing for), other than the one open. A typing
+  event changes only the rows whose dots come or go.
+- **Better NSFW Tag** marks an age-restricted Discord channel, and its
+  threads, NSFW in the channel list, from the channel's `nsfw` field.
+- **Spotify Controls** shows what this account's Spotify plays above the
+  account panel, with its controls; see [Spotify](discord/people.md#spotify),
+  where a Spotify song's activity card has Listen Along.
 
 ## Volumes and share presets
 

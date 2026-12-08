@@ -1322,6 +1322,65 @@ impl Fixture {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn controls_spotify_and_listens_along() {
+    use obsidian_discord::spotify::Control;
+    let Fixture {
+        _fake,
+        discord,
+        server,
+        ..
+    } = Fixture::start("controls_spotify_and_listens_along").await;
+    // Nothing plays yet, and with no device open the controls are refused.
+    assert_eq!(discord.spotify_player().await.unwrap(), None);
+    let refused = discord.spotify_control(Control::Pause).await.unwrap_err();
+    assert!(refused.to_string().contains("Open Spotify"), "{refused}");
+
+    // Listen Along plays the song from where its listener is.
+    discord
+        .spotify_play("6kkwzB6hXLIONkEk9JciA6", 61_000)
+        .await
+        .unwrap();
+    let player = discord.spotify_player().await.unwrap().unwrap();
+    assert!(player.playing);
+    assert_eq!(
+        (
+            player.track.as_str(),
+            player.artists.as_str(),
+            player.progress_ms
+        ),
+        ("Fixture Song", "Fixture Band, Guest", 61_000)
+    );
+    assert_eq!(
+        player.art.as_deref(),
+        Some("https://i.scdn.co/image/fixture64")
+    );
+    assert_eq!(player.device.as_deref(), Some("Alice's Desk"));
+    assert_eq!(
+        player.link.as_deref(),
+        Some("https://open.spotify.com/track/6kkwzB6hXLIONkEk9JciA6")
+    );
+
+    // One token serves every call until it runs out; then one new one is
+    // asked for, and the call goes again.
+    discord.spotify_control(Control::Pause).await.unwrap();
+    discord.spotify_control(Control::Seek(5_000)).await.unwrap();
+    let state = || -> serde_json::Value {
+        serde_json::from_str(&control(server, "GET", "/_control/spotify", "")).unwrap()
+    };
+    assert_eq!(state()["tokens"], 1);
+    assert_eq!(
+        (state()["playing"].clone(), state()["progress"].clone()),
+        (false.into(), 5_000.into())
+    );
+    post_control(server, "/_control/spotify-expire", "");
+    discord.spotify_control(Control::Next).await.unwrap();
+    assert_eq!(state()["tokens"], 2);
+    let player = discord.spotify_player().await.unwrap().unwrap();
+    assert_eq!(player.track, "Next Song");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
 async fn fetches_the_favourite_and_used_emoji_with_the_favourite_gifs() {
     let Fixture { _fake, discord, .. } =
         Fixture::start("fetches_the_favourite_and_used_emoji_with_the_favourite_gifs").await;

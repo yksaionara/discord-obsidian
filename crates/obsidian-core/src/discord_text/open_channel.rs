@@ -1637,6 +1637,7 @@ impl OpenChannel {
         });
         let rendering = Rendering {
             names: discord.names_version(),
+            usernames: crate::addons::show_usernames(),
             me: me.clone(),
             blocked: snapshot.blocked.clone(),
             server: server.clone(),
@@ -1894,6 +1895,11 @@ impl OpenChannel {
         });
         let timestamp = message.timestamp();
         let ordinary = message.system.is_none();
+        let author = if self.rendered_with.usernames && ordinary && !message.author_id.is_empty() {
+            crate::addons::with_username(author, discord.username(&message.author_id).as_deref())
+        } else {
+            author
+        };
         ChatMessage {
             id,
             item: format!("d:{}", message.id),
@@ -2035,6 +2041,8 @@ impl OpenChannel {
 #[derive(Default)]
 pub(super) struct Rendering {
     pub(super) names: u64,
+    /// Show Me Your Name was on: authors show their usernames.
+    pub(super) usernames: bool,
     pub(super) me: String,
     pub(super) blocked: Arc<[String]>,
     pub(super) server: Option<MarkedServer>,
@@ -2074,6 +2082,7 @@ impl Rendering {
             (one, other) => one.is_none() && other.is_none(),
         };
         self.names == other.names
+            && self.usernames == other.usernames
             && self.me == other.me
             && self.blocked == other.blocked
             && self.may_pin == other.may_pin

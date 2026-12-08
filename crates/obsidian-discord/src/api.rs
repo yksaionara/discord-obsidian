@@ -277,6 +277,8 @@ pub struct Api {
     downloads: tokio::sync::Semaphore,
     /// [`STALL`], shorter in tests.
     stall: std::time::Duration,
+    /// Discord's token for this account's Spotify connection.
+    pub(crate) spotify: crate::spotify::TokenCache,
 }
 
 /// The most files Discord Obsidian downloads from Discord at once. They share one HTTP/2
@@ -309,6 +311,7 @@ impl Api {
             refusals: Refusals::default(),
             downloads: tokio::sync::Semaphore::new(DOWNLOADS),
             stall: STALL,
+            spotify: Default::default(),
         })
     }
 
@@ -374,6 +377,30 @@ impl Api {
             return request;
         }
         request.header(header::AUTHORIZATION, token.as_str())
+    }
+
+    /// The HTTP client without Discord's headers, for another service.
+    pub(crate) fn plain(&self) -> &Client {
+        &self.http
+    }
+
+    /// The accounts connected to this one, such as Spotify:
+    /// `[{id, type, name, revoked, ...}]`.
+    pub async fn connections(&self) -> Result<Value> {
+        self.json(self.request(Method::GET, "/users/@me/connections"))
+            .await
+    }
+
+    /// A fresh access token for a Twitch, YouTube or Spotify connection,
+    /// which Discord gives as `{access_token}`.
+    pub async fn connection_token(&self, kind: &str, id: &str) -> Result<Option<String>> {
+        let answer = self
+            .json(self.request(
+                Method::GET,
+                &format!("/users/@me/connections/{kind}/{id}/access-token"),
+            ))
+            .await?;
+        Ok(answer["access_token"].as_str().map(str::to_owned))
     }
 
     pub(crate) fn token(&self) -> std::sync::RwLockReadGuard<'_, String> {

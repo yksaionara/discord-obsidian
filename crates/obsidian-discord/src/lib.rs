@@ -59,6 +59,7 @@ pub mod service;
 pub mod sessions;
 pub mod settings;
 pub mod soundboard;
+pub mod spotify;
 pub mod stream;
 pub mod stream_connection;
 pub mod templates;

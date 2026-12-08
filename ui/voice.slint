@@ -1,6 +1,6 @@
 import { ScrollView, ListView } from "scrollview.slint";
 import { Theme, Middle, Label, Tip, Popup } from "theme.slint";
-import { ActionButton, IconButton, Avatar, CallButton, VolumeSlider, MenuItem, TextField } from "controls.slint";
+import { ActionButton, IconButton, Avatar, CallButton, VolumeSlider, MenuItem, TextField, PictureStore } from "controls.slint";
 import { EmojiCell, EmojiFace } from "messages.slint";
 
 export struct PersonRow {
@@ -2631,6 +2631,92 @@ export component Soundboard inherits Rectangle {
                         favorite(on) => { root.favorite(sound.id, on); }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The Spotify Controls add-on, above the account panel: what this account's
+/// Spotify plays, how far it's got, and its controls. A click on the song
+/// opens its page; one on the bar goes to that point.
+export component SpotifyBar inherits Rectangle {
+    in property <string> track;
+    in property <string> artists;
+    in property <string> art-url;
+    in property <bool> playing;
+    /// Milliseconds played and the song's length.
+    in property <int> progress;
+    in property <int> duration;
+    /// Why Spotify couldn't be asked, in place of a song.
+    in property <string> error;
+    /// A line above it.
+    in property <bool> divided;
+    /// 0 play, 1 pause, 2 next, 3 previous.
+    callback control(int);
+    callback seek(int);
+    callback open-song();
+    property <image> art: root.art-url != "" ? PictureStore.picture(root.art-url, PictureStore.revision) : @image-url("");
+    function request() {
+        if root.art-url != "" && root.art.width == 0 {
+            PictureStore.request(root.art-url);
+        }
+    }
+    init => { root.request(); }
+    changed art-url => { root.request(); }
+    height: root.error != "" ? 40px : 58px;
+    accessible-role: groupbox;
+    accessible-label: root.error != "" ? "Spotify: " + root.error : "Spotify: " + root.track + " by " + root.artists;
+    if root.divided: Rectangle { x: 12px; y: 0px; width: parent.width - 24px; height: 1px; background: Theme.line; }
+    if root.error != "": HorizontalLayout {
+        padding-left: 12px; padding-right: 10px; spacing: 10px;
+        Image { width: 18px; source: @image-url("icons/music.svg"); colorize: Theme.muted; image-fit: contain; }
+        Text { text: root.error; color: Theme.muted; font-size: 12px; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+    }
+    if root.error == "": VerticalLayout {
+        padding-left: 12px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px; spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                width: 32px; height: 32px; border-radius: 4px; clip: true; background: Theme.raised;
+                Image { width: 32px; height: 32px; source: root.art; image-fit: cover; }
+            }
+            VerticalLayout {
+                alignment: center; horizontal-stretch: 1;
+                song := Text {
+                    text: root.track; color: song-touch.has-hover ? Theme.link : Theme.text; font-size: 13px; font-weight: 700; overflow: elide;
+                    song-touch := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open-song(); } }
+                }
+                Text { text: root.artists; color: Theme.secondary; font-size: 12px; overflow: elide; }
+            }
+            IconButton {
+                size: 28px; glyph: 16px; radius: 4px;
+                icon: @image-url("icons/skip-back.svg"); label: "Previous";
+                clicked => { root.control(3); }
+            }
+            IconButton {
+                size: 28px; glyph: 16px; radius: 4px;
+                icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                label: root.playing ? "Pause" : "Play";
+                clicked => { root.control(root.playing ? 1 : 0); }
+            }
+            IconButton {
+                size: 28px; glyph: 16px; radius: 4px;
+                icon: @image-url("icons/skip-forward.svg"); label: "Next";
+                clicked => { root.control(2); }
+            }
+        }
+        Rectangle {
+            height: 8px;
+            Rectangle {
+                y: 3px; height: 3px; border-radius: 1.5px; background: Theme.raised;
+                Rectangle {
+                    x: 0px; width: parent.width * min(1, root.progress / max(1, root.duration));
+                    border-radius: 1.5px; background: Theme.live;
+                }
+            }
+            TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.seek(root.duration * clamp(self.mouse-x / self.width, 0, 1)); }
             }
         }
     }

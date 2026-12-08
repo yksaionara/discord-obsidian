@@ -32,6 +32,8 @@ pub(super) struct Reach {
     pictures: bool,
     /// The video playing changed.
     video: bool,
+    /// What Spotify plays came.
+    spotify: bool,
     pub(super) everything: bool,
 }
 
@@ -41,6 +43,7 @@ impl Reach {
         voice: true,
         pictures: true,
         video: true,
+        spotify: true,
         everything: true,
     };
 
@@ -65,6 +68,10 @@ impl Reach {
                 video: true,
                 ..Self::default()
             },
+            Event::Spotify(_) => Self {
+                spotify: true,
+                ..Self::default()
+            },
             _ => Self::EVERYTHING,
         }
     }
@@ -75,6 +82,7 @@ impl Reach {
             voice: self.voice || other.voice,
             pictures: self.pictures || other.pictures,
             video: self.video || other.video,
+            spotify: self.spotify || other.spotify,
             everything: self.everything || other.everything,
         }
     }
@@ -164,8 +172,8 @@ impl SidebarShown {
         }
     }
 
-    /// The smaller lists the sidebar shows; the rooms and servers count
-    /// their changes.
+    /// The smaller lists the sidebar shows, and the add-on switches its rows
+    /// draw by; the rooms and servers count their changes.
     fn lists(state: &AppState) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::hash::DefaultHasher::new();
@@ -175,6 +183,7 @@ impl SidebarShown {
             &state.discord_blocked,
             &state.pinned,
             &state.browse,
+            state.addons.nsfw_tag,
         )
             .hash(&mut hasher);
         hasher.finish()
@@ -273,6 +282,9 @@ impl Adapter {
         if reach.voice {
             self.show_voice(window);
         }
+        if reach.spotify {
+            self.show_spotify(window);
+        }
         if reach.video {
             self.show_video(window);
             self.show_voice_message(window);
@@ -281,6 +293,7 @@ impl Adapter {
 
     pub(super) fn refresh(&mut self, window: &ObsidianWindow) {
         self.watch_game_mode(window);
+        self.show_spotify(window);
         refresh_avatar_sources(&self.app.state);
         window
             .global::<PictureStore>()
@@ -941,6 +954,8 @@ impl Adapter {
                     voice_channel: voice.map_or("", |place| place.channel).into(),
                     voice_server: voice.map_or("", |place| place.server).into(),
                     thread: room.parent.is_some(),
+                    typing: room_typing(state, &room.id),
+                    nsfw: state.addons.nsfw_tag && room.nsfw,
                     ..Default::default()
                 }
             })
@@ -3282,6 +3297,16 @@ impl Adapter {
         });
         window.set_sending(state.sending.is_some());
         window.set_typing(state.typing_line().into());
+        // The Typing Indicator's dots, on only the rows whose typing changed.
+        for index in 0..self.models.rooms.row_count() {
+            if let Some(mut row) = self.models.rooms.row_data(index) {
+                let typing = room_typing(state, &row.id);
+                if row.typing != typing {
+                    row.typing = typing;
+                    self.models.rooms.set_row_data(index, row);
+                }
+            }
+        }
         let suggestions = state.mention_suggestions();
         let mentions: Vec<MentionRow> = suggestions
             .iter()
@@ -5670,4 +5695,12 @@ fn stay_awake(on: bool) {
         // the window, which the request lasts with.
         unsafe { SetThreadExecutionState(flags) };
     }
+}
+
+/// Whether the Typing Indicator shows dots by a room: someone types there,
+/// and it isn't the one open, whose typing shows above the composer.
+fn room_typing(state: &AppState, room: &str) -> bool {
+    state.addons.typing_indicator
+        && state.selected.as_deref() != Some(room)
+        && state.typing.contains_key(room)
 }

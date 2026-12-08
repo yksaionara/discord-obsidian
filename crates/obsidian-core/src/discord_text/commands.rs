@@ -61,6 +61,17 @@ pub fn command(
         }
         return;
     }
+    if let Command::Discord(DiscordCommand::ShowUsernames(on)) = command {
+        crate::addons::set_show_usernames(on);
+        if let Ok(discord) = discord {
+            for channel in channels.open.iter_mut().chain(&mut channels.aside) {
+                if channel.loaded {
+                    publish(channel, discord, done, events);
+                }
+            }
+        }
+        return;
+    }
     let Some(command) = account::command(
         command,
         discord,

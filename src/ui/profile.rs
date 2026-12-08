@@ -286,6 +286,11 @@ fn activity_row(activity: &obsidian_core::chat::Activity) -> ActivityRow {
         end: seconds(activity.end),
         url: text(&activity.url),
         link: text(&activity.link),
+        listen: activity.spotify()
+            && activity
+                .link
+                .as_deref()
+                .is_some_and(|link| link.starts_with("https://open.spotify.com/track/")),
     }
 }
 

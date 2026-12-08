@@ -621,6 +621,13 @@ pub struct AppState {
     pub online: bool,
     pub storage: Option<&'static str>,
     pub notice: Option<String>,
+    /// What this account's Spotify played when last asked, for the Spotify
+    /// Controls add-on, and when that was; or why Spotify couldn't be asked.
+    pub spotify: Option<crate::chat::SpotifyPlayer>,
+    pub spotify_at: Option<std::time::Instant>,
+    pub spotify_error: Option<String>,
+    /// A control or Listen Along was asked for: a refusal shows as a notice.
+    pub spotify_asked: bool,
     /// Shared with the networks' lists they're shown from.
     pub rooms: Vec<Arc<ChatRoom>>,
     pub servers: Vec<Arc<ChatServer>>,
@@ -2310,6 +2317,16 @@ pub enum Action {
     StripTracking(bool),
     /// Settings > Add-ons changed the add-ons that change what's sent.
     Addons(Box<crate::addons::Addons>),
+    /// Ask what this account's Spotify plays, for Spotify Controls.
+    SpotifyRefresh,
+    /// Play, pause, skip or seek on this account's Spotify.
+    Spotify(crate::chat::SpotifyControl),
+    /// Listen Along: play the Spotify song at `link`, an open.spotify.com
+    /// track page, on this account's Spotify from `position_ms` in.
+    ListenAlong {
+        link: String,
+        position_ms: u64,
+    },
     /// Turns nameplates off, or on again.
     HideNameplates(bool),
     /// Leave out messages from people this account blocked, rather than
@@ -3940,9 +3957,56 @@ impl Application {
                 vec![]
             }
             Action::Addons(addons) => {
+                let usernames = addons.show_usernames;
+                let switched = usernames != self.state.addons.show_usernames;
                 self.state.addons = *addons;
-                vec![]
+                crate::addons::set_show_usernames(usernames);
+                if switched && !self.state.preview {
+                    vec![Effect::Backend(Command::Discord(
+                        DiscordCommand::ShowUsernames(usernames),
+                    ))]
+                } else {
+                    vec![]
+                }
             }
+            Action::SpotifyRefresh if !self.state.preview => {
+                vec![Effect::Backend(Command::Discord(
+                    DiscordCommand::SpotifyPlayer,
+                ))]
+            }
+            Action::Spotify(control) if !self.state.preview => {
+                // The button turns at once; what Spotify says follows.
+                if let Some(player) = &mut self.state.spotify {
+                    match control {
+                        crate::chat::SpotifyControl::Play => player.playing = true,
+                        crate::chat::SpotifyControl::Pause => player.playing = false,
+                        _ => {}
+                    }
+                }
+                self.state.spotify_asked = true;
+                vec![Effect::Backend(Command::Discord(
+                    DiscordCommand::SpotifyControl(control),
+                ))]
+            }
+            Action::ListenAlong { link, position_ms } if !self.state.preview => {
+                match spotify_track(&link) {
+                    Some(track) => {
+                        self.state.spotify_asked = true;
+                        vec![Effect::Backend(Command::Discord(
+                            DiscordCommand::ListenAlong {
+                                track: track.to_owned(),
+                                position_ms,
+                            },
+                        ))]
+                    }
+                    None => {
+                        self.state.notice =
+                            Some("Only Spotify songs can be listened along to.".into());
+                        vec![]
+                    }
+                }
+            }
+            Action::SpotifyRefresh | Action::Spotify(_) | Action::ListenAlong { .. } => vec![],
             Action::HideNameplates(hide) => {
                 self.state.hide_nameplates = hide;
                 vec![]
@@ -4580,6 +4644,22 @@ impl Application {
                     ));
                 }
             }
+            Event::Spotify(result) => {
+                let asked = std::mem::take(&mut self.state.spotify_asked);
+                match result {
+                    Ok(player) => {
+                        self.state.spotify = player;
+                        self.state.spotify_at = Some(std::time::Instant::now());
+                        self.state.spotify_error = None;
+                    }
+                    Err(error) => {
+                        if asked {
+                            self.state.notice = Some(format!("Spotify: {error}"));
+                        }
+                        self.state.spotify_error = Some(error);
+                    }
+                }
+            }
             Event::CustomStatusSet(Err(error)) => {
                 if let Some(editor) = &mut self.state.status_editor {
                     editor.saving = false;
@@ -4924,3 +5004,13 @@ impl Application {
 
 #[cfg(test)]
 mod tests;
+
+/// The id of the Spotify track at an open.spotify.com page, such as
+/// `6kkwzB6hXLIONkEk9JciA6`: letters and digits.
+fn spotify_track(link: &str) -> Option<&str> {
+    let id = link
+        .strip_prefix("https://open.spotify.com/track/")?
+        .split(['?', '/'])
+        .next()?;
+    (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(id)
+}

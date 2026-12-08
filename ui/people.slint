@@ -349,6 +349,14 @@ export struct ActivityRow {
     /// A stream's address, and what the title opens, such as a Spotify
     /// song's page.
     url: string, link: string,
+    /// A Spotify song, which Listen Along plays on this account's Spotify.
+    listen: bool,
+}
+
+/// Spotify: Listen Along on a song's activity card, with the song's page and
+/// how many seconds its listener is into it.
+export global Spotify {
+    callback listen-along(string, int);
 }
 
 /// Now, for activities' timers: seconds since 2020 began, kept current
@@ -633,6 +641,14 @@ export component ActivityCard inherits VerticalLayout {
     if root.activity.url != "": HorizontalLayout {
         alignment: start;
         ActionButton { text: "Watch stream"; small: true; clicked => { root.open-link(root.activity.url); } }
+    }
+    // Plays the song on this account's Spotify from where they are in it.
+    if root.activity.listen: HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            text: "Listen Along"; small: true;
+            clicked => { Spotify.listen-along(root.activity.link, root.bar ? root.played : 0); }
+        }
     }
 }
 

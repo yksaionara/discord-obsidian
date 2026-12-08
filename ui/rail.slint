@@ -97,6 +97,10 @@ export struct RoomRow {
     /// A server channel's Create Invite and Edit Channel, shown on hover
     /// as in Discord, where this account may.
     can-invite: bool, can-edit: bool,
+    /// Someone types here, for the Typing Indicator add-on; and an
+    /// age-restricted channel, for Better NSFW Tag. Each is false while its
+    /// add-on is off.
+    typing: bool, nsfw: bool,
 }
 
 // A call going on in a server: a white speaker on green, on a thin ring of
@@ -531,6 +535,10 @@ export component ChannelRow inherits Rectangle {
     in property <string> tag;
     in property <string> tag-badge;
     in property <bool> official;
+    /// Someone types here (the Typing Indicator add-on), and an
+    /// age-restricted channel (Better NSFW Tag).
+    in property <bool> typing;
+    in property <bool> nsfw;
     in property <string> wave;
     callback waved;
     /// A DM pinned to the top of the list.
@@ -693,6 +701,13 @@ export component ChannelRow inherits Rectangle {
                                 }
                             }
                         }
+                        if root.nsfw: Middle {
+                            Rectangle {
+                                height: 16px; width: nsfw-text.preferred-width + 8px; border-radius: 4px; background: Theme.danger;
+                                accessible-role: AccessibleRole.text; accessible-label: "NSFW";
+                                nsfw-text := Text { text: "NSFW"; color: Theme.on-danger; font-size: 10px; font-weight: 700; vertical-alignment: center; }
+                            }
+                        }
                     }
                     if root.official && !root.has-detail && !root.in-voice: Text {
                         text: "Official Discord Message"; color: Theme.muted; font-size: 12px; overflow: elide;
@@ -736,6 +751,20 @@ export component ChannelRow inherits Rectangle {
                 if root.call: Image {
                     source: @image-url("icons/phone.svg"); width: 16px; image-fit: contain; colorize: Theme.live;
                     accessible-role: image; accessible-label: "In a call";
+                }
+                // Three dots rise in turn while someone types here.
+                if root.typing: Middle {
+                    Rectangle {
+                        width: 20px; height: 10px;
+                        accessible-role: image; accessible-label: "Someone is typing";
+                        for dot in 3: Rectangle {
+                            property <float> wave: sin(animation-tick() / 1ms * 0.3deg - dot * 70deg);
+                            x: dot * 7px; y: (parent.height - self.height) / 2 - 1px * self.wave;
+                            width: 5px; height: 5px; border-radius: 2.5px;
+                            background: Theme.secondary;
+                            opacity: 0.6 + 0.4 * self.wave;
+                        }
+                    }
                 }
                 if root.pinned: Image {
                     source: @image-url("icons/pin.svg"); width: 14px; image-fit: contain; colorize: Theme.faint;
@@ -1606,6 +1635,7 @@ export component RoomList inherits Rectangle {
                         label: room.name + ", thread" + (room.muted ? ", muted" : "")
                             + (room.badge != "" ? ", " + room.badge + " mentions" : room.unread ? ", unread" : "");
                         selected: room.selected; unread: room.unread; badge: room.badge; muted: room.muted;
+                        typing: room.typing; nsfw: room.nsfw;
                         clicked => { root.select-room(room.id); }
                         context-menu(x, y) => { root.open-room-menu(room.id, x, y); }
                     }
@@ -1617,7 +1647,8 @@ export component RoomList inherits Rectangle {
                         + (room.voice-room != "" ? ", in " + room.voice-channel + " in " + room.voice-server : "")
                         + (room.detail != "" ? ", " + room.detail : "")
                         + (room.pinned ? ", pinned" : "") + (room.muted ? ", muted" : "")
-                        + (room.locked ? ", locked" : "") + (room.call ? ", in a call" : "") + (room.badge != "" ? ", " + room.badge + " mentions" : room.unread ? ", unread" : "");
+                        + (room.locked ? ", locked" : "") + (room.call ? ", in a call" : "") + (room.badge != "" ? ", " + room.badge + " mentions" : room.unread ? ", unread" : "")
+                        + (room.nsfw ? ", NSFW" : "") + (room.typing ? ", someone is typing" : "");
                     icon: room.icon; person: room.direct; initial: room.initial; tint: room.tint;
                     chat: room.chat;
                     open-chat => { root.open-chat(room.id); }
@@ -1628,6 +1659,7 @@ export component RoomList inherits Rectangle {
                     decoration-url: room.decoration-url; nameplate-url: room.nameplate-url;
                     nameplate-color: room.nameplate-color; nameplate-light: room.nameplate-light; name-style: room.name-style;
                     tag: room.tag; tag-badge: room.tag-badge; official: room.official; wave: room.wave;
+                    typing: room.typing; nsfw: room.nsfw;
                     waved => { root.wave(room.wave); }
                     selected: room.selected; unread: room.unread; badge: room.badge; locked: room.locked;
                     call: room.call; presence: room.presence; detail: room.detail; detail-emoji: room.detail-emoji;
