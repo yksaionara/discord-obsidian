@@ -144,11 +144,7 @@ impl Settings {
             source,
             width: even(width),
             height: even(height),
-            fps: match quality.fps {
-                0..=22 => 15,
-                23..=45 => 30,
-                _ => 60,
-            },
+            fps: stream_fps(quality.fps),
             cursor: true,
             audio,
         };
@@ -168,7 +164,7 @@ impl Settings {
             && self.height <= MAX_SHARE_HEIGHT
             && self.width.is_multiple_of(2)
             && self.height.is_multiple_of(2)
-            && matches!(self.fps, 15 | 30 | 60 | 90 | 120)
+            && crate::STREAM_FPS.contains(&self.fps)
     }
 
     /// Discord-like targets. At 30 fps: 2.5 Mbit/s at 480p, 4 at 720p, 7 at 1080p, 10 at
@@ -205,6 +201,12 @@ impl Settings {
         };
         u32::try_from(scaled.min(20_000_000)).unwrap_or(20_000_000)
     }
+}
+
+/// The rate a stream asked for `fps` runs at: the highest of
+/// [`crate::STREAM_FPS`] that isn't more (15 for less than 15).
+fn stream_fps(fps: u32) -> u32 {
+    crate::STREAM_FPS.into_iter().rev().find(|rate| *rate <= fps).unwrap_or(15)
 }
 
 pub(crate) struct RawFrame {
@@ -983,6 +985,22 @@ mod tests {
 
     fn quality(max_height: u32, fps: u32) -> crate::StreamQuality {
         crate::StreamQuality { max_height, fps }
+    }
+
+    #[test]
+    fn streams_run_up_to_360_fps() {
+        let source = SourceId::Display(7);
+        for fps in crate::STREAM_FPS {
+            let settings = Settings::new(source, (2560, 1440), quality(1440, fps), false).unwrap();
+            assert_eq!(settings.fps, fps);
+            assert!(settings.valid());
+        }
+        assert_eq!(stream_fps(100), 60);
+        assert_eq!(stream_fps(165), 144);
+        assert_eq!(stream_fps(500), 360);
+        assert_eq!(stream_fps(5), 15);
+        let max = Settings::new(source, (2560, 1440), quality(1440, 360), false).unwrap();
+        assert_eq!(max.bit_rate(), 20_000_000, "the cap");
     }
 
     #[test]

@@ -1,13 +1,14 @@
-# Builds and tests RustCord on Windows on GitHub's machines, the way the
-# README's Quick Start builds it from source, so a change that breaks the
-# Windows build shows up on its pull request. It builds the installer too,
-# with build-installer.cmd, but keeps nothing: the releases' installer is
-# built and published from the maintainer's PC.
+# Builds and tests Discord Obsidian on Windows on GitHub's machines, and makes
+# its installer, Discord-Setup.exe (packaging/windows/Discord-Setup.iss), with
+# Inno Setup. The installer is kept under the run's "Artifacts", with its
+# SHA-256 in the log; nothing is published. A release is the installer put on
+# a GitHub release of this repository, which every installed copy updates
+# from (apps/rustcord/src/updater.rs).
 name: Windows build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
   pull_request:
   workflow_dispatch:
 
@@ -27,14 +28,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Check Cargo.lock is up to date
-        # build-installer.cmd would quietly update it (a version bump needs
-        # that on the maintainer's PC); here it must already match.
         run: cargo fetch --locked
 
-      - name: Build the installer
-        # RustCord, the uninstaller and the setup program, in release mode.
-        shell: cmd
-        run: build-installer.cmd
+      - name: Build
+        run: cargo build --locked --release -p rustcord
 
       - name: Test
         run: cargo test --locked --workspace
+
+      - name: Make Discord-Setup.exe
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $places = @("${env:ProgramFiles}\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")
+          $iscc = $places | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $places | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          & $iscc "/DAppVersion=$version" "/DSrc=..\..\target\release" packaging\windows\Discord-Setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash dist\Discord-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          Write-Output "Discord-Setup.exe $version sha256 $hash"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Discord-Setup
+          path: dist/Discord-Setup.exe
+          if-no-files-found: error

@@ -394,7 +394,7 @@ impl Capture {
         };
         let started = match settings.source {
             SourceId::Display(id) => {
-                start_display(find_monitor(id)?, settings.cursor, flags, &cancel)
+                start_display(find_monitor(id)?, settings.cursor, settings.fps, flags, &cancel)
             }
             SourceId::Window(id) => {
                 start_item(find_window(id)?, settings.cursor, flags, &cancel).map(Started::Graphics)
@@ -453,15 +453,18 @@ impl Item for Window {
 }
 
 /// A whole screen. On Windows 10 it goes through Desktop Duplication, as Windows Graphics
-/// Capture draws a border around it there that nothing turns off; Windows Graphics Capture
-/// takes over where Desktop Duplication can't be used.
+/// Capture draws a border around it there that nothing turns off, and so does a share past
+/// 60 fps anywhere: Desktop Duplication gives every frame the screen presents, up to its
+/// refresh rate, where Windows Graphics Capture of a screen gives about 60. Windows Graphics
+/// Capture takes over where Desktop Duplication can't be used.
 fn start_display(
     monitor: Monitor,
     cursor: bool,
+    fps: u32,
     mut flags: Flags,
     cancel: &AtomicBool,
 ) -> Result<Started, &'static str> {
-    if !GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
+    if fps > 60 || !GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
         let Some((width, height)) = monitor.dimensions() else {
             return Err("Selected source dimensions are unavailable");
         };

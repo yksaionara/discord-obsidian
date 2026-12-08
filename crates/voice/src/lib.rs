@@ -715,9 +715,14 @@ pub fn screen_thumbnail(source: &ScreenSource, max_width: u32) -> Option<VideoFr
 pub struct StreamQuality {
     /// 720, 1080, 1440, or 0 for the source resolution (at most 3840x2160). Never upscaled.
     pub max_height: u32,
-    /// 15, 30 or 60 (other values round to the nearest of these).
+    /// One of [`STREAM_FPS`] (other values round down to one of them).
     pub fps: u32,
 }
+
+/// The frame rates a stream can have: Discord's 15, 30 and 60, and past
+/// them 120, 144, 240 and 360, as Discord Obsidian offered. A screen shares
+/// at most at its refresh rate.
+pub const STREAM_FPS: [u32; 7] = [15, 30, 60, 120, 144, 240, 360];
 impl Default for StreamQuality {
     fn default() -> Self {
         Self {
