@@ -555,7 +555,7 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
     };
     let cancel = AtomicBool::new(false);
     let started = match id {
-        SourceId::Display(id) => start_display(find_monitor(id).ok()?, false, flags, &cancel),
+        SourceId::Display(id) => start_display(find_monitor(id).ok()?, false, 0, flags, &cancel),
         SourceId::Window(id) => {
             start_item(find_window(id).ok()?, false, flags, &cancel).map(Started::Graphics)
         }
