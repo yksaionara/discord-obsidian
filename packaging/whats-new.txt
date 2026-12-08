@@ -1,9 +1,0 @@
-- New: the call bar is Discord's. The microphone and camera have carets that open their menus: switch your mic, speakers, input profile or camera, change volumes, see your mic level and deafen, all from the call. "..." has Invite to Voice and Grid View.
-- New: right-click a stream for Discord's stream menu: Stop Watching, Mute, Stream Volume and Stream Attenuation, which lowers streams while people talk.
-- New: someone's right-click menu in a call has Discord's User Volume slider and Discord's wording.
-- Fixed: the "not detecting any input from your mic" warning no longer shows for people who just aren't talking. It now follows Discord's rule.
-- Fixed: voices are no longer louder than on Discord. The mic processing now runs in Discord's order.
-- Changed: zooming into a stream with the wheel is smooth and slower, like Discord.
-- Changed: your screen no longer goes to sleep while you stream or watch a stream.
-- Changed: a message you send shows dimmed until it's sent, like Discord, and turns red if it fails.
-- New: the input sensitivity bar shows the dB value over its handle.

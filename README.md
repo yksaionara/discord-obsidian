@@ -1,506 +1,586 @@
-<p align="center">
-  <img src="packaging/icon.svg" width="96" height="96" alt="">
-</p>
+<div align="center">
 
-<h1 align="center">Discord Obsidian</h1>
+<img src="apps/rustcord/assets/rustcord.svg" width="128" alt="RustCord logo">
 
-<p align="center">
-  <a href="https://github.com/yksaionara/discord-obsidian/releases/latest"><img src="https://img.shields.io/github/v/release/yksaionara/discord-obsidian?label=beta&color=f0b232" alt="The latest release, a beta"></a>
-  <a href="#get-started"><img src="https://img.shields.io/badge/Windows%20%7C%20Linux-0078D4" alt="Windows and Linux"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL 3.0"></a>
-  <img src="https://img.shields.io/badge/made%20with-Claude-d97757" alt="Made with Claude">
-</p>
+# RustCord
 
-<p align="center">
-  <b>A Discord client without the web browser.</b><br>
-  About 30 MB of RAM idle, where Discord's app takes 720 MB (<a href="#measured-against-discord">measured as Vesktop</a>).
-</p>
+**A lightweight, native Discord client for Windows, Linux and macOS, written in Rust.**<br>
+No Electron, no browser engine: one small program that looks and feels like Discord.
 
-<p align="center">
-  Native app written in Rust · Voice, video and screen sharing
-</p>
+<a href="#downloads">📦 Downloads</a> •
+<a href="#highlights">⚡ Highlights</a> •
+<a href="#showcase">✨ Showcase</a> •
+<a href="#benchmarks">📊 Benchmarks</a> •
+<a href="#quick-start">🛠️ Quick Start</a> •
+<a href="#features">📋 Features</a> •
+<a href="#rencord">🧩 Rencord</a> •
+<a href="#architecture">🏗️ Architecture</a> •
+<a href="#faq">❓ FAQ</a>
 
-<p align="center">
-  <a href="#windows-10-and-11"><b>Download for Windows</b></a>
-  &nbsp;·&nbsp;
-  <a href="#linux"><b>Download for Linux</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/yksaionara/discord-obsidian/releases/latest"><b>All releases</b></a>
-</p>
+[![Release](https://img.shields.io/github/v/release/VRonGitHub/RustCord?label=release&color=5865F2)](https://github.com/VRonGitHub/RustCord/releases)
+[![Downloads](https://img.shields.io/github/downloads/VRonGitHub/RustCord/total?color=3ba55c)](https://github.com/VRonGitHub/RustCord/releases)
+[![Stars](https://img.shields.io/github/stars/VRonGitHub/RustCord?color=f0b232)](https://github.com/VRonGitHub/RustCord/stargazers)
+![Rust](https://img.shields.io/badge/rust-1.92%2B-dea584?logo=rust)
+![UI](https://img.shields.io/badge/ui-egui%20%2F%20OpenGL-e67e22)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-0078d6)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-ed4245)](LICENSE)
 
-<p align="center">
-  <img src="docs/images/obsidian.png" alt="Discord Obsidian showing a group DM, with the server list on the left, the conversation in the middle and its members on the right"><br>
-  <sub>A test account on a fake Discord server. Nobody in there said any of this, or endorses Discord Obsidian (sadly).</sub>
-</p>
+<img src="docs/screenshots/chat.png" width="900" alt="RustCord showing a server's chat, channel list and member list">
 
-> [!NOTE]
-> **This is a beta.** Expect rough edges, and please
-> [report what breaks](https://github.com/yksaionara/discord-obsidian/issues). Installed copies update themselves
-> from this repository's releases.
->
-> This fork is built with [Claude](https://claude.ai) (Anthropic's AI), and
-> it's based on [yapfast](https://github.com/yapfast/yapfast) by wiredtenshi
-> and its contributors, under the same GPL-3.0 licence. The sections from
-> "Why?" down are the original project's, in its author's words.
-
-## What's new in this fork
-
-- **Make your own theme without colour codes.** Settings → Appearance → New
-  theme: pick a background and an accent from ready swatches or a colour
-  wheel, and every other colour is worked out for you. Fine-tune any single
-  colour by what it paints ("Server list", "Chat background") if you like.
-- **Smoother animations** for menus, popups and buttons, with
-  **Reduce motion** in Appearance to turn them all off. They cost nothing
-  while nothing moves.
-- **Game Mode** (Settings → Game activity, on by default). While a game
-  runs, only calls, mentions and DMs make a sound or a notification, GIFs and
-  animations pause, and the app hands memory back to Windows for your game.
-- **Streamer Mode** (Settings → Streamer Mode), as Discord's: it hides your
-  personal details and invite links and keeps sounds and notifications quiet,
-  and turns itself on while OBS or XSplit runs.
-- **Desktop notifications on Windows**, held back by Focus Assist and
-  full-screen games, and clicking one opens the conversation.
-- **Go Live at 1080p 144 and 240 fps.** Sharing a 1568×1080 screen on an
-  RTX 5070 Ti, the stream held 240.0 fps (AV1, and H264 for viewers without
-  AV1) and 144.0 fps, measured at the receiving end of the built-in test
-  server. Real Discord and your upload speed decide what viewers get.
-- **A cleaner home:** no Nitro, Shop or Quests. A nicer **Mark all as read**
-  button, and a calmer **Sending** indicator.
-- A new icon, and a little something hidden in Settings for those who search
-  for a certain city.
-
-## Why?
-
-Discord's desktop app is a whole ass Chromium running Discord's website, and it
-sits at about 720 MB of RAM doing nothing (insane, I know right?!?). That
-annoyed me enough to write my own in Rust.
-
-Discord Obsidian does the same job (doing nothing) in about 30 MB. There's no browser
-engine anywhere in it or near it: it talks to Discord's API itself and draws its
-own window with [Slint](https://slint.dev) and Skia, like a game would. Your
-servers, DMs, friends, voice and GIFs are all there, and if you know Discord,
-you already know where everything is.
-
-It opens fast af, too. I timed both, from clicking the icon to reading my
-messages: Discord took 8 seconds on my Windows PC, Discord Obsidian took 0.22 seconds,
-because it shows the messages it saved last time and catches up while you read.
-
-## Measured against Discord
-
-<table>
-  <tr><th></th><th>Vesktop memory</th><th>Discord Obsidian memory</th><th>Vesktop CPU</th><th>Discord Obsidian CPU</th></tr>
-  <tr><td>Idle</td><td>724 MB</td><td>30 MB (−96%)</td><td>0.11%</td><td>0.015% (−86%)</td></tr>
-  <tr><td>Image-heavy channel</td><td>706 MB</td><td>41 MB (−94%)</td><td>0.17%</td><td>0.008% (−95%)</td></tr>
-  <tr><td>In a call</td><td>888 MB</td><td>44 MB (−95%)</td><td>0.46%</td><td>0.33% (−28%)</td></tr>
-  <tr><td>Sharing your screen¹</td><td>1,013 MB</td><td>113 MB (−89%)</td><td>2.15%</td><td>1.1% (−48%)</td></tr>
-  <tr><th></th><th colspan="2">Discord</th><th colspan="2">Discord Obsidian</th></tr>
-  <tr><td>Opening the app²</td><td colspan="2" align="center">8 s</td><td colspan="2" align="center">0.22 s (36× faster)</td></tr>
-</table>
-
-<details>
-<summary><b>About these numbers</b></summary>
-
-<br>
-
-Vesktop is basically Discord's own app: the same Discord web app, in the same
-Electron, with Vencord on top. So its numbers stand in for Discord's. CPU counts
-the whole processor as 100%.
-
-¹ Sharing a 1920×1080 monitor at 30 frames a second, while in the call.
-Discord Obsidian encodes on the graphics card when it has an encoder, here an NVIDIA
-RTX 3090 sending H264. Encoding on the processor with x264 instead, it takes
-2.5%, a little more than Vesktop.
-
-² From clicking the icon to reading your messages, against Discord's own app
-rather than Vesktop, timed on my Windows PC. Discord Obsidian shows the messages it saved
-last time and catches up while you read.
-
-Memory and CPU measured on 25 October 2026, and screen sharing on 27 October,
-all on the same PC. The machine, what "memory" counts and how each scenario ran
-are in [the measurements](docs/measurements/README.md). Your numbers will depend
-on how many servers and DMs you have.
-
-</details>
-
-## Features
-
-### The GIF picker
-
-My favorite part :p Your favorites live on disk as 40 KB clips, so they're
-there the moment it opens, and you're done sitting there cringing while the
-GOATed GIF loads.
-
-<img src="docs/images/features/gif-picker.webp" alt="The GIF picker opening on its favorites over #general, and one of them sent to the channel.">
-
-### Voice, cameras and Go Live
-
-Voice channels and DM calls, with mute, deafen, a volume for each person,
-noise suppression, echo removal, and a voice gate you can tune, or
-push-to-talk on any key you like, held in any app. Go Live, watch other
-people's streams, turn on your camera and play the soundboard. The call
-stays up while you read other channels.
-
-The noise suppression could be better, though. Know an open source one that
-does a better job? PLEASE tell me.
-
-<img src="docs/images/features/voice.webp" alt="A voice channel of seven people, two with their cameras on. One person's stream opens large, then the grid comes back.">
-
-### Forums and polls
-
-Browse a forum's posts as cards, with their tags, first message, top reaction
-and thumbnail, as a list or a gallery, filter them by tag, sort them, search
-them, post in them, and read one beside the forum. Media channels show as a
-gallery. Vote
-in polls, watch the votes come in, make your own and end them early.
-
-<img src="docs/images/features/forum.webp" alt="A help forum's posts as cards; one opens beside the list with its replies, then closes.">
-
-<p align="center">
-  <img src="docs/images/features/poll.webp" width="640" alt="A movie night poll: an answer is picked and voted for, and the results fill in.">
-</p>
-
-### Themes
-
-Discord's own: Light, Ash, Dark and Onyx, its 21 color themes, and Sync
-with computer. Then Catppuccin, Tokyo Night and more. Or make your own in
-the editor, and watch the window change as you type each color.
-
-<img src="docs/images/features/themes.webp" alt="The same channel in each of the ten built-in themes, one after another.">
-
-### Games on your profile
-
-The game you play, found among your running programs on Linux, Windows and
-macOS, Steam's and Wine's included, and on Linux the Rich Presence games send,
-with details, elapsed time, images and buttons.
-
-**Settings → Game activity** turns sharing on and off as Discord's own setting
-does, and names games Discord Obsidian doesn't know. See
-[game detection](docs/discord/people.md#game-detection) and
-[Rich Presence](docs/discord/people.md#linux-rich-presence).
-
-<p align="center">
-  <img src="docs/images/features/playing.webp" width="260" alt="A profile card saying Playing Deadlock, with the game's icon.">
-</p>
-
-### Running a server
-
-Server Settings with roles, emoji, stickers, bans, the audit log and the rest of
-the pages your roles let you use, and channel settings with their permissions.
-Make and edit channels and categories, invite people, hand out roles, change
-nicknames, time out, kick and ban. In voice, server mute, deafen and move
-people to another channel. Edit your server profile, and leave. Join a server
-by invite, from the + under your servers or a link in chat, answering its
-onboarding questions and its rules or application form, and open a
-scheduled event from its link to mark yourself interested. Folders show up as
-they do in Discord: drop a server on another to make one, and name and color
-it in Folder Settings.
-
-<p align="center">
-  <img src="docs/images/features/server-settings.webp" width="640" alt="Server Settings on a role's Display page: its name, a gold color picked, and its icon.">
-</p>
-
-### Everything else
-
-- **Servers, channels, DMs and group DMs**, all live, with member lists. Pin,
-  mute or close a DM from its menu, leave a group DM, and accept or ignore
-  message requests.
-- **Messages** you can send, reply to, edit, react to, pin, forward and attach
-  files to, with Markdown, embeds, custom emoji, stickers and spoilers.
-  Discord's own links to servers, channels, messages and profiles open in
-  Discord Obsidian, including one handed to it by the desktop.
-- **Slash commands**: `/` lists the apps' commands and Discord's own, with
-  each command's options over the composer and the app's suggestions for
-  them, and Enter runs it. Forms apps open in answer fill in and submit as
-  in Discord, and the Apps entry of a message's or a person's menu runs
-  the apps' commands on them. Apps' buttons press and their select menus
-  open, for their options or the server's people, roles and channels.
-- **Voice messages** play with their waveform, at Discord's four speeds,
-  and the composer's + records one, which you can play back before sending.
-- **Bookmarks and reminders**: bookmark a message or set it a reminder from
-  its menu, at one of Discord's times or a date and time you pick, find both
-  in the inbox, and get a notification when a reminder comes due.
-- **Threads**: start one from a message, browse a channel's threads, join or
-  leave one, and read it beside its channel.
-- **Search** a whole server with Discord's filters, and browse a channel's pins.
-- **Friends**: requests, adding by username, nicknames, notes, profile cards,
-  your status and custom status (custom emoji included). Block and ignore
-  people from their menu, hide what blocked people write, and unblock them from
-  a list in Settings.
-- **Notifications** that follow your Discord settings, muting for channels,
-  categories and servers, and unread markers.
-- **Soft sounds** for joining, leaving, muting and messages, in six sets.
-
-### Not there yet
-
-- Activities, on purpose: they'd need a whole browser engine inside the app,
-  and its memory.
-- Captchas, sort of. If Discord asks for one while you link or join a server,
-  Discord Obsidian opens it in your browser, but I haven't hit one against real
-  Discord yet, so who knows..
-
-Use Discord in a browser for these until then; it has all of it, and you have a
-browser open anyway. [The Discord plan](docs/discord/README.md) has the rest, in the
-order I'm working on it.
-
-It's a beta, and it's what I use for Discord every day, so it had better
-be usable. Still, there are rough edges; when you hit one,
-[open an issue](https://github.com/yksaionara/discord-obsidian/issues).
-
-### Not for you?
-
-- [Vesktop](https://vesktop.dev) if you want plugins. Discord Obsidian has none yet
-  (they're coming, dw), and Vesktop ships with Vencord's.
-- [Ripcord](https://cancel.fm/ripcord/) if you want something even plainer.
-  It's native too, but closed source, and it does Slack on the side.
-
-## Will Discord ban me?
+</div>
 
 > [!WARNING]
-> Probably not, but I can't promise it. Third-party clients, Discord Obsidian included,
-> are against Discord's Terms of Service. In practice Discord rarely bans anyone
-> for using one; the accounts that get banned are almost always spamming or
-> running automation. Discord Obsidian only does what you click, and keeps to the same
-> limits Discord's own app does.
->
-> If losing your account would be a disaster, don't use any third-party client,
-> this one or another. And don't post screenshots of it in a server whose
-> moderators might ban you for it. Discord Obsidian tells you all this again before it
-> shows the sign-in code.
+> RustCord is unofficial and not made or endorsed by Discord. Third-party clients are against
+> Discord's Terms of Service and could get your account flagged. Use it at your own risk.
 
-## Where your messages go
+<a id="downloads"></a>
+## 📦 Downloads
 
-Straight from your PC to Discord, or to your Matrix server. I don't run a
-Discord Obsidian server, so nothing in between could keep a copy (I'd have to pay for
-servers just to snoop on your DMs, and no thanks :D).
+Everything is on the [Releases](https://github.com/VRonGitHub/RustCord/releases) page.
 
-- You link your account by scanning a QR code with Discord's phone app, so
-  Discord Obsidian never sees your password.
-- The login token stays in your system's credential store, and only ever goes
-  to Discord. Unlinking signs that session out and deletes it.
-- It sends no analytics or crash reports. On Windows it asks GitHub for this
-  repository's latest release every minute, and installs a newer one
-  when you click Update or at its next start.
-- Pictures and GIFs load from wherever they're hosted, such as Discord or
-  Tenor.
+**Windows:** run **`RustCordSetup-<version>.exe`**. Windows 10 (1903 or newer) or Windows 11; no
+administrator rights needed.
 
-Don't want to take my word for it? Fair, the code's all right here.
+- The installer isn't code-signed, so SmartScreen may warn the first time: **More info → Run anyway**.
+- Check your download against its `.sha256` file with
+  `(Get-FileHash -Algorithm SHA256 .\RustCordSetup-<version>.exe).Hash`.
+- Updating is running a newer installer: your settings and login stay.
 
-## Get started
+**Linux (experimental):** download **`RustCord-<version>-linux-x86_64.tar.gz`**, unpack it and run
+`./install.sh` (for your account only, no root). It adds RustCord to your app menu;
+`./install.sh --uninstall` removes it again.
 
-### Windows 10 and 11
+- Needs a 64-bit distribution from 2022 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch…)
+  with WebKitGTK 4.1 for the login page: `sudo apt install libwebkit2gtk-4.1-0` on Ubuntu/Debian,
+  `sudo dnf install webkit2gtk4.1` on Fedora, `sudo pacman -S webkit2gtk-4.1` on Arch.
+- Your login is kept in your desktop's keyring (GNOME Keyring or KDE Wallet). Some desktops,
+  such as Lubuntu's, don't run one: `install.sh` says so, and without one RustCord asks you to
+  log in at every start. `sudo apt install gnome-keyring libpam-gnome-keyring` and logging out
+  and back in fixes that on Ubuntu/Debian.
+- Chat, voice calls and everything else work; Go Live screen sharing and the camera are
+  Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
+- RustCord has a notification-area icon, and closing the window leaves it running there, as
+  Discord does (turn that off in System → General → Minimize RustCord to System Tray). KDE, XFCE
+  and Cinnamon show the icon out of the box; on GNOME, install the AppIndicator extension first.
+- New on Linux, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
+  Check your download with `sha256sum -c RustCord-<version>-linux-x86_64.tar.gz.sha256`.
 
-1. Download `Discord-Setup.exe` from the
-   [latest release](https://github.com/yksaionara/discord-obsidian/releases/latest).
-2. Run it. It installs just for you, with no administrator prompt. The
-   installer isn't signed yet, so SmartScreen may get nervous: choose **More
-   info**, then **Run anyway**.
-3. Discord Obsidian shows a QR code. On your phone, open Discord, go to **Settings →
-   Scan QR Code**, and point the camera at it.
+**macOS (experimental):** download **`RustCord-<version>-macos-universal.dmg`**, open it and drag
+RustCord into Applications. One app for Apple Silicon and Intel Macs, macOS 11 or newer.
 
-It keeps itself up to date: when a new release is out, an **Update** pill
-shows at the top of the server list.
+- It isn't notarized by Apple, so macOS blocks the first start: try to open it once, then choose
+  **System Settings → Privacy & Security → Open Anyway**. (Or in Terminal:
+  `xattr -dr com.apple.quarantine /Applications/RustCord.app`.)
+- After an update macOS may ask whether RustCord can use its saved login in your Keychain:
+  **Always Allow**. It asks for the microphone in your first call.
+- Chat, voice calls, Rich Presence and the unread badge on the Dock icon work; Go Live screen
+  sharing, video attachments, desktop notifications and spell checking are Windows-only for
+  now. The camera is experimental on macOS: turn it on in **Settings → Experimental → Cameras
+  on macOS** (macOS asks for camera access the first time).
+- New on macOS, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
+  Check your download with `shasum -a 256 -c RustCord-<version>-macos-universal.dmg.sha256`.
 
-Discord Obsidian starts with Windows and waits in the tray, so messages and calls still
-reach you. Untick that in the installer, or turn it off later in **Settings →
-Advanced**.
+<a id="highlights"></a>
+## ⚡ Highlights
 
-### Linux
+- 🪶 **Light:** one native process, idling around 50 MB of RAM in the background and well under 1% CPU.
+- 🚀 **Fast:** your servers are on screen about a third of a second after you start it.
+- 🎨 **Looks like Discord:** Discord's layout, icons, font, colours, Nitro gradient themes and menus, rebuilt natively.
+- 🎙️ **Voice, video and Go Live:** calls with noise suppression and echo cancellation, camera, screen sharing up to 60 fps, soundboard.
+- 🧩 **Rencord:** a built-in mod system with ports of popular Vencord plugins, plus Vencord/BetterDiscord themes.
+- 🔒 **Private:** no telemetry, no tracking calls, your token stays in your system's credential store.
+- 🖥️ **Windows, Linux and macOS:** a Windows installer, and experimental Linux and macOS builds.
 
-It runs great on both X11 and Wayland, screen sharing too (Hyprland here).
-Every release has two packages, on the
-[original project's releases](https://github.com/yapfast/yapfast/releases/latest)
-(this fork ships Windows builds only for now; on Linux,
-[build it yourself](#build-it-yourself)):
+<a id="showcase"></a>
+## ✨ Showcase
 
-- **AppImage**, `Discord Obsidian-…-x86_64.AppImage`, for any distro with glibc 2.39 or
-  newer, like Ubuntu 24.04, Fedora 40 or Debian 13. Make it executable
-  (`chmod +x`, or "Allow executing" in its properties) and run it. It adds
-  itself to your app menu, and uses your own graphics driver, Mesa or NVIDIA.
-- **Arch package**, `obsidian-…-x86_64.pkg.tar.zst`. Install it with
-  `sudo pacman -U` and the file or its link. Rather build it yourself? The
-  [PKGBUILD](packaging/arch/PKGBUILD) builds the release's tag from source.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/themes.png" alt="The same chat in four Nitro colour themes"><br><sub><b>Every Nitro colour theme</b>: Chroma Glow, Neon Nights, Hexagon, Sunset and more</sub></td>
+    <td width="50%"><img src="docs/screenshots/process-viewer.png" alt="The Process Viewer"><br><sub><b>Process Viewer:</b> see exactly what RustCord uses</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/emoji-picker.png" alt="The emoji picker"><br><sub><b>Emoji, GIF and sticker pickers</b> with search and favourites</sub></td>
+    <td>
+      <img src="docs/screenshots/profile.png" width="48%" alt="A profile card">
+      <img src="docs/screenshots/message-menu.png" width="40%" alt="The message menu"><br>
+      <sub><b>Profile cards and message menus</b> laid out like Discord's</sub>
+    </td>
+  </tr>
+</table>
 
-Then link your account with the QR code, as on Windows.
+<sub>Screenshots are from demo mode (`--demo`), which runs with simulated servers and no account.</sub>
 
-<details>
-<summary><b>With Nix</b></summary>
+<a id="benchmarks"></a>
+## 📊 Benchmarks
 
-<br>
+Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real account:
 
-It's one command (pretty sure, anyway :D), and you get the same Discord-only
-app the releases ship, in your launcher:
+| | RustCord |
+| --- | --- |
+| Processes | **1** (plus WebView2 only while you log in) |
+| RAM, idle in the background | **~50 MB** working set, ~250 MB private |
+| CPU, idle | **0.2–1 %** of one core |
+| Account on screen after start | **~0.35 s** |
+| Installer download | **~18 MB** |
 
-```sh
-nix profile add github:yksaionara/discord-obsidian#obsidian
+The official app and Electron-based clients run a full Chromium browser with several processes.
+Compare them yourself in Task Manager, or open RustCord's **Settings → Performance → Process Viewer**, which
+shows what RustCord uses, live.
+
+<a id="quick-start"></a>
+## 🛠️ Quick Start (build from source)
+
+RustCord builds on Windows with Rust 1.92 or newer and the MSVC toolchain (Rust's default there).
+
+**1. Install the tools** (once), in PowerShell:
+
+```powershell
+winget install -e --id Rustlang.Rustup
+winget install -e --id Git.Git
+winget install -e --id Kitware.CMake
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
-It compiles from source, so give it a few minutes. An older glibc and no Nix?
-Then [build it yourself](#build-it-yourself).
+- [Rust](https://rustup.rs). Already have it? Run `rustup update`.
+- [Git](https://git-scm.com), to get the code.
+- [CMake](https://cmake.org), which builds Opus, the voice codec. The copy that comes with the
+  Build Tools isn't enough: the build only finds the one in a full Visual Studio.
+- The [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+  with the "Desktop development with C++" workload: Rust links with them, and they compile Opus
+  and OpenH264. Visual Studio with that workload works too.
+
+Then open a new terminal, so it finds them. `cargo --version` and `cmake --version` should both
+answer.
+
+Optional: NASM gives OpenH264, the software video codec for Go Live and cameras, its fast
+assembly; without it OpenH264 is built from plain C. NASM's installer doesn't add it to PATH, so
+the second line does:
+
+```powershell
+winget install -e --id NASM.NASM
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:ProgramFiles\NASM", "User")
+```
+
+**2. Get the code and run it:**
+
+```powershell
+git clone https://github.com/VRonGitHub/RustCord.git
+cd RustCord
+cargo run --release -- --demo   # demo with simulated servers, no account needed
+cargo run --release             # log in with your Discord account
+```
+
+The first build compiles about 490 crates: 7 minutes on a 6-core Intel i5-8400, and about 2 GB
+in `target`. Later ones only rebuild what changed. The program ends up in
+`target\release\rustcord.exe`, which you can run directly from then on.
+
+**3. Optional: build the installer.** `build-installer.cmd` builds everything in release mode and
+writes `dist\RustCordSetup-<version>.exe` with its `.sha256`.
+
+<details>
+<summary><b>Building on Linux</b></summary>
+
+Install Rust with [rustup](https://rustup.rs) (distributions' own Rust packages are often older
+than 1.92), Git and the development libraries:
+
+```sh
+# Ubuntu 22.04+ / Debian 12+
+sudo apt install build-essential pkg-config cmake nasm libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+# Fedora
+sudo dnf install gcc gcc-c++ pkgconf-pkg-config cmake nasm webkit2gtk4.1-devel gtk3-devel \
+  alsa-lib-devel dbus-devel openssl-devel libxdo-devel
+# Arch
+sudo pacman -S --needed base-devel cmake nasm webkit2gtk-4.1 gtk3 alsa-lib dbus openssl xdotool
+```
+
+Then build it, and pack it if you like:
+
+```sh
+cargo run --release -- --demo         # try it straight away
+cargo build --release                 # the program: target/release/rustcord
+sh packaging/linux/package.sh         # dist/RustCord-<version>-linux-x86_64.tar.gz
+```
+
+`.github/workflows/linux.yml` is the exact recipe GitHub uses for the releases, on Ubuntu 22.04.
 
 </details>
 
-### macOS
-
-Not yet, sorry :( I'd love to make one, but I don't own an Apple machine to
-test it on.
-
 <details>
-<summary><b>Nightly builds</b></summary>
+<summary><b>Building on macOS</b></summary>
 
-<br>
+Install Rust with [rustup](https://rustup.rs), Git and the Xcode Command Line Tools
+(`xcode-select --install`), plus CMake (`brew install cmake`; on an Intel Mac optionally
+`brew install nasm` too, for OpenH264's fast assembly), then build it:
 
-Want what's on `main` right now, without waiting for a release or building it
-yourself? Every now and then I put out a nightly build of the Discord-only app.
-They're on the [original project's releases page](https://github.com/yapfast/yapfast/releases),
-marked **Pre-release**, newest first, each with a list of what changed:
+```sh
+cargo run --release -- --demo         # try it straight away
+cargo build --release                 # the program: target/release/rustcord
+```
 
-- **Windows:** the portable ZIP. Extract it and double-click `Discord Obsidian.exe`.
-- **Linux:** the AppImage. `chmod +x` it and run it.
-- **Arch Linux:** the `.pkg.tar.zst`. Install it with `sudo pacman -U` and the
-  file or its link.
-
-They're untested between releases, so expect the odd rough edge.
-
-</details>
-
-## Other questions
-
-<details>
-<summary><b>What about Matrix?</b></summary>
-
-<br>
-
-Discord Obsidian started as a [Matrix](https://matrix.org) client, and Matrix still
-works: encrypted rooms, Spaces as servers, and voice channels over MatrixRTC, in
-the same window as Discord. The release is Discord-only for now, so
-[build it yourself](#build-it-yourself) to get both.
-
-After that I'd like Telegram, Signal, WhatsApp, Instagram and Messenger in there
-too. No clue when, but hopefully at some point :p
+`packaging/macos/package.sh` turns an Apple Silicon and an Intel build into
+`dist/RustCord-<version>-macos-universal.dmg`; `.github/workflows/macos.yml` is the exact recipe
+GitHub uses for the releases, and starts the app on a Mac to check it.
 
 </details>
 
 <details>
-<summary><b>Why not Tauri?</b></summary>
+<summary><b>Good to know</b></summary>
 
-<br>
+- `cargo test --workspace` runs about 500 unit tests.
+- `cargo run` and `cargo build` at the root are about RustCord itself; the Windows installer is
+  built only by `build-installer.cmd` (or `-p rustcord-setup`).
+- A build from source has no RustCord badge registry unless you give it one: set
+  `RUSTCORD_REGISTRY_URL` to its address before building (`server/README.md` explains how to run
+  your own). Everything else works the same.
+- Debug builds (`cargo run` without `--release`) work but are slower, and they enable the
+  developer switches (`RUSTCORD_DEV_*`, `RUSTCORD_DUMP_*`); release builds compile those out
+  unless you pass `--features dev-hooks`.
 
-Tauri apps run a website too; they just borrow your system's web view instead
-of shipping their own Chromium. The browser is the exact thing I wanted gone, so
-hell no.
+</details>
+
+<a id="build-problems"></a>
+<details>
+<summary><b>If the build fails</b></summary>
+
+- **"is `cmake` not installed?"**: CMake is missing, or the terminal was open before it was
+  installed. Install it (step 1) and open a new terminal.
+- **"linker `link.exe` not found"**: the Build Tools are missing the "Desktop development with
+  C++" workload. Add it in the Visual Studio Installer (**Modify**).
+- **A package "requires rustc 1.92"** (or newer): your Rust is older. Run `rustup update`.
+- **Windows, with a `-gnu` toolchain** (`rustup show` lists `x86_64-pc-windows-gnu`): RustCord is
+  built with MSVC. `rustup default stable-msvc` switches to it.
+- **Linux, "The system library `…` required by crate `…` was not found"**: one of the development
+  libraries above is missing; the message names it (`webkit2gtk-4.1`, `gtk+-3.0`, `alsa`…).
+- **NASM installed after a first build**: OpenH264 isn't rebuilt by itself. Run
+  `cargo clean --release -p openh264-sys2` once.
+- **Out of disk space**: the build fills `target` (about 2 GB for a release build; debug builds and tests add their own). `cargo clean`
+  empties it.
+
+Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?template=bug_report.yml)
+(area "Building from source") with the end of the build's output.
+
+</details>
+
+<a id="features"></a>
+## 📋 Features
+
+<details open>
+<summary><b>💬 Chat</b></summary>
+
+- Live messages with resume and reconnect; history loads as you scroll up and keeps your place
+- Sending, replies (with a ping toggle), editing (↑ edits your last message), deleting, typing indicators
+- Discord markdown: bold, italics, underline, strike, spoilers, quotes, lists, headings, subtext,
+  masked links, mentions, custom emoji, `<t:…>` timestamps, and code blocks highlighted in
+  Discord's colours (Rust, JS/TS, Python, the C family, Lua, shell, SQL, JSON/YAML/TOML, CSS, diff, HTML)
+- Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments
+- Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers
+- Uploads by button, drag and drop or paste (screenshots, copied pictures and files)
+- Discord's message menu and hover toolbar, the red NEW line and the "new messages since…" bar
+- Forum channels, threads and the Threads list
 
 </details>
 
 <details>
-<summary><b>Why draw on the processor?</b></summary>
+<summary><b>🏠 Servers, DMs and friends</b></summary>
 
-<br>
+- Servers with folders, categories and per-channel permission checks, so hidden channels stay hidden
+- DMs and group DMs, unread state and mention badges synced with Discord
+- Friends page (online, all, pending, blocked), quick switcher, invites, muting and notification levels
+- Remembers where you were in every server and chat, also after a restart
+- Desktop notifications, and a tray icon: closing the window leaves RustCord running there, as in
+  Discord (System → General → Minimize RustCord to System Tray)
+- Opens on the monitor, at the place and size it was closed at (Windows)
 
-It already keeps a 180 Hz monitor fed, and it takes less memory. There's a GPU
-renderer too, behind **Render with the GPU** in Settings, if you'd rather use
-that.
+</details>
+
+<details>
+<summary><b>🎙️ Voice and video</b></summary>
+
+- Voice channels and calls: mute, deafen, devices, volumes, Voice Isolation (noise suppression),
+  echo cancellation (WebRTC's AEC3), ping stats and automatic rejoin
+- Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
+- Camera video in calls
+- Go Live: share a screen or window at 720p, 1080p or source quality, 15–60 fps, with audio
+  (Windows 10 version 2004 or newer); watch other people's streams, up to four at once, each
+  playing in its tile, or one on the stage with the call below it
+- Soundboard: every server's sounds and Discord's, and you hear the ones others play
+- End-to-end encrypted calls (Discord's DAVE protocol)
+
+</details>
+
+<details>
+<summary><b>👤 Profiles and presence</b></summary>
+
+- Profile cards and full profiles: banners, badges, pronouns, bios, roles, mutual friends and servers, connections
+- Names in role colours, role icons, server tags, avatar decorations, nameplates
+- Statuses, custom statuses and activities; set your own from the account menu
+- Rich Presence: games that support Discord's RPC show up as your activity
+- Spotify: see what friends are playing, a Spotify controller and Listen Along
+
+</details>
+
+<details>
+<summary><b>🎨 Look and feel</b></summary>
+
+- Discord's Dark, Ash and Onyx themes, your account's Nitro client theme and every Nitro gradient preset
+- Discord's font (gg sans), icons and layout sizes, including a resizable sidebar
+- Vencord and BetterDiscord themes through [Rencord](#rencord)
+
+</details>
+
+Not yet: Activities, and bookmarks, reminders and apps (no public API for them).
+
+<a id="rencord"></a>
+## 🧩 Rencord
+
+Rencord is RustCord's own client-mod system, inspired by Vencord. Vencord plugins patch Discord's
+web code, which RustCord doesn't have, so they can't run as they are. Rencord gives plugins
+native hooks at the same points instead, and popular plugins are ported to them by hand.
+
+| Plugin | Vencord equivalent | What it does |
+| --- | --- | --- |
+| MessageLogger | MessageLogger | Keeps deleted messages (red text or overlay) and shows edit history. Ignore lists for users, channels and servers. |
+| ClearURLs | ClearURLs | Strips tracking parameters (`utm_*`, `fbclid`, `si`, Amazon `/ref=`, …) from links before they're sent. Custom rules supported. |
+| MessageSelect | (none) | Hold Ctrl + Shift to select several messages at once. |
+| SilentTyping | SilentTyping | Others don't see "is typing…" from you. |
+| NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
+| TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
+| SendTimestamps | SendTimestamps | Write `HH:MM` in a message and it becomes a live Discord timestamp for today, or tomorrow if the time has passed. |
+| MemberCount | MemberCount | How many people a server has, and how many are online, in its server-list tooltip and at the top of the member list. |
+| PlatformIndicators | PlatformIndicators | Which devices people are on (desktop, mobile, web or console), beside their names in the member list, DMs and chat. |
+| AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. |
+| Unindent | Unindent | Code blocks you send or edit lose the indentation every line shares. |
+| ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
+| Translate | Translate | "Translate" in a message's menu opens its text in Google Translate, in your language. RustCord itself sends nothing. |
+| SilentMessageToggle | SilentMessageToggle | While it's on, your messages go out silently, like `@silent`. |
+| ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
+| ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |
+| TypingIndicator | TypingIndicator | Dots after a channel's name while someone types in it; who, in the tooltip. |
+| CallTimer | CallTimer | "Connected for 1:02:03" in the Voice Connected panel. |
+| AlwaysTrust | AlwaysTrust | Links to other sites open without the "Leaving RustCord" prompt. Off unless you switch it on. |
+| NoBlockedMessages | NoBlockedMessages | Messages from people you've blocked (and, if you like, ignored) aren't shown, and don't count as missed. |
+| BetterNsfwTag | (none) | An NSFW badge after the name of age-restricted channels. |
+| GameActivityToggle | GameActivityToggle | A button beside Mute and Deafen that turns "Share my activity" on and off. |
+
+Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
+turned off instead of taking RustCord down.
+
+**Themes:** ⚙ → **Themes** takes a Vencord/BetterDiscord theme URL or a local `.css` file, plus
+QuickCSS. Rencord resolves the theme's CSS variables and maps its colours onto RustCord. The font
+a theme names (`font-family` on `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is
+used when it's installed on the PC; layout rules and background images don't carry over.
+
+<details>
+<summary><b>Writing a plugin</b></summary>
+
+Implement `rencord::Plugin` in `crates/rencord/src/plugins/` and register it in
+`plugins::builtin()`. Every hook has a no-op default:
+
+```rust
+pub struct NoReplyMention;
+
+impl Plugin for NoReplyMention {
+    fn meta(&self) -> PluginMeta {
+        PluginMeta {
+            id: "NoReplyMention",
+            name: "NoReplyMention",
+            description: "Don't ping people when replying.",
+            authors: &["you"],
+            vencord_equivalent: Some("NoReplyMention"),
+            default_enabled: false,
+        }
+    }
+
+    fn before_send(&mut self, _cx: &Cx, msg: &mut OutgoingMessage) -> bool {
+        if msg.message_reference.is_some() {
+            msg.allowed_mentions = Some(AllowedMentions {
+                parse: vec!["users".into(), "roles".into(), "everyone".into()],
+                replied_user: false,
+            });
+        }
+        true // return false to cancel sending
+    }
+}
+```
+
+Hooks: `before_send`, `before_edit`, `message_create`, `message_update`, `message_delete`,
+`typing`, `message_actions` / `run_message_action` (context menu), `start` and `stop`. Settings
+are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI.
+
+</details>
+
+<a id="privacy"></a>
+## 🔒 Privacy and security
+
+- **Logging in** happens on Discord's own login page (password, 2FA, captcha, QR code, passkey),
+  shown in an embedded browser (WebView2 on Windows, WebKitGTK on Linux, WebKit on macOS) and
+  closed as soon as you're in. RustCord only receives the session token, keeps it in Windows
+  Credential Manager, your Linux desktop's keyring or the macOS Keychain, and only ever sends it
+  to discord.com.
+- **No telemetry:** RustCord sends none and doesn't call Discord's tracking endpoints.
+- **Blending in:** it presents itself to Discord as Discord's own web client, and paces its
+  requests like it, because clients that stand out risk being flagged by Discord's anti-spam.
+  That includes your PC's language and time zone, which Discord's login page sends anyway: a
+  login that changes them a second after sign-in is one Discord ends.
+- **Local data:** so your account opens instantly, a snapshot of it (servers, channels, DMs,
+  friends, read states; never the token) and the newest messages of recently opened channels
+  are kept in `%LOCALAPPDATA%\RustCord`, encrypted for your Windows account, and deleted when
+  you log out. On Linux they're in `~/.cache/rustcord`, on macOS in
+  `~/Library/Caches/dev.RustCord.RustCord`, in a folder only your user can open, but not
+  encrypted there yet.
+
+<details>
+<summary><b>Everything RustCord connects to</b></summary>
+
+- discord.com and Discord's CDN
+- jsDelivr, for the Twemoji images (it sees your IP address and which emoji are drawn)
+- the hosts of images, link previews and media players in messages (YouTube, Spotify, Twitch,
+  Tenor and so on), as Discord's own client does, and hCaptcha when Discord asks for a captcha
+- any theme URL you enter
+- Spotify's Web API, for the Spotify controller and Listen Along, with the Spotify token
+  Discord keeps for your connected account
+- the RustCord registry, **only if you turn on** Settings → Data & Privacy → **Show that I use
+  RustCord** (off by default). RustCord then says hello every few minutes with a SHA-256 of
+  your user ID, which is what the RustCord badge is made from, and asks about the profiles you
+  open in the same form. The registry stores no IDs, but anyone who already knows an ID can ask
+  whether that person uses RustCord and when they were last seen.
+- GitHub (api.github.com and its release downloads), for automatic updates: an installed
+  RustCord on Windows asks for the latest release a minute after it starts and every 6 hours,
+  unless you turn them off in Settings → About. It sends nothing about you or your account.
+
+</details>
+
+<details>
+<summary><b>💾 What the installer does</b></summary>
+
+It installs for your Windows account only, without administrator rights, into
+`%LOCALAPPDATA%\Programs\RustCord`, with a Start menu shortcut, an optional desktop shortcut and
+an entry in **Settings → Apps → Installed apps**. A newer installer updates RustCord in place
+and keeps your settings and login; it warns before replacing a newer version with an older one.
+
+Its last page asks whether to **keep RustCord up to date automatically** (ticked by default; also
+under **Settings → About**). An installed RustCord then looks for a new release on GitHub a minute
+after it starts and every 6 hours, downloads its installer, checks it against the published
+SHA-256 and installs it silently for the next start; a green **Update Ready!** button in the title
+bar restarts into it.
+
+Uninstalling removes the program, its shortcuts and its Installed apps entry. Your settings and
+login stay unless you tick **Also delete my settings, cache and saved login**.
+
+For scripts: `RustCordSetup.exe /S [--dir <folder>] [--no-desktop] [--no-launch]
+[--auto-update | --no-auto-update]` installs silently, and `rustcord-uninstall.exe /S [--delete-data]`
+removes it.
+
+</details>
+
+<a id="architecture"></a>
+## 🏗️ Architecture
+
+| Folder | What's in it |
+| --- | --- |
+| `apps/rustcord` | The desktop app: UI (egui), account store, background network thread, demo mode |
+| `apps/setup` | The Windows installer and uninstaller |
+| `packaging/linux` | The Linux package: desktop entry, install script, packing script |
+| `packaging/macos` | The macOS app bundle and .dmg, and the smoke test GitHub runs on it |
+| `crates/discord` | Discord's data models, REST client with rate-limit pacing, gateway |
+| `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
+| `crates/rencord` | Plugin API, built-in plugins and the theme translator |
+| `crates/vendor` | egui's renderer and text engine, patched so text looks as it does in Chrome |
+| `server` | The optional registry behind the RustCord badge (a Cloudflare Worker) |
+
+<a id="faq"></a>
+## ❓ FAQ
+
+<details>
+<summary><b>Can I get banned for using RustCord?</b></summary>
+
+Any third-party client is against Discord's Terms of Service, so it's possible. RustCord does
+what it can to look like Discord's own web client: the same identity, the same request pacing
+and no automation. It can't make guarantees, though.
+
+</details>
+
+<details>
+<summary><b>Is my token safe?</b></summary>
+
+You log in on Discord's own page. RustCord stores the token in Windows Credential Manager (on
+Linux, your desktop's keyring; on macOS, the Keychain), sends
+it only to discord.com, never writes it to its logs or cache, and has no server of its own that
+ever sees it.
+
+</details>
+
+<details>
+<summary><b>Does it run on macOS or Linux?</b></summary>
+
+Both, as experimental builds (see [Downloads](#downloads)), macOS on Apple Silicon and Intel.
+Everything but Go Live screen sharing and the camera; on macOS also no video attachments,
+desktop notifications or spell checking yet. On macOS the camera can be tried as an
+experiment (Settings → Experimental → Cameras on macOS).
+
+</details>
+
+<details>
+<summary><b>There's a black bar at the top and clicks land below the pointer</b></summary>
+
+Some older graphics drivers (often Intel HD Graphics on Windows) draw a window without Windows'
+frame in the wrong place. RustCord checks for this when it starts and switches to Windows' own
+title bar by itself; you can also switch it in Settings → System → Use Windows' Title Bar.
 
 </details>
 
 <details>
 <summary><b>Can I use my Vencord plugins?</b></summary>
 
-<br>
-
-Nope. They need a JavaScript runtime, and Discord Obsidian's insides look nothing like
-what they expect. Discord Obsidian will get plugins of its own, though, and open source
-Vencord ones could be ported once it does.
+Not directly. Vencord plugins patch Discord's web code, which RustCord doesn't have. Popular
+ones are ported to [Rencord](#rencord) by hand, and Vencord/BetterDiscord themes work for colours.
 
 </details>
 
 <details>
-<summary><b>How is it different from Serein?</b></summary>
+<summary><b>Why does it look exactly like Discord?</b></summary>
 
-<br>
-
-Serein draws with wgpu, which costs more memory before you've opened a single
-channel. Discord Obsidian draws with Slint, on the processor by default (WAY lighter) or
-the GPU if you ask. It also does Matrix (from source, for now), DeepFilterNet
-noise suppression on top of RNNoise, voice gates, and the cached GIF picker.
-It's still missing a few things, like media channels and activities.
+That's the point: the same Discord you know, without the browser underneath. Sizes, colours,
+icons and behaviour are taken from Discord's web client and rebuilt natively.
 
 </details>
 
-<details>
-<summary><b>Did you use AI to write it?</b></summary>
+## 🤝 Contributing
 
-<br>
+Bug reports, ideas and pull requests are welcome: open an
+[issue](https://github.com/VRonGitHub/RustCord/issues) to start. Before a pull request, please
+run `cargo test --workspace` and `cargo clippy --workspace`. By contributing you agree that your
+contribution is released under the project's licence.
 
-Yep. Opus 5.5 wrote most of the code, and 6.1 Sol and 6 Astra did adversarial
-review and helped with the nastiest bugs (networking protocols mixed with VP8 is
-a bit much for a side project :D). It wasn't one prompt and done, though. I've
-used it every day for weeks, profiled it with perf, read the code, and bent the
-UX to my muscle memory, so switching over hurts as little as it can.
+Found a security problem? Please [report it privately](https://github.com/VRonGitHub/RustCord/security/advisories/new)
+instead of opening an issue (see [SECURITY.md](SECURITY.md)).
 
-</details>
+## ⭐ Star History
 
-## Build it yourself
+<a href="https://star-history.com/#VRonGitHub/RustCord&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=VRonGitHub/RustCord&type=Date&theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=VRonGitHub/RustCord&type=Date">
+    <img alt="Star history of RustCord" src="https://api.star-history.com/svg?repos=VRonGitHub/RustCord&type=Date">
+  </picture>
+</a>
 
-Discord Obsidian builds inside a pinned [Nix](https://nixos.org) environment, which
-brings the right Rust, Clang and native libraries. From the project folder:
+## 📜 License
 
-```sh
-# Try the UI without an account
-nix develop path:./nix --command cargo run --locked -- --preview
+RustCord is released under the [PolyForm Noncommercial License 1.0.0](LICENSE):
 
-# Run it for real, with Discord and Matrix
-nix develop path:./nix --command cargo run --locked
+- ✅ Use it, change it and share it for free, for anything noncommercial.
+- ✅ Credit is required: every copy and every project built on RustCord's code must keep this line:
+  `Required Notice: Copyright (c) 2026 VRonGitHub (https://github.com/VRonGitHub/RustCord)`
+- ❌ No commercial use: you may not sell RustCord or a version of it, or use it to make money.
 
-# Discord only, like the release
-nix develop path:./nix --command cargo run --locked --no-default-features --features desktop,discord
+The voice crate (`crates/voice`) is adapted from an MIT-licensed project and stays under
+MIT OR Apache-2.0 (see its [NOTICE](crates/voice/NOTICE.md)). Third-party code and assets keep
+their own licences: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Discord's name, logo,
+artwork and fonts belong to Discord Inc. and its licensors and aren't covered by RustCord's licence.
 
-# Windows installer and ZIP, cross-built from Linux, into target/dist
-nix develop path:./nix#windows --command scripts/build-windows
-
-# Format, lint and test everything
-scripts/check --fast
-```
-
-### Without Nix
-
-On Linux, `cargo run --locked` works without Nix too, with rustup, which
-installs Rust 1.97.1 from `rust-toolchain.toml`, and the tools and libraries
-the Arch package builds with, in `packaging/arch/PKGBUILD`. Cargo downloads
-the same libwebrtc and Skia archives the Nix shell pins, except that the
-Nix shell renames one libjpeg table in Skia's (`nix/prepare-skia-native.py`).
-Without that, libwebrtc and Skia both define `jpeg_natural_order`, so
-`build.rs` links such a build with `--allow-multiple-definition`; the two
-tables are the same.
-
-| Read this | For |
-| --- | --- |
-| [Contributing](CONTRIBUTING.md) | What a pull request needs: checks, memory numbers, commit style |
-| [Development](docs/development.md) | Day-to-day work: the preview, local Matrix and LiveKit servers, voice tests |
-| [Architecture](docs/architecture.md) | How `obsidian-core` and the Slint client fit together |
-| [Building](docs/building.md) | Toolchain, Cargo features, checks, releases |
-| [Discord](docs/discord/README.md) | What's done, what's next, and the fake server the tests use |
-| [Voice](docs/voice.md) | Calls, devices and audio processing |
-| [Windows](docs/windows-beta.md) | Packaging, the installer and Windows checks |
-| [Measurements](docs/measurements/README.md) | How memory and CPU are measured |
-
-## License
-
-Discord Obsidian is free software under the [GNU General Public License](LICENSE),
-version 3 or later. Builds with Matrix also include MatrixRTC libraries under
-the AGPL. Every release carries its dependencies' own licenses. Take it, I
-don't even care, baka.
-
-## Thanks
-
-Discord Obsidian speaks to Discord the way its own apps do, as documented by
-[Discord Userdoccers](https://docs.discord.food), a community effort to
-document the user side of Discord's API. Thanks to everyone who writes it <3
-
-It stands on [Slint](https://slint.dev), [Skia](https://skia.org),
-[LiveKit](https://livekit.io) and WebRTC,
-[matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk) and
-[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet). My patches to
-Slint live in [`vendor/`](vendor), with the rest of the code.
-
-<sub>Discord Obsidian isn't affiliated with or endorsed by Discord Inc. Discord is a
-trademark of Discord Inc.</sub>
+<div align="center">
+<sub>Made with 🦀 and Rust. Not affiliated with Discord Inc.</sub>
+</div>

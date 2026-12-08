@@ -1,119 +1,115 @@
-# Contributing
+# Contributing to RustCord
 
-Bug fixes and features are both welcome. Before a large change, say what you're
-building in an issue or on the
-[Discord Obsidian Discord server](https://obsidian.com/discord-invite), so two people
-don't build the same thing. A small fix can go straight to a pull request.
+Thanks for wanting to help! Bug reports, ideas, fixes, Rencord plugins and pull requests are all
+welcome. This page explains what RustCord cares about and what a change needs before it's
+merged.
 
-## Build and test
+Please follow the [code of conduct](CODE_OF_CONDUCT.md). Security problems go through the
+private form in [SECURITY.md](SECURITY.md), never into a public issue.
 
-[Development](docs/development.md) covers running the app, and
-[Architecture](docs/architecture.md) shows where code lives and how a UI change
-flows from `ui/*.slint` to `application/`.
+## Ways to help
 
-Nix is optional. `nix develop path:./nix` gives you the pinned toolchain and
-libraries. Without it, [Without Nix](README.md#without-nix) lists what Linux
-needs, and [Building](docs/building.md#windows) covers a native Windows build.
-Build with the `fast` profile, and format before you check:
+- **Report a bug** with the [bug report form](https://github.com/VRonGitHub/RustCord/issues/new?template=bug_report.yml).
+  The log file it asks for helps the most.
+- **Point out a difference from Discord.** Anything that looks or behaves differently from
+  Discord's web client is a bug too. A screenshot of both side by side is the best report.
+- **Ask for a feature** with the [feature request form](https://github.com/VRonGitHub/RustCord/issues/new?template=feature_request.yml).
+  Search the open issues first: a 👍 on an existing one helps more than a new one.
+- **Fix something.** Issues labelled
+  [good first issue](https://github.com/VRonGitHub/RustCord/labels/good%20first%20issue) and
+  [help wanted](https://github.com/VRonGitHub/RustCord/labels/help%20wanted) are a good start.
+- **Port a Vencord plugin** to [Rencord](#rencord-plugins).
 
-```sh
-cargo build --locked --profile fast
-cargo fmt --all
-```
+For anything big, such as a new feature, a new dependency or a change across many files, open an
+issue first, so nobody spends a weekend on something that can't be merged.
 
-Run these once before you ask for a review:
+## Getting set up
 
-```sh
-scripts/check --fast
-scripts/test-fake-discord
-```
-
-`scripts/check` runs formatting, doc links, Clippy, the tests and a smoke run of
-the default build. It enters the dev shell when Nix is installed, and uses your
-own tools otherwise. Each compile of the UI crate takes 6–8 GiB of memory, which
-is why its steps run one after another. Add `--matrix` when you change code that
-Matrix shares.
-
-`scripts/test-fake-discord` runs the Discord service tests against
-`testing/fake_discord.ts`, and needs Bun, Python and curl. Run it when you change
-`crates/obsidian-discord`, `discord_text` or the fake; while you work, name the
-area you changed, as `scripts/test-fake-discord forum`.
-
-If you can't run a script (on Windows, say), run what you can of its steps by hand
-and say what you skipped in the pull request, so someone else can run it:
+The README's [Quick Start](README.md#quick-start) has the tools and commands for Windows, Linux
+and macOS. The short version:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --locked --profile fast --all-targets --workspace --exclude feature-union -- -D warnings
-cargo test --locked --profile fast --workspace --exclude feature-union
+cargo run -- --demo        # simulated servers and messages, no account needed
+cargo test --workspace     # the unit tests
+cargo clippy --workspace   # lints
 ```
 
-For a Discord feature, follow
-[Adding a Discord feature](docs/discord/adding-a-feature.md), which goes through
-it layer by layer. Look up the endpoint, payload or gateway event on
-https://docs.discord.food, and give the fake the same shape.
+Use demo mode for UI work: it needs no account and comes with servers, channels, messages and
+embeds to try things on. Debug builds also turn on the developer switches (`RUSTCORD_DEV_*`, `RUSTCORD_DUMP_*`).
 
-To see a Discord change, run your build against the fake, with the fake in one
-terminal and Discord Obsidian in another:
+Build failing? The README lists the [usual causes and their fixes](README.md#build-problems).
 
-```sh
-bun testing/fake_discord.ts --port 18400
-OBSIDIAN_DISCORD_TEST_SERVER=http://127.0.0.1:18400 cargo run --locked --profile fast -- --data-dir .local/fake-discord
-```
+Every pull request is built and tested on Windows, Linux and macOS by GitHub Actions
+([windows.yml](.github/workflows/windows.yml), [linux.yml](.github/workflows/linux.yml),
+[macos.yml](.github/workflows/macos.yml)). A first pull request from a new contributor waits
+until the maintainer approves its run.
 
-`OBSIDIAN_DISCORD_TEST_SERVER` makes Discord Obsidian use a test token kept in memory and
-leave the system's credential store alone. Keep it on every run: without it,
-Discord Obsidian signs in to any Discord account linked on your machine. `--data-dir`
-keeps the run's settings and cache apart from your own, and lets it run beside a
-Discord Obsidian you already have open. Add `OBSIDIAN_DISCORD_TEST_UNLINKED=1` to go through
-linking an account against the fake. The comment at the top of
-`testing/fake_discord.ts` lists its options, such as `--servers 3` and `--dms 50`.
+## What RustCord cares about
 
-With Nix, `scripts/ui-session` does the same on a private display, and adds
-screenshots and scripted input; run it with `--help`.
+**1. Light and fast.** Using less RAM and CPU than the official app is the whole point. Avoid
+needless allocations, clones, polling and work done every frame that could be done once. If a
+change could cost memory or CPU, measure before and after (Settings → Performance → Process
+Viewer, or Task Manager) and put the numbers in the pull request.
 
-A coding agent is fine. `CLAUDE.md` gives it these commands and rules, and
-assumes Nix, so tell it if you don't use it. Read what it wrote and run the result
-before you open the pull request.
+**2. Looks and works like Discord.** Sizes, colours, icons, strings and behaviour are taken from
+Discord's web client and rebuilt natively with egui. The interface is never a web page: the only
+embedded browser is Discord's own login page (and its captcha), and it closes as soon as you're
+in. For a UI change, attach screenshots of RustCord and of Discord's web client side by side.
+Don't copy Discord's code; reimplement what it does.
 
-## Memory and CPU
+**3. Private.** No telemetry, analytics or crash uploads. The token goes to discord.com only, and
+never into logs, the cache or error messages. If a change contacts a new host, say why in the pull
+request and add it to "Everything RustCord connects to" in the README.
 
-Memory is a product goal. Share data held in two places (`Arc`, a borrow), make
-work that runs on every event or frame touch only what changed, and stream data
-to a file or socket as it's made.
+**4. Blends in with the web client.** Discord flags clients that stand out, so requests should
+match what the web client sends: the same endpoints, headers, payloads and pacing (see
+`crates/discord/src/ratelimit.rs`). No automation, no self-bot features, no bulk actions. Test
+changes with demo mode or ordinary use, never with loops or scripts against a real account:
+Discord suspends accounts for that kind of traffic.
 
-A change that adds a cache, keeps more data in memory or bundles files gives its
-cost in the pull request: the heap measured as
-[Measurements](docs/measurements/README.md) describes, and the size of the files
-it adds. A commit that saves memory gives the numbers it measured.
+**5. Accessible.** New screens and settings should respect zoom, chat text size, High Contrast,
+Reduced Motion and saturation. See [ACCESSIBILITY.md](ACCESSIBILITY.md).
 
-A cosmetic that downloads or animates pictures needs a switch in settings. With
-the switch off, it downloads and decodes nothing. Where a feature trades CPU for
-quality, default to the cheaper setting and put the heavier one behind a switch.
+**6. Clean code for strangers.** Match the style of the code around your change. Leave no dead
+code, commented-out blocks, debug output, experiments or personal paths behind. Comments explain
+*why*, not what. Logic that can be tested, such as parsing, markdown and permissions, gets a test.
+
+## Wording
+
+- RustCord's own text calls it "RustCord", never "we", "our" or "I". That covers the interface,
+  docs, comments and release notes: "RustCord couldn't load this channel", not "We couldn't…".
+- Text that exists in Discord uses Discord's exact wording. RustCord's own text is short and
+  plain.
+- British spelling, as in the rest of RustCord: colour, licence, favourite.
+
+## Rencord plugins
+
+The README's [Writing a plugin](README.md#rencord) shows the plugin API. A plugin lives in
+`crates/rencord/src/plugins/` and is registered in `plugins::builtin()`.
+
+- Plugins start switched off (`default_enabled: false`). Anything that relaxes a safety prompt,
+  like AlwaysTrust, must stay off by default.
+- A port keeps the Vencord plugin's name and, where they make sense, its settings, and sets
+  `vencord_equivalent`.
+- Credit yourself in `authors`, after "RustCord".
+- Plugins don't send requests the web client wouldn't send. Opening a page in the user's browser
+  (like Translate does) is fine.
+- Add the plugin to the Rencord table in the README.
 
 ## Pull requests
 
-- Keep each pull request to one feature or fix, started from `origin/main` after
-  `git fetch`.
-- Base every pull request on `main`, including the layers of a stack, since a
-  layer merged into another layer's branch never reaches `main`. In each layer's
-  description, say which pull request goes in first.
-- Write commit subjects as Conventional Commits, in the present tense, saying
-  what changes for the user: `feat(discord): join and leave threads from their
-  menu`. The body says what it does and why.
-- A change in behavior updates its doc in the same commit. Docs describe how
-  things work now; history and measurements go in the commit message.
-- In the description, say what you ran, what you skipped and which systems you
-  tried it on. Add screenshots for a UI change, and name any new dependency with
-  the reason for it.
-- The maintainer has no Mac, so a macOS change needs a run on a real Mac by you
-  or another contributor.
+- One topic per pull request. Small ones are reviewed faster.
+- Keep **Allow edits by maintainers** ticked: small fixes can then go straight onto your branch
+  instead of another round of review.
+- Pull requests are squash-merged, so the title becomes the commit message. Describe the change
+  plainly, for example "MemberCount and PlatformIndicators Rencord plugins".
+- Leave the version number and release notes alone; they change when a release is made.
+- A new dependency needs a reason: download size and build time matter. Its licence must allow
+  use in RustCord, and code adapted from other projects is credited in
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Your contribution is licensed under the [GPL, version 3 or later](LICENSE), as
-the rest of Discord Obsidian is.
+## Licence
 
-## Reporting a bug
-
-Give the Discord Obsidian version, your system and the steps that show the bug, and add a
-screenshot or video if it's visual. For voice and streaming problems, include
-your graphics card and the settings you used.
+RustCord is released under the [PolyForm Noncommercial License 1.0.0](LICENSE) (the voice crate
+under MIT OR Apache-2.0, see its [NOTICE](crates/voice/NOTICE.md)). By opening a pull request you
+agree that your contribution is released under the same licence as the code it changes.
