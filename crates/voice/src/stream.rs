@@ -950,6 +950,7 @@ pub(crate) async fn run_stream(
                                 let socket = UdpSocket::bind(if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await.map_err(|_| "Could not bind stream UDP socket")?;
                                 enlarge_buffers(&socket);
                                 socket.connect(SocketAddr::new(address, port)).await.map_err(|_| "Could not connect stream UDP socket")?;
+                                crate::transport::send_preamble(&socket, address).await;
                                 socket.send(&discovery_request(audio_ssrc)).await.map_err(|_| "Stream UDP discovery failed")?;
                                 udp = Some(socket);
                                 discovering = true;

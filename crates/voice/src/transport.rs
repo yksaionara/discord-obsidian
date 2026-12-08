@@ -526,6 +526,37 @@ pub(crate) fn transition(data: &Value) -> Result<u16, &'static str> {
     u16::try_from(number(data, "transition_id")?).map_err(|_| "Invalid voice transition")
 }
 /// The 74-byte IP discovery request (type 1, length 70, RustCord's SSRC, zeroed address/port).
+/// The file whose bytes go out before the preamble, when it sits beside the
+/// executable: Discord Drover's name for it, so a packet made for Drover works.
+const PREAMBLE_FILE: &str = "drover-packet.bin";
+
+/// Opens a call's or a stream's UDP connection with packets that aren't
+/// Discord's, as Discord Drover's direct mode does. Some networks (the UAE's,
+/// for one) block voice by recognising the first packet of a UDP connection
+/// as Discord's address discovery; a connection that starts with something
+/// else gets through. The voice server ignores what it can't read.
+/// `drover-packet.bin` beside the executable goes first, read on each
+/// connection, for networks the two one-byte packets alone don't fool.
+/// `OBSIDIAN_NO_VOICE_PREAMBLE` turns it off. A server on this machine (the
+/// tests' fakes; Discord's never are) gets none.
+pub(crate) async fn send_preamble(socket: &UdpSocket, server: IpAddr) {
+    if server.is_loopback() || std::env::var_os("OBSIDIAN_NO_VOICE_PREAMBLE").is_some() {
+        return;
+    }
+    let custom = std::env::current_exe().ok().and_then(|exe| std::fs::read(exe.with_file_name(PREAMBLE_FILE)).ok()).filter(|packet| !packet.is_empty());
+    preamble(socket, custom.as_deref()).await;
+}
+
+async fn preamble(socket: &UdpSocket, custom: Option<&[u8]>) {
+    if let Some(packet) = custom {
+        let _ = socket.send(packet).await;
+    }
+    for byte in [0u8, 1] {
+        let _ = socket.send(&[byte]).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
 pub(crate) fn discovery_request(ssrc: u32) -> [u8; 74] {
     let mut probe = [0; 74];
     probe[..4].copy_from_slice(&[0, 1, 0, 70]);
@@ -1297,6 +1328,7 @@ pub(crate) async fn run(
                                 }
                                 let socket = UdpSocket::bind(if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await.map_err(|_| "Could not bind voice UDP socket")?;
                                 socket.connect(SocketAddr::new(address, port)).await.map_err(|_| "Could not connect voice UDP socket")?;
+                                send_preamble(&socket, address).await;
                                 socket.send(&discovery_request(ssrc)).await.map_err(|_| "Voice UDP discovery failed")?;
                                 udp = Some(socket);
                                 discovering = true;
@@ -1622,6 +1654,22 @@ mod tests {
         assert!(public_ip("162.159.130.234".parse().unwrap()));
         assert!(public_ip("2606:4700::1".parse().unwrap()));
     }
+    #[tokio::test]
+    async fn the_connection_opens_with_packets_that_arent_discords() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(server.local_addr().unwrap()).await.unwrap();
+        preamble(&client, Some(b"drover")).await;
+        client.send(&discovery_request(42)).await.unwrap();
+        let mut packet = [0; 1500];
+        let mut got = Vec::new();
+        for _ in 0..4 {
+            let (length, _) = server.recv_from(&mut packet).await.unwrap();
+            got.push(packet[..length].to_vec());
+        }
+        assert_eq!(got, [b"drover".to_vec(), vec![0], vec![1], discovery_request(42).to_vec()]);
+    }
+
     #[test]
     fn ip_discovery_packets_round_trip() {
         let request = discovery_request(42);
