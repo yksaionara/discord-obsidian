@@ -71,6 +71,14 @@ fn app_icon() -> egui::IconData {
     }
 }
 
+/// The name the app goes by, wherever it shows it: the Discord Obsidian it
+/// replaced through that app's own updater, so its users see no new name.
+pub const APP_NAME: &str = "Discord Obsidian";
+
+/// Started with `--background`, as Windows starts it at sign-in: the window
+/// goes to the notification area once it exists.
+pub static START_IN_TRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> eframe::Result<()> {
     // Before anything (the log, the saved accounts) is written there.
     cache::make_folders_private();
@@ -82,8 +90,21 @@ fn main() -> eframe::Result<()> {
         accounts::log_out_all();
         return Ok(());
     }
+    // What Discord Obsidian's uninstaller asks of the program it removes;
+    // this one takes no discord:// links, so there's nothing to give back.
+    if std::env::args().any(|a| a == "--release-discord-links") {
+        return Ok(());
+    }
+    if std::env::args().any(|a| a == "--background") {
+        START_IN_TRAY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     diagnostics::tune_allocator();
     diagnostics::init();
+    // An update downloaded last time goes in now; its installer starts the
+    // new version.
+    if updater::install_pending_at_start() {
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     linux::init();
     diagnostics::close_other_instances();
@@ -96,7 +117,7 @@ fn main() -> eframe::Result<()> {
     let launch = app::Launch::begin(&backend, demo);
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title(if demo { "RustCord (demo)" } else { "RustCord" })
+        .with_title(if demo { "Discord Obsidian (demo)" } else { APP_NAME })
         // Linux: matches rustcord.desktop, so the dock shows RustCord's icon.
         .with_app_id("rustcord")
         .with_inner_size([1280.0, 800.0])
@@ -128,8 +149,8 @@ fn main() -> eframe::Result<()> {
     // No icon left behind in the notification area.
     tray::remove();
     match &result {
-        Ok(()) => log::info!("RustCord exited normally (window closed)"),
-        Err(e) => log::error!("RustCord exited with an error: {e}"),
+        Ok(()) => log::info!("Discord Obsidian exited normally (window closed)"),
+        Err(e) => log::error!("Discord Obsidian exited with an error: {e}"),
     }
     result
 }

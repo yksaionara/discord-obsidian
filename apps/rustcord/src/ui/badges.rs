@@ -430,7 +430,7 @@ pub fn rustcord_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, m: &crate::regis
         tooltip(ui, t, &b);
         if m.online {
             ui.add_space(4.0);
-            line(ui, crate::i18n::tr("Using RustCord right now"), crate::style::medium(14.0), Color32::from_rgb(0x43, 0xa2, 0x5a), 18.0);
+            line(ui, crate::i18n::tr("Using Discord Obsidian right now"), crate::style::medium(14.0), Color32::from_rgb(0x43, 0xa2, 0x5a), 18.0);
         }
     });
 }

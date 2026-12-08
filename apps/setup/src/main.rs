@@ -16,7 +16,7 @@
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("RustCord's installer is for Windows.");
+    eprintln!("Discord Obsidian's installer is for Windows.");
 }
 
 #[cfg(windows)]
@@ -41,7 +41,7 @@ mod setup {
             let entries = archive::entries(&file).map_err(|e| format!("This installer couldn't read itself ({e}). Download it again."))?;
             let find = |name: &str| entries.iter().find(|e| e.name == name).cloned();
             let (Some(rustcord), Some(uninstaller)) = (find(EXE), find(UNINSTALLER)) else {
-                return Err("This installer has no RustCord inside it. Build it with build-installer.cmd, which packs RustCord and the uninstaller into it.".into());
+                return Err("This installer has no Discord Obsidian inside it. Build it with build-installer.cmd, which packs Discord Obsidian and the uninstaller into it.".into());
             };
             Ok(Self { file, rustcord, uninstaller })
         }
@@ -135,7 +135,7 @@ mod setup {
                 }
             }
             let size_kb = (payload.size() / 1024) as u32;
-            register_uninstaller(dir, size_kb).map_err(|e| Failure::Error(format!("Couldn't add RustCord to Installed apps: {e}")))?;
+            register_uninstaller(dir, size_kb).map_err(|e| Failure::Error(format!("Couldn't add Discord Obsidian to Installed apps: {e}")))?;
             refresh_icons();
             job.progress.store(1000, Ordering::Relaxed);
             Ok(())
@@ -184,7 +184,7 @@ mod setup {
             let mb = self.payload.size().div_ceil(1024 * 1024);
             let folder = format!("Folder: {}", self.dir.display());
             let (heading, text, go) = if self.updating {
-                let running = if running_from(&self.dir).is_empty() { "" } else { "\n\nRustCord is open: it is closed first." };
+                let running = if running_from(&self.dir).is_empty() { "" } else { "\n\nDiscord Obsidian is open: it is closed first." };
                 let kept = "Your settings and login are kept.";
                 // What is there now decides what this is: an update, the same
                 // version again, or (worth a warning) a step back.

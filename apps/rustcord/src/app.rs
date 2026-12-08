@@ -919,9 +919,9 @@ impl RustCord {
     /// keep it: otherwise the next start just asks for a login again (#62).
     fn keep_login(&mut self, id: Id, token: &str) {
         const NOT_KEPT: &str = if cfg!(target_os = "linux") {
-            "RustCord couldn't save your login, so you'll have to log in again next time. Turn on your desktop's keyring (KDE Wallet or GNOME Keyring) to keep it."
+            "Discord Obsidian couldn't save your login, so you'll have to log in again next time. Turn on your desktop's keyring (KDE Wallet or GNOME Keyring) to keep it."
         } else {
-            "RustCord couldn't save your login in the system's credential store, so you'll have to log in again next time."
+            "Discord Obsidian couldn't save your login in the system's credential store, so you'll have to log in again next time."
         };
         if !self.accounts.add(id, token) && !self.toasts.iter().any(|t| t.text == NOT_KEPT) {
             self.toast(NOT_KEPT, true);
@@ -1191,7 +1191,7 @@ impl RustCord {
                     if let Some(cache) = crate::paths::cache_dir() {
                         crate::cache::remove_tree(&cache);
                     }
-                    log::info!("tray: reset RustCord (settings and cache cleared)");
+                    log::info!("tray: reset Discord Obsidian (settings and cache cleared)");
                     self.restart(ctx);
                 }
             }
@@ -1403,7 +1403,7 @@ impl RustCord {
         self.account_gone();
         let text = if fresh {
             log::warn!("login: Discord ended a login that started moments ago");
-            crate::i18n::tr("Discord ended this login moments after it started. Repeated logins can get an account flagged, so don't keep retrying. See issue #153 on RustCord's GitHub.").to_string()
+            crate::i18n::tr("Discord ended this login moments after it started. Repeated logins can get an account flagged, so don't keep retrying. See issue #153 on Discord Obsidian's GitHub.").to_string()
         } else {
             match name {
                 Some(n) => crate::i18n::trf("Discord ended {name}'s session. Log in again.", &[("name", &n)]),
@@ -2355,7 +2355,7 @@ impl RustCord {
     /// testing server, "RustCord Testing Branch" or the one
     /// `RUSTCORD_DEV_SERVER` names.
     fn testing_server(&self) -> Option<(Id, Vec<Id>)> {
-        let name = crate::diagnostics::dev_var("RUSTCORD_DEV_SERVER").unwrap_or_else(|_| "RustCord Testing Branch".into());
+        let name = crate::diagnostics::dev_var("RUSTCORD_DEV_SERVER").unwrap_or_else(|_| "Discord Obsidian Testing Branch".into());
         self.store.guilds.values().find(|g| g.guild.name == name).map(|g| (g.guild.id, g.channels.clone()))
     }
 
@@ -4221,6 +4221,11 @@ impl eframe::App for RustCord {
                     }
                 }
             }
+        }
+        // Started at sign-in (`--background`): straight to the notification
+        // area, where there is one.
+        if crate::START_IN_TRAY.swap(false, std::sync::atomic::Ordering::Relaxed) && self.tray_available() {
+            self.hide_to_tray(ctx);
         }
         // The provider player goes where the previous frame drew its box, now
         // that this frame is on screen (see `manage_players`).

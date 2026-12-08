@@ -53,7 +53,7 @@ pub fn set_locale(locale: &str) {
             // Unpacked here, not in the middle of the next frame.
             pack(i);
         }
-        log::info!("language: RustCord in {}", if i == ENGLISH { "English" } else { LOCALES[i] });
+        log::info!("language: Discord Obsidian in {}", if i == ENGLISH { "English" } else { LOCALES[i] });
     }
 }
 
@@ -142,7 +142,7 @@ fn pack(lang: usize) -> &'static Pack {
         let ok = flate2::read::DeflateDecoder::new(PACKS[lang]).read_to_string(&mut text).is_ok();
         let ends: Box<[u32]> = text.bytes().enumerate().filter(|(_, b)| *b == 0).map(|(i, _)| i as u32).collect();
         if !ok || ends.len() != KEYS.len() {
-            log::warn!("language: the {} pack is damaged; RustCord stays in English", LOCALES[lang]);
+            log::warn!("language: the {} pack is damaged; Discord Obsidian stays in English", LOCALES[lang]);
             return Pack { text: "".into(), ends: Box::new([]) };
         }
         Pack { text: text.into_boxed_str(), ends }

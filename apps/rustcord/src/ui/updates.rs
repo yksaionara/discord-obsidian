@@ -17,7 +17,7 @@ const CRITICAL_HOVER: Color32 = Color32::from_rgb(0xa9, 0x23, 0x2e);
 pub const READY: &str = "Update Ready!";
 pub const DOWNLOADING: &str = "Downloading Update";
 const LEAVE_TITLE: &str = "Briefly leave voice?";
-const LEAVE_BODY: &str = "Updating RustCord while in a voice channel will cause you to leave briefly. You\u{2019}re probably going to update anyway but, you know, just warning you.";
+const LEAVE_BODY: &str = "Updating Discord Obsidian while in a voice channel will cause you to leave briefly. You\u{2019}re probably going to update anyway but, you know, just warning you.";
 const LEAVE_CONFIRM: &str = "Update anyway!";
 
 fn strong(size: f32) -> FontId {
@@ -31,7 +31,16 @@ impl RustCord {
         if self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty() {
             self.update_confirm = true;
         } else {
-            log::info!("updater: restarting into the new version");
+            self.run_update(ctx);
+        }
+    }
+
+    /// Close for the installer, which starts the new version once it's in.
+    pub fn run_update(&mut self, ctx: &egui::Context) {
+        if self.updater.as_ref().is_some_and(|u| u.install()) {
+            self.quit(ctx);
+        } else {
+            log::warn!("updater: no update to install; restarting as it is");
             self.restart(ctx);
         }
     }
@@ -89,7 +98,7 @@ impl RustCord {
         } else if confirm {
             log::info!("updater: leaving the call to restart into the new version");
             self.leave_voice();
-            self.restart(ctx);
+            self.run_update(ctx);
         }
     }
 }

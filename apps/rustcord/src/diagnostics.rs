@@ -117,10 +117,10 @@ pub fn init() {
         .target(env_logger::Target::Pipe(Box::new(Tee { file: file.map(Mutex::new) })))
         .format_timestamp_millis()
         .init();
-    log::info!("RustCord {} starting (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
+    log::info!("Discord Obsidian {} starting (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
     if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
         let folder = crate::paths::config_dir().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()));
-        log::info!("test window: settings kept apart from the RustCord in use, in {}", folder.as_deref().unwrap_or("no folder"));
+        log::info!("test window: settings kept apart from the Discord Obsidian in use, in {}", folder.as_deref().unwrap_or("no folder"));
     }
 
     let default_hook = std::panic::take_hook();
@@ -200,7 +200,7 @@ pub fn close_other_instances() {
         // RustCord quit rather than go to the tray (see `tray::ask_others_to_quit`).
         let quitting = crate::tray::ask_others_to_quit();
         if quitting > 0 {
-            log::info!("asked {quitting} older RustCord window(s) to close");
+            log::info!("asked {quitting} older Discord Obsidian window(s) to close");
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while crate::tray::others_running() && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -208,10 +208,14 @@ pub fn close_other_instances() {
         }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let me = std::process::id().to_string();
+        // This program's own name: rustcord.exe built, "Discord Obsidian.exe"
+        // installed.
+        let image = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "rustcord.exe".into());
+        let image_filter = format!("IMAGENAME eq {image}");
         let run = |force: bool| {
             // Exactly this program: not its setup, uninstaller or anything
             // else whose name starts the same.
-            let mut args = vec!["/FI", "IMAGENAME eq rustcord.exe"];
+            let mut args = vec!["/FI", image_filter.as_str()];
             let pid_filter = format!("PID ne {me}");
             args.push("/FI");
             args.push(&pid_filter);
@@ -234,7 +238,7 @@ pub fn close_other_instances() {
         // Then taskkill for any left (versions before 0.4.41): a polite close
         // (WM_CLOSE) so settings get saved, then forced.
         if run(false) {
-            log::info!("asked older RustCord windows to close");
+            log::info!("asked older Discord Obsidian windows to close");
             std::thread::sleep(std::time::Duration::from_millis(1500));
             run(true);
         }
@@ -522,7 +526,7 @@ pub mod idle {
                         let mb = |b: u64| b / (1024 * 1024);
                         if let Some(read_in) = page_ins.look(now(), mb(ws), mb(commit)) {
                             super::trim_working_set();
-                            log::info!("memory: {read_in} MB read into RustCord's memory from outside (a virus scan?), handed back to the system");
+                            log::info!("memory: {read_in} MB read into Discord Obsidian's memory from outside (a virus scan?), handed back to the system");
                         }
                     }
                 }

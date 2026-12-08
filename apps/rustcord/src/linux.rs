@@ -164,14 +164,14 @@ pub fn replace_running() {
     let Ok(name) = SocketAddr::from_abstract_name(format!("rustcord-{uid}")) else { return };
     let asked = ask_to_quit(&name);
     if asked {
-        log::info!("asked the RustCord already running to close");
+        log::info!("asked the Discord Obsidian already running to close");
     }
     let mut listener = take(&name, if asked { Duration::from_secs(3) } else { Duration::ZERO });
     // Any left: versions before 0.4.45 don't listen, or one didn't close in
     // time. Closed the way a plain `kill` does.
     let older = other_rustcords(uid);
     for &pid in &older {
-        log::info!("closing the older RustCord (process {pid})");
+        log::info!("closing the older Discord Obsidian (process {pid})");
         // SAFETY: a plain system call with a process id and a signal number.
         unsafe { libc::kill(pid, libc::SIGTERM) };
     }
@@ -181,20 +181,20 @@ pub fn replace_running() {
     let listener = match listener {
         Ok(listener) => listener,
         Err(e) => {
-            log::warn!("linux: another launch won't be able to close this RustCord ({e})");
+            log::warn!("linux: another launch won't be able to close this Discord Obsidian ({e})");
             return;
         }
     };
     let spawned = std::thread::Builder::new().name("rustcord-instance".into()).spawn(move || loop {
         wait_for_quit_request(&listener, uid);
-        log::info!("RustCord was launched again: closing this one");
+        log::info!("Discord Obsidian was launched again: closing this one");
         QUIT_ASKED.store(true, Ordering::Relaxed);
         if let Some(ui) = UI.get() {
             ui.request_repaint();
         }
     });
     if let Err(e) = spawned {
-        log::warn!("linux: another launch won't be able to close this RustCord ({e})");
+        log::warn!("linux: another launch won't be able to close this Discord Obsidian ({e})");
     }
 }
 

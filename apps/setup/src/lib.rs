@@ -149,7 +149,7 @@ pub fn create_shortcut(link: &Path, target: &Path) -> Result<(), String> {
         if let Some(dir) = target.parent() {
             sl.SetWorkingDirectory(&wide(dir)).map_err(|e| e.to_string())?;
         }
-        sl.SetDescription(&HSTRING::from("RustCord: a native Discord client")).map_err(|e| e.to_string())?;
+        sl.SetDescription(&HSTRING::from("Discord Obsidian: a native Discord client")).map_err(|e| e.to_string())?;
         sl.SetIconLocation(&wide(target), 0).map_err(|e| e.to_string())?;
         let file: IPersistFile = sl.cast().map_err(|e| e.to_string())?;
         file.Save(&wide(link), true).map_err(|e| e.to_string())

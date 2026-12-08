@@ -1,17 +1,20 @@
-//! Automatic updates, for a RustCord installed with RustCordSetup on Windows.
+//! Automatic updates, for a Discord Obsidian installed with Discord-Setup.exe
+//! on Windows: the Inno Setup installer Discord Obsidian always had, with its
+//! app ID and folder (`%LOCALAPPDATA%\Programs\Discord Obsidian`), so this app
+//! arrived as an update to it, and updates the same way.
 //!
-//! A minute after it starts, and every six hours after that, RustCord asks
-//! GitHub for its latest release. A newer version's installer is downloaded,
-//! checked against the SHA-256 published beside it and run silently: the new
-//! version is in place for the next start (the running program is moved
-//! aside, as `rustcord.old`), and the title bar shows Discord's green
-//! "Update Ready!" button, which restarts into it.
+//! A minute after it starts, and every six hours after that, it asks GitHub
+//! for the latest release of yksaionara/discord-obsidian. A newer version's
+//! `Discord-Setup.exe` is downloaded into the cache's `update` folder and
+//! checked against the SHA-256 digest GitHub lists for it, and the title bar
+//! shows Discord's green "Update Ready!" button. That button, Settings'
+//! Restart, or the next start runs it silently: it closes the app, installs
+//! over it with the choices made the first time, and starts it again.
 //!
 //! Whether it does this is one registry value, `HKCU\Software\RustCord\
-//! AutoUpdate` (0 = off, missing = on), set on the installer's last page and
-//! in Settings → About. "Check for Updates" there works either way. Copies
-//! that weren't installed (development builds, the Linux and macOS builds)
-//! never check.
+//! AutoUpdate` (0 = off, missing = on), set in Settings → About. "Check for
+//! Updates" there works either way. Copies that weren't installed
+//! (development builds, the Linux and macOS builds) never check.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -19,14 +22,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The latest published (not draft, not pre-release) release.
-const LATEST: &str = "https://api.github.com/repos/VRonGitHub/RustCord/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/yksaionara/discord-obsidian/releases/latest";
 /// Where installers are downloaded from (nothing else is run).
-const DOWNLOADS: &str = "https://github.com/VRonGitHub/RustCord/releases/download/";
-pub const RELEASES_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases";
+const DOWNLOADS: &str = "https://github.com/yksaionara/discord-obsidian/releases/download/";
+pub const RELEASES_PAGE: &str = "https://github.com/yksaionara/discord-obsidian/releases";
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 3600);
-const EXE: &str = "rustcord.exe";
-const UNINSTALLER: &str = "rustcord-uninstall.exe";
+/// The installed program, and Inno Setup's uninstaller beside it.
+const EXE: &str = "Discord Obsidian.exe";
+const UNINSTALLER: &str = "unins000.exe";
+/// The installer's name in each release.
+const INSTALLER: &str = "Discord-Setup.exe";
 
 #[derive(Clone, PartialEq)]
 pub enum Status {
@@ -36,8 +42,7 @@ pub enum Status {
     /// Nothing newer, as of then.
     UpToDate(chrono::DateTime<chrono::Local>),
     Downloading { version: String, done: u64, total: u64 },
-    Installing(String),
-    /// Installed: RustCord starts as this version from now on.
+    /// Downloaded: it installs on the next start, or now from "Update Ready!".
     Ready(String),
     Failed(String),
 }
@@ -45,7 +50,7 @@ pub enum Status {
 impl Status {
     /// Checking, downloading or installing.
     pub fn busy(&self) -> bool {
-        matches!(self, Self::Checking | Self::Downloading { .. } | Self::Installing(_))
+        matches!(self, Self::Checking | Self::Downloading { .. })
     }
 }
 
@@ -66,10 +71,10 @@ impl Updater {
         // Dev aid (`RUSTCORD_DEV_UPDATE_FROM=<version>`): a development build
         // acts as the installed copy at that version, checking right away,
         // so an update can be tried from start to end (it goes to the real
-        // install, in %LOCALAPPDATA%\Programs\RustCord).
+        // install, in %LOCALAPPDATA%\Programs\Discord Obsidian).
         let pretend = crate::diagnostics::dev_var("RUSTCORD_DEV_UPDATE_FROM").ok();
         let dir = if pretend.is_some() {
-            PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("RustCord")
+            PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("Discord Obsidian")
         } else {
             let exe = std::env::current_exe().ok()?;
             if !exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(EXE)) {
@@ -84,8 +89,8 @@ impl Updater {
         let version = pretend.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
         let status = Arc::new(Mutex::new(Status::Idle));
         let (check_now, wake) = std::sync::mpsc::channel();
-        let (shared, ctx, folder) = (status.clone(), ctx.clone(), dir.clone());
-        std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, &folder, version, first)).ok()?;
+        let (shared, ctx) = (status.clone(), ctx.clone());
+        std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, version, first)).ok()?;
         Some(Self { status, enabled: enabled(), check_now, dir })
     }
 
@@ -119,20 +124,91 @@ impl Updater {
     pub fn title_bar_button(&self) -> Option<bool> {
         match self.status() {
             Status::Ready(_) => Some(true),
-            Status::Downloading { .. } | Status::Installing(_) => Some(false),
+            Status::Downloading { .. } => Some(false),
             _ => None,
         }
     }
 
-    /// The installed program (the new version, once one is ready).
+    /// The installed program.
     pub fn exe(&self) -> PathBuf {
         self.dir.join(EXE)
     }
+
+    /// Start installing the update that is ready: true when its installer
+    /// started, and the app should now close for it.
+    pub fn install(&self) -> bool {
+        match pending() {
+            Some((version, installer)) => run_installer(&installer, &version),
+            None => false,
+        }
+    }
+}
+
+/// Where downloaded installers wait to be run.
+fn folder() -> Option<PathBuf> {
+    crate::paths::cache_dir().map(|dir| dir.join("update"))
+}
+
+/// The downloaded installer of the newest version after this one, if there
+/// is one: (version, path). Installers for this version or older are deleted.
+pub fn pending() -> Option<(String, PathBuf)> {
+    let ours = env!("CARGO_PKG_VERSION");
+    let mut best: Option<(String, PathBuf)> = None;
+    for entry in std::fs::read_dir(folder()?).ok()?.flatten() {
+        let path = entry.path();
+        let Some(version) = installer_version(&path) else { continue };
+        if !newer(&version, ours) {
+            let _ = std::fs::remove_file(&path);
+        } else if best.as_ref().is_none_or(|(v, _)| newer(&version, v)) {
+            best = Some((version, path));
+        }
+    }
+    best
+}
+
+/// `Discord-Setup-1.2.3.exe`'s version.
+fn installer_version(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let version = name.strip_prefix("Discord-Setup-")?.strip_suffix(".exe")?;
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+/// Run a downloaded installer silently. Inno Setup closes this app, installs
+/// over it and starts it again with this start's arguments (`/LAUNCH=`), so
+/// one started at sign-in goes back to the notification area.
+fn run_installer(installer: &Path, version: &str) -> bool {
+    let mut setup = std::process::Command::new(installer);
+    setup.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]);
+    if crate::START_IN_TRAY.load(std::sync::atomic::Ordering::Relaxed) || std::env::args().any(|a| a == "--background") {
+        setup.arg("/LAUNCH=--background");
+    }
+    match setup.spawn() {
+        Ok(_) => {
+            log::info!("updater: installing Discord Obsidian {version}");
+            true
+        }
+        Err(e) => {
+            log::warn!("updater: couldn't start Discord Obsidian {version}'s installer: {e}");
+            false
+        }
+    }
+}
+
+/// At start, before any window: an update downloaded last time is installed
+/// now. True when its installer started, and this start should end.
+pub fn install_pending_at_start() -> bool {
+    if !cfg!(windows) || crate::diagnostics::dev_var("RUSTCORD_DEV_UPDATE_FROM").is_ok() {
+        return false;
+    }
+    let installed = std::env::current_exe().ok().is_some_and(|exe| {
+        exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(EXE)) && exe.parent().is_some_and(|dir| dir.join(UNINSTALLER).exists())
+    });
+    installed && enabled() && pending().is_some_and(|(version, installer)| run_installer(&installer, &version))
 }
 
 /// The background thread: `installed` is the running version, and the first
 /// check comes after `first`.
-fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, dir: &Path, mut installed: String, first: Duration) {
+fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, mut installed: String, first: Duration) {
     let set = |s: Status| {
         if let Ok(mut current) = status.lock() {
             *current = s;
@@ -141,8 +217,6 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("RustCord").build() else { return };
-    // The program the last update moved aside (it was running then).
-    let _ = std::fs::remove_file(dir.join("rustcord.old"));
     let mut next = Instant::now() + first;
     loop {
         let asked = match wake.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -158,9 +232,9 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         }
         let ready = status.lock().ok().and_then(|s| if let Status::Ready(v) = &*s { Some(v.clone()) } else { None });
         set(Status::Checking);
-        match runtime.block_on(update(&client, dir, &installed, &set)) {
+        match runtime.block_on(update(&client, &installed, &set)) {
             Ok(Some(version)) => {
-                log::info!("updater: RustCord {version} is installed and starts next time");
+                log::info!("updater: Discord Obsidian {version} is downloaded and installs next time");
                 installed = version.clone();
                 set(Status::Ready(version));
             }
@@ -176,7 +250,7 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
 
 /// Install the latest release if it is newer than `installed`: its version
 /// when it was.
-async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
+async fn update(client: &reqwest::Client, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
     let offline = |e: reqwest::Error| crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)]);
     let release: serde_json::Value = client
         .get(LATEST)
@@ -192,33 +266,41 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
     if !newer(&version, installed) {
         return Ok(None);
     }
-    let name = format!("RustCordSetup-{version}.exe");
-    let asset = |file: &str| {
-        release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == file).and_then(|a| Some((a["browser_download_url"].as_str()?.to_string(), a["size"].as_u64().unwrap_or(0))))
-    };
-    let (Some((url, size)), Some((sum_url, _))) = (asset(&name), asset(&format!("{name}.sha256"))) else {
-        return Err(crate::i18n::trf("RustCord {version} has no Windows installer yet", &[("version", &version)]));
-    };
-    if !url.starts_with(DOWNLOADS) || !sum_url.starts_with(DOWNLOADS) {
-        return Err(crate::i18n::trf("RustCord {version}'s installer isn't on RustCord's release page", &[("version", &version)]));
+    if pending().is_some_and(|(ready, _)| !newer(&version, &ready)) {
+        return Ok(Some(version));
     }
-    let failed = |e: reqwest::Error| crate::i18n::trf("Couldn't download RustCord {version} ({e})", &[("version", &version), ("e", &e)]);
-    let sums = client.get(&sum_url).send().await.and_then(|r| r.error_for_status()).map_err(failed)?.text().await.map_err(failed)?;
-    let expected = sums.split_whitespace().next().filter(|h| h.len() == 64).ok_or_else(|| crate::i18n::trf("RustCord {version}'s checksum file is unreadable", &[("version", &version)]))?.to_ascii_lowercase();
+    let asset = release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == INSTALLER);
+    let Some((url, size, digest)) = asset.and_then(|a| Some((a["browser_download_url"].as_str()?.to_string(), a["size"].as_u64().unwrap_or(0), a["digest"].as_str()))) else {
+        return Err(crate::i18n::trf("Discord Obsidian {version} has no Windows installer yet", &[("version", &version)]));
+    };
+    if !url.starts_with(DOWNLOADS) {
+        return Err(crate::i18n::trf("Discord Obsidian {version}'s installer isn't on Discord Obsidian's release page", &[("version", &version)]));
+    }
+    // GitHub's digest of the file, "sha256:<hex>".
+    let expected = digest
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|h| h.len() == 64)
+        .ok_or_else(|| crate::i18n::trf("Discord Obsidian {version}'s checksum file is unreadable", &[("version", &version)]))?
+        .to_ascii_lowercase();
+    let failed = |e: reqwest::Error| crate::i18n::trf("Couldn't download Discord Obsidian {version} ({e})", &[("version", &version), ("e", &e)]);
 
-    log::info!("updater: downloading RustCord {version}");
-    let file = std::env::temp_dir().join(&name);
+    log::info!("updater: downloading Discord Obsidian {version}");
+    let save_failed = |e: std::io::Error| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]);
+    let folder = folder().ok_or_else(|| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &"no cache folder")]))?;
+    std::fs::create_dir_all(&folder).map_err(save_failed)?;
+    let file = folder.join(format!("Discord-Setup-{version}.exe"));
+    let partial = file.with_extension("part");
     let mut response = client.get(&url).timeout(Duration::from_secs(30 * 60)).send().await.and_then(|r| r.error_for_status()).map_err(failed)?;
     let total = response.content_length().unwrap_or(size);
     let downloaded = async {
         use sha2::Digest;
         use std::io::Write;
-        let mut out = std::fs::File::create(&file).map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
+        let mut out = std::fs::File::create(&partial).map_err(save_failed)?;
         let mut hash = sha2::Sha256::new();
         let mut done = 0u64;
         let mut shown = u64::MAX;
         while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            out.write_all(&chunk).map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
+            out.write_all(&chunk).map_err(save_failed)?;
             hash.update(&chunk);
             done += chunk.len() as u64;
             // (The page shows whole percents: no repaint for less.)
@@ -228,38 +310,19 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
                 set(Status::Downloading { version: version.clone(), done, total });
             }
         }
-        out.flush().map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
+        out.flush().map_err(save_failed)?;
         let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if got == expected {
-            Ok(())
-        } else {
-            Err(crate::i18n::trf("RustCord {version}'s download was damaged (its checksum doesn't match)", &[("version", &version)]))
+        if got != expected {
+            return Err(crate::i18n::trf("Discord Obsidian {version}'s download was damaged (its checksum doesn't match)", &[("version", &version)]));
         }
+        std::fs::rename(&partial, &file).map_err(save_failed)
     }
     .await;
     if let Err(e) = downloaded {
-        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&partial);
         return Err(e);
     }
-
-    // The installer's silent mode: it keeps the shortcuts and the settings,
-    // and moves the running program aside instead of closing it.
-    set(Status::Installing(version.clone()));
-    log::info!("updater: installing RustCord {version}");
-    let mut setup = std::process::Command::new(&file);
-    setup.arg("/S").arg("--dir").arg(dir);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        setup.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let result = setup.status();
-    let _ = std::fs::remove_file(&file);
-    match result {
-        Ok(s) if s.success() => Ok(Some(version)),
-        Ok(s) => Err(crate::i18n::trf("RustCord {version}'s installer failed (exit code {code})", &[("version", &version), ("code", &s.code().unwrap_or(-1))])),
-        Err(e) => Err(crate::i18n::trf("Couldn't start RustCord {version}'s installer ({e})", &[("version", &version), ("e", &e)])),
-    }
+    Ok(Some(version))
 }
 
 /// Is version `a` newer than `b`? ("0.10.0" is newer than "0.9.2".)
@@ -312,7 +375,15 @@ fn set_enabled(_on: bool) {}
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+    use super::{installer_version, newer};
+    use std::path::Path;
+
+    #[test]
+    fn installers_are_named_by_version() {
+        assert_eq!(installer_version(Path::new("Discord-Setup-0.6.0.exe")).as_deref(), Some("0.6.0"));
+        assert_eq!(installer_version(Path::new("Discord-Setup-0.6.0.part")), None);
+        assert_eq!(installer_version(Path::new("Discord-Setup.exe")), None);
+    }
 
     #[test]
     fn versions_compare_by_number() {

@@ -28,7 +28,7 @@ fn main() {
         let Some(dir) = me.parent().map(|p| p.to_path_buf()) else { std::process::exit(1) };
         let mut delete_data = opts.delete_data;
         if !opts.silent {
-            let running = if running_from(&dir).is_empty() { "" } else { "\n\nRustCord is open: it is closed first." };
+            let running = if running_from(&dir).is_empty() { "" } else { "\n\nDiscord Obsidian is open: it is closed first." };
             let page = Page::new(Icon::App, format!("Remove {APP}?"), format!("This removes {APP} and its shortcuts from this computer.{running}"))
                 .button(REMOVE, "Remove")
                 .button(CANCEL, "Cancel")

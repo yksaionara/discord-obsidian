@@ -1574,7 +1574,7 @@ mod frecency_tests {
         message(1, &version, &mut wire);
         message(2, &gifs, &mut wire);
         message(4, &stickers, &mut wire);
-        message(6, b"emoji frecency RustCord never touches", &mut wire);
+        message(6, b"emoji frecency Discord Obsidian never touches", &mut wire);
         (wire, gifs)
     }
 

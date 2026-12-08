@@ -46,7 +46,7 @@ const UNAVAILABLE: &str = "Cameras are unavailable on this Mac";
 pub(super) const OPEN_FAILED: &str = "The camera could not be opened; another app may be using it";
 pub(super) const NOT_FOUND: &str = "The selected camera is not connected";
 const DENIED: &str =
-    "RustCord may not use the camera: allow it in System Settings → Privacy & Security → Camera";
+    "Discord Obsidian may not use the camera: allow it in System Settings → Privacy & Security → Camera";
 /// Camera types macOS 14 added: USB cameras, an iPhone (Continuity Camera), and its Desk View.
 const NEWER_TYPES: [&CStr; 3] = [
     c"AVCaptureDeviceTypeExternal",

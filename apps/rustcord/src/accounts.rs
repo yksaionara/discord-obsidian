@@ -112,6 +112,21 @@ pub fn token_user(token: &str) -> Option<Id> {
     std::str::from_utf8(&bytes).ok()?.parse().ok().map(Id)
 }
 
+/// Where the Discord Obsidian this app replaced kept its login, newest name
+/// first: (service, entry) in the OS credential store.
+const OBSIDIAN_LOGINS: [(&str, &str); 2] =
+    [("io.github.obsidian.DiscordObsidian", "discord-token"), ("io.github.yapfast.Yapfast", "discord-token")];
+
+/// The login Discord Obsidian kept, so an update from it stays logged in.
+/// Its entry is left where it was.
+fn obsidian_login() -> Option<String> {
+    OBSIDIAN_LOGINS.iter().find_map(|(service, name)| {
+        let token = keyring::Entry::new(service, name).ok()?.get_password().ok()?;
+        log::info!("accounts: found Discord Obsidian's login ({})", token_tag(&token));
+        Some(token)
+    })
+}
+
 impl Saved {
     /// The saved accounts. The first run after an update from a version with a
     /// single login takes that login over (see [`Saved::adopt_legacy`]).
@@ -124,11 +139,12 @@ impl Saved {
     }
 
     /// Bring a single-login version's login, place and caches under its
-    /// account. The old credential is left for that version to find again
+    /// account, or else the login of the Discord Obsidian this app updated
+    /// from. The old credential is left for that version to find again
     /// (it is removed when the account logs out).
     fn adopt_legacy() -> Self {
         let mut saved = Self::default();
-        let Some(token) = entry(LEGACY_ENTRY).and_then(|e| e.get_password().ok()) else { return saved };
+        let Some(token) = entry(LEGACY_ENTRY).and_then(|e| e.get_password().ok()).or_else(obsidian_login) else { return saved };
         let Some(id) = token_user(&token) else {
             log::warn!("accounts: the saved login isn't in a known form; log in again");
             return saved;

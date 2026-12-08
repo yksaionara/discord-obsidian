@@ -724,10 +724,10 @@ pub fn use_theme_fonts(ctx: &egui::Context, asked: &rencord::theme::Fonts) {
         for (found, asked, role) in [(&text, &asked.text, "Font"), (&code, &asked.code, "Code font")] {
             match found {
                 Found::Family(f) => notes.push(format!("{role}: {}", f.name)),
-                Found::Missing if asked.len() == 1 => notes.push(format!("{role}: {} isn't installed on this PC, so RustCord's is used", asked[0])),
-                Found::Missing => notes.push(format!("{role}: none of {} is installed on this PC, so RustCord's is used", asked.join(", "))),
+                Found::Missing if asked.len() == 1 => notes.push(format!("{role}: {} isn't installed on this PC, so Discord Obsidian's is used", asked[0])),
+                Found::Missing => notes.push(format!("{role}: none of {} is installed on this PC, so Discord Obsidian's is used", asked.join(", "))),
                 Found::Default if asked.is_empty() => {}
-                Found::Default => notes.push(format!("{role}: RustCord's")),
+                Found::Default => notes.push(format!("{role}: Discord Obsidian's")),
             }
         }
         log::info!("theme: {} ({} ms)", notes.join("; "), started.elapsed().as_millis());

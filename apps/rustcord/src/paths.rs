@@ -97,7 +97,7 @@ mod tests {
                 }
             }
         }
-        assert!(asking.is_empty(), "these find RustCord's folders without crate::paths: {asking:?}");
+        assert!(asking.is_empty(), "these find Discord Obsidian's folders without crate::paths: {asking:?}");
     }
 
     /// A test window's folder starts as a copy of the settings, then stays
