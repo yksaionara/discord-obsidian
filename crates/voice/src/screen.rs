@@ -466,7 +466,9 @@ fn encode_loop(
         }
     };
     let mut encoding: Option<ScreenEncoder> = None;
-    let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
+    // A game minimized while the share starts draws nothing until it's back in front.
+    let first_wait = if matches!(settings.source, SourceId::Window(_)) { 120 } else { 15 };
+    let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(first_wait));
     let mut next_frame = Instant::now();
     let mut latest_frame: Option<RawFrame> = None;
     let mut publisher = Publisher::new(preview.clone());

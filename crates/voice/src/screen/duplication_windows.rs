@@ -7,6 +7,10 @@
 //! screen gets no new pictures once the game takes the display over; it gives every frame
 //! the screen shows (360 fps on a 360 Hz screen), and draws no border. Where it can't be used
 //! (a screen turned to portrait, a refusal), Windows Graphics Capture shares the screen.
+//!
+//! While Windows keeps the screen away for longer than a mode switch takes (a game in full
+//! screen that bypasses the desktop), the game's window itself is captured meanwhile
+//! (window_windows.rs), so the share shows the game rather than the last desktop picture.
 #![allow(unsafe_code)]
 
 use super::Flags;
@@ -44,6 +48,8 @@ use windows::core::Interface;
 const WAIT_MS: u32 = 100;
 /// The pause before opening the screen again after Windows took it away.
 const REOPEN_DELAY: Duration = Duration::from_millis(250);
+/// Failed reopenings before the window filling the screen is captured meanwhile.
+const STAND_IN_AFTER: u32 = 3;
 /// How many times, [`OPEN_RETRY`] apart, a share's start asks a screen that refuses: a screen
 /// between modes refuses for a moment, as one does while a game in full screen takes it.
 const OPEN_TRIES: u32 = 20;
@@ -165,22 +171,56 @@ fn run(mut screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBo
             return;
         }
         log::info!("Go Live: Windows took the screen away; opening it again");
-        let mut said = false;
+        let mut failures = 0;
+        // The window filling the screen in front, captured while the screen is away.
+        let mut stand_in: Option<super::window::Window> = None;
         loop {
-            std::thread::sleep(REOPEN_DELAY);
+            match &mut stand_in {
+                Some(window) => {
+                    let until = std::time::Instant::now() + REOPEN_DELAY;
+                    while !stopped(flags) {
+                        let left = until.saturating_duration_since(std::time::Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        if window.next(flags, left).is_err() {
+                            flags.pending.store(false, Ordering::Release);
+                            stand_in = None;
+                            break;
+                        }
+                    }
+                }
+                None => std::thread::sleep(REOPEN_DELAY),
+            }
             if stopped(flags) {
                 return;
             }
             match Screen::open(monitor) {
                 Ok(reopened) => {
                     screen = reopened;
+                    flags.pending.store(false, Ordering::Release);
                     log::info!("Go Live: the screen is back");
                     break;
                 }
                 Err(error) => {
-                    if !said {
-                        said = true;
+                    failures += 1;
+                    if failures == 1 {
                         log::info!("Go Live: the screen isn't back yet ({})", error.reason());
+                    }
+                }
+            }
+            if stand_in.is_none() && failures >= STAND_IN_AFTER {
+                if let Some(hwnd) = super::front_window_filling(monitor.0 as usize) {
+                    match super::window::Window::open(hwnd) {
+                        Ok(window) => {
+                            log::info!("Go Live: capturing the game in front until the screen is back");
+                            stand_in = Some(window);
+                        }
+                        Err(reason) => {
+                            if failures == STAND_IN_AFTER {
+                                log::info!("Go Live: the game in front can't be captured either ({reason})");
+                            }
+                        }
                     }
                 }
             }
@@ -245,6 +285,11 @@ impl Screen {
                         .cast()
                         .map_err(|_| Error::Failed("Desktop Duplication is unavailable"))?;
                     let duplication = output.DuplicateOutput(&device).map_err(|error| {
+                        // Once per kind of refusal, so the log says what Windows answered.
+                        static LAST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+                        if LAST.swap(error.code().0, Ordering::Relaxed) != error.code().0 {
+                            log::info!("Go Live: Windows refused to duplicate the screen ({error})");
+                        }
                         // The secure desktop is up, or another switch is under way.
                         if error.code() == E_ACCESSDENIED || error.code() == DXGI_ERROR_ACCESS_LOST
                         {
