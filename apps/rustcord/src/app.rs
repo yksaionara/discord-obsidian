@@ -3218,6 +3218,13 @@ impl RustCord {
         let nonce = Id(Id::from_timestamp_ms(now_ms()).0 | n);
         let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let content = self.expand_shortcodes(&content, channel);
+        // Discord's "+:emoji:": a reaction on the last message, not a message.
+        if let Some(emoji) = content.trim().strip_prefix('+').and_then(reaction_shorthand) {
+            if let Some(last) = self.store.messages.get(&channel).and_then(|cm| cm.list.iter().rev().find(|m| !m.meta.pending && !m.meta.failed && !m.meta.deleted)).map(|m| m.id) {
+                self.add_reaction(channel, last, emoji);
+                return;
+            }
+        }
         let content = self.resolve_mentions(&content, channel);
 
         let reply = self.reply.take().filter(|r| r.channel == channel);
@@ -4426,5 +4433,36 @@ impl eframe::App for RustCord {
             }
         }
         self.perf.frame_done(ctx);
+    }
+}
+
+/// The emoji in "+:emoji:" once its shortcode is expanded: one Unicode emoji
+/// or one custom `<:name:id>` / `<a:name:id>`, nothing else.
+fn reaction_shorthand(s: &str) -> Option<ReactionEmoji> {
+    if let Some(inner) = s.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
+        let (animated, rest) = match inner.strip_prefix("a:") {
+            Some(r) => (true, r),
+            None => (false, inner.strip_prefix(':')?),
+        };
+        let (name, id) = rest.split_once(':')?;
+        let id = id.parse::<u64>().ok()?;
+        return (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| ReactionEmoji { id: Some(Id(id)), name: Some(name.to_string()), animated });
+    }
+    crate::emoji::shortcode_of(s).map(|_| ReactionEmoji { id: None, name: Some(s.to_string()), animated: false })
+}
+
+#[cfg(test)]
+mod reaction_shorthand_tests {
+    use super::*;
+
+    #[test]
+    fn one_emoji_after_the_plus_is_a_reaction() {
+        assert_eq!(reaction_shorthand("👍").and_then(|e| e.name), Some("👍".into()));
+        let custom = reaction_shorthand("<a:party:123>").unwrap();
+        assert_eq!((custom.id, custom.name.as_deref(), custom.animated), (Some(Id(123)), Some("party"), true));
+        assert!(reaction_shorthand("<:x:1>").is_some_and(|e| !e.animated));
+        assert!(reaction_shorthand("1").is_none());
+        assert!(reaction_shorthand("👍 nice").is_none());
+        assert!(reaction_shorthand(":thumbsup:").is_none());
     }
 }

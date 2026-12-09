@@ -3057,6 +3057,10 @@ impl RustCord {
                 let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
                 actions.push(UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos });
             }
+            // Discord's Alt + click: unread from this message on.
+            if ui.input(|i| i.pointer.primary_clicked() && i.modifiers.alt && !i.modifiers.command) {
+                actions.push(UiAction::MarkUnread { channel: m.channel_id, msg: m.id });
+            }
         }
     }
 
@@ -4404,6 +4408,8 @@ impl RustCord {
         // right edge, on that tab (again on the open tab closes it).
         self.compose.expression_buttons = Some(expr_buttons);
         let expr_anchor = composer_frame.right_top();
+        let pass = self.ctx.cumulative_pass_nr();
+        self.ctx.data_mut(|d| d.insert_temp(super::shortcuts::composer_anchor_id(), (expr_anchor, pass)));
         for (wanted, tab) in [
             (gif_at, crate::features::ExpressionTab::Gifs),
             (sticker_at, crate::features::ExpressionTab::Stickers),

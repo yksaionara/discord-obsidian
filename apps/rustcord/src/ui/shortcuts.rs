@@ -74,6 +74,13 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             not_mac("Navigate forward and backward in page history", &[&[K::Alt, K::Left], &[K::Alt, K::Right]]),
             mac("Navigate forward and backward in page history", &[&[K::Mod, K::Text("[")], &[K::Mod, K::Text("]")]]),
             all("Toggle QuickSwitcher", &[&[K::Mod, K::Text("K")]]),
+            all("Navigate between channels", &[&[K::Alt, K::Up], &[K::Alt, K::Down]]),
+            all("Navigate between unread channels", &[&[K::Alt, K::Shift, K::Up], &[K::Alt, K::Shift, K::Down]]),
+            all("Navigate between servers", &[&[K::Mod, K::Alt, K::Up], &[K::Mod, K::Alt, K::Down]]),
+            all("Mark server as read", &[&[K::Shift, K::Esc]]),
+            all("Toggle pins popout", &[&[K::Mod, K::Text("P")]]),
+            all("Toggle inbox", &[&[K::Mod, K::Text("I")]]),
+            all("Toggle member list", &[&[K::Mod, K::Text("U")]]),
         ],
     ),
     (
@@ -84,6 +91,10 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         "Chat",
         &[
             all("Send message", &[&[K::Enter]]),
+            all("Upload a file", &[&[K::Mod, K::Shift, K::Text("U")]]),
+            all("Toggle emoji picker", &[&[K::Mod, K::Text("E")]]),
+            all("Toggle GIF picker", &[&[K::Mod, K::Text("G")]]),
+            all("Toggle sticker picker", &[&[K::Mod, K::Text("S")]]),
             all("New line", &[&[K::Shift, K::Enter]]),
             all("Mark channel as read or cancel a reply", &[&[K::Esc]]),
             all("Pick from a mention, emoji or command list", &[&[K::Tab]]),
@@ -177,6 +188,18 @@ pub(crate) enum Action {
     Mute,
     Deafen,
     CloseWindow,
+    /// The channel above (-1) or below (1) in the list.
+    Channel(i8),
+    /// The unread channel above or below.
+    Unread(i8),
+    /// The server above or below on the rail (Direct Messages at the top).
+    Server(i8),
+    MarkServerRead,
+    Pins,
+    Inbox,
+    MemberList,
+    Picker(crate::features::ExpressionTab),
+    Upload,
 }
 
 impl Action {
@@ -187,7 +210,7 @@ impl Action {
 
     /// Holding the keys repeats it.
     const fn repeats(self) -> bool {
-        matches!(self, Self::ZoomIn | Self::ZoomOut)
+        matches!(self, Self::ZoomIn | Self::ZoomOut | Self::Channel(_) | Self::Unread(_) | Self::Server(_))
     }
 }
 
@@ -195,6 +218,22 @@ impl Action {
 /// Discord's Alt + ← / → off macOS), so AltGr letters still type and the
 /// text box keeps Ctrl's text-editing keys on macOS.
 pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
+    let step = match key {
+        Key::ArrowUp => Some(-1),
+        Key::ArrowDown => Some(1),
+        _ => None,
+    };
+    // Discord's Alt + ↑ / ↓ (channels), Alt + Shift + ↑ / ↓ (unread
+    // channels) and Ctrl + Alt + ↑ / ↓ (servers). Arrows type nothing, so
+    // AltGr isn't in the way.
+    if let (Some(step), true) = (step, m.alt) {
+        return match (m.command, m.shift) {
+            (false, false) => Some(Action::Channel(step)),
+            (false, true) => Some(Action::Unread(step)),
+            (true, false) => Some(Action::Server(step)),
+            _ => None,
+        };
+    }
     if !mac && m.alt && !m.ctrl && !m.shift {
         return match key {
             Key::ArrowLeft => Some(Action::Back),
@@ -202,11 +241,21 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
             _ => None,
         };
     }
+    if key == Key::Escape && m.shift && !m.command && !m.alt {
+        return Some(Action::MarkServerRead);
+    }
     if !m.command || m.alt {
         return None;
     }
     let plain = !m.shift;
     Some(match key {
+        Key::P if plain => Action::Pins,
+        Key::I if plain => Action::Inbox,
+        Key::U if plain => Action::MemberList,
+        Key::U => Action::Upload,
+        Key::E if plain => Action::Picker(crate::features::ExpressionTab::Emoji),
+        Key::G if plain => Action::Picker(crate::features::ExpressionTab::Gifs),
+        Key::S if plain => Action::Picker(crate::features::ExpressionTab::Stickers),
         Key::R => Action::Reload,
         Key::K if plain => Action::QuickSwitcher,
         Key::Comma if plain => Action::Settings,
@@ -222,6 +271,78 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
         Key::W if mac && plain => Action::CloseWindow,
         _ => return None,
     })
+}
+
+/// Where the composer leaves its top-right corner each frame it's shown (the
+/// expression picker opens above it).
+pub(crate) fn composer_anchor_id() -> egui::Id {
+    egui::Id::new("composer_anchor")
+}
+
+/// The composer's corner, if it was drawn last frame (you can write here).
+fn composer_anchor(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let (at, pass): (egui::Pos2, u64) = ctx.data(|d| d.get_temp(composer_anchor_id()))?;
+    (pass + 2 >= ctx.cumulative_pass_nr()).then_some(at)
+}
+
+/// The item `step` places from `current` in `list`, round the ends, among
+/// those `ok` accepts. Not in the list: the first (or last) accepted.
+fn step_in<T: Copy + PartialEq>(list: &[T], current: Option<T>, step: i8, ok: impl Fn(T) -> bool) -> Option<T> {
+    let n = list.len();
+    if n == 0 {
+        return None;
+    }
+    let at = current.and_then(|c| list.iter().position(|x| *x == c));
+    let start = match (at, step > 0) {
+        (Some(i), _) => i,
+        (None, true) => n - 1,
+        (None, false) => 0,
+    };
+    (1..=n)
+        .map(|k| if step > 0 { (start + k) % n } else { (start + n - k % n) % n })
+        .map(|i| list[i])
+        .find(|x| Some(*x) != current && ok(*x))
+}
+
+impl RustCord {
+    /// Alt + ↑ / ↓: the channel above or below in the list you're looking
+    /// at (a server's channels and threads you can open, or your DMs);
+    /// with `unread`, the nearest unread one that isn't muted.
+    fn step_channel(&mut self, step: i8, unread: bool) {
+        let list: Vec<discord::model::Id> = match self.current_guild {
+            None => self.store.dm_list(),
+            Some(g) if g == crate::app::FAVORITES => self.store.favorite_channels().iter().filter(|f| !f.category).map(|f| f.id).collect(),
+            Some(g) => self
+                .store
+                .channel_rows(g)
+                .into_iter()
+                .filter_map(|r| match r {
+                    crate::store::ChannelRow::Channel { id, kind, .. } if discord::model::channel_kind::is_text(kind) || kind == discord::model::channel_kind::GUILD_FORUM => Some(id),
+                    crate::store::ChannelRow::Thread { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect(),
+        };
+        let store = &self.store;
+        let next = step_in(&list, self.current_channel, step, |c| store.can_open_unasked(c) && (!unread || (store.is_unread(c) && !store.channel_muted(c))));
+        if let Some(c) = next {
+            self.friends_open = false;
+            self.select_channel(Some(c));
+        }
+    }
+
+    /// Ctrl + Alt + ↑ / ↓: the server above or below on the rail, Direct
+    /// Messages being the top.
+    fn step_server(&mut self, step: i8) {
+        let mut list: Vec<Option<discord::model::Id>> = vec![None];
+        if self.store.has_favorites_server() {
+            list.push(Some(crate::app::FAVORITES));
+        }
+        list.extend(self.store.guild_order.iter().filter(|g| self.store.guilds.contains_key(g)).map(|g| Some(*g)));
+        if let Some(g) = step_in(&list, Some(self.current_guild), step, |_| true) {
+            self.select_guild(g);
+        }
+    }
 }
 
 /// The next of Discord's zoom levels up or down from `current` (the sign of
@@ -384,6 +505,47 @@ impl RustCord {
                 Action::Mute => self.toggle_self_mute(),
                 Action::Deafen => self.toggle_self_deaf(),
                 Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                _ if self.shortcuts_open || self.switcher.is_some() || other_dialog_up(ctx) => {}
+                Action::Channel(step) => self.step_channel(step, false),
+                Action::Unread(step) => self.step_channel(step, true),
+                Action::Server(step) => self.step_server(step),
+                Action::MarkServerRead => {
+                    if let Some(g) = self.current_guild.filter(|g| *g != crate::app::FAVORITES) {
+                        self.mark_guild_read(g);
+                    }
+                }
+                Action::Pins => {
+                    if self.pins.take().is_none() {
+                        if let Some(ch) = self.current_channel {
+                            self.open_pins(ch);
+                        }
+                    }
+                }
+                Action::Inbox => {
+                    if self.inbox.take().is_none() {
+                        let at = egui::pos2(ctx.screen_rect().right() - 150.0, 36.0);
+                        self.inbox = Some((at, None));
+                        self.inbox_opened_frame = ctx.cumulative_pass_nr();
+                        self.backend.send(crate::backend::Command::FetchMentions);
+                    }
+                }
+                Action::MemberList => {
+                    if self.current_guild.is_some() {
+                        self.show_members = !self.show_members;
+                    } else {
+                        self.show_group_members = !self.show_group_members;
+                    }
+                }
+                Action::Picker(tab) => {
+                    if let (Some(ch), Some(at)) = (self.current_channel, composer_anchor(ctx)) {
+                        self.toggle_expression(ch, tab, at);
+                    }
+                }
+                Action::Upload => {
+                    if let Some(ch) = self.current_channel.filter(|_| composer_anchor(ctx).is_some()) {
+                        self.pick_files(ch);
+                    }
+                }
             }
         }
         if self.zoom_unsaved.is_some() {
@@ -764,6 +926,15 @@ mod tests {
         // ⌘W closes the window on macOS only.
         assert_eq!(action(Key::W, cmd_mac, true), Some(Action::CloseWindow));
         assert_eq!(action(Key::W, ctrl_win, false), None);
+        // Discord's arrows with Alt: channels, unread channels, servers.
+        for (m, mac) in [(cmd_mac, true), (ctrl_win, false)] {
+            assert_eq!(action(Key::ArrowUp, alt, mac), Some(Action::Channel(-1)));
+            assert_eq!(action(Key::ArrowDown, Modifiers { shift: true, ..alt }, mac), Some(Action::Unread(1)));
+            assert_eq!(action(Key::ArrowDown, Modifiers { alt: true, ..m }, mac), Some(Action::Server(1)));
+            assert_eq!(action(Key::Escape, Modifiers { shift: true, ..Default::default() }, mac), Some(Action::MarkServerRead));
+            assert_eq!(action(Key::U, Modifiers { shift: true, ..m }, mac), Some(Action::Upload));
+            assert_eq!(action(Key::G, m, mac), Some(Action::Picker(crate::features::ExpressionTab::Gifs)));
+        }
         // macOS's Ctrl text-editing keys and AltGr (Ctrl + Alt) never count.
         let ctrl_mac = Modifiers { ctrl: true, ..Default::default() };
         let altgr = Modifiers { command: true, ctrl: true, alt: true, ..Default::default() };
