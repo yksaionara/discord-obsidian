@@ -3256,5 +3256,21 @@
   "’s friend request. They said: ": "s venneanmodning. Vedkommende sagde: ",
   "’s poll ": "s afstemning ",
   "• enter to": "• enter for at",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nægter en tilladelse, / overlader den til serverens rolleindstillinger, ✓ tillader den."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nægter en tilladelse, / overlader den til serverens rolleindstillinger, ✓ tillader den.",
+  "Change Stream": "Skift stream",
+  "Share Stream Audio": "Del streamlyd",
+  "Stream options": "Streamindstillinger",
+  "Add to Favourites": "Føj til favoritter",
+  "Remove from Favourites": "Fjern fra favoritter",
+  "Navigate between channels": "Naviger mellem kanaler",
+  "Navigate between unread channels": "Naviger mellem ulæste kanaler",
+  "Navigate between servers": "Naviger mellem servere",
+  "Mark server as read": "Markér server som læst",
+  "Toggle pins popout": "Vis fastgjorte beskeder",
+  "Toggle inbox": "Vis indbakke",
+  "Toggle member list": "Vis medlemsliste",
+  "Toggle emoji picker": "Vis emoji-vælger",
+  "Toggle GIF picker": "Vis GIF-vælger",
+  "Toggle sticker picker": "Vis klistermærkevælger",
+  "Couldn't change the stream: {error}": "Kunne ikke skifte stream: {error}"
 }

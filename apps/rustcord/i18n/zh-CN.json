@@ -3324,5 +3324,21 @@
   "’s friend request. They said: ": "的好友请求。对方说： ",
   "’s poll ": "的投票 ",
   "• enter to": "• 按 Enter",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ 拒绝权限，/ 交由服务器的身份组设置决定，✓ 允许权限。"
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ 拒绝权限，/ 交由服务器的身份组设置决定，✓ 允许权限。",
+  "Change Stream": "更改直播",
+  "Share Stream Audio": "共享直播音频",
+  "Stream options": "直播选项",
+  "Add to Favourites": "添加到收藏",
+  "Remove from Favourites": "从收藏中移除",
+  "Navigate between channels": "在频道之间切换",
+  "Navigate between unread channels": "在未读频道之间切换",
+  "Navigate between servers": "在服务器之间切换",
+  "Mark server as read": "将服务器标记为已读",
+  "Toggle pins popout": "切换置顶消息",
+  "Toggle inbox": "切换收件箱",
+  "Toggle member list": "切换成员列表",
+  "Toggle emoji picker": "切换表情选择器",
+  "Toggle GIF picker": "切换 GIF 选择器",
+  "Toggle sticker picker": "切换贴纸选择器",
+  "Couldn't change the stream: {error}": "无法更改直播：{error}"
 }

@@ -3306,5 +3306,21 @@
   "’s friend request. They said: ": ": lời mời kết bạn. Họ đã nói: ",
   "’s poll ": ": bình chọn ",
   "• enter to": "• enter để",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ từ chối một quyền, / để theo cài đặt vai trò của máy chủ, ✓ cho phép."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ từ chối một quyền, / để theo cài đặt vai trò của máy chủ, ✓ cho phép.",
+  "Change Stream": "Đổi luồng phát",
+  "Share Stream Audio": "Chia sẻ âm thanh luồng phát",
+  "Stream options": "Tùy chọn luồng phát",
+  "Add to Favourites": "Thêm vào mục yêu thích",
+  "Remove from Favourites": "Xóa khỏi mục yêu thích",
+  "Navigate between channels": "Di chuyển giữa các kênh",
+  "Navigate between unread channels": "Di chuyển giữa các kênh chưa đọc",
+  "Navigate between servers": "Di chuyển giữa các máy chủ",
+  "Mark server as read": "Đánh dấu máy chủ là đã đọc",
+  "Toggle pins popout": "Hiện tin nhắn đã ghim",
+  "Toggle inbox": "Hiện hộp thư đến",
+  "Toggle member list": "Hiện danh sách thành viên",
+  "Toggle emoji picker": "Hiện bộ chọn emoji",
+  "Toggle GIF picker": "Hiện bộ chọn GIF",
+  "Toggle sticker picker": "Hiện bộ chọn nhãn dán",
+  "Couldn't change the stream: {error}": "Không thể đổi luồng phát: {error}"
 }

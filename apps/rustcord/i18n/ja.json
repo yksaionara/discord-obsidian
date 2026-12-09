@@ -3321,5 +3321,21 @@
   "’s friend request. They said: ": "からのフレンドリクエスト。メッセージ: ",
   "’s poll ": "の投票 ",
   "• enter to": "• Enterで",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗は権限を拒否し、/はサーバーのロール設定に任せ、✓は許可します。"
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗は権限を拒否し、/はサーバーのロール設定に任せ、✓は許可します。",
+  "Change Stream": "配信を変更",
+  "Share Stream Audio": "配信の音声を共有",
+  "Stream options": "配信オプション",
+  "Add to Favourites": "お気に入りに追加",
+  "Remove from Favourites": "お気に入りから削除",
+  "Navigate between channels": "チャンネル間を移動",
+  "Navigate between unread channels": "未読チャンネル間を移動",
+  "Navigate between servers": "サーバー間を移動",
+  "Mark server as read": "サーバーを既読にする",
+  "Toggle pins popout": "ピン留めの表示を切り替え",
+  "Toggle inbox": "受信箱の表示を切り替え",
+  "Toggle member list": "メンバーリストの表示を切り替え",
+  "Toggle emoji picker": "絵文字ピッカーの切り替え",
+  "Toggle GIF picker": "GIFピッカーの切り替え",
+  "Toggle sticker picker": "スタンプピッカーの切り替え",
+  "Couldn't change the stream: {error}": "配信を変更できませんでした: {error}"
 }

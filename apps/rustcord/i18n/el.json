@@ -3306,5 +3306,21 @@
   "’s friend request. They said: ": ". Είπε: ",
   "’s poll ": ": δημοσκόπηση ",
   "• enter to": "• Enter για",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ απαγορεύει μια άδεια, / την αφήνει στις ρυθμίσεις ρόλου του διακομιστή, ✓ την επιτρέπει."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ απαγορεύει μια άδεια, / την αφήνει στις ρυθμίσεις ρόλου του διακομιστή, ✓ την επιτρέπει.",
+  "Change Stream": "Αλλαγή μετάδοσης",
+  "Share Stream Audio": "Κοινή χρήση ήχου μετάδοσης",
+  "Stream options": "Επιλογές μετάδοσης",
+  "Add to Favourites": "Προσθήκη στα αγαπημένα",
+  "Remove from Favourites": "Αφαίρεση από τα αγαπημένα",
+  "Navigate between channels": "Μετάβαση μεταξύ καναλιών",
+  "Navigate between unread channels": "Μετάβαση μεταξύ μη αναγνωσμένων καναλιών",
+  "Navigate between servers": "Μετάβαση μεταξύ διακομιστών",
+  "Mark server as read": "Σήμανση διακομιστή ως αναγνωσμένου",
+  "Toggle pins popout": "Εμφάνιση καρφιτσωμένων",
+  "Toggle inbox": "Εμφάνιση εισερχομένων",
+  "Toggle member list": "Εμφάνιση λίστας μελών",
+  "Toggle emoji picker": "Εμφάνιση επιλογέα emoji",
+  "Toggle GIF picker": "Εμφάνιση επιλογέα GIF",
+  "Toggle sticker picker": "Εμφάνιση επιλογέα αυτοκόλλητων",
+  "Couldn't change the stream: {error}": "Δεν ήταν δυνατή η αλλαγή της μετάδοσης: {error}"
 }

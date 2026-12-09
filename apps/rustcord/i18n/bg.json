@@ -3324,5 +3324,21 @@
   "’s friend request. They said: ": "— заявка за приятелство. Каза: ",
   "’s poll ": "— анкета: ",
   "• enter to": "• Enter за",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ забранява разрешение, / оставя го на настройките на ролите на сървъра, ✓ го позволява."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ забранява разрешение, / оставя го на настройките на ролите на сървъра, ✓ го позволява.",
+  "Change Stream": "Промяна на стрийма",
+  "Share Stream Audio": "Споделяне на звука от стрийма",
+  "Stream options": "Опции за стрийма",
+  "Add to Favourites": "Добавяне към любими",
+  "Remove from Favourites": "Премахване от любими",
+  "Navigate between channels": "Навигация между каналите",
+  "Navigate between unread channels": "Навигация между непрочетените канали",
+  "Navigate between servers": "Навигация между сървърите",
+  "Mark server as read": "Маркиране на сървъра като прочетен",
+  "Toggle pins popout": "Показване на закачените",
+  "Toggle inbox": "Показване на входящите",
+  "Toggle member list": "Показване на списъка с членове",
+  "Toggle emoji picker": "Избор на емоджи",
+  "Toggle GIF picker": "Избор на GIF",
+  "Toggle sticker picker": "Избор на стикер",
+  "Couldn't change the stream: {error}": "Стриймът не можа да се промени: {error}"
 }

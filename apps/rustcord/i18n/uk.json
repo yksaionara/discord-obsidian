@@ -3325,5 +3325,21 @@
   "’s friend request. They said: ": "— запит у друзі. Повідомлення: ",
   "’s poll ": "— опитування: ",
   "• enter to": "• Enter —",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ забороняє дозвіл, / залишає його на розсуд налаштувань ролей сервера, ✓ дозволяє його."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ забороняє дозвіл, / залишає його на розсуд налаштувань ролей сервера, ✓ дозволяє його.",
+  "Change Stream": "Змінити трансляцію",
+  "Share Stream Audio": "Транслювати звук",
+  "Stream options": "Параметри трансляції",
+  "Add to Favourites": "Додати до улюблених",
+  "Remove from Favourites": "Видалити з улюблених",
+  "Navigate between channels": "Перехід між каналами",
+  "Navigate between unread channels": "Перехід між непрочитаними каналами",
+  "Navigate between servers": "Перехід між серверами",
+  "Mark server as read": "Позначити сервер як прочитаний",
+  "Toggle pins popout": "Показати закріплені повідомлення",
+  "Toggle inbox": "Показати вхідні",
+  "Toggle member list": "Показати список учасників",
+  "Toggle emoji picker": "Показати вибір емодзі",
+  "Toggle GIF picker": "Показати вибір GIF",
+  "Toggle sticker picker": "Показати вибір наліпок",
+  "Couldn't change the stream: {error}": "Не вдалося змінити трансляцію: {error}"
 }

@@ -3281,5 +3281,21 @@
   "’s friend request. They said: ": "s venneforespørsel. De sa: ",
   "’s poll ": "s meningsmåling ",
   "• enter to": "• enter for å",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nekter en tillatelse, / overlater det til serverens rolleinnstillinger, ✓ tillater den."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nekter en tillatelse, / overlater det til serverens rolleinnstillinger, ✓ tillater den.",
+  "Change Stream": "Endre strøm",
+  "Share Stream Audio": "Del strømlyd",
+  "Stream options": "Strømalternativer",
+  "Add to Favourites": "Legg til i favoritter",
+  "Remove from Favourites": "Fjern fra favoritter",
+  "Navigate between channels": "Naviger mellom kanaler",
+  "Navigate between unread channels": "Naviger mellom uleste kanaler",
+  "Navigate between servers": "Naviger mellom servere",
+  "Mark server as read": "Merk server som lest",
+  "Toggle pins popout": "Vis festede meldinger",
+  "Toggle inbox": "Vis innboks",
+  "Toggle member list": "Vis medlemsliste",
+  "Toggle emoji picker": "Vis emojivelger",
+  "Toggle GIF picker": "Vis GIF-velger",
+  "Toggle sticker picker": "Vis klistremerkevelger",
+  "Couldn't change the stream: {error}": "Kunne ikke endre strømmen: {error}"
 }

@@ -3310,5 +3310,21 @@
   "’s friend request. They said: ": ". Ezt írta: ",
   "’s poll ": "szavazása ",
   "• enter to": "• enter:",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ megtiltja a jogosultságot, / a szerver rangbeállításaira bízza, ✓ engedélyezi."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ megtiltja a jogosultságot, / a szerver rangbeállításaira bízza, ✓ engedélyezi.",
+  "Change Stream": "Közvetítés módosítása",
+  "Share Stream Audio": "Közvetítés hangjának megosztása",
+  "Stream options": "Közvetítés beállításai",
+  "Add to Favourites": "Hozzáadás a kedvencekhez",
+  "Remove from Favourites": "Eltávolítás a kedvencek közül",
+  "Navigate between channels": "Navigálás a csatornák között",
+  "Navigate between unread channels": "Navigálás az olvasatlan csatornák között",
+  "Navigate between servers": "Navigálás a szerverek között",
+  "Mark server as read": "Szerver megjelölése olvasottként",
+  "Toggle pins popout": "Kitűzött üzenetek megjelenítése",
+  "Toggle inbox": "Beérkezett üzenetek megjelenítése",
+  "Toggle member list": "Taglista megjelenítése",
+  "Toggle emoji picker": "Emojiválasztó megjelenítése",
+  "Toggle GIF picker": "GIF-választó megjelenítése",
+  "Toggle sticker picker": "Matricaválasztó megjelenítése",
+  "Couldn't change the stream: {error}": "Nem sikerült módosítani a közvetítést: {error}"
 }

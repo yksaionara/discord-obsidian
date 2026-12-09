@@ -3275,5 +3275,21 @@
   "’s friend request. They said: ": ". Au spus: ",
   "’s poll ": "– sondaj ",
   "• enter to": "• enter –",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ refuză o permisiune, / o lasă în seama setărilor de roluri ale serverului, ✓ o permite."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ refuză o permisiune, / o lasă în seama setărilor de roluri ale serverului, ✓ o permite.",
+  "Change Stream": "Schimbă transmisiunea",
+  "Share Stream Audio": "Partajează sunetul transmisiunii",
+  "Stream options": "Opțiuni transmisiune",
+  "Add to Favourites": "Adaugă la favorite",
+  "Remove from Favourites": "Elimină din favorite",
+  "Navigate between channels": "Navighează între canale",
+  "Navigate between unread channels": "Navighează între canalele necitite",
+  "Navigate between servers": "Navighează între servere",
+  "Mark server as read": "Marchează serverul ca citit",
+  "Toggle pins popout": "Afișează mesajele fixate",
+  "Toggle inbox": "Afișează mesajele primite",
+  "Toggle member list": "Afișează lista de membri",
+  "Toggle emoji picker": "Afișează selectorul de emoji",
+  "Toggle GIF picker": "Afișează selectorul de GIF-uri",
+  "Toggle sticker picker": "Afișează selectorul de stickere",
+  "Couldn't change the stream: {error}": "Transmisiunea nu a putut fi schimbată: {error}"
 }

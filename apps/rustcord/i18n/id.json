@@ -3215,5 +3215,21 @@
   "’s friend request. They said: ": ". Katanya: ",
   "’s poll ": "menutup polling ",
   "• enter to": "• enter untuk",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ menolak izin, / menyerahkannya ke pengaturan peran server, ✓ mengizinkannya."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ menolak izin, / menyerahkannya ke pengaturan peran server, ✓ mengizinkannya.",
+  "Change Stream": "Ubah Siaran",
+  "Share Stream Audio": "Bagikan Audio Siaran",
+  "Stream options": "Opsi siaran",
+  "Add to Favourites": "Tambahkan ke Favorit",
+  "Remove from Favourites": "Hapus dari Favorit",
+  "Navigate between channels": "Berpindah antar saluran",
+  "Navigate between unread channels": "Berpindah antar saluran yang belum dibaca",
+  "Navigate between servers": "Berpindah antar server",
+  "Mark server as read": "Tandai server sebagai sudah dibaca",
+  "Toggle pins popout": "Tampilkan pesan yang disematkan",
+  "Toggle inbox": "Tampilkan kotak masuk",
+  "Toggle member list": "Tampilkan daftar anggota",
+  "Toggle emoji picker": "Tampilkan pemilih emoji",
+  "Toggle GIF picker": "Tampilkan pemilih GIF",
+  "Toggle sticker picker": "Tampilkan pemilih stiker",
+  "Couldn't change the stream: {error}": "Tidak dapat mengubah siaran: {error}"
 }

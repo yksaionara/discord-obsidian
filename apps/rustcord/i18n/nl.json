@@ -3246,5 +3246,21 @@
   "’s friend request. They said: ": "'s vriendschapsverzoek. Diegene zei: ",
   "’s poll ": "'s peiling ",
   "• enter to": "• enter om",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ weigert een machtiging, / laat het aan de rolinstellingen van de server, ✓ staat het toe."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ weigert een machtiging, / laat het aan de rolinstellingen van de server, ✓ staat het toe.",
+  "Change Stream": "Stream wijzigen",
+  "Share Stream Audio": "Streamaudio delen",
+  "Stream options": "Streamopties",
+  "Add to Favourites": "Toevoegen aan favorieten",
+  "Remove from Favourites": "Verwijderen uit favorieten",
+  "Navigate between channels": "Navigeren tussen kanalen",
+  "Navigate between unread channels": "Navigeren tussen ongelezen kanalen",
+  "Navigate between servers": "Navigeren tussen servers",
+  "Mark server as read": "Server als gelezen markeren",
+  "Toggle pins popout": "Vastgezette berichten tonen",
+  "Toggle inbox": "Inbox tonen",
+  "Toggle member list": "Ledenlijst tonen",
+  "Toggle emoji picker": "Emojikiezer tonen",
+  "Toggle GIF picker": "GIF-kiezer tonen",
+  "Toggle sticker picker": "Stickerkiezer tonen",
+  "Couldn't change the stream: {error}": "Kan de stream niet wijzigen: {error}"
 }

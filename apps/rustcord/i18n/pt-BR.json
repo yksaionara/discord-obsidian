@@ -3292,5 +3292,21 @@
   "’s friend request. They said: ": ". Disse: ",
   "’s poll ": "encerrou a enquete ",
   "• enter to": "• enter para",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nega uma permissão, / a deixa para as configurações de cargo do servidor, ✓ a permite."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nega uma permissão, / a deixa para as configurações de cargo do servidor, ✓ a permite.",
+  "Change Stream": "Alterar transmissão",
+  "Share Stream Audio": "Compartilhar áudio da transmissão",
+  "Stream options": "Opções da transmissão",
+  "Add to Favourites": "Adicionar aos favoritos",
+  "Remove from Favourites": "Remover dos favoritos",
+  "Navigate between channels": "Navegar entre canais",
+  "Navigate between unread channels": "Navegar entre canais não lidos",
+  "Navigate between servers": "Navegar entre servidores",
+  "Mark server as read": "Marcar servidor como lido",
+  "Toggle pins popout": "Mostrar mensagens fixadas",
+  "Toggle inbox": "Mostrar caixa de entrada",
+  "Toggle member list": "Mostrar lista de membros",
+  "Toggle emoji picker": "Mostrar seletor de emojis",
+  "Toggle GIF picker": "Mostrar seletor de GIFs",
+  "Toggle sticker picker": "Mostrar seletor de figurinhas",
+  "Couldn't change the stream: {error}": "Não foi possível alterar a transmissão: {error}"
 }

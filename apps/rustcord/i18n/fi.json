@@ -3313,5 +3313,21 @@
   "’s friend request. They said: ": ". Hän sanoi: ",
   "’s poll ": ": äänestys ",
   "• enter to": "• Enter:",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ kieltää käyttöoikeuden, / jättää sen palvelimen roolien asetuksille, ✓ sallii sen."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ kieltää käyttöoikeuden, / jättää sen palvelimen roolien asetuksille, ✓ sallii sen.",
+  "Change Stream": "Vaihda striimiä",
+  "Share Stream Audio": "Jaa striimin ääni",
+  "Stream options": "Striimin asetukset",
+  "Add to Favourites": "Lisää suosikkeihin",
+  "Remove from Favourites": "Poista suosikeista",
+  "Navigate between channels": "Siirry kanavien välillä",
+  "Navigate between unread channels": "Siirry lukemattomien kanavien välillä",
+  "Navigate between servers": "Siirry palvelimien välillä",
+  "Mark server as read": "Merkitse palvelin luetuksi",
+  "Toggle pins popout": "Näytä kiinnitetyt",
+  "Toggle inbox": "Näytä saapuneet",
+  "Toggle member list": "Näytä jäsenluettelo",
+  "Toggle emoji picker": "Näytä emojivalitsin",
+  "Toggle GIF picker": "Näytä GIF-valitsin",
+  "Toggle sticker picker": "Näytä tarravalitsin",
+  "Couldn't change the stream: {error}": "Striimiä ei voitu vaihtaa: {error}"
 }

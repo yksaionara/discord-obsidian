@@ -3306,5 +3306,21 @@
   "’s friend request. They said: ": ". Şunu dedi: ",
   "’s poll ": ": anket ",
   "• enter to": "• Enter ile",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ bir izni reddeder, / sunucunun rol ayarlarına bırakır, ✓ izin verir."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ bir izni reddeder, / sunucunun rol ayarlarına bırakır, ✓ izin verir.",
+  "Change Stream": "Yayını Değiştir",
+  "Share Stream Audio": "Yayın Sesini Paylaş",
+  "Stream options": "Yayın seçenekleri",
+  "Add to Favourites": "Favorilere ekle",
+  "Remove from Favourites": "Favorilerden kaldır",
+  "Navigate between channels": "Kanallar arasında gezin",
+  "Navigate between unread channels": "Okunmamış kanallar arasında gezin",
+  "Navigate between servers": "Sunucular arasında gezin",
+  "Mark server as read": "Sunucuyu okundu olarak işaretle",
+  "Toggle pins popout": "Sabitlenmiş mesajları göster",
+  "Toggle inbox": "Gelen kutusunu göster",
+  "Toggle member list": "Üye listesini göster",
+  "Toggle emoji picker": "Emoji seçiciyi göster",
+  "Toggle GIF picker": "GIF seçiciyi göster",
+  "Toggle sticker picker": "Çıkartma seçiciyi göster",
+  "Couldn't change the stream: {error}": "Yayın değiştirilemedi: {error}"
 }

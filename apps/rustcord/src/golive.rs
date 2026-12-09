@@ -324,7 +324,7 @@ impl RustCord {
             }
             // The stream itself ended: that has its own notice.
             Err(_) if self.go_live.is_none() => {}
-            Err(e) => self.toast(crate::i18n::trf("Couldn't change the stream: {e}", &[("e", &e)]), true),
+            Err(e) => self.toast(crate::i18n::trf("Couldn't change the stream: {error}", &[("error", &e)]), true),
         }
     }
 

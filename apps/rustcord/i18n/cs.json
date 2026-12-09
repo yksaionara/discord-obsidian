@@ -3299,5 +3299,21 @@
   "’s friend request. They said: ": ". Napsal(a): ",
   "’s poll ": "— anketa ",
   "• enter to": "• enter –",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ oprávnění zakazuje, / ponechá ho na nastavení role serveru, ✓ ho povoluje."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ oprávnění zakazuje, / ponechá ho na nastavení role serveru, ✓ ho povoluje.",
+  "Change Stream": "Změnit stream",
+  "Share Stream Audio": "Sdílet zvuk streamu",
+  "Stream options": "Možnosti streamu",
+  "Add to Favourites": "Přidat do oblíbených",
+  "Remove from Favourites": "Odebrat z oblíbených",
+  "Navigate between channels": "Přecházet mezi kanály",
+  "Navigate between unread channels": "Přecházet mezi nepřečtenými kanály",
+  "Navigate between servers": "Přecházet mezi servery",
+  "Mark server as read": "Označit server jako přečtený",
+  "Toggle pins popout": "Zobrazit připnuté zprávy",
+  "Toggle inbox": "Zobrazit doručenou poštu",
+  "Toggle member list": "Zobrazit seznam členů",
+  "Toggle emoji picker": "Zobrazit výběr emoji",
+  "Toggle GIF picker": "Zobrazit výběr GIFů",
+  "Toggle sticker picker": "Zobrazit výběr samolepek",
+  "Couldn't change the stream: {error}": "Stream se nepodařilo změnit: {error}"
 }

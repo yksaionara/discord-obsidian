@@ -3283,5 +3283,21 @@
   "’s friend request. They said: ": ". Napisao/la je: ",
   "’s poll ": "— anketa ",
   "• enter to": "• enter –",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ uskraćuje dozvolu, / prepušta je postavkama uloge servera, ✓ je dopušta."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ uskraćuje dozvolu, / prepušta je postavkama uloge servera, ✓ je dopušta.",
+  "Change Stream": "Promijeni stream",
+  "Share Stream Audio": "Dijeli zvuk streama",
+  "Stream options": "Opcije streama",
+  "Add to Favourites": "Dodaj u favorite",
+  "Remove from Favourites": "Ukloni iz favorita",
+  "Navigate between channels": "Kretanje između kanala",
+  "Navigate between unread channels": "Kretanje između nepročitanih kanala",
+  "Navigate between servers": "Kretanje između servera",
+  "Mark server as read": "Označi server kao pročitan",
+  "Toggle pins popout": "Prikaži prikvačene poruke",
+  "Toggle inbox": "Prikaži pristiglu poštu",
+  "Toggle member list": "Prikaži popis članova",
+  "Toggle emoji picker": "Prikaži odabir emojija",
+  "Toggle GIF picker": "Prikaži odabir GIF-ova",
+  "Toggle sticker picker": "Prikaži odabir naljepnica",
+  "Couldn't change the stream: {error}": "Stream se nije mogao promijeniti: {error}"
 }

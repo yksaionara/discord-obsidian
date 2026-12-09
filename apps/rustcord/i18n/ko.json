@@ -3326,5 +3326,21 @@
   "’s friend request. They said: ": "님의 친구 요청. 보낸 메시지: ",
   "’s poll ": "님의 투표 ",
   "• enter to": "• Enter로",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗는 권한을 거부하고, /는 서버의 역할 설정에 맡기며, ✓는 허용해요."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗는 권한을 거부하고, /는 서버의 역할 설정에 맡기며, ✓는 허용해요.",
+  "Change Stream": "방송 변경",
+  "Share Stream Audio": "방송 오디오 공유",
+  "Stream options": "방송 옵션",
+  "Add to Favourites": "즐겨찾기에 추가",
+  "Remove from Favourites": "즐겨찾기에서 제거",
+  "Navigate between channels": "채널 간 이동",
+  "Navigate between unread channels": "읽지 않은 채널 간 이동",
+  "Navigate between servers": "서버 간 이동",
+  "Mark server as read": "서버를 읽음으로 표시",
+  "Toggle pins popout": "고정된 메시지 전환",
+  "Toggle inbox": "받은 편지함 전환",
+  "Toggle member list": "멤버 목록 전환",
+  "Toggle emoji picker": "이모지 선택기 전환",
+  "Toggle GIF picker": "GIF 선택기 전환",
+  "Toggle sticker picker": "스티커 선택기 전환",
+  "Couldn't change the stream: {error}": "방송을 변경하지 못했어요: {error}"
 }

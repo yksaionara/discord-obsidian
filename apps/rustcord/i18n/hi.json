@@ -3320,5 +3320,21 @@
   "’s friend request. They said: ": ": फ्रेंड रिक्वेस्ट. उन्होंने कहा: ",
   "’s poll ": ": पोल ",
   "• enter to": "• इसके लिए enter",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ परमिशन नकारता है, / उसे सर्वर की रोल सेटिंग पर छोड़ता है, ✓ अनुमति देता है."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ परमिशन नकारता है, / उसे सर्वर की रोल सेटिंग पर छोड़ता है, ✓ अनुमति देता है.",
+  "Change Stream": "स्ट्रीम बदलें",
+  "Share Stream Audio": "स्ट्रीम ऑडियो शेयर करें",
+  "Stream options": "स्ट्रीम विकल्प",
+  "Add to Favourites": "पसंदीदा में जोड़ें",
+  "Remove from Favourites": "पसंदीदा से हटाएँ",
+  "Navigate between channels": "चैनलों के बीच जाएँ",
+  "Navigate between unread channels": "बिना पढ़े चैनलों के बीच जाएँ",
+  "Navigate between servers": "सर्वरों के बीच जाएँ",
+  "Mark server as read": "सर्वर को पढ़ा हुआ मार्क करें",
+  "Toggle pins popout": "पिन किए गए संदेश दिखाएँ/छिपाएँ",
+  "Toggle inbox": "इनबॉक्स दिखाएँ/छिपाएँ",
+  "Toggle member list": "सदस्य सूची दिखाएँ/छिपाएँ",
+  "Toggle emoji picker": "इमोजी पिकर दिखाएँ/छिपाएँ",
+  "Toggle GIF picker": "GIF पिकर दिखाएँ/छिपाएँ",
+  "Toggle sticker picker": "स्टिकर पिकर दिखाएँ/छिपाएँ",
+  "Couldn't change the stream: {error}": "स्ट्रीम नहीं बदल सका: {error}"
 }

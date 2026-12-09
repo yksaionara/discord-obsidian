@@ -3317,5 +3317,21 @@
   "’s friend request. They said: ": "ส่งคำขอเป็นเพื่อน เขาพูดว่า: ",
   "’s poll ": "สร้างโพล ",
   "• enter to": "• enter เพื่อ",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ ปฏิเสธการอนุญาต / ปล่อยให้เป็นไปตามการตั้งค่าบทบาทของเซิร์ฟเวอร์ ✓ อนุญาต"
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ ปฏิเสธการอนุญาต / ปล่อยให้เป็นไปตามการตั้งค่าบทบาทของเซิร์ฟเวอร์ ✓ อนุญาต",
+  "Change Stream": "เปลี่ยนสตรีม",
+  "Share Stream Audio": "แชร์เสียงของสตรีม",
+  "Stream options": "ตัวเลือกสตรีม",
+  "Add to Favourites": "เพิ่มในรายการโปรด",
+  "Remove from Favourites": "ลบออกจากรายการโปรด",
+  "Navigate between channels": "ไปยังช่องต่างๆ",
+  "Navigate between unread channels": "ไปยังช่องที่ยังไม่ได้อ่าน",
+  "Navigate between servers": "ไปยังเซิร์ฟเวอร์ต่างๆ",
+  "Mark server as read": "ทำเครื่องหมายเซิร์ฟเวอร์ว่าอ่านแล้ว",
+  "Toggle pins popout": "เปิด/ปิดข้อความที่ปักหมุด",
+  "Toggle inbox": "เปิด/ปิดกล่องข้อความ",
+  "Toggle member list": "เปิด/ปิดรายชื่อสมาชิก",
+  "Toggle emoji picker": "เปิด/ปิดตัวเลือกอีโมจิ",
+  "Toggle GIF picker": "เปิด/ปิดตัวเลือก GIF",
+  "Toggle sticker picker": "เปิด/ปิดตัวเลือกสติกเกอร์",
+  "Couldn't change the stream: {error}": "ไม่สามารถเปลี่ยนสตรีมได้: {error}"
 }

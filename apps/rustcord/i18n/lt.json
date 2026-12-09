@@ -3315,5 +3315,21 @@
   "’s friend request. They said: ": ". Jie parašė: ",
   "’s poll ": "apklausa ",
   "• enter to": "• enter –",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ draudžia leidimą, / palieka tai serverio rolių nustatymams, ✓ leidžia."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ draudžia leidimą, / palieka tai serverio rolių nustatymams, ✓ leidžia.",
+  "Change Stream": "Keisti transliaciją",
+  "Share Stream Audio": "Bendrinti transliacijos garsą",
+  "Stream options": "Transliacijos parinktys",
+  "Add to Favourites": "Pridėti prie mėgstamiausių",
+  "Remove from Favourites": "Pašalinti iš mėgstamiausių",
+  "Navigate between channels": "Naršyti tarp kanalų",
+  "Navigate between unread channels": "Naršyti tarp neskaitytų kanalų",
+  "Navigate between servers": "Naršyti tarp serverių",
+  "Mark server as read": "Pažymėti serverį kaip perskaitytą",
+  "Toggle pins popout": "Rodyti prisegtus pranešimus",
+  "Toggle inbox": "Rodyti gautuosius",
+  "Toggle member list": "Rodyti narių sąrašą",
+  "Toggle emoji picker": "Rodyti jaustukų parinkiklį",
+  "Toggle GIF picker": "Rodyti GIF parinkiklį",
+  "Toggle sticker picker": "Rodyti lipdukų parinkiklį",
+  "Couldn't change the stream: {error}": "Nepavyko pakeisti transliacijos: {error}"
 }

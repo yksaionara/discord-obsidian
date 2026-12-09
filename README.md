@@ -261,7 +261,15 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments
 - Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers
 - Uploads by button, drag and drop or paste (screenshots, copied pictures and files)
-- Discord's message menu and hover toolbar, the red NEW line and the "new messages since…" bar
+- Discord's message menu and hover toolbar, the red NEW line and the "new messages since…" bar.
+  Holding Shift fills the toolbar with Copy ID, Copy Link, Mark Unread, Pin and Delete (deleting
+  without asking); Alt + click marks a message unread
+- The star on any picture, GIF or video in a message keeps it in your favourite GIFs
+- "+:emoji:" reacts to the last message instead of sending
+- Discord's keyboard shortcuts: Alt + ↑ / ↓ between channels (with Shift, unread ones), Ctrl + Alt
+  + ↑ / ↓ between servers, Shift + Esc marks a server read, Ctrl + P / I / U for pins, inbox and
+  the member list, Ctrl + E / G / S for the pickers and Ctrl + Shift + U to upload; the mouse's
+  back and forward buttons go back and forward
 - Forum channels, threads and the Threads list
 
 </details>
@@ -287,9 +295,13 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
 - Drag someone in voice onto another voice channel to move them there (Move Members), or yourself to switch
 - Camera video in calls
-- Go Live: share a screen or window at 720p, 1080p or source quality, 15–60 fps, with audio
+- Go Live: share a screen or window at 720p, 1080p, 1440p or source quality, 15–360 fps, with audio
   (Windows 10 version 2004 or newer); watch other people's streams, up to four at once, each
   playing in its tile, or one on the stage with the call below it
+- While you stream, the share button opens Discord's stream menu: Stop Streaming, Change Stream
+  (another screen or window without ending the stream), Stream Quality and Share Stream Audio.
+  The quality you last picked is what the next stream starts with
+- Full screen from a stream's own picture: the button at its corner, or a double-click
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
 - End-to-end encrypted calls (Discord's DAVE protocol)
 

@@ -3284,5 +3284,21 @@
   "’s friend request. They said: ": "s vänförfrågan. De sa: ",
   "’s poll ": "s undersökning ",
   "• enter to": "• enter för att",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nekar en behörighet, / överlåter det till serverns rollinställningar, ✓ tillåter den."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nekar en behörighet, / överlåter det till serverns rollinställningar, ✓ tillåter den.",
+  "Change Stream": "Ändra stream",
+  "Share Stream Audio": "Dela streamens ljud",
+  "Stream options": "Streamalternativ",
+  "Add to Favourites": "Lägg till i favoriter",
+  "Remove from Favourites": "Ta bort från favoriter",
+  "Navigate between channels": "Navigera mellan kanaler",
+  "Navigate between unread channels": "Navigera mellan olästa kanaler",
+  "Navigate between servers": "Navigera mellan servrar",
+  "Mark server as read": "Markera servern som läst",
+  "Toggle pins popout": "Visa fästa meddelanden",
+  "Toggle inbox": "Visa inkorgen",
+  "Toggle member list": "Visa medlemslistan",
+  "Toggle emoji picker": "Visa emojiväljaren",
+  "Toggle GIF picker": "Visa GIF-väljaren",
+  "Toggle sticker picker": "Visa klistermärkesväljaren",
+  "Couldn't change the stream: {error}": "Det gick inte att ändra streamen: {error}"
 }

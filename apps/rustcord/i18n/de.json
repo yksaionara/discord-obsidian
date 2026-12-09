@@ -3268,5 +3268,21 @@
   "’s friend request. They said: ": "gesendet hast. Die Person hat gesagt: ",
   "’s poll ": "hat die Umfrage ",
   "• enter to": "• Enter zum",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ verweigert eine Berechtigung, / überlässt sie den Rolleneinstellungen des Servers, ✓ erlaubt sie."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ verweigert eine Berechtigung, / überlässt sie den Rolleneinstellungen des Servers, ✓ erlaubt sie.",
+  "Change Stream": "Stream ändern",
+  "Share Stream Audio": "Stream-Audio teilen",
+  "Stream options": "Stream-Optionen",
+  "Add to Favourites": "Zu Favoriten hinzufügen",
+  "Remove from Favourites": "Aus Favoriten entfernen",
+  "Navigate between channels": "Zwischen Kanälen wechseln",
+  "Navigate between unread channels": "Zwischen ungelesenen Kanälen wechseln",
+  "Navigate between servers": "Zwischen Servern wechseln",
+  "Mark server as read": "Server als gelesen markieren",
+  "Toggle pins popout": "Angepinnte Nachrichten ein-/ausblenden",
+  "Toggle inbox": "Posteingang ein-/ausblenden",
+  "Toggle member list": "Mitgliederliste ein-/ausblenden",
+  "Toggle emoji picker": "Emoji-Auswahl ein-/ausblenden",
+  "Toggle GIF picker": "GIF-Auswahl ein-/ausblenden",
+  "Toggle sticker picker": "Sticker-Auswahl ein-/ausblenden",
+  "Couldn't change the stream: {error}": "Der Stream konnte nicht geändert werden: {error}"
 }
