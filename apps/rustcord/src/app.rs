@@ -231,6 +231,9 @@ pub struct RustCord {
     pub compose: crate::features::ComposeTools,
     /// Channel or category being dragged in the channel list.
     pub channel_drag: Option<Id>,
+    /// Someone in voice being dragged in the channel list to another voice
+    /// channel: who, and the channel they're in.
+    pub voice_drag: Option<(Id, Id)>,
     /// Server or folder being dragged on the server rail.
     pub rail_drag: Option<RailDrag>,
     /// Middle-click autoscroll (see ui/autoscroll.rs).
@@ -687,6 +690,7 @@ impl RustCord {
             full_profile: None,
             compose: Default::default(),
             channel_drag: None,
+            voice_drag: None,
             rail_drag: None,
             autoscroll: Default::default(),
             guild_pages: Default::default(),
@@ -1297,6 +1301,7 @@ impl RustCord {
         self.search = None;
         self.share_picker = None;
         self.channel_drag = None;
+        self.voice_drag = None;
         self.new_since = None;
         self.pending_jump = None;
         self.pending_dm = None;

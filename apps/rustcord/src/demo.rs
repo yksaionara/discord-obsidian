@@ -32,6 +32,8 @@ const C_HANGOUT: u64 = 16;
 const C_GIFS: u64 = 17;
 /// Stickers of every kind, for playback and the sticker popout.
 const C_STICKERS: u64 = 18;
+/// A second voice channel, to drag someone in voice to.
+const C_GAMING: u64 = 19;
 
 const G_VEN: u64 = 20;
 const C_VEN_CAT: u64 = 21;
@@ -480,6 +482,7 @@ fn ready() -> Value {
                     chan(C_STICKERS, 0, "stickers", Some(C_RUST_TEXT), 4),
                     chan(C_RUST_VOICE_CAT, 4, "Voice Channels", None, 1),
                     hangout,
+                    chan(C_GAMING, 2, "Gaming", Some(C_RUST_VOICE_CAT), 1),
                 ],
             },
             {
@@ -1085,6 +1088,14 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchNitro => em.emit(Event::Nitro(Ok(Vec::new()))),
             Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceSelfState { .. } | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
+            // Someone moved to another voice channel (dragged there): moved, as
+            // Discord's gateway then tells everyone.
+            Command::Api { tag, path, body: Some(body), .. } if path.starts_with("/guilds/") && path.contains("/members/") && body.get("channel_id").is_some() => {
+                let mut parts = path.split('/').skip(2);
+                let (guild, user) = (parts.next().unwrap_or_default().to_string(), parts.nth(1).unwrap_or_default().to_string());
+                dispatch(&em, "VOICE_STATE_UPDATE", json!({ "guild_id": guild, "user_id": user, "channel_id": body["channel_id"] }));
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+            }
             // Who reacted (the reaction tooltip).
             Command::Api { tag, path, .. } if path.contains("/reactions/") => {
                 em.emit(Event::Api { tag, result: Ok(json!([user(FERRIS), user(CLIPPY), user(CORRO)])) });

@@ -186,6 +186,18 @@ fn drag_began(ui: &Ui, resp: &Response) -> bool {
         })
 }
 
+/// While something is dragged in the channel list, near its top or bottom:
+/// scroll it.
+fn drag_autoscroll(ui: &Ui, pos: egui::Pos2) {
+    let clip = ui.clip_rect();
+    let (top_edge, bottom_edge) = (clip.top() + 40.0, clip.bottom() - 30.0);
+    if pos.y < top_edge {
+        ui.scroll_with_delta(vec2(0.0, ((top_edge - pos.y) * 0.35).min(18.0)));
+    } else if pos.y > bottom_edge {
+        ui.scroll_with_delta(vec2(0.0, -((pos.y - bottom_edge) * 0.35).min(18.0)));
+    }
+}
+
 /// Red "N" mention badge in a list row (Discord's: no ring).
 pub fn mention_badge(ui: &Ui, anchor: egui::Pos2, count: u32) {
     if count == 0 {
@@ -1353,14 +1365,7 @@ impl RustCord {
                 .min_by(|a, b| (a.0.center().y - pos.y).abs().total_cmp(&(b.0.center().y - pos.y).abs()))
                 .copied()
         };
-        // Near the top or bottom of the list: scroll it.
-        let clip = ui.clip_rect();
-        let (top_edge, bottom_edge) = (clip.top() + 40.0, clip.bottom() - 30.0);
-        if pos.y < top_edge {
-            ui.scroll_with_delta(vec2(0.0, ((top_edge - pos.y) * 0.35).min(18.0)));
-        } else if pos.y > bottom_edge {
-            ui.scroll_with_delta(vec2(0.0, -((pos.y - bottom_edge) * 0.35).min(18.0)));
-        }
+        drag_autoscroll(ui, pos);
         let brand = Color32::from_rgb(0x58, 0x65, 0xf2);
         if let Some((r, _, tcat)) = target {
             let after = pos.y > r.center().y;
@@ -1380,6 +1385,61 @@ impl RustCord {
             if let Some((r, tid, tcat)) = target {
                 self.move_channel(gid, dragged, tid, tcat, pos.y > r.center().y);
             }
+        }
+    }
+
+    /// While someone in voice is dragged: the voice channel under the pointer
+    /// lights up, their name follows the pointer, and letting go moves them
+    /// there on Discord (Move Members), or moves your own call.
+    fn voice_drag_ui(&mut self, ui: &mut Ui, gid: Id, targets: &[(Rect, Id)], t: &Theme) {
+        let Some((uid, from)) = self.voice_drag else { return };
+        let (pos, released, down, escape) =
+            ui.input(|i| (i.pointer.interact_pos(), i.pointer.any_released(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
+        // Let go of, cancelled, or they left that channel meanwhile.
+        let still_there = self.store.voice.get(&from).is_some_and(|v| v.contains(&uid));
+        if escape || (!down && !released) || !still_there {
+            self.voice_drag = None;
+            return;
+        }
+        let Some(pos) = pos else { return };
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        let target = targets.iter().find(|(r, id)| *id != from && r.contains(pos)).copied();
+        drag_autoscroll(ui, pos);
+        let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("voice_drag_layer")));
+        let brand = Color32::from_rgb(0x58, 0x65, 0xf2);
+        if let Some((r, _)) = target {
+            let r = Rect::from_min_max(pos2(r.left() + 8.0, r.top()), pos2(r.right() - 8.0, r.bottom()));
+            layer.rect(r, 4.0, brand.gamma_multiply(0.15), Stroke::new(2.0_f32, brand));
+        }
+        // Their name following the pointer.
+        let name = self
+            .store
+            .members
+            .get(&(gid, uid))
+            .and_then(|m| m.nick.clone())
+            .or_else(|| self.store.users.get(&uid).map(|u| u.display_name().to_string()))
+            .unwrap_or_default();
+        let g = layer.layout_no_wrap(name, FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+        let bubble = Rect::from_min_size(pos + vec2(14.0, 6.0), g.size() + vec2(16.0, 8.0));
+        layer.rect(bubble, 6.0, t.bg_floating, Stroke::new(1.0_f32, t.border_subtle));
+        layer.galley(bubble.min + vec2(8.0, 4.0), g, t.header_primary);
+        ui.ctx().request_repaint();
+        if released {
+            self.voice_drag = None;
+            if let Some((_, to)) = target {
+                self.move_to_voice(gid, uid, to);
+            }
+        }
+    }
+
+    /// Put someone in voice in another voice channel of the server: yourself
+    /// by moving your call, anyone else as Discord's Move Members does
+    /// (PATCH /guilds/{id}/members/{user}; a refusal shows as a toast).
+    fn move_to_voice(&mut self, gid: Id, uid: Id, to: Id) {
+        if Some(uid) == self.store.me_id() {
+            self.join_voice(to);
+        } else {
+            self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{gid}/members/{uid}"), Some(serde_json::json!({ "channel_id": to })));
         }
     }
 
@@ -1486,6 +1546,13 @@ impl RustCord {
         // Drag to move (with Manage Channels): where each row is, for the drop.
         let mut targets: Vec<(Rect, Id, bool)> = Vec::new();
         let mut drag_start: Option<Id> = None;
+        // Drag someone in voice to another voice channel: anyone with Move
+        // Members there, and you yourself. While it's dragged, where each voice
+        // channel is (its row and the people under it), for the drop.
+        let me = self.store.me_id();
+        let dragging_voice = self.voice_drag.is_some();
+        let mut voice_targets: Vec<(Rect, Id)> = Vec::new();
+        let mut voice_drag_start: Option<(Id, Id)> = None;
         match self.api_take("chan-reorder") {
             Some(Err(e)) => {
                 for (id, pos, parent) in std::mem::take(&mut self.guild_pages.reorder_undo) {
@@ -1589,6 +1656,10 @@ impl RustCord {
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
                     };
+                    let perms = ch.and_then(|c| self.store.channel_perms(c));
+                    let may = |p: u64| perms.map_or_else(|| self.store.has_perm(gid, p), |bits| bits & p != 0);
+                    let can_move_here = channel_kind::is_voice(*kind) && may(discord::model::permissions::MOVE_MEMBERS);
+                    let voice_target = dragging_voice && channel_kind::is_voice(*kind) && may(CONNECT);
                     let mut out = channel_row_ex(ui, t, selected, unread, muted, mentions, glyph, name, ex);
                     if can_manage {
                         out.resp = out.resp.interact(Sense::drag());
@@ -1596,6 +1667,9 @@ impl RustCord {
                         if drag_began(ui, &out.resp) {
                             drag_start = Some(*id);
                         }
+                    }
+                    if voice_target {
+                        voice_targets.push((out.resp.rect, *id));
                     }
                     if out.resp.hovered() && !selected {
                         hovered_channel = Some(*id);
@@ -1641,6 +1715,14 @@ impl RustCord {
                             let uname = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_else(|| crate::i18n::tr("Loading…").into());
                             let (r, vresp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::click());
                             let vresp = vresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let movable = can_move_here || Some(uid) == me;
+                            let vresp = if movable { vresp.interact(Sense::drag()) } else { vresp };
+                            if movable && drag_began(ui, &vresp) {
+                                voice_drag_start = Some((uid, *id));
+                            }
+                            if let Some(last) = voice_targets.last_mut().filter(|(_, c)| c == id) {
+                                last.0 = last.0.union(r);
+                            }
                             let row = Rect::from_min_max(pos2(r.left() + 36.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
                             if vresp.hovered() {
                                 ui.painter().rect_filled(row, 4.0, t.bg_hover);
@@ -1722,8 +1804,11 @@ impl RustCord {
         if let Some((uid, ch)) = watch_stream {
             self.watch_from_list(uid, ch);
         }
-        if let Some(id) = drag_start.filter(|_| self.channel_drag.is_none()) {
+        if let Some(id) = drag_start.filter(|_| self.channel_drag.is_none() && voice_drag_start.is_none()) {
             self.channel_drag = Some(id);
+        }
+        if let Some(d) = voice_drag_start.filter(|_| self.voice_drag.is_none() && self.channel_drag.is_none()) {
+            self.voice_drag = Some(d);
         }
         if let Some(id) = join_voice {
             // Discord web opens the call you switch to when you were looking at the one
@@ -1739,6 +1824,7 @@ impl RustCord {
             self.open_channel_menu(id, at);
         }
         self.channel_drag_ui(ui, gid, &targets, t);
+        self.voice_drag_ui(ui, gid, &voice_targets, t);
         if let Some(id) = select {
             // Picking a channel leaves Members / Server Boosts / Server Shop.
             self.guild_pages.open = None;

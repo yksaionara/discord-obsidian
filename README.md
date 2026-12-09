@@ -285,6 +285,7 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Voice channels and calls: mute, deafen, devices, volumes, Voice Isolation (noise suppression),
   echo cancellation (WebRTC's AEC3), ping stats and automatic rejoin
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
+- Drag someone in voice onto another voice channel to move them there (Move Members), or yourself to switch
 - Camera video in calls
 - Go Live: share a screen or window at 720p, 1080p or source quality, 15–60 fps, with audio
   (Windows 10 version 2004 or newer); watch other people's streams, up to four at once, each
