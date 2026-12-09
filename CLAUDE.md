@@ -21,8 +21,10 @@ Discord's API and gateway, `crates/voice` calls, Go Live and the camera,
   release of yksaionara/discord-obsidian as `Discord-Setup.exe`, with the
   version in `Cargo.toml` above the last. Every installed copy updates from
   there (`apps/rustcord/src/updater.rs`), the Discord Obsidian 0.5.x before
-  this base included. Publishing one reaches everyone's PC within a minute:
-  only the user publishes.
+  this base included. Running the Windows workflow by hand with "draft
+  release" ticked puts the installer on a draft release of that version;
+  publishing it reaches everyone's PC within a minute, so only the user
+  publishes (on GitHub's Releases page).
 - Calls keep the Drover-style preamble (`crates/voice/src/transport.rs`,
   `send_preamble`) that gets them through the UAE's blocking, and Go Live
   offers up to 360 fps (`voice::STREAM_FPS`).
