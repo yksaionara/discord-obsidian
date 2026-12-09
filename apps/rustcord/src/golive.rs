@@ -147,11 +147,16 @@ pub struct GoLiveUi {
     /// Discord's grid view: no stage, every tile the same size, the streams
     /// you watch playing in theirs.
     pub stream_grid: bool,
+    /// Your stream being switched to another source, quality or audio (Change
+    /// Stream, Stream Quality, Share Stream Audio): what it becomes, once the
+    /// new capture has started.
+    changing: Option<std::sync::mpsc::Receiver<Result<(voice::ScreenSource, voice::StreamQuality, bool), &'static str>>>,
 }
 
 /// What happened to one stream on the stage this frame.
 #[derive(Default)]
 struct StreamCell {
+    /// Double-clicked, or its full-screen button clicked.
     double_clicked: bool,
     close: bool,
     menu_at: Option<egui::Pos2>,
@@ -167,6 +172,8 @@ pub struct SharePicker {
     quality: voice::StreamQuality,
     audio: bool,
     opened: u64,
+    /// Change Stream: picking switches the stream you're live with.
+    changing: bool,
 }
 
 enum PickerMsg {
@@ -197,6 +204,16 @@ pub(crate) fn fit(outer: Rect, w: f32, h: f32) -> Rect {
     Rect::from_center_size(outer.center(), vec2(w * scale, h * scale))
 }
 
+/// The full-screen button on a stream's picture, bottom-right, for while the
+/// pointer is on the picture. True when clicked.
+pub fn fullscreen_button(ui: &mut Ui, over: Rect, id: egui::Id, on: bool) -> bool {
+    let b = Rect::from_min_size(pos2(over.right() - 10.0 - 32.0, over.bottom() - 10.0 - 32.0), vec2(32.0, 32.0));
+    let r = ui.interact(b, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    ui.painter().rect_filled(b, 8.0, Color32::from_black_alpha(if r.hovered() { 225 } else { 160 }));
+    ui.painter().text(b.center(), Align2::CENTER_CENTER, if on { EXIT_FULLSCREEN } else { FULLSCREEN }, icon_font(15.0), Color32::WHITE);
+    r.on_hover_text(crate::i18n::tr(if on { "Exit Full Screen" } else { "Full Screen" })).clicked()
+}
+
 /// Discord's red "LIVE" pill; returns its width.
 pub fn paint_live(p: &egui::Painter, left_center: egui::Pos2, size: f32) -> f32 {
     let font = FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
@@ -216,7 +233,18 @@ impl RustCord {
     }
 
     pub fn open_share_picker(&mut self) {
-        if !self.can_go_live() {
+        self.open_share_picker_for(false);
+    }
+
+    /// Discord's "Change Stream": the picker, on what you share now, switching
+    /// your stream to what you pick without ending it.
+    pub fn open_change_stream(&mut self) {
+        self.open_share_picker_for(true);
+    }
+
+    fn open_share_picker_for(&mut self, changing: bool) {
+        let current = self.go_live.as_ref().map(|g| (g.source.id.clone(), g.quality, g.audio));
+        if changing != current.is_some() || (!changing && !self.can_go_live()) {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -241,17 +269,86 @@ impl RustCord {
             rx,
             thumbs: HashMap::new(),
             windows_tab: false,
-            selected: None,
-            // Discord's default with Nitro, for everyone: as in Discord
-            // Obsidian, every quality is offered with or without Nitro.
-            quality: voice::StreamQuality { max_height: 1080, fps: 60 },
-            audio: true,
+            // Changing: what's shared now (found once the list is in).
+            selected: current.as_ref().map(|(id, _, _)| id.clone()),
+            // As shared now, or as last gone live with (Discord's 1080p60 the first time).
+            quality: current.as_ref().map_or_else(|| self.stream_quality_pref(), |(_, q, _)| *q),
+            audio: current.as_ref().map_or(self.voice_ui.prefs.stream_audio, |(_, _, a)| *a),
             opened: self.ctx.cumulative_pass_nr(),
+            changing,
         });
+    }
+
+    /// Switch your stream to `source` at `quality`, with or without its audio,
+    /// without ending it (viewers keep watching). The new capture starts in the
+    /// background; until then the stream goes on as it was.
+    pub fn change_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+        let Some(g) = self.go_live.as_ref() else { return };
+        if g.source.id == source.id && g.quality == quality && g.audio == audio {
+            return;
+        }
+        let Some(handle) = g.handle.clone() else {
+            // Not connected yet: nobody is watching, so start over with it.
+            self.stop_go_live();
+            self.start_go_live(source, quality, audio);
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        let spawned = std::thread::Builder::new().name("rustcord-change-stream".into()).spawn(move || {
+            let result = handle.change(&source, quality, audio).map(|()| (source, quality, audio));
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        if spawned.is_ok() {
+            self.golive_ui.changing = Some(rx);
+        }
+    }
+
+    /// A stream switch that finished: what you share now, or why it couldn't.
+    fn poll_change_stream(&mut self) {
+        let Some(rx) = self.golive_ui.changing.as_ref() else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("The stream has ended"),
+        };
+        self.golive_ui.changing = None;
+        match result {
+            Ok((source, quality, audio)) => {
+                self.remember_stream_choice(quality, audio);
+                if let Some(g) = self.go_live.as_mut() {
+                    log::info!("go live: now sharing {} at {}p{} (audio {audio})", source.name, quality.max_height, quality.fps);
+                    (g.source, g.quality, g.audio) = (source, quality, audio);
+                }
+            }
+            // The stream itself ended: that has its own notice.
+            Err(_) if self.go_live.is_none() => {}
+            Err(e) => self.toast(crate::i18n::trf("Couldn't change the stream: {e}", &[("e", &e)]), true),
+        }
+    }
+
+    /// The resolution and frame rate last gone live with, for the picker: ones
+    /// the picker offers, or Discord's 1080p60.
+    fn stream_quality_pref(&self) -> voice::StreamQuality {
+        let p = &self.voice_ui.prefs;
+        let max_height = if [720, 1080, 1440, 0].contains(&p.stream_height) { p.stream_height } else { 1080 };
+        let fps = if voice::STREAM_FPS.contains(&p.stream_fps) { p.stream_fps } else { 60 };
+        voice::StreamQuality { max_height, fps }
+    }
+
+    /// Keep the quality and Share Audio gone live with for next time.
+    fn remember_stream_choice(&mut self, quality: voice::StreamQuality, audio: bool) {
+        let p = &mut self.voice_ui.prefs;
+        if (p.stream_height, p.stream_fps, p.stream_audio) != (quality.max_height, quality.fps, audio) {
+            (p.stream_height, p.stream_fps, p.stream_audio) = (quality.max_height, quality.fps, audio);
+            self.voice_ui.changed();
+        }
     }
 
     /// Op 18: ask Discord for a stream in the call you're in.
     fn start_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+        self.remember_stream_choice(quality, audio);
         let Some(me) = self.store.me_id() else { return };
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join a voice channel to stream."), true);
@@ -562,6 +659,7 @@ impl RustCord {
 
     /// Setup timeouts and new video frames; cheap, every frame.
     pub fn streams_tick(&mut self) {
+        self.poll_change_stream();
         let now = Instant::now();
         if self.go_live.as_ref().is_some_and(|g| !g.connected && now >= g.requested_at + SETUP_TIMEOUT) {
             self.stop_go_live();
@@ -766,8 +864,10 @@ impl RustCord {
                 out.close = r.on_hover_text(crate::i18n::tr("Stop Watching")).clicked();
             }
         }
-        // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
-        out.double_clicked = resp.double_clicked();
+        // Double-click the picture, or its button: full screen, like Discord.
+        // Right-click: the stream's menu.
+        let button = hovered && tex.is_some() && fullscreen_button(ui, rect, egui::Id::new(("watch_fullscreen_button", streamer.0)), false);
+        out.double_clicked = resp.double_clicked() || button;
         if resp.secondary_clicked() {
             out.menu_at = Some(resp.interact_pointer_pos().unwrap_or(rect.center()));
         }
@@ -838,6 +938,7 @@ impl RustCord {
             }
             if ui.rect_contains_pointer(r) {
                 ui.painter().text(pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
+                leave |= fullscreen_button(ui, r.shrink(10.0), egui::Id::new("watch_fullscreen_exit"), true);
             }
             leave |= resp.double_clicked();
             if resp.secondary_clicked() {
@@ -1029,9 +1130,13 @@ impl RustCord {
         while let Ok(msg) = pk.rx.try_recv() {
             match msg {
                 PickerMsg::Sources(s) => {
-                    // Start on Screens; preselect the first one.
+                    // Start on Screens; preselect the first one (Change Stream: what's
+                    // shared now, on its tab).
                     if let Ok(list) = &s {
-                        pk.selected = list.iter().find(|s| !s.is_window).or(list.first()).map(|s| s.id.clone());
+                        match pk.selected.as_ref().and_then(|id| list.iter().find(|s| &s.id == id)) {
+                            Some(current) => pk.windows_tab = current.is_window,
+                            None => pk.selected = list.iter().find(|s| !s.is_window).or(list.first()).map(|s| s.id.clone()),
+                        }
                     }
                     pk.sources = Some(s);
                 }
@@ -1063,7 +1168,7 @@ impl RustCord {
                 .show(ui, |ui| {
                     ui.set_width(620.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(crate::i18n::tr("Screen Share")).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr(if pk.changing { "Change Stream" } else { "Screen Share" })).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (x, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                             let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1187,7 +1292,7 @@ impl RustCord {
                             let enabled = chosen.is_some();
                             let b = ui.add_enabled(
                                 enabled,
-                                egui::Button::new(RichText::new("Go Live").font(FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(Color32::WHITE))
+                                egui::Button::new(RichText::new(crate::i18n::tr(if pk.changing { "Change Stream" } else { "Go Live" })).font(FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(Color32::WHITE))
                                     .fill(t.accent)
                                     .rounding(8.0)
                                     .min_size(vec2(110.0, 38.0)),
@@ -1205,8 +1310,12 @@ impl RustCord {
                 });
         });
         if let Some((s, q, a)) = go {
-            self.share_picker = None;
-            self.start_go_live(s, q, a);
+            let changing = self.share_picker.take().is_some_and(|pk| pk.changing);
+            if changing {
+                self.change_go_live(s, q, a);
+            } else {
+                self.start_go_live(s, q, a);
+            }
         } else if close {
             self.share_picker = None;
         }

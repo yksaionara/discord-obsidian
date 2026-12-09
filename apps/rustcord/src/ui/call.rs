@@ -377,6 +377,9 @@ impl RustCord {
         let (cols, size) = tile_grid(n, grid.size(), TILE_GAP);
         let mut clicked: Option<(usize, egui::Pos2)> = None;
         let mut menu: Option<(Id, egui::Pos2)> = None;
+        // A stream you watch playing in its tile: full screen from its own button.
+        let mut fullscreen: Option<Id> = None;
+        let playing = |id: Id| Some(id) != on_stage && watched.iter().any(|(s, frame)| *s == id && frame.is_some());
         let mut grid_bottom = area.bottom() - below;
         if size.x >= MIN_TILE_W {
             let rows = n.div_ceil(cols);
@@ -389,7 +392,9 @@ impl RustCord {
                 let row_w = in_row as f32 * size.x + (in_row - 1) as f32 * TILE_GAP;
                 let min = pos2(grid.center().x - row_w / 2.0 + col as f32 * (size.x + TILE_GAP), top + row as f32 * (size.y + TILE_GAP));
                 let resp = paint_tile(ui, t, Rect::from_min_size(min, size), tile);
-                if resp.clicked() {
+                if playing(tile.id) && resp.hovered() && crate::golive::fullscreen_button(ui, resp.rect, egui::Id::new(("tile_fullscreen", tile.id.0)), false) {
+                    fullscreen = Some(tile.id);
+                } else if resp.clicked() {
                     clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
                 }
                 if resp.secondary_clicked() {
@@ -409,7 +414,9 @@ impl RustCord {
                 for (i, tile) in tiles.iter().enumerate() {
                     let min = pos2(left + (i % cols) as f32 * (size.x + TILE_GAP), space.top() + (i / cols) as f32 * (size.y + TILE_GAP));
                     let resp = paint_tile(ui, t, Rect::from_min_size(min, size), tile);
-                    if resp.clicked() {
+                    if playing(tile.id) && resp.hovered() && crate::golive::fullscreen_button(ui, resp.rect, egui::Id::new(("tile_fullscreen", tile.id.0)), false) {
+                        fullscreen = Some(tile.id);
+                    } else if resp.clicked() {
                         clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
                     }
                     if resp.secondary_clicked() {
@@ -420,6 +427,9 @@ impl RustCord {
         }
         if let Some((uid, at)) = menu {
             self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
+        }
+        if let Some(streamer) = fullscreen {
+            self.toggle_watch_fullscreen(streamer);
         }
         if let Some((i, at)) = clicked {
             if watched.iter().any(|(s, _)| *s == tiles[i].id) {
@@ -567,14 +577,14 @@ impl RustCord {
         let live = self.go_live.is_some();
         let can_share = live || self.can_go_live();
         let (fill, hover, tip) = if live {
-            (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Stop Streaming")
+            (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Stream options")
         } else {
             (Color32::TRANSPARENT, overlay(0.16), if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" })
         };
         let sr = square_button(ui, slot(1), egui::Id::new("call_share"), fill, hover, crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
         if sr.clicked() {
             if live {
-                self.stop_go_live();
+                self.toggle_voice_menu(VoiceMenuKind::GoLive, sr.rect);
             } else {
                 self.open_share_picker();
             }

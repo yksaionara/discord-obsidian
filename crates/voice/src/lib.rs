@@ -842,6 +842,8 @@ struct StreamInner {
     stopper: Stopper,
     /// Capture and encoding; dropping it stops them.
     worker: Mutex<Option<screen::Worker>>,
+    /// A replacement capture for the running stream (`StreamHandle::change`).
+    swap: tokio::sync::mpsc::UnboundedSender<screen::Video>,
     preview: video_receive::VideoSink,
     preview_wanted: Arc<AtomicBool>,
 }
@@ -873,6 +875,31 @@ impl StreamHandle {
     /// before sending and keyframes viewers requested. Zeros until capture starts.
     pub fn stats(&self) -> StreamStats {
         self.inner.preview.stats.snapshot()
+    }
+    /// Share `source` at `quality`, with or without system audio, in place of what is
+    /// shared now, without ending the stream: viewers keep watching. Blocks while the new
+    /// capture starts (call it off the UI thread); if it can't, the share goes on as it
+    /// was and the reason is returned.
+    pub fn change(&self, source: &ScreenSource, quality: StreamQuality, with_audio: bool) -> Result<(), &'static str> {
+        let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
+        let size = screen::source_size(id)?;
+        let settings = screen::Settings::new(id, size, quality, with_audio)?;
+        let inner = &self.inner;
+        let (worker, video) = screen::Worker::start(settings, inner.preview.clone(), inner.preview_wanted.clone())?;
+        let mut slot = inner.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.stopper.stopping() {
+            return Err("The stream has ended");
+        }
+        if slot.is_none() {
+            return Err("The stream is still starting");
+        }
+        // The replacement is queued before the old capture stops, so the transport finds
+        // it when the old queue closes.
+        inner.swap.send(video).map_err(|_| "The stream has ended")?;
+        let old = slot.replace(worker);
+        drop(slot);
+        drop(old);
+        Ok(())
     }
 }
 impl Drop for StreamHandle {
@@ -946,9 +973,11 @@ impl VoiceHandle {
         let (stopper, mut stop) = Stopper::new();
         let preview = video_receive::Output::new(wake);
         let preview_wanted = Arc::new(AtomicBool::new(true));
+        let (swap, swaps) = tokio::sync::mpsc::unbounded_channel();
         let inner = Arc::new(StreamInner {
             stopper,
             worker: Mutex::new(None),
+            swap,
             preview: preview.clone(),
             preview_wanted: preview_wanted.clone(),
         });
@@ -989,6 +1018,7 @@ impl VoiceHandle {
                         credentials,
                         identity,
                         Some(video),
+                        Some(swaps),
                         None,
                         None,
                         move |status| forward_stream(status, &emitter, &connected),
@@ -1073,6 +1103,7 @@ impl VoiceHandle {
                     stream::run_stream(
                         credentials,
                         identity,
+                        None,
                         None,
                         Some(output),
                         audio,

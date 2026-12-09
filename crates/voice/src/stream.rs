@@ -167,6 +167,52 @@ impl StreamAudio {
     }
 }
 
+/// Shared system audio's encoder, for a share that sends it: 20 ms stereo Opus frames
+/// on the stream's own audio SSRC.
+fn share_audio_for(video: Option<&crate::screen::Video>) -> Result<Option<StreamAudio>, &'static str> {
+    if video.is_none_or(|video| video.audio.is_none()) {
+        return Ok(None);
+    }
+    let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Audio)
+        .map_err(|_| "Stream audio encoder initialization failed")?;
+    encoder
+        .set_bitrate(Bitrate::Bits(128_000))
+        .map_err(|_| "Stream audio bitrate configuration failed")?;
+    Ok(Some(StreamAudio {
+        encoder,
+        pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
+        speaking: false,
+        last_tick: Instant::now(),
+    }))
+}
+
+/// Put `next` in the place of the share being sent: its own readiness, bitrate ceiling
+/// and system audio, re-announced (op 12 with its size and rate, then a keyframe) on the
+/// next tick as after a rekey.
+#[allow(clippy::too_many_arguments)]
+fn swap_video(
+    video: &mut Option<crate::screen::Video>,
+    next: crate::screen::Video,
+    ready: &mut Option<StreamReady>,
+    share_audio: &mut Option<StreamAudio>,
+    rate: &mut crate::video::Rate,
+    announced: &mut bool,
+    awaiting_keyframe: &mut bool,
+) -> Result<(), &'static str> {
+    // The new capture waits, unsent, until it is announced.
+    *ready = Some(StreamReady::new(next.ready.clone()));
+    if next.audio.is_none() {
+        *share_audio = None;
+    } else if share_audio.is_none() {
+        *share_audio = share_audio_for(Some(&next))?;
+    }
+    *rate = crate::video::Rate::new(next.settings.bit_rate(), Instant::now());
+    *video = Some(next);
+    *announced = false;
+    *awaiting_keyframe = true;
+    Ok(())
+}
+
 fn soundshare_announcement(audio: &mut Option<StreamAudio>, ssrc: u32) -> Option<Value> {
     let audio = audio.as_mut()?;
     audio.speaking = true;
@@ -373,6 +419,11 @@ fn invalidate_stream(video: &mut Option<crate::screen::Video>, audio: &mut Optio
 
 /// Send your screen (`video`) or watch a stream (`sink`, `audio`) until stopped or failed.
 ///
+/// While sending, a capture that arrives on `swaps` replaces `video` without ending the
+/// stream (another source, quality or system audio): it is announced to Discord as a
+/// fresh share, so viewers keep watching. The old capture's queue closing after its
+/// replacement arrived is that handover, not the end of the share.
+///
 /// `credentials.server` is the stream RTC server ID. Discord has not documented the
 /// stream MLS group mapping; the `rtc_server_id - 1` mapping is implementation evidence only.
 #[allow(clippy::too_many_arguments)] // Media inputs plus the loopback-only test endpoint.
@@ -380,6 +431,7 @@ pub(crate) async fn run_stream(
     credentials: StreamCredentials,
     identity: Arc<Identity>,
     mut video: Option<crate::screen::Video>,
+    mut swaps: Option<tokio::sync::mpsc::UnboundedReceiver<crate::screen::Video>>,
     sink: Option<VideoSink>,
     audio: Option<SyncSender<PlaybackFrame>>,
     emit: impl Fn(StreamStatus),
@@ -408,30 +460,14 @@ pub(crate) async fn run_stream(
     let mut receive_reports = crate::video_feedback::ReceiveReports::new(Instant::now().into_std());
     let mut watch = VideoWatch::new();
     let mut receive_tick = Instant::now();
-    // Shared system audio: 20 ms stereo Opus frames on the stream's own audio SSRC.
-    let mut share_audio = match video.as_ref().and_then(|video| video.audio.as_ref()) {
-        Some(_) => {
-            let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Audio)
-                .map_err(|_| "Stream audio encoder initialization failed")?;
-            encoder
-                .set_bitrate(Bitrate::Bits(128_000))
-                .map_err(|_| "Stream audio bitrate configuration failed")?;
-            Some(StreamAudio {
-                encoder,
-                pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
-                speaking: false,
-                last_tick: Instant::now(),
-            })
-        }
-        None => None,
-    };
+    let mut share_audio = share_audio_for(video.as_ref())?;
     // Audio has its own RTP sequence space; the video SSRC keeps `sequence`.
     let mut audio_encoded = [0u8; 1275];
     getrandom::fill(&mut audio_encoded[..2]).map_err(|_| "Stream random initialization failed")?;
     let mut audio_sequence = u16::from_be_bytes([audio_encoded[0], audio_encoded[1]]);
     let mut audio_timestamp = 0u32;
     let group = dave_group(credentials.server)?;
-    let _ready = video
+    let mut _ready = video
         .as_ref()
         .map(|video| StreamReady::new(video.ready.clone()));
     let tls = tls_connector()?;
@@ -765,6 +801,14 @@ pub(crate) async fn run_stream(
                 }
                 audio_timestamp = audio_timestamp.wrapping_add(960);
             }
+            Some(next) = async {
+                match swaps.as_mut() {
+                    Some(swaps) => swaps.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut rate, &mut announced, &mut awaiting_keyframe)?;
+            }
             frame = async {
                 match video.as_mut() {
                     Some(video) => video.frames.recv().await,
@@ -772,6 +816,11 @@ pub(crate) async fn run_stream(
                 }
             }, if outgoing.is_empty() => {
                 let Some(frame) = frame else {
+                    // The capture being replaced closes its queue once its successor is queued.
+                    if let Some(next) = swaps.as_mut().and_then(|swaps| swaps.try_recv().ok()) {
+                        swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut rate, &mut announced, &mut awaiting_keyframe)?;
+                        continue;
+                    }
                     // Capture ended; its reason was recorded before the queue closed.
                     let failure = video.as_ref().and_then(|video| video.failure.get().copied());
                     return Err(failure.unwrap_or("Screen capture stopped"));

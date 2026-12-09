@@ -43,6 +43,9 @@ pub enum VoiceMenuKind {
     Stream(Id),
     /// The channel header's bell: mute the channel, its notification level.
     Notify(Id),
+    /// The screen-share button while you're live (user panel or call bar):
+    /// Stop Streaming, Change Stream, Stream Quality, Share Stream Audio.
+    GoLive,
 }
 
 impl VoiceMenuKind {
@@ -59,6 +62,8 @@ pub enum Sub {
     OutputDevice,
     /// "Mute Channel" durations.
     MuteFor,
+    /// Your stream's resolution and frame rate.
+    StreamQuality,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +107,11 @@ enum Act {
     MuteChannel(Id, Option<i64>),
     /// A channel's notification level (3: use the category / server default).
     ChannelNotify(Id, u8),
+    StopStreaming,
+    ChangeStream,
+    /// Your stream's (resolution, frame rate) or Share Stream Audio.
+    StreamQuality(voice::StreamQuality),
+    ShareStreamAudio(bool),
 }
 
 fn label_font() -> FontId {
@@ -345,6 +355,12 @@ impl RustCord {
             self.voice_ui.menu = None;
             return;
         }
+        // Your stream's menu goes with your stream.
+        let live = self.go_live.as_ref().map(|g| (g.quality, g.audio));
+        if menu.kind == VoiceMenuKind::GoLive && live.is_none() {
+            self.voice_ui.menu = None;
+            return;
+        }
         // The call bar's menus go with the call view.
         if menu.kind.in_call_view() && (self.voice_ui.menu_drawn + 1 < frame || self.voice.is_none()) {
             self.voice_ui.menu = None;
@@ -398,7 +414,7 @@ impl RustCord {
 
         let (pivot, pos) = match kind {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
-            VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
+            VoiceMenuKind::CallMic | VoiceMenuKind::GoLive => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
             VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
@@ -442,6 +458,32 @@ impl RustCord {
                             }
                         }
                         VoiceMenuKind::Output => sub(ui, Sub::OutputDevice, "Output Device", &out_sub),
+                        VoiceMenuKind::GoLive => {
+                            let Some((quality, audio)) = live else { return };
+                            let r = item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true);
+                            if r.hovered() {
+                                clear_sub = true;
+                            }
+                            if r.clicked() {
+                                acts.push(Act::StopStreaming);
+                            }
+                            let r = item_row(ui, &t, None, "Change Stream", false);
+                            if r.hovered() {
+                                clear_sub = true;
+                            }
+                            if r.clicked() {
+                                acts.push(Act::ChangeStream);
+                            }
+                            let res = if quality.max_height == 0 { crate::i18n::tr("Source").to_string() } else { format!("{}p", quality.max_height) };
+                            sub(ui, Sub::StreamQuality, "Stream Quality", &format!("{res} {}FPS", quality.fps));
+                            let r = check_row(ui, &t, "Share Stream Audio", audio);
+                            if r.hovered() {
+                                clear_sub = true;
+                            }
+                            if r.clicked() {
+                                acts.push(Act::ShareStreamAudio(!audio));
+                            }
+                        }
                         VoiceMenuKind::Notify(_) => {
                             if let Some((ch, muted, _)) = notify_state {
                                 if muted {
@@ -546,6 +588,8 @@ impl RustCord {
                                 acts.push(Act::StopWatching(streamer));
                             }
                         }
+                        // Drawn with the submenu rows above.
+                        VoiceMenuKind::GoLive => {}
                         VoiceMenuKind::Notify(_) => {
                             let Some((ch, _, level)) = notify_state else { return };
                             separator(ui, &t);
@@ -637,7 +681,7 @@ impl RustCord {
             let choices = match which {
                 Sub::InputDevice => Some(self.voice_ui.device_choices(true)),
                 Sub::OutputDevice => Some(self.voice_ui.device_choices(false)),
-                Sub::InputProfile | Sub::MuteFor => None,
+                Sub::InputProfile | Sub::MuteFor | Sub::StreamQuality => None,
             };
             let loading = self.voice_ui.devices.is_none();
             // Wide enough for the longest device name (Discord's grows too).
@@ -657,6 +701,26 @@ impl RustCord {
                             }
                             if loading {
                                 ui.label(egui::RichText::new(crate::i18n::tr("  Looking for devices…")).size(13.0).color(t.text_muted));
+                            }
+                        }
+                        None if which == Sub::StreamQuality => {
+                            let Some((quality, _)) = live else { return };
+                            let heading = |ui: &mut Ui, text: &str| {
+                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                                ui.painter().text(pos2(r.left() + 8.0, r.center().y + 2.0), Align2::LEFT_CENTER, crate::i18n::tr(text), FontId::new(11.5, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_secondary);
+                            };
+                            heading(ui, "RESOLUTION");
+                            for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
+                                if radio_row(ui, &t, label, quality.max_height == h).clicked() && quality.max_height != h {
+                                    acts.push(Act::StreamQuality(voice::StreamQuality { max_height: h, ..quality }));
+                                }
+                            }
+                            separator(ui, &t);
+                            heading(ui, "FRAME RATE");
+                            for fps in voice::STREAM_FPS {
+                                if radio_row(ui, &t, &format!("{fps} FPS"), quality.fps == fps).clicked() && quality.fps != fps {
+                                    acts.push(Act::StreamQuality(voice::StreamQuality { fps, ..quality }));
+                                }
                             }
                         }
                         None if which == Sub::MuteFor => {
@@ -833,6 +897,28 @@ impl RustCord {
                 }
                 Act::ChannelNotify(ch, n) => {
                     self.set_channel_notify(ch, n);
+                    close = true;
+                }
+                Act::StopStreaming => {
+                    self.stop_go_live();
+                    close = true;
+                }
+                Act::ChangeStream => {
+                    self.open_change_stream();
+                    close = true;
+                }
+                Act::StreamQuality(quality) => {
+                    if let Some(g) = self.go_live.as_ref() {
+                        let (source, audio) = (g.source.clone(), g.audio);
+                        self.change_go_live(source, quality, audio);
+                    }
+                    close = true;
+                }
+                Act::ShareStreamAudio(on) => {
+                    if let Some(g) = self.go_live.as_ref() {
+                        let (source, quality) = (g.source.clone(), g.quality);
+                        self.change_go_live(source, quality, on);
+                    }
                     close = true;
                 }
             }

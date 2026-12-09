@@ -153,11 +153,13 @@ async fn exchange() {
     };
     let sender_url = url.clone();
     let (sender_status, mut sender_statuses) = tokio::sync::mpsc::unbounded_channel();
+    let (swap, swaps) = tokio::sync::mpsc::unbounded_channel();
     let sender = tokio::spawn(async move {
         run_stream(
             credentials(1),
             Identity::generate(),
             Some(video),
+            Some(swaps),
             None,
             None,
             move |status| {
@@ -179,6 +181,7 @@ async fn exchange() {
         run_stream(
             credentials(2),
             Identity::generate(),
+            None,
             None,
             Some(viewer_sink),
             Some(playback_tx),
@@ -422,6 +425,54 @@ async fn exchange() {
         (picture.width, picture.height, picture.rgba.len()),
         (320, 240, 320 * 240 * 4)
     );
+    // Changing what's shared mid-stream (another source, quality or audio): the
+    // replacement is announced with its own size and rate, and only it may send.
+    let (_second_tx, second_frames) = tokio::sync::mpsc::channel(3);
+    let second_ready = Arc::new(AtomicBool::new(false));
+    swap.send(Video {
+        settings: Settings {
+            source: SourceId::Display(2),
+            width: 640,
+            height: 360,
+            fps: 120,
+            cursor: false,
+            audio: false,
+        },
+        frames: second_frames,
+        ready: second_ready.clone(),
+        keyframe: Arc::new(AtomicBool::new(false)),
+        bitrate: Arc::new(AtomicU32::new(4_000_000)),
+        audio: None,
+        audio_epoch: Arc::new(AtomicU64::new(0)),
+        failure: Arc::new(OnceLock::new()),
+        stats: Arc::default(),
+    })
+    .unwrap();
+    drop(frames_tx);
+    let reannounced = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Text(text) = message(&mut send_ws).await {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["op"] == 12 {
+                    return value;
+                }
+            }
+        }
+    })
+    .await
+    .expect("The replacement share was not announced");
+    assert_eq!(reannounced["d"]["video_ssrc"], 51);
+    assert_eq!(reannounced["d"]["streams"][0]["max_resolution"]["width"], 640);
+    assert_eq!(reannounced["d"]["streams"][0]["max_framerate"], 120);
+    timeout(Duration::from_secs(1), async {
+        while !second_ready.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("The replacement share never became ready");
+    assert!(!ready.load(Ordering::Acquire), "the replaced share must not send");
+    assert!(!sender.is_finished());
     send_ws.close(None).await.unwrap();
     view_ws.close(None).await.unwrap();
     assert_eq!(
@@ -476,6 +527,7 @@ async fn capture_failure_ends_the_stream_with_its_reason() {
         Some(video),
         None,
         None,
+        None,
         |_| {},
         url,
         true,
@@ -486,6 +538,68 @@ async fn capture_failure_ends_the_stream_with_its_reason() {
         .set("The selected screen or window stopped sharing")
         .unwrap();
     drop(frames_tx);
+    assert_eq!(
+        timeout(Duration::from_secs(5), sender)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err("The selected screen or window stopped sharing")
+    );
+}
+
+#[tokio::test]
+async fn a_replacement_capture_takes_over_without_ending_the_stream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let share = |width: u32, fps: u32| {
+        let (frames_tx, frames) = tokio::sync::mpsc::channel(3);
+        let failure = Arc::new(OnceLock::new());
+        let video = Video {
+            settings: Settings {
+                source: SourceId::Display(1),
+                width,
+                height: width * 9 / 16,
+                fps,
+                cursor: false,
+                audio: false,
+            },
+            frames,
+            ready: Arc::new(AtomicBool::new(false)),
+            keyframe: Arc::new(AtomicBool::new(true)),
+            bitrate: Arc::new(AtomicU32::new(4_000_000)),
+            audio: None,
+            audio_epoch: Arc::new(AtomicU64::new(0)),
+            failure: failure.clone(),
+            stats: Arc::default(),
+        };
+        (video, frames_tx, failure)
+    };
+    let (first, first_tx, _) = share(1280, 60);
+    let (second, second_tx, second_failure) = share(1920, 240);
+    let (swap, swaps) = tokio::sync::mpsc::unbounded_channel();
+    let sender = tokio::spawn(run_stream(
+        credentials(1),
+        Identity::generate(),
+        Some(first),
+        Some(swaps),
+        None,
+        None,
+        |_| {},
+        url,
+        true,
+    ));
+    let (tcp, _) = listener.accept().await.unwrap();
+    let _ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+    // As `StreamHandle::change` does: the replacement first, then the old capture stops.
+    swap.send(second).unwrap();
+    drop(first_tx);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!sender.is_finished(), "the old capture closing must not end the stream");
+    // The replacement's own end does end it, with its own reason.
+    second_failure
+        .set("The selected screen or window stopped sharing")
+        .unwrap();
+    drop(second_tx);
     assert_eq!(
         timeout(Duration::from_secs(5), sender)
             .await

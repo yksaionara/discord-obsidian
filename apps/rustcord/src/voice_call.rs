@@ -217,6 +217,11 @@ pub struct VoicePrefs {
     pub always_preview_video: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
+    /// The Screen Share picker's resolution (a height, 0: Source), frame rate
+    /// and Share Audio as last gone live with, like Discord keeps them.
+    pub stream_height: u32,
+    pub stream_fps: u32,
+    pub stream_audio: bool,
 }
 
 impl Default for VoicePrefs {
@@ -248,6 +253,11 @@ impl Default for VoicePrefs {
             camera_device_name: None,
             always_preview_video: false,
             video_hardware_acceleration: true,
+            // Discord's default with Nitro, for everyone (every quality is
+            // offered with or without Nitro).
+            stream_height: 1080,
+            stream_fps: 60,
+            stream_audio: true,
         }
     }
 }
@@ -1246,7 +1256,7 @@ impl RustCord {
         ui.painter().rect_stroke(share, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
         let fg = if live { Color32::WHITE } else if can_share { t.header_primary } else { t.text_muted };
         ui.painter().text(share.center(), Align2::CENTER_CENTER, crate::golive::SCREEN, icon_font(18.0), fg);
-        let tip = if live { "Stop Streaming" } else if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" };
+        let tip = if live { "Stream options" } else if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" };
         let share_clicked = sr.on_hover_text(crate::i18n::tr(tip)).clicked();
         let sb = Rect::from_min_size(pos2(share.right() + 8.0, row.top()), vec2(w, 32.0));
         let br = ui.interact(sb, egui::Id::new("voice_panel_soundboard"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1260,7 +1270,7 @@ impl RustCord {
         }
         if share_clicked {
             if live {
-                self.stop_go_live();
+                self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::GoLive, share);
             } else {
                 self.open_share_picker();
             }
