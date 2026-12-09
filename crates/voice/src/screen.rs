@@ -634,8 +634,8 @@ struct ScreenEncoder {
     restart: bool,
 }
 
-/// The GPU encoder's setup for a share: tuned (peak-constrained VBR, quality by frame rate,
-/// keyframes a minute apart) unless `plain` (constant bitrate, keyframes 5 s apart).
+/// The GPU encoder's setup for a share, at a constant bitrate: tuned (quality by frame rate,
+/// keyframes a minute apart) unless `plain` (the encoder's own quality, keyframes 5 s apart).
 #[cfg(target_os = "windows")]
 fn hardware_config(settings: Settings, bitrate: u32, plain: bool) -> hardware::Config {
     hardware::Config {

@@ -161,7 +161,14 @@ pub(crate) struct Rate {
     nacked: u32,
     sent_packets: u32,
     sent_bytes: u64,
+    /// Seconds since the rate was last logged, and the most lost (as a fraction) and sent
+    /// (bit/s) meanwhile.
+    logged: u32,
+    worst_loss: f64,
+    most_sent: f64,
 }
+/// Seconds between log lines of where the rate stands.
+const LOG_EVERY: u32 = 10;
 impl Rate {
     pub fn new(maximum: u32, now: Instant) -> Self {
         Self {
@@ -174,6 +181,9 @@ impl Rate {
             nacked: 0,
             sent_packets: 0,
             sent_bytes: 0,
+            logged: 0,
+            worst_loss: 0.0,
+            most_sent: 0.0,
         }
     }
     /// A receiver report's fraction lost (/256), and resend requests for `nacks` packets.
@@ -205,6 +215,21 @@ impl Rate {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
+        self.worst_loss = self.worst_loss.max(loss.unwrap_or(0.0));
+        self.most_sent = self.most_sent.max(sent_bps);
+        self.logged += 1;
+        if self.logged >= LOG_EVERY {
+            log::info!(
+                "video rate: target {} kbit/s, at most {:.0} kbit/s sent and {:.1}% lost a second over the last {} s",
+                self.target / 1000,
+                self.most_sent / 1000.0,
+                self.worst_loss * 100.0,
+                self.logged
+            );
+            self.logged = 0;
+            self.worst_loss = 0.0;
+            self.most_sent = 0.0;
+        }
         let rate = f64::from(self.target);
         let next = match loss {
             Some(loss) if loss > 0.10 => {

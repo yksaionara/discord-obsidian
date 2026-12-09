@@ -73,8 +73,8 @@ pub(crate) struct Config {
     pub max_bytes: usize,
     /// Pictures between periodic keyframes (GOP length).
     pub keyframe_interval: u32,
-    /// Peak-constrained VBR and quality-for-speed by frame rate; without, constant bitrate
-    /// and the encoder's own quality, which every hardware encoder takes.
+    /// Quality-for-speed by frame rate; without, the encoder's own quality, which every
+    /// hardware encoder takes.
     pub tuned: bool,
 }
 
@@ -122,28 +122,18 @@ impl Encoder {
             let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
             let codec: ICodecAPI = transform.cast().map_err(|_| UNAVAILABLE)?;
             let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
-            // Peak-constrained VBR, as the earlier Discord Obsidian asked NVENC and AMF for:
-            // a calm picture spends less and a busy one gets the bits, never past the
-            // target. Encoders without it keep CBR.
-            let vbr = config.tuned
-                && codec
-                    .SetValue(
-                        &CODECAPI_AVEncCommonRateControlMode,
-                        &VARIANT::from(eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32),
-                    )
-                    .is_ok();
-            if !vbr {
-                let _ = codec.SetValue(
-                    &CODECAPI_AVEncCommonRateControlMode,
-                    &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
-                );
-            }
+            // Constant bitrate: a calm picture (a game's menu) gets the bits too and stays
+            // sharp, and what's sent tracks the rate control's target, which only grows
+            // while the encoder uses what it has.
+            let _ = codec.SetValue(
+                &CODECAPI_AVEncCommonRateControlMode,
+                &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
+            );
             let _ = codec.SetValue(
                 &CODECAPI_AVEncCommonMeanBitRate,
                 &VARIANT::from(config.bit_rate),
             );
             if config.tuned {
-                let _ = codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(config.bit_rate));
                 // How hard the encoder works on a frame, as the old NVENC presets were chosen:
                 // the best up to 60 fps, less as frames come faster so each is still done in
                 // time.
@@ -232,8 +222,6 @@ impl Encoder {
     pub(crate) fn set_bitrate(&mut self, bitrate: u32) -> Result<(), &'static str> {
         // SAFETY: Dynamic codec control stays on the encoder's owning worker.
         unsafe {
-            // The peak follows the mean (an encoder in CBR ignores it).
-            let _ = self.codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(bitrate));
             self.codec
                 .SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate))
                 .map_err(|_| FAILED)
