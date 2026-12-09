@@ -3322,5 +3322,11 @@
   "Toggle emoji picker": "Emoji seçiciyi göster",
   "Toggle GIF picker": "GIF seçiciyi göster",
   "Toggle sticker picker": "Çıkartma seçiciyi göster",
-  "Couldn't change the stream: {error}": "Yayın değiştirilemedi: {error}"
+  "Couldn't change the stream: {error}": "Yayın değiştirilemedi: {error}",
+  "Mute Stream": "Yayını Sustur",
+  "Unmute Stream": "Yayının Sesini Aç",
+  "Return to Call": "Aramaya Dön",
+  "Later": "Daha Sonra",
+  "Update Ready! Restart into Discord Obsidian {version}": "Güncelleme Hazır! Discord Obsidian {version} ile yeniden başlat",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} indirildi. Güncellemek için yeniden başlat."
 }

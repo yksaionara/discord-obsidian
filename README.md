@@ -40,10 +40,11 @@ Everything is on the [Releases](https://github.com/yksaionara/discord-obsidian/r
 installs to `%LOCALAPPDATA%\Programs\Discord Obsidian`.
 
 - The installer isn't code-signed, so SmartScreen may warn the first time: **More info → Run anyway**.
-- Discord Obsidian updates itself: a minute after it starts, and every six hours, it looks for a
-  newer release here, downloads `Discord-Setup.exe`, checks it against the SHA-256 GitHub lists
-  for it, and installs it when you click the green **Update Ready!** button or start it next.
-  Settings → About turns this off.
+- Discord Obsidian updates itself: a minute after it starts, and every minute after that, it looks
+  for a newer release here, downloads `Discord-Setup.exe` and checks it against the SHA-256 GitHub
+  lists for it. A green button at the top of the server list fills as it downloads; then a card
+  says **Update Ready!** (in a call too), and its Restart, the green button or the next start
+  installs it. Settings → About turns this off.
 - **Coming from the earlier Discord Obsidian (0.5.x):** nothing to do. It updates itself to this
   one within a minute, into the same folder and shortcuts, and stays logged in: the first start
   takes over the login the earlier version kept in Windows' Credential Manager. Its settings
@@ -61,7 +62,12 @@ it all off.
 **360 fps screen sharing:** Go Live offers 15, 30 and 60 fps, as Discord does, then 120, 144, 240
 and 360, and every resolution, with or without Nitro. A screen shared past 60 fps is captured
 with DXGI Desktop Duplication, which gives every frame the screen shows, so it runs at up to the
-screen's refresh rate (and as fast as the PC encodes it).
+screen's refresh rate (and as fast as the PC encodes it). A shared window that fills its screen
+in front, as a game being played does, is captured the same way, so full-screen and
+anti-cheat-protected games (Valorant) show; behind other windows, the window itself is captured.
+A stream's bitrate follows packet loss, as the earlier Discord Obsidian's did: it starts at
+4 Mbit/s and climbs to the quality's ceiling (17.5 Mbit/s at 1080p past 90 fps) unless packets
+go missing.
 
 <a id="highlights"></a>
 ## ⚡ Highlights
@@ -301,7 +307,11 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - While you stream, the share button opens Discord's stream menu: Stop Streaming, Change Stream
   (another screen or window without ending the stream), Stream Quality and Share Stream Audio.
   The quality you last picked is what the next stream starts with
-- Full screen from a stream's own picture: the button at its corner, or a double-click
+- A watched stream shows Discord's bar on hover, with Mute Stream and Full Screen at its bottom
+  right (or double-click it); its menu has Mute Stream too. The wheel zooms in up to 8× toward
+  the pointer, and dragging looks around
+- Leave the call's view while watching and the stream keeps playing in a small popout you can
+  move; click it to go back to the call
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
 - End-to-end encrypted calls (Discord's DAVE protocol)
 
@@ -444,8 +454,8 @@ are declared with `SettingDef::{bool, text, select}` and Discord Obsidian draws 
   open in the same form. The registry stores no IDs, but anyone who already knows an ID can ask
   whether that person uses Discord Obsidian and when they were last seen.
 - GitHub (api.github.com and its release downloads), for automatic updates: an installed
-  Discord Obsidian on Windows asks for the latest release a minute after it starts and every 6 hours,
-  unless you turn them off in Settings → About. It sends nothing about you or your account.
+  Discord Obsidian on Windows asks for the latest release a minute after it starts and every minute
+  after that (an unchanged answer is a 304), unless you turn them off in Settings → About. It sends nothing about you or your account.
 
 </details>
 
@@ -460,8 +470,9 @@ desktop shortcut, an optional start at sign-in (into the notification area) and 
 keeps your choices, settings and login.
 
 An installed Discord Obsidian looks for a new release on GitHub a minute after it starts and every
-6 hours, downloads `Discord-Setup.exe`, checks it against the SHA-256 GitHub lists for it, and runs
-it silently from the green **Update Ready!** button in the title bar, or at the next start: it
+minute after that, downloads `Discord-Setup.exe`, checks it against the SHA-256 GitHub lists for it,
+and runs it silently from the **Update Ready!** card's Restart, the green button at the top of the
+server list or in the title bar, or at the next start: it
 closes the app, installs over it and starts it again. **Settings → About** turns that off.
 
 Uninstalling removes the program, its shortcuts and its Installed apps entry; your settings and

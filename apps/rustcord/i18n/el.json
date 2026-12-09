@@ -3322,5 +3322,11 @@
   "Toggle emoji picker": "Εμφάνιση επιλογέα emoji",
   "Toggle GIF picker": "Εμφάνιση επιλογέα GIF",
   "Toggle sticker picker": "Εμφάνιση επιλογέα αυτοκόλλητων",
-  "Couldn't change the stream: {error}": "Δεν ήταν δυνατή η αλλαγή της μετάδοσης: {error}"
+  "Couldn't change the stream: {error}": "Δεν ήταν δυνατή η αλλαγή της μετάδοσης: {error}",
+  "Mute Stream": "Σίγαση μετάδοσης",
+  "Unmute Stream": "Κατάργηση σίγασης μετάδοσης",
+  "Return to Call": "Επιστροφή στην κλήση",
+  "Later": "Αργότερα",
+  "Update Ready! Restart into Discord Obsidian {version}": "Η ενημέρωση είναι έτοιμη! Επανεκκίνηση στο Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Το Discord Obsidian {version} λήφθηκε. Κάνε επανεκκίνηση για ενημέρωση."
 }

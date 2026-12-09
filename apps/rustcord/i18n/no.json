@@ -3297,5 +3297,11 @@
   "Toggle emoji picker": "Vis emojivelger",
   "Toggle GIF picker": "Vis GIF-velger",
   "Toggle sticker picker": "Vis klistremerkevelger",
-  "Couldn't change the stream: {error}": "Kunne ikke endre strømmen: {error}"
+  "Couldn't change the stream: {error}": "Kunne ikke endre strømmen: {error}",
+  "Mute Stream": "Demp strøm",
+  "Unmute Stream": "Opphev demping av strøm",
+  "Return to Call": "Tilbake til samtalen",
+  "Later": "Senere",
+  "Update Ready! Restart into Discord Obsidian {version}": "Oppdatering klar! Start på nytt i Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} er lastet ned. Start på nytt for å oppdatere."
 }

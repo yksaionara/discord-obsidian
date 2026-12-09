@@ -3336,5 +3336,11 @@
   "Toggle emoji picker": "इमोजी पिकर दिखाएँ/छिपाएँ",
   "Toggle GIF picker": "GIF पिकर दिखाएँ/छिपाएँ",
   "Toggle sticker picker": "स्टिकर पिकर दिखाएँ/छिपाएँ",
-  "Couldn't change the stream: {error}": "स्ट्रीम नहीं बदल सका: {error}"
+  "Couldn't change the stream: {error}": "स्ट्रीम नहीं बदल सका: {error}",
+  "Mute Stream": "स्ट्रीम म्यूट करें",
+  "Unmute Stream": "स्ट्रीम अनम्यूट करें",
+  "Return to Call": "कॉल पर वापस जाएँ",
+  "Later": "बाद में",
+  "Update Ready! Restart into Discord Obsidian {version}": "अपडेट तैयार है! Discord Obsidian {version} में रीस्टार्ट करें",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} डाउनलोड हो गया है। अपडेट करने के लिए रीस्टार्ट करें।"
 }

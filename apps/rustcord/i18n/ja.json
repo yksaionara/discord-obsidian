@@ -3337,5 +3337,11 @@
   "Toggle emoji picker": "絵文字ピッカーの切り替え",
   "Toggle GIF picker": "GIFピッカーの切り替え",
   "Toggle sticker picker": "スタンプピッカーの切り替え",
-  "Couldn't change the stream: {error}": "配信を変更できませんでした: {error}"
+  "Couldn't change the stream: {error}": "配信を変更できませんでした: {error}",
+  "Mute Stream": "配信をミュート",
+  "Unmute Stream": "配信のミュートを解除",
+  "Return to Call": "通話に戻る",
+  "Later": "後で",
+  "Update Ready! Restart into Discord Obsidian {version}": "アップデートの準備ができました！Discord Obsidian {version} で再起動",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} をダウンロードしました。再起動してアップデートします。"
 }

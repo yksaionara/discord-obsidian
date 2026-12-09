@@ -3331,5 +3331,11 @@
   "Toggle emoji picker": "Rodyti jaustukų parinkiklį",
   "Toggle GIF picker": "Rodyti GIF parinkiklį",
   "Toggle sticker picker": "Rodyti lipdukų parinkiklį",
-  "Couldn't change the stream: {error}": "Nepavyko pakeisti transliacijos: {error}"
+  "Couldn't change the stream: {error}": "Nepavyko pakeisti transliacijos: {error}",
+  "Mute Stream": "Nutildyti transliaciją",
+  "Unmute Stream": "Įjungti transliacijos garsą",
+  "Return to Call": "Grįžti į skambutį",
+  "Later": "Vėliau",
+  "Update Ready! Restart into Discord Obsidian {version}": "Naujinys paruoštas! Paleiskite iš naujo į Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} atsisiųsta. Paleiskite iš naujo, kad atnaujintumėte."
 }

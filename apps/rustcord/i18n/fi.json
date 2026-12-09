@@ -3329,5 +3329,11 @@
   "Toggle emoji picker": "Näytä emojivalitsin",
   "Toggle GIF picker": "Näytä GIF-valitsin",
   "Toggle sticker picker": "Näytä tarravalitsin",
-  "Couldn't change the stream: {error}": "Striimiä ei voitu vaihtaa: {error}"
+  "Couldn't change the stream: {error}": "Striimiä ei voitu vaihtaa: {error}",
+  "Mute Stream": "Mykistä striimi",
+  "Unmute Stream": "Poista striimin mykistys",
+  "Return to Call": "Palaa puheluun",
+  "Later": "Myöhemmin",
+  "Update Ready! Restart into Discord Obsidian {version}": "Päivitys valmis! Käynnistä uudelleen Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} on ladattu. Käynnistä uudelleen päivittääksesi."
 }

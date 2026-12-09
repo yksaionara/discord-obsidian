@@ -45,6 +45,54 @@ impl RustCord {
         }
     }
 
+    /// The card that says an update is ready, beside the top of the server list, over
+    /// whatever you're doing (a call or a stream included), until you restart into it or
+    /// pick Later; the rail's green button stays either way.
+    pub fn update_ready_ui(&mut self, ctx: &egui::Context) {
+        let Some(crate::updater::Status::Ready(version)) = self.updater.as_ref().map(|u| u.status()) else { return };
+        let later_id = egui::Id::new("update_ready_later");
+        if ctx.data(|d| d.get_temp::<String>(later_id)).as_deref() == Some(version.as_str()) || self.update_confirm {
+            return;
+        }
+        let t = self.theme.clone();
+        const W: f32 = 300.0;
+        let at = pos2(80.0, ctx.screen_rect().top() + 40.0);
+        let (mut later, mut restart) = (false, false);
+        egui::Area::new(egui::Id::new("update_ready")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+            let body = crate::i18n::trf("Discord Obsidian {version} is downloaded. Restart to update.", &[("version", &version)]);
+            let mut job = egui::text::LayoutJob::single_section(body, egui::TextFormat { font_id: FontId::proportional(14.0), color: t.header_secondary, line_height: Some(18.0), ..Default::default() });
+            job.wrap.max_width = W - 32.0 - 36.0;
+            let body = ui.fonts(|f| f.layout_job(job));
+            let h = 16.0 + 20.0 + 4.0 + body.size().y + 14.0 + 32.0 + 16.0;
+            let (r, _) = ui.allocate_exact_size(vec2(W, h), Sense::hover());
+            let p = ui.painter();
+            p.add(egui::Shape::rect_filled(r.translate(vec2(0.0, 4.0)).expand(2.0), 10.0, Color32::from_black_alpha(60)));
+            p.rect(r, 10.0, t.bg_floating, Stroke::new(1.0_f32, rgba(151, 151, 159, 30)));
+            let badge = Rect::from_min_size(pos2(r.left() + 16.0, r.top() + 16.0), vec2(28.0, 28.0));
+            p.circle_filled(badge.center(), 14.0, GREEN);
+            p.text(badge.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(14.0), Color32::WHITE);
+            let x0 = badge.right() + 10.0;
+            p.text(pos2(x0, r.top() + 26.0), Align2::LEFT_CENTER, crate::i18n::tr(READY), strong(16.0), t.header_primary);
+            p.galley(pos2(x0, r.top() + 40.0), body, t.header_secondary);
+            let bw = 96.0;
+            let yes = Rect::from_min_size(pos2(r.right() - 16.0 - bw, r.bottom() - 16.0 - 32.0), vec2(bw, 32.0));
+            let no = yes.translate(vec2(-bw - 8.0, 0.0));
+            let nr = ui.interact(no, egui::Id::new("update_ready_no"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter().rect_filled(no, 8.0, overlay(if nr.hovered() { 0.2 } else { 0.12 }));
+            ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Later"), medium(14.0), t.header_primary);
+            let yr = ui.interact(yes, egui::Id::new("update_ready_yes"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter().rect_filled(yes, 8.0, if yr.hovered() { GREEN.gamma_multiply(1.15) } else { GREEN });
+            ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr("Restart"), medium(14.0), Color32::WHITE);
+            later = nr.clicked();
+            restart = yr.clicked();
+        });
+        if later {
+            ctx.data_mut(|d| d.insert_temp(later_id, version));
+        } else if restart {
+            self.install_update(ctx);
+        }
+    }
+
     /// "Briefly leave voice?", laid out as Discord's other confirmations
     /// (see `stranger_confirm_ui`), with its red confirm button. Enter
     /// updates; Esc, ✕ or a click on the dimmed window cancels.

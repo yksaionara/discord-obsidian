@@ -3315,5 +3315,11 @@
   "Toggle emoji picker": "Pokaż wybór emoji",
   "Toggle GIF picker": "Pokaż wybór GIF-ów",
   "Toggle sticker picker": "Pokaż wybór naklejek",
-  "Couldn't change the stream: {error}": "Nie udało się zmienić transmisji: {error}"
+  "Couldn't change the stream: {error}": "Nie udało się zmienić transmisji: {error}",
+  "Mute Stream": "Wycisz transmisję",
+  "Unmute Stream": "Wyłącz wyciszenie transmisji",
+  "Return to Call": "Wróć do rozmowy",
+  "Later": "Później",
+  "Update Ready! Restart into Discord Obsidian {version}": "Aktualizacja gotowa! Uruchom ponownie w Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} został pobrany. Uruchom ponownie, aby zaktualizować."
 }

@@ -3322,5 +3322,11 @@
   "Toggle emoji picker": "Hiện bộ chọn emoji",
   "Toggle GIF picker": "Hiện bộ chọn GIF",
   "Toggle sticker picker": "Hiện bộ chọn nhãn dán",
-  "Couldn't change the stream: {error}": "Không thể đổi luồng phát: {error}"
+  "Couldn't change the stream: {error}": "Không thể đổi luồng phát: {error}",
+  "Mute Stream": "Tắt tiếng luồng",
+  "Unmute Stream": "Bật tiếng luồng",
+  "Return to Call": "Quay lại cuộc gọi",
+  "Later": "Để sau",
+  "Update Ready! Restart into Discord Obsidian {version}": "Bản cập nhật đã sẵn sàng! Khởi động lại vào Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Đã tải xuống Discord Obsidian {version}. Khởi động lại để cập nhật."
 }

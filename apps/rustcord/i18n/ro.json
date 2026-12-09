@@ -3291,5 +3291,11 @@
   "Toggle emoji picker": "Afișează selectorul de emoji",
   "Toggle GIF picker": "Afișează selectorul de GIF-uri",
   "Toggle sticker picker": "Afișează selectorul de stickere",
-  "Couldn't change the stream: {error}": "Transmisiunea nu a putut fi schimbată: {error}"
+  "Couldn't change the stream: {error}": "Transmisiunea nu a putut fi schimbată: {error}",
+  "Mute Stream": "Dezactivează sunetul transmisiunii",
+  "Unmute Stream": "Activează sunetul transmisiunii",
+  "Return to Call": "Înapoi la apel",
+  "Later": "Mai târziu",
+  "Update Ready! Restart into Discord Obsidian {version}": "Actualizare pregătită! Repornește în Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} a fost descărcat. Repornește pentru a actualiza."
 }

@@ -3340,5 +3340,11 @@
   "Toggle emoji picker": "Избор на емоджи",
   "Toggle GIF picker": "Избор на GIF",
   "Toggle sticker picker": "Избор на стикер",
-  "Couldn't change the stream: {error}": "Стриймът не можа да се промени: {error}"
+  "Couldn't change the stream: {error}": "Стриймът не можа да се промени: {error}",
+  "Mute Stream": "Заглушаване на стрийма",
+  "Unmute Stream": "Включване на звука на стрийма",
+  "Return to Call": "Обратно към разговора",
+  "Later": "По-късно",
+  "Update Ready! Restart into Discord Obsidian {version}": "Актуализацията е готова! Рестартирайте в Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} е изтеглен. Рестартирайте, за да актуализирате."
 }

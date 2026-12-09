@@ -3231,5 +3231,11 @@
   "Toggle emoji picker": "Tampilkan pemilih emoji",
   "Toggle GIF picker": "Tampilkan pemilih GIF",
   "Toggle sticker picker": "Tampilkan pemilih stiker",
-  "Couldn't change the stream: {error}": "Tidak dapat mengubah siaran: {error}"
+  "Couldn't change the stream: {error}": "Tidak dapat mengubah siaran: {error}",
+  "Mute Stream": "Bisukan Siaran",
+  "Unmute Stream": "Bunyikan Siaran",
+  "Return to Call": "Kembali ke Panggilan",
+  "Later": "Nanti",
+  "Update Ready! Restart into Discord Obsidian {version}": "Pembaruan Siap! Mulai ulang ke Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} sudah diunduh. Mulai ulang untuk memperbarui."
 }

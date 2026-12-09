@@ -3299,5 +3299,11 @@
   "Toggle emoji picker": "Prikaži odabir emojija",
   "Toggle GIF picker": "Prikaži odabir GIF-ova",
   "Toggle sticker picker": "Prikaži odabir naljepnica",
-  "Couldn't change the stream: {error}": "Stream se nije mogao promijeniti: {error}"
+  "Couldn't change the stream: {error}": "Stream se nije mogao promijeniti: {error}",
+  "Mute Stream": "Utišaj prijenos",
+  "Unmute Stream": "Uključi zvuk prijenosa",
+  "Return to Call": "Natrag na poziv",
+  "Later": "Kasnije",
+  "Update Ready! Restart into Discord Obsidian {version}": "Ažuriranje je spremno! Ponovno pokreni u Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} je preuzet. Ponovno pokreni za ažuriranje."
 }

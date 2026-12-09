@@ -656,6 +656,7 @@ fn open_window_mode(
 }
 
 /// Whether the window `hwnd` is still there.
+#[allow(unsafe_code)]
 fn window_exists(hwnd: usize) -> bool {
     let mut rect = windows::Win32::Foundation::RECT::default();
     // SAFETY: reads where the window is; a window that's gone fails the call.
@@ -668,6 +669,7 @@ fn as_hwnd(hwnd: usize) -> windows::Win32::Foundation::HWND {
 
 /// The screen the window fills, covering it edge to edge (a game in full screen or
 /// borderless), if it's visible and not minimized.
+#[allow(unsafe_code)]
 fn filled_screen(hwnd: usize) -> Option<usize> {
     use windows::Win32::{
         Foundation::RECT,
@@ -702,6 +704,7 @@ fn filled_screen(hwnd: usize) -> Option<usize> {
 /// The screen the window fills while it's the one in front: only then does duplicating the
 /// screen show the window and nothing else. (A borderless game alt-tabbed away from still
 /// fills its screen, behind the windows now in front.)
+#[allow(unsafe_code)]
 fn fronted_screen(hwnd: usize) -> Option<usize> {
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
     // SAFETY: reads which window is in front; a window that's gone has a null root.
@@ -714,10 +717,11 @@ fn fronted_screen(hwnd: usize) -> Option<usize> {
 
 /// A game's window as a game shows: minimized, as one in full screen is while another app
 /// has the focus, or filling its screen.
+#[allow(unsafe_code)]
 fn minimized_or_filling(hwnd: usize) -> bool {
     // SAFETY: reads the window's state.
-    unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(as_hwnd(hwnd)).as_bool() }
-        || filled_screen(hwnd).is_some()
+    let minimized = unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(as_hwnd(hwnd)).as_bool() };
+    minimized || filled_screen(hwnd).is_some()
 }
 
 fn start_item<T: Item>(

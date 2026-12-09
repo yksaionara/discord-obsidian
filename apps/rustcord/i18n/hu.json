@@ -3326,5 +3326,11 @@
   "Toggle emoji picker": "Emojiválasztó megjelenítése",
   "Toggle GIF picker": "GIF-választó megjelenítése",
   "Toggle sticker picker": "Matricaválasztó megjelenítése",
-  "Couldn't change the stream: {error}": "Nem sikerült módosítani a közvetítést: {error}"
+  "Couldn't change the stream: {error}": "Nem sikerült módosítani a közvetítést: {error}",
+  "Mute Stream": "Közvetítés némítása",
+  "Unmute Stream": "Közvetítés némításának feloldása",
+  "Return to Call": "Vissza a híváshoz",
+  "Later": "Később",
+  "Update Ready! Restart into Discord Obsidian {version}": "A frissítés kész! Újraindítás: Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "A Discord Obsidian {version} letöltve. Indítsd újra a frissítéshez."
 }

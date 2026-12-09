@@ -3,12 +3,15 @@
 //! app ID and folder (`%LOCALAPPDATA%\Programs\Discord Obsidian`), so this app
 //! arrived as an update to it, and updates the same way.
 //!
-//! A minute after it starts, and every six hours after that, it asks GitHub
-//! for the latest release of yksaionara/discord-obsidian. A newer version's
+//! A minute after it starts, and every minute after that, it asks GitHub for
+//! the latest release of yksaionara/discord-obsidian. It asks with the answer's
+//! ETag, so an unchanged release is a 304 that GitHub doesn't count against
+//! its limit of 60 requests an hour. A newer version's
 //! `Discord-Setup.exe` is downloaded into the cache's `update` folder and
-//! checked against the SHA-256 digest GitHub lists for it, and the title bar
-//! shows Discord's green "Update Ready!" button. That button, Settings'
-//! Restart, or the next start runs it silently: it closes the app, installs
+//! checked against the SHA-256 digest GitHub lists for it. A green button at
+//! the top of the server list fills as it downloads, then says "Update
+//! Ready!" (the title bar shows one too, and a message says so, in a call or
+//! not). Those buttons, Settings' Restart, or the next start runs it silently: it closes the app, installs
 //! over it with the choices made the first time, and starts it again.
 //!
 //! Whether it does this is one registry value, `HKCU\Software\RustCord\
@@ -27,7 +30,7 @@ const LATEST: &str = "https://api.github.com/repos/yksaionara/discord-obsidian/r
 const DOWNLOADS: &str = "https://github.com/yksaionara/discord-obsidian/releases/download/";
 pub const RELEASES_PAGE: &str = "https://github.com/yksaionara/discord-obsidian/releases";
 const FIRST_CHECK: Duration = Duration::from_secs(60);
-const EVERY: Duration = Duration::from_secs(6 * 3600);
+const EVERY: Duration = Duration::from_secs(60);
 /// The installed program, and Inno Setup's uninstaller beside it.
 const EXE: &str = "Discord Obsidian.exe";
 const UNINSTALLER: &str = "unins000.exe";
@@ -92,6 +95,14 @@ impl Updater {
         let (shared, ctx) = (status.clone(), ctx.clone());
         std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, version, first)).ok()?;
         Some(Self { status, enabled: enabled(), check_now, dir })
+    }
+
+    /// For `RUSTCORD_DEV_VIEW`: an updater that only shows an update, ready or half
+    /// downloaded.
+    pub fn preview(ready: bool) -> Self {
+        let version = "9.9.9".to_string();
+        let status = if ready { Status::Ready(version) } else { Status::Downloading { version, done: 45, total: 100 } };
+        Self { status: Arc::new(Mutex::new(status)), enabled: true, check_now: std::sync::mpsc::channel().0, dir: PathBuf::new() }
     }
 
     pub fn status(&self) -> Status {
@@ -218,6 +229,8 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("RustCord").build() else { return };
     let mut next = Instant::now() + first;
+    // The latest release's ETag, and the version it named.
+    let mut seen: Option<String> = None;
     loop {
         let asked = match wake.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(()) => true,
@@ -232,7 +245,7 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         }
         let ready = status.lock().ok().and_then(|s| if let Status::Ready(v) = &*s { Some(v.clone()) } else { None });
         set(Status::Checking);
-        match runtime.block_on(update(&client, &installed, &set)) {
+        match runtime.block_on(update(&client, &installed, &set, &mut seen)) {
             Ok(Some(version)) => {
                 log::info!("updater: Discord Obsidian {version} is downloaded and installs next time");
                 installed = version.clone();
@@ -250,23 +263,27 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
 
 /// Install the latest release if it is newer than `installed`: its version
 /// when it was.
-async fn update(client: &reqwest::Client, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
+async fn update(client: &reqwest::Client, installed: &str, set: &impl Fn(Status), etag: &mut Option<String>) -> Result<Option<String>, String> {
     let offline = |e: reqwest::Error| crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)]);
-    let release: serde_json::Value = client
-        .get(LATEST)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(offline)?
-        .json()
-        .await
-        .map_err(offline)?;
+    let mut ask = client.get(LATEST).header("Accept", "application/vnd.github+json");
+    if let Some(tag) = etag.as_deref() {
+        ask = ask.header("If-None-Match", tag);
+    }
+    let answer = ask.send().await.map_err(offline)?;
+    // The same release as last time, which was already dealt with.
+    if answer.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(None);
+    }
+    let answer = answer.error_for_status().map_err(offline)?;
+    let tag = answer.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let release: serde_json::Value = answer.json().await.map_err(offline)?;
     let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?;
     if !newer(&version, installed) {
+        *etag = tag;
         return Ok(None);
     }
     if pending().is_some_and(|(ready, _)| !newer(&version, &ready)) {
+        *etag = tag;
         return Ok(Some(version));
     }
     let asset = release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == INSTALLER);
@@ -322,6 +339,8 @@ async fn update(client: &reqwest::Client, installed: &str, set: &impl Fn(Status)
         let _ = std::fs::remove_file(&partial);
         return Err(e);
     }
+    // (Only a release dealt with is skipped next time: a failed download is tried again.)
+    *etag = tag;
     Ok(Some(version))
 }
 

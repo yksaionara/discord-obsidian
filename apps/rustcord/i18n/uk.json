@@ -3341,5 +3341,11 @@
   "Toggle emoji picker": "Показати вибір емодзі",
   "Toggle GIF picker": "Показати вибір GIF",
   "Toggle sticker picker": "Показати вибір наліпок",
-  "Couldn't change the stream: {error}": "Не вдалося змінити трансляцію: {error}"
+  "Couldn't change the stream: {error}": "Не вдалося змінити трансляцію: {error}",
+  "Mute Stream": "Вимкнути звук трансляції",
+  "Unmute Stream": "Увімкнути звук трансляції",
+  "Return to Call": "Повернутися до дзвінка",
+  "Later": "Пізніше",
+  "Update Ready! Restart into Discord Obsidian {version}": "Оновлення готове! Перезапустіть у Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} завантажено. Перезапустіть, щоб оновити."
 }

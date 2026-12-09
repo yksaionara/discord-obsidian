@@ -2483,6 +2483,11 @@ impl RustCord {
                 self.update_confirm = true;
                 return;
             }
+            // An update shown as ready (or half downloaded); nothing is downloaded or run.
+            "update-ready" | "update-downloading" => {
+                self.updater = Some(crate::updater::Updater::preview(dev == "update-ready"));
+                return;
+            }
             // The captcha dialog with hCaptcha's or Cloudflare Turnstile's public test
             // key (they pass without a puzzle); nothing is sent to Discord.
             "captcha" | "captcha-turnstile" => {
@@ -2950,6 +2955,31 @@ impl RustCord {
             log::info!("memory: account loaded with {size} MB in RAM, start-up's unused pages handed back to the system");
             return;
         }
+        // A stream or camera that has ended, even in a call: what it used (frames, the
+        // encoder's and decoder's buffers, Windows' heap for its codecs) goes back a few
+        // seconds later, so RAM returns to what the call alone needs.
+        static VIDEO_ENDED: AtomicU64 = AtomicU64::new(0);
+        let video = self.go_live.is_some() || !self.watching.is_empty() || self.camera.on.is_some() || self.camera.testing();
+        if video {
+            VIDEO_ENDED.store(u64::MAX, Ordering::Relaxed);
+        } else {
+            let ended = VIDEO_ENDED.load(Ordering::Relaxed);
+            if ended == u64::MAX {
+                VIDEO_ENDED.store(now, Ordering::Relaxed);
+                ctx.request_repaint_after(std::time::Duration::from_secs(4));
+            } else if ended != 0 && now >= ended + 3 {
+                VIDEO_ENDED.store(0, Ordering::Relaxed);
+                let size = crate::diagnostics::working_set_mb();
+                crate::diagnostics::release_everywhere();
+                crate::diagnostics::release_unused_memory();
+                crate::diagnostics::compact_system_heap();
+                crate::diagnostics::trim_working_set();
+                LAST.store(now.max(1), Ordering::Relaxed);
+                SETTLING.store(0, Ordering::Relaxed);
+                log::info!("memory: video ended with {size} MB in RAM, its pages handed back to the system");
+                return;
+            }
+        }
         if now < 14 || now < CHECKED.load(Ordering::Relaxed) + 10 {
             return;
         }
@@ -3309,6 +3339,7 @@ impl RustCord {
 
     /// Add your reaction if you haven't reacted with this emoji, else remove it.
     pub fn toggle_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+        let emoji = crate::emoji::discord_reaction(emoji);
         let Some(m) = self.store.message(channel, msg) else { return };
         let mine = m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji));
         if !mine {

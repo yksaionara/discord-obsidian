@@ -3300,5 +3300,11 @@
   "Toggle emoji picker": "Visa emojiväljaren",
   "Toggle GIF picker": "Visa GIF-väljaren",
   "Toggle sticker picker": "Visa klistermärkesväljaren",
-  "Couldn't change the stream: {error}": "Det gick inte att ändra streamen: {error}"
+  "Couldn't change the stream: {error}": "Det gick inte att ändra streamen: {error}",
+  "Mute Stream": "Stäng av ljudet för streamen",
+  "Unmute Stream": "Slå på ljudet för streamen",
+  "Return to Call": "Tillbaka till samtalet",
+  "Later": "Senare",
+  "Update Ready! Restart into Discord Obsidian {version}": "Uppdatering klar! Starta om i Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} har laddats ner. Starta om för att uppdatera."
 }

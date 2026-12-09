@@ -3272,5 +3272,11 @@
   "Toggle emoji picker": "Vis emoji-vælger",
   "Toggle GIF picker": "Vis GIF-vælger",
   "Toggle sticker picker": "Vis klistermærkevælger",
-  "Couldn't change the stream: {error}": "Kunne ikke skifte stream: {error}"
+  "Couldn't change the stream: {error}": "Kunne ikke skifte stream: {error}",
+  "Mute Stream": "Slå stream fra",
+  "Unmute Stream": "Slå stream til",
+  "Return to Call": "Tilbage til opkald",
+  "Later": "Senere",
+  "Update Ready! Restart into Discord Obsidian {version}": "Opdatering klar! Genstart til Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} er downloadet. Genstart for at opdatere."
 }

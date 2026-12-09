@@ -3342,5 +3342,11 @@
   "Toggle emoji picker": "이모지 선택기 전환",
   "Toggle GIF picker": "GIF 선택기 전환",
   "Toggle sticker picker": "스티커 선택기 전환",
-  "Couldn't change the stream: {error}": "방송을 변경하지 못했어요: {error}"
+  "Couldn't change the stream: {error}": "방송을 변경하지 못했어요: {error}",
+  "Mute Stream": "방송 음소거",
+  "Unmute Stream": "방송 음소거 해제",
+  "Return to Call": "통화로 돌아가기",
+  "Later": "나중에",
+  "Update Ready! Restart into Discord Obsidian {version}": "업데이트 준비 완료! Discord Obsidian {version}(으)로 다시 시작",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version}을(를) 다운로드했어요. 다시 시작하면 업데이트돼요."
 }

@@ -3333,5 +3333,11 @@
   "Toggle emoji picker": "เปิด/ปิดตัวเลือกอีโมจิ",
   "Toggle GIF picker": "เปิด/ปิดตัวเลือก GIF",
   "Toggle sticker picker": "เปิด/ปิดตัวเลือกสติกเกอร์",
-  "Couldn't change the stream: {error}": "ไม่สามารถเปลี่ยนสตรีมได้: {error}"
+  "Couldn't change the stream: {error}": "ไม่สามารถเปลี่ยนสตรีมได้: {error}",
+  "Mute Stream": "ปิดเสียงสตรีม",
+  "Unmute Stream": "เปิดเสียงสตรีม",
+  "Return to Call": "กลับไปที่การโทร",
+  "Later": "ภายหลัง",
+  "Update Ready! Restart into Discord Obsidian {version}": "อัปเดตพร้อมแล้ว! รีสตาร์ทเป็น Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "ดาวน์โหลด Discord Obsidian {version} แล้ว รีสตาร์ทเพื่ออัปเดต"
 }

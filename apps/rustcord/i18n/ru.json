@@ -3345,5 +3345,11 @@
   "Toggle emoji picker": "Показать выбор эмодзи",
   "Toggle GIF picker": "Показать выбор GIF",
   "Toggle sticker picker": "Показать выбор стикеров",
-  "Couldn't change the stream: {error}": "Не удалось сменить трансляцию: {error}"
+  "Couldn't change the stream: {error}": "Не удалось сменить трансляцию: {error}",
+  "Mute Stream": "Заглушить трансляцию",
+  "Unmute Stream": "Включить звук трансляции",
+  "Return to Call": "Вернуться к звонку",
+  "Later": "Позже",
+  "Update Ready! Restart into Discord Obsidian {version}": "Обновление готово! Перезапустите Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} загружен. Перезапустите, чтобы обновить."
 }

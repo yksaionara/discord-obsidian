@@ -3315,5 +3315,11 @@
   "Toggle emoji picker": "Zobrazit výběr emoji",
   "Toggle GIF picker": "Zobrazit výběr GIFů",
   "Toggle sticker picker": "Zobrazit výběr samolepek",
-  "Couldn't change the stream: {error}": "Stream se nepodařilo změnit: {error}"
+  "Couldn't change the stream: {error}": "Stream se nepodařilo změnit: {error}",
+  "Mute Stream": "Ztlumit stream",
+  "Unmute Stream": "Zrušit ztlumení streamu",
+  "Return to Call": "Zpět do hovoru",
+  "Later": "Později",
+  "Update Ready! Restart into Discord Obsidian {version}": "Aktualizace je připravena! Restartujte do Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} je stažen. Restartujte pro aktualizaci."
 }

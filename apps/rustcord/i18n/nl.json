@@ -3262,5 +3262,11 @@
   "Toggle emoji picker": "Emojikiezer tonen",
   "Toggle GIF picker": "GIF-kiezer tonen",
   "Toggle sticker picker": "Stickerkiezer tonen",
-  "Couldn't change the stream: {error}": "Kan de stream niet wijzigen: {error}"
+  "Couldn't change the stream: {error}": "Kan de stream niet wijzigen: {error}",
+  "Mute Stream": "Stream dempen",
+  "Unmute Stream": "Stream niet meer dempen",
+  "Return to Call": "Terug naar gesprek",
+  "Later": "Later",
+  "Update Ready! Restart into Discord Obsidian {version}": "Update klaar! Herstart in Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} is gedownload. Herstart om bij te werken."
 }

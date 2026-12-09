@@ -321,6 +321,40 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     resp
 }
 
+/// The rail's update button while an update is downloading or ready (None otherwise): a
+/// green tile with Discord's download arrow, filling from the bottom as the download comes
+/// in. Its tooltip says what it is; ready, a click restarts into the new version.
+fn update_tile(ui: &mut Ui, t: &Theme, status: &crate::updater::Status) -> Option<Response> {
+    use crate::updater::Status;
+    let (done, tip) = match status {
+        Status::Ready(version) => (1.0, crate::i18n::trf("Update Ready! Restart into Discord Obsidian {version}", &[("version", version)])),
+        Status::Downloading { done, total, .. } => {
+            let part = *done as f32 / (*total).max(1) as f32;
+            (part, format!("{} ({:.0}%)", crate::i18n::tr(super::updates::DOWNLOADING), part * 100.0))
+        }
+        _ => return None,
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click());
+    let ready = done >= 1.0;
+    let resp = resp.on_hover_cursor(if ready { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+    let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    let green = super::updates::GREEN;
+    if ready {
+        super::fill_squircle(ui.painter(), tile, if resp.hovered() { green.gamma_multiply(1.15) } else { green });
+    } else {
+        super::fill_squircle(ui.painter(), tile, crate::style::rgba(151, 151, 159, 31));
+        let filled = Rect::from_min_max(pos2(tile.left(), tile.bottom() - tile.height() * done), tile.max);
+        super::fill_squircle(&ui.painter().with_clip_rect(filled), tile, green.gamma_multiply(0.6));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(18.0), Color32::WHITE);
+    if resp.hovered() {
+        let pill = Rect::from_center_size(pos2(rect.left(), tile.center().y), vec2(8.0, 20.0));
+        ui.painter().rect_filled(pill, 4.0, t.header_primary);
+    }
+    Some(rail_tip(resp, t, &tip))
+}
+
 /// One of the round buttons under the servers ("Add a Server", "Discover"):
 /// Discord's --background-mod-subtle tile, brand-coloured on hover, a 20 px
 /// icon.
@@ -638,6 +672,7 @@ impl RustCord {
         // Icons that carry a mention badge (for Discord's red "NEW" pill when
         // one is scrolled out of view).
         let mut mention_rects: Vec<Rect> = Vec::new();
+        let mut update_clicked = false;
         // No drag-to-scroll (Discord's rail has none): a drag moves a server or folder.
         let scroll = ScrollArea::vertical()
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
@@ -665,6 +700,15 @@ impl RustCord {
                 );
                 if rail_tip(home, &t, crate::i18n::tr("Direct Messages")).clicked() {
                     clicked = Some(None);
+                }
+                // Discord's green update button, under Home: a new version downloading
+                // (filling as it comes), then ready to restart into.
+                if let Some(status) = self.updater.as_ref().map(|u| u.status()) {
+                    if let Some(r) = update_tile(ui, &t, &status) {
+                        if r.clicked() && matches!(status, crate::updater::Status::Ready(_)) {
+                            update_clicked = true;
+                        }
+                    }
                 }
                 // DMs with unread mentions, newest first, each with its count.
                 for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {
@@ -911,6 +955,10 @@ impl RustCord {
                 self.expanded_folders.insert(f);
             }
             crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+        }
+        if update_clicked {
+            let ctx = ui.ctx().clone();
+            self.install_update(&ctx);
         }
         if let Some(g) = clicked {
             self.select_guild(g);

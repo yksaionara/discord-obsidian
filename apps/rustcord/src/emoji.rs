@@ -236,6 +236,31 @@ pub fn from_shortcode(name: &str) -> Option<String> {
     hex.split('-').map(|h| u32::from_str_radix(h, 16).ok().and_then(char::from_u32)).collect()
 }
 
+/// An emoji spelled as Discord spells it, with a variation selector only where Discord
+/// has one ("✅", "❤️"): the reactions endpoint answers "Unknown Emoji" to any other
+/// spelling, and Discord's own reactions are compared with this one.
+pub fn discord_form(emoji: &str) -> String {
+    if let Some(e) = shortcode_of(emoji).and_then(from_shortcode) {
+        return e;
+    }
+    // A skin tone follows the bare emoji ("✌🏻").
+    let chars: Vec<char> = emoji.chars().collect();
+    chars
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| **c != '\u{FE0F}' || !chars.get(i + 1).is_some_and(|n| ('\u{1F3FB}'..='\u{1F3FF}').contains(n)))
+        .map(|(_, c)| *c)
+        .collect()
+}
+
+/// A reaction with its Unicode emoji in [`discord_form`].
+pub fn discord_reaction(mut emoji: discord::model::ReactionEmoji) -> discord::model::ReactionEmoji {
+    if emoji.id.is_none() {
+        emoji.name = emoji.name.as_deref().map(discord_form);
+    }
+    emoji
+}
+
 /// The shortcode for an emoji (👍 → "thumbsup"), for tooltips like
 /// Discord's "reacted with :tada:".
 pub fn shortcode_of(emoji: &str) -> Option<&'static str> {
@@ -305,6 +330,15 @@ pub fn twemoji_png(seq: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reactions_are_spelled_as_discord_spells_them() {
+        assert_eq!(discord_form("✅\u{FE0F}"), "✅");
+        assert_eq!(discord_form("✅"), "✅");
+        assert_eq!(discord_form("❤"), "❤\u{FE0F}");
+        assert_eq!(discord_form("👍"), "👍");
+        assert_eq!(discord_form("✌\u{FE0F}🏻"), "✌🏻");
+    }
+
     use super::*;
 
     fn first(s: &str) -> Option<String> {

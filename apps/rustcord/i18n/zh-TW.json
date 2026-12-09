@@ -3341,5 +3341,11 @@
   "Toggle emoji picker": "切換表情符號選擇器",
   "Toggle GIF picker": "切換 GIF 選擇器",
   "Toggle sticker picker": "切換貼圖選擇器",
-  "Couldn't change the stream: {error}": "無法變更直播：{error}"
+  "Couldn't change the stream: {error}": "無法變更直播：{error}",
+  "Mute Stream": "將直播靜音",
+  "Unmute Stream": "取消直播靜音",
+  "Return to Call": "返回通話",
+  "Later": "稍後",
+  "Update Ready! Restart into Discord Obsidian {version}": "更新已就緒！重新啟動以使用 Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} 已下載。重新啟動即可更新。"
 }

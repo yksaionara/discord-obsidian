@@ -3306,5 +3306,11 @@
   "Toggle emoji picker": "Afficher le sélecteur d'émojis",
   "Toggle GIF picker": "Afficher le sélecteur de GIF",
   "Toggle sticker picker": "Afficher le sélecteur d'autocollants",
-  "Couldn't change the stream: {error}": "Impossible de changer le stream : {error}"
+  "Couldn't change the stream: {error}": "Impossible de changer le stream : {error}",
+  "Mute Stream": "Rendre le stream muet",
+  "Unmute Stream": "Réactiver le son du stream",
+  "Return to Call": "Retour à l'appel",
+  "Later": "Plus tard",
+  "Update Ready! Restart into Discord Obsidian {version}": "Mise à jour prête ! Redémarre dans Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} est téléchargé. Redémarre pour mettre à jour."
 }

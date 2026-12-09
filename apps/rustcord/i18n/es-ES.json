@@ -3315,5 +3315,11 @@
   "Toggle emoji picker": "Mostrar selector de emojis",
   "Toggle GIF picker": "Mostrar selector de GIF",
   "Toggle sticker picker": "Mostrar selector de stickers",
-  "Couldn't change the stream: {error}": "No se ha podido cambiar la retransmisión: {error}"
+  "Couldn't change the stream: {error}": "No se ha podido cambiar la retransmisión: {error}",
+  "Mute Stream": "Silenciar retransmisión",
+  "Unmute Stream": "Dejar de silenciar retransmisión",
+  "Return to Call": "Volver a la llamada",
+  "Later": "Más tarde",
+  "Update Ready! Restart into Discord Obsidian {version}": "¡Actualización lista! Reinicia en Discord Obsidian {version}",
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} se ha descargado. Reinicia para actualizar."
 }
