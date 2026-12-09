@@ -55,6 +55,8 @@ use windows::{
     core::Interface,
 };
 
+/// The highest GPU priority Direct3D lets a process ask for.
+pub(super) const GPU_PRIORITY: i32 = 7;
 /// Frames the pool keeps: one being read while the next is drawn.
 const BUFFERS: i32 = 2;
 /// How long [`Window::next`] waits for a picture, so that a stop is noticed soon.
@@ -116,6 +118,9 @@ impl Window {
                 return Err("no Direct3D 11 device");
             };
             let dxgi: IDXGIDevice = device.cast().map_err(|_| "no DXGI device")?;
+            // A game keeps the GPU busy; its copies of the window's pictures go first, as OBS
+            // asks for its own.
+            let _ = dxgi.SetGPUThreadPriority(GPU_PRIORITY);
             let winrt_device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)
                 .and_then(|inspectable| inspectable.cast())
                 .map_err(|_| "no WinRT Direct3D device")?;

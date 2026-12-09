@@ -65,9 +65,12 @@ Desktop Duplication, as Discord's client and the earlier Discord Obsidian captur
 seeing a game in full screen, and gives every frame the screen shows, so it runs at up to the
 screen's refresh rate (and as fast as the PC encodes it). While a game in full screen keeps
 Windows from handing the screen over, the game's window is captured meanwhile. A shared window
-is captured with Windows Graphics Capture on the graphics adapter drawing it, as the earlier
-Discord Obsidian did, so games in full screen (Valorant) show and windows in front don't; a
-game shared while minimized is sent at its screen's size and appears once it's back in front.
+that fills its screen in front, as a game being played does, is duplicated the same way, at
+every frame the screen shows; otherwise it's captured with Windows Graphics Capture on the
+graphics adapter drawing it, as the earlier Discord Obsidian did, so windows in front don't
+show. A game shared while minimized is sent at its screen's size and appears once it's back
+in front. Both ask Direct3D for the highest GPU priority, so a game using the whole GPU doesn't
+hold the share's copies back.
 A stream's bitrate follows packet loss, as the earlier Discord Obsidian's did: it starts at
 4 Mbit/s and climbs to the quality's ceiling (17.5 Mbit/s at 1080p past 90 fps) unless packets
 go missing.

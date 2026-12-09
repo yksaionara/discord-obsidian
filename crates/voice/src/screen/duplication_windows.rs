@@ -36,7 +36,7 @@ use windows::Win32::{
                 DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC,
             },
             CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
-            DXGI_OUTDUPL_FRAME_INFO, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
+            DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
             IDXGIResource,
         },
         Gdi::HMONITOR,
@@ -281,6 +281,11 @@ impl Screen {
                     let (Some(device), Some(context)) = (device, context) else {
                         return Err(Error::Failed("no Direct3D 11 device"));
                     };
+                    // A game keeps the GPU busy; the copies of the screen's pictures go first,
+                    // as OBS asks for its own.
+                    if let Ok(dxgi) = device.cast::<IDXGIDevice>() {
+                        let _ = dxgi.SetGPUThreadPriority(super::window::GPU_PRIORITY);
+                    }
                     let output: IDXGIOutput1 = output
                         .cast()
                         .map_err(|_| Error::Failed("Desktop Duplication is unavailable"))?;
