@@ -10,7 +10,7 @@
 //! Windows Graphics Capture of one monitor or window (via `windows-capture`).
 use super::{AudioChunk, NativeSource, RawFrame, Settings, SourceId};
 use std::sync::{
-    Arc, OnceLock,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{Receiver, SyncSender},
 };
@@ -174,8 +174,9 @@ fn find_window(id: u64) -> Result<Window, &'static str> {
 
 struct Flags {
     frames: SyncSender<RawFrame>,
-    /// Buffers the encoder no longer needs, reused instead of allocating per frame.
-    recycle: Option<Receiver<Vec<u8>>>,
+    /// Buffers the encoder no longer needs, reused instead of allocating per frame (shared
+    /// by the captures a window share moves between).
+    recycle: Option<Arc<Mutex<Receiver<Vec<u8>>>>>,
     stop: Arc<AtomicBool>,
     pending: Arc<AtomicBool>,
     next_frame: Instant,
@@ -236,7 +237,7 @@ impl Flags {
         let mut data = self
             .recycle
             .as_ref()
-            .and_then(|recycle| recycle.try_recv().ok())
+            .and_then(|recycle| recycle.lock().ok()?.try_recv().ok())
             .unwrap_or_default();
         data.clear();
         data.reserve_exact(data_len);
@@ -332,6 +333,8 @@ pub(crate) struct Capture {
 enum Started {
     Graphics(CaptureControl<Handler, &'static str>),
     Duplication(duplication::Duplication),
+    /// A shared window, moving between the two (see [`start_window`]).
+    Window(WindowShare),
 }
 
 impl Started {
@@ -342,6 +345,7 @@ impl Started {
             }
             // Dropping it ends its thread.
             Started::Duplication(duplication) => drop(duplication),
+            Started::Window(share) => drop(share),
         }
     }
 }
@@ -382,22 +386,23 @@ impl Capture {
             pending,
             cancel,
         } = outputs;
-        let flags = Flags {
+        let parts = Parts {
             frames,
-            recycle: Some(recycle),
+            recycle: Arc::new(Mutex::new(recycle)),
             stop,
             pending,
-            next_frame: Instant::now(),
             interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
-            once: false,
-            pointer: None,
         };
         let started = match settings.source {
-            SourceId::Display(id) => {
-                start_display(find_monitor(id)?, settings.cursor, settings.fps, flags, &cancel)
-            }
+            SourceId::Display(id) => start_display(
+                find_monitor(id)?,
+                settings.cursor,
+                settings.fps,
+                parts.flags(),
+                &cancel,
+            ),
             SourceId::Window(id) => {
-                start_item(find_window(id)?, settings.cursor, flags, &cancel).map(Started::Graphics)
+                start_window(find_window(id)?, settings.cursor, parts, cancel.clone())
             }
             SourceId::Camera(_) => Err("A camera is not a screen source"),
         }?;
@@ -486,6 +491,233 @@ fn start_display(
         }
     }
     start_item(monitor, cursor, flags, cancel).map(Started::Graphics)
+}
+
+/// What every capture of one share writes into; a window share makes fresh [`Flags`] from
+/// it each time it moves between screen and window.
+#[derive(Clone)]
+struct Parts {
+    frames: SyncSender<RawFrame>,
+    recycle: Arc<Mutex<Receiver<Vec<u8>>>>,
+    stop: Arc<AtomicBool>,
+    pending: Arc<AtomicBool>,
+    interval: Duration,
+}
+
+impl Parts {
+    fn flags(&self) -> Flags {
+        Flags {
+            frames: self.frames.clone(),
+            recycle: Some(self.recycle.clone()),
+            stop: self.stop.clone(),
+            pending: self.pending.clone(),
+            next_frame: Instant::now(),
+            interval: self.interval,
+            once: false,
+            pointer: None,
+        }
+    }
+}
+
+/// How often a shared window is checked for filling its screen in front.
+const FRONT_CHECK: Duration = Duration::from_millis(250);
+/// How long a way of capturing that refused is left before it's tried again.
+const RETRY: Duration = Duration::from_secs(3);
+
+/// A shared window's watcher thread; dropping it ends the share's capture.
+struct WindowShare {
+    quit: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for WindowShare {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// The screen (an `HMONITOR`, as a number) the window fills in front.
+    Screen(usize),
+    Window,
+}
+
+/// A window, shared as the earlier Discord Obsidian shared one. While it fills its screen in
+/// front, as a game being played does, that screen goes through Desktop Duplication: it
+/// sees games Windows Graphics Capture can't (anti-cheat protected ones such as Valorant,
+/// exclusive full screen) and gives every frame the screen shows. Otherwise the window
+/// itself goes through Windows Graphics Capture, so nothing in front of it shows. A watcher
+/// moves between the two every [`FRONT_CHECK`]. A game Windows won't capture keeps its last
+/// picture while it's away, and the share only fails at the start for an ordinary window
+/// that can't be captured.
+fn start_window(
+    window: Window,
+    cursor: bool,
+    parts: Parts,
+    cancel: Arc<AtomicBool>,
+) -> Result<Started, &'static str> {
+    let hwnd = window.as_raw_hwnd() as usize;
+    let quit = Arc::new(AtomicBool::new(false));
+    let thread_quit = quit.clone();
+    let (opened, outcome) = std::sync::mpsc::sync_channel::<Result<(), &'static str>>(1);
+    // Every capture is made, used and stopped on this thread.
+    let thread = std::thread::Builder::new()
+        .name("rustcord-window-share".into())
+        .spawn(move || {
+            let mut current: Option<(Mode, Started)> = None;
+            let mut refused: Option<(Mode, Instant, &'static str)> = None;
+            let mut first = Some(opened);
+            while !thread_quit.load(Ordering::Acquire) && !parts.stop.load(Ordering::Acquire) {
+                if !window_exists(hwnd) {
+                    parts.stop.store(true, Ordering::Release);
+                    break;
+                }
+                let blocked = |mode: Mode| {
+                    refused.is_some_and(|(m, at, _)| m == mode && at.elapsed() < RETRY)
+                };
+                let mut want = fronted_screen(hwnd).map_or(Mode::Window, Mode::Screen);
+                // A screen that just refused: the window itself meanwhile.
+                if matches!(want, Mode::Screen(_)) && blocked(want) {
+                    want = Mode::Window;
+                }
+                if current.as_ref().map(|(mode, _)| *mode) != Some(want) && !blocked(want) {
+                    if let Some((_, started)) = current.take() {
+                        started.stop();
+                    }
+                    // A picture the old capture held frees the encoder's slot.
+                    parts.pending.store(false, Ordering::Release);
+                    match open_window_mode(want, window, cursor, &parts, &cancel) {
+                        Ok(started) => {
+                            log::info!("Go Live: sharing the window through {want:?}");
+                            current = Some((want, started));
+                        }
+                        Err(reason) => {
+                            log::info!("Go Live: the window can't be shared through {want:?} now ({reason})");
+                            refused = Some((want, Instant::now(), reason));
+                        }
+                    }
+                }
+                if let Some(opened) = first.take() {
+                    let result = match refused {
+                        Some((_, _, reason)) if current.is_none() && !minimized_or_filling(hwnd) => Err(reason),
+                        _ => Ok(()),
+                    };
+                    let failed = result.is_err();
+                    let _ = opened.send(result);
+                    if failed {
+                        break;
+                    }
+                }
+                std::thread::sleep(FRONT_CHECK);
+            }
+            if let Some((_, started)) = current {
+                started.stop();
+            }
+        })
+        .map_err(|_| "no thread could be started")?;
+    match outcome.recv() {
+        Ok(Ok(())) => Ok(Started::Window(WindowShare {
+            quit,
+            thread: Some(thread),
+        })),
+        Ok(Err(reason)) => {
+            let _ = thread.join();
+            Err(reason)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err("Selected window is no longer available")
+        }
+    }
+}
+
+fn open_window_mode(
+    mode: Mode,
+    window: Window,
+    cursor: bool,
+    parts: &Parts,
+    cancel: &AtomicBool,
+) -> Result<Started, &'static str> {
+    match mode {
+        Mode::Screen(screen) => {
+            let monitor = windows::Win32::Graphics::Gdi::HMONITOR(screen as *mut _);
+            let mut flags = parts.flags();
+            flags.pointer = cursor.then(|| cursor::Pointer::new(cursor::Target::Display(monitor)));
+            duplication::start(monitor, flags)
+                .map(Started::Duplication)
+                .map_err(|refused| refused.0)
+        }
+        Mode::Window => start_item(window, cursor, parts.flags(), cancel).map(Started::Graphics),
+    }
+}
+
+/// Whether the window `hwnd` is still there.
+fn window_exists(hwnd: usize) -> bool {
+    let mut rect = windows::Win32::Foundation::RECT::default();
+    // SAFETY: reads where the window is; a window that's gone fails the call.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(as_hwnd(hwnd), &mut rect) }.is_ok()
+}
+
+fn as_hwnd(hwnd: usize) -> windows::Win32::Foundation::HWND {
+    windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void)
+}
+
+/// The screen the window fills, covering it edge to edge (a game in full screen or
+/// borderless), if it's visible and not minimized.
+fn filled_screen(hwnd: usize) -> Option<usize> {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow},
+        UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible},
+    };
+    let window = as_hwnd(hwnd);
+    // SAFETY: reads where a window and its screen are; a window that's gone fails each call.
+    unsafe {
+        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(window, &mut rect).ok()?;
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return None;
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let screen = info.rcMonitor;
+        (rect.left <= screen.left
+            && rect.top <= screen.top
+            && rect.right >= screen.right
+            && rect.bottom >= screen.bottom)
+            .then_some(monitor.0 as usize)
+    }
+}
+
+/// The screen the window fills while it's the one in front: only then does duplicating the
+/// screen show the window and nothing else. (A borderless game alt-tabbed away from still
+/// fills its screen, behind the windows now in front.)
+fn fronted_screen(hwnd: usize) -> Option<usize> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetForegroundWindow};
+    // SAFETY: reads which window is in front; a window that's gone has a null root.
+    let in_front = unsafe {
+        let front = GetForegroundWindow();
+        !front.is_invalid() && GetAncestor(front, GA_ROOT) == GetAncestor(as_hwnd(hwnd), GA_ROOT)
+    };
+    in_front.then(|| filled_screen(hwnd)).flatten()
+}
+
+/// A game's window as a game shows: minimized, as one in full screen is while another app
+/// has the focus, or filling its screen.
+fn minimized_or_filling(hwnd: usize) -> bool {
+    // SAFETY: reads the window's state.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(as_hwnd(hwnd)).as_bool() }
+        || filled_screen(hwnd).is_some()
 }
 
 fn start_item<T: Item>(

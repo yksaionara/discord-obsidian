@@ -98,6 +98,10 @@ pub struct Watching {
     seq: u64,
     pub size: (u32, u32),
     pub volume: f32,
+    /// Discord's Mute Stream: silent without losing the volume.
+    pub muted: bool,
+    /// How far you've zoomed into the picture, and where.
+    pub zoom: Zoom,
     pub fullscreen: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
@@ -158,6 +162,8 @@ pub struct GoLiveUi {
 struct StreamCell {
     /// Double-clicked, or its full-screen button clicked.
     double_clicked: bool,
+    /// Its Mute Stream button clicked.
+    mute: bool,
     close: bool,
     menu_at: Option<egui::Pos2>,
 }
@@ -206,12 +212,127 @@ pub(crate) fn fit(outer: Rect, w: f32, h: f32) -> Rect {
 
 /// The full-screen button on a stream's picture, bottom-right, for while the
 /// pointer is on the picture. True when clicked.
-pub fn fullscreen_button(ui: &mut Ui, over: Rect, id: egui::Id, on: bool) -> bool {
-    let b = Rect::from_min_size(pos2(over.right() - 10.0 - 32.0, over.bottom() - 10.0 - 32.0), vec2(32.0, 32.0));
-    let r = ui.interact(b, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    ui.painter().rect_filled(b, 8.0, Color32::from_black_alpha(if r.hovered() { 225 } else { 160 }));
-    ui.painter().text(b.center(), Align2::CENTER_CENTER, if on { EXIT_FULLSCREEN } else { FULLSCREEN }, icon_font(15.0), Color32::WHITE);
-    r.on_hover_text(crate::i18n::tr(if on { "Exit Full Screen" } else { "Full Screen" })).clicked()
+/// A watched stream's zoom: how far in (1 is the whole picture) and which point of the
+/// picture (0–1 each way) is in the middle.
+#[derive(Clone, Copy)]
+pub struct Zoom {
+    scale: f32,
+    target: f32,
+    center: egui::Vec2,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self { scale: 1.0, target: 1.0, center: vec2(0.5, 0.5) }
+    }
+}
+
+/// The furthest a stream zooms in.
+const MAX_ZOOM: f32 = 8.0;
+
+impl Zoom {
+    /// The wheel over `video` zooms toward the pointer, easing to where it's going as the
+    /// app's other animations do; dragging (`drag`) looks around while zoomed in. Gives the
+    /// part of the picture to show, as texture coordinates.
+    fn update(&mut self, ui: &Ui, video: Rect, hovered: bool, drag: egui::Vec2) -> Rect {
+        if hovered {
+            let wheel = ui.input(|i| i.raw_scroll_delta.y);
+            if wheel != 0.0 {
+                self.target = (self.target * (wheel * 0.004).exp()).clamp(1.0, MAX_ZOOM);
+            }
+        }
+        let before = self.scale;
+        if (self.target - self.scale).abs() > 0.001 {
+            let dt = ui.input(|i| i.stable_dt).min(0.1);
+            self.scale += (self.target - self.scale) * (1.0 - (-dt * 14.0).exp());
+            if (self.target - self.scale).abs() < 0.002 {
+                self.scale = self.target;
+            }
+            ui.ctx().request_repaint();
+        }
+        let middle = vec2(0.5, 0.5);
+        // The point of the picture under the pointer stays under it.
+        if self.scale != before {
+            if let Some(p) = ui.input(|i| i.pointer.hover_pos()).filter(|p| video.contains(*p)) {
+                let at = (p - video.min) / video.size();
+                let under = self.center + (at - middle) / before;
+                self.center = under - (at - middle) / self.scale;
+            }
+        }
+        if self.scale > 1.0 && drag != egui::Vec2::ZERO {
+            self.center -= drag / video.size() / self.scale;
+        }
+        let half = 0.5 / self.scale;
+        self.center.x = self.center.x.clamp(half, 1.0 - half);
+        self.center.y = self.center.y.clamp(half, 1.0 - half);
+        Rect::from_center_size(self.center.to_pos2(), vec2(2.0 * half, 2.0 * half))
+    }
+
+    fn zoomed(&self) -> bool {
+        self.target > 1.0 || self.scale > 1.0
+    }
+
+    fn reset(&mut self) {
+        self.target = 1.0;
+    }
+}
+
+/// While zoomed in: the zoom (as "2.5×") with Reset, at the top middle of `video`.
+fn zoom_pill(ui: &mut Ui, video: Rect, id: egui::Id, scale: f32) -> bool {
+    let font = FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+    let text = format!("{scale:.1}×   {}", crate::i18n::tr("Reset"));
+    let g = ui.painter().layout_no_wrap(text, font, Color32::WHITE);
+    let pill = Rect::from_center_size(pos2(video.center().x, video.top() + 26.0), g.size() + vec2(24.0, 12.0));
+    let r = ui.interact(pill, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    ui.painter().rect_filled(pill, pill.height() / 2.0, Color32::from_black_alpha(if r.hovered() { 220 } else { 170 }));
+    ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
+    r.clicked()
+}
+
+/// Seconds a full-screen stream's controls stay after the pointer last moved.
+const CONTROLS_LINGER: f32 = 2.5;
+
+/// What was clicked on a stream's control bar.
+#[derive(Default, Clone, Copy)]
+pub struct StreamControls {
+    pub fullscreen: bool,
+    pub mute: bool,
+}
+
+/// Discord's controls over a watched stream under the pointer: a dark fade along the
+/// bottom of `over`, with Mute Stream and Full Screen at its right. Shown while the pointer
+/// is anywhere on the stream (buttons included); a stream that's only a still has none.
+pub fn stream_controls(ui: &mut Ui, over: Rect, id: egui::Id, muted: bool, fullscreen: bool) -> StreamControls {
+    let mut out = StreamControls::default();
+    if !ui.rect_contains_pointer(over) || over.width() < 160.0 || over.height() < 90.0 {
+        return out;
+    }
+    let bar = Rect::from_min_max(pos2(over.left(), over.bottom() - 56.0), over.max);
+    let p = ui.painter_at(over);
+    // The fade: transparent at the top of the bar to dark at the bottom.
+    let mut mesh = egui::Mesh::default();
+    let (clear, dark) = (Color32::TRANSPARENT, Color32::from_black_alpha(170));
+    mesh.colored_vertex(bar.left_top(), clear);
+    mesh.colored_vertex(bar.right_top(), clear);
+    mesh.colored_vertex(bar.right_bottom(), dark);
+    mesh.colored_vertex(bar.left_bottom(), dark);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(mesh));
+    let button = |ui: &mut Ui, right: f32, key: &str, glyph: &str, tip: &str| {
+        let b = Rect::from_center_size(pos2(right - 18.0, bar.bottom() - 26.0), vec2(36.0, 36.0));
+        let r = ui.interact(b, id.with(key), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        if r.hovered() {
+            ui.painter().rect_filled(b, 8.0, Color32::from_white_alpha(28));
+        }
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), Color32::WHITE);
+        r.on_hover_text(crate::i18n::tr(tip)).clicked()
+    };
+    let right = bar.right() - 10.0;
+    out.fullscreen = button(ui, right, "fullscreen", if fullscreen { EXIT_FULLSCREEN } else { FULLSCREEN }, if fullscreen { "Exit Full Screen" } else { "Full Screen" });
+    let mute_glyph = if muted { crate::style::icon::MUTE } else { crate::style::icon::SPEAK };
+    out.mute = button(ui, right - 40.0, "mute", mute_glyph, if muted { "Unmute Stream" } else { "Mute Stream" });
+    out
 }
 
 /// Discord's red "LIVE" pill; returns its width.
@@ -436,6 +557,8 @@ impl RustCord {
             seq: 0,
             size: (16, 9),
             volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v / 100.0),
+            muted: false,
+            zoom: Zoom::default(),
             fullscreen: false,
             viewers: Vec::new(),
         });
@@ -619,7 +742,7 @@ impl RustCord {
             },
             (_, Some(h)) => match self.watching.iter_mut().find(|w| w.gen == gen) {
                 Some(w) => {
-                    h.set_volume(w.volume);
+                    h.set_volume(if w.muted { 0.0 } else { w.volume });
                     w.handle = Some(h);
                 }
                 None => h.stop(),
@@ -783,6 +906,9 @@ impl RustCord {
         if cell.double_clicked {
             self.toggle_watch_fullscreen(focused);
         }
+        if cell.mute {
+            self.toggle_watch_mute(focused);
+        }
         if cell.close {
             self.stop_watch(focused);
         }
@@ -801,16 +927,28 @@ impl RustCord {
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
         let (connected, size, tex, channel) = (w.connected, w.size, w.frame.clone(), w.channel);
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
-        let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), Sense::click_and_drag());
         let hovered = ui.rect_contains_pointer(rect);
         let p = ui.painter_at(rect.expand(3.0));
         p.rect_filled(rect, 12.0, Color32::BLACK);
         let video = fit(rect, size.0 as f32, size.1 as f32);
         let small = rect.width() < 320.0;
+        let drag = if resp.dragged() { resp.drag_delta() } else { egui::Vec2::ZERO };
+        let (uv, zoom) = match self.watching.iter_mut().find(|w| w.streamer == streamer) {
+            Some(w) if tex.is_some() => (w.zoom.update(ui, video, hovered, drag), w.zoom),
+            _ => (Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)), Zoom::default()),
+        };
+        let cursor = if !zoom.zoomed() { CursorIcon::PointingHand } else if resp.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab };
+        let resp = resp.on_hover_cursor(cursor);
         match &tex {
             Some(tex) => {
                 // Drawn at its own size when it fits (1:1 pixels are sharpest).
-                egui::Image::new((tex.id(), video.size())).rounding(Rounding::same(8.0)).paint_at(ui, video);
+                egui::Image::new((tex.id(), video.size())).uv(uv).rounding(Rounding::same(8.0)).paint_at(ui, video);
+                if zoom.zoomed() && hovered && zoom_pill(ui, video, egui::Id::new(("watch_zoom_reset", streamer.0)), zoom.scale) {
+                    if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
+                        w.zoom.reset();
+                    }
+                }
             }
             None => {
                 let text = if connected { "Waiting for the first frame…" } else { "Connecting to the stream…" };
@@ -866,12 +1004,27 @@ impl RustCord {
         }
         // Double-click the picture, or its button: full screen, like Discord.
         // Right-click: the stream's menu.
-        let button = hovered && tex.is_some() && fullscreen_button(ui, rect, egui::Id::new(("watch_fullscreen_button", streamer.0)), false);
-        out.double_clicked = resp.double_clicked() || button;
+        let muted = self.watch_is_muted(streamer);
+        let controls = if tex.is_some() { stream_controls(ui, video, egui::Id::new(("watch_controls", streamer.0)), muted, false) } else { StreamControls::default() };
+        out.double_clicked = resp.double_clicked() || controls.fullscreen;
+        out.mute = controls.mute;
         if resp.secondary_clicked() {
             out.menu_at = Some(resp.interact_pointer_pos().unwrap_or(rect.center()));
         }
         out
+    }
+
+    /// Discord's Mute Stream: `streamer`'s sound off, or back at its volume.
+    pub fn toggle_watch_mute(&mut self, streamer: Id) {
+        let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
+        w.muted = !w.muted;
+        if let Some(h) = &w.handle {
+            h.set_volume(if w.muted { 0.0 } else { w.volume });
+        }
+    }
+
+    pub fn watch_is_muted(&self, streamer: Id) -> bool {
+        self.watching.iter().any(|w| w.streamer == streamer && w.muted)
     }
 
     /// Full screen for `streamer`'s stream (or back); only one stream at a time.
@@ -892,6 +1045,8 @@ impl RustCord {
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
         w.volume = v.clamp(0.0, 2.0);
+        // Moving the slider unmutes, as in Discord.
+        w.muted = false;
         if let Some(h) = &w.handle {
             h.set_volume(w.volume);
         }
@@ -924,21 +1079,36 @@ impl RustCord {
         self.refresh_frames(ctx);
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return };
         let (tex, size) = (w.frame.clone(), w.size);
+        let mut zoom = w.zoom;
         let screen = ctx.screen_rect();
         // Esc closes an open menu first.
         let menu_open = self.voice_menu_open(crate::ui::voice_menu::VoiceMenuKind::Stream(streamer));
         let mut leave = !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut menu_at = None;
+        let mut mute = false;
+        let muted = w.muted;
+        // The controls hide once the pointer rests, as Discord's do.
+        let resting = ctx.input(|i| i.pointer.time_since_last_movement());
+        if resting < CONTROLS_LINGER {
+            ctx.request_repaint_after(Duration::from_secs_f32(CONTROLS_LINGER - resting + 0.05));
+        }
         egui::Area::new(egui::Id::new("watch_fullscreen")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
             ui.painter().rect_filled(r, 0.0, Color32::BLACK);
             if let Some(tex) = &tex {
                 let video = fit(r, size.0 as f32, size.1 as f32);
-                egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
+                let drag = if resp.dragged() { resp.drag_delta() } else { egui::Vec2::ZERO };
+                let uv = zoom.update(ui, video, ui.rect_contains_pointer(r), drag);
+                egui::Image::new((tex.id(), video.size())).uv(uv).paint_at(ui, video);
+                if zoom.zoomed() && resting < CONTROLS_LINGER && zoom_pill(ui, video, egui::Id::new("watch_fullscreen_zoom_reset"), zoom.scale) {
+                    zoom.reset();
+                }
             }
-            if ui.rect_contains_pointer(r) {
+            if ui.rect_contains_pointer(r) && resting < CONTROLS_LINGER {
                 ui.painter().text(pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
-                leave |= fullscreen_button(ui, r.shrink(10.0), egui::Id::new("watch_fullscreen_exit"), true);
+                let controls = stream_controls(ui, r, egui::Id::new("watch_fullscreen_controls"), muted, true);
+                leave |= controls.fullscreen;
+                mute = controls.mute;
             }
             leave |= resp.double_clicked();
             if resp.secondary_clicked() {
@@ -948,12 +1118,101 @@ impl RustCord {
         if let Some(at) = menu_at {
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::Stream(streamer), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
+        if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
+            w.zoom = zoom;
+        }
+        if mute {
+            self.toggle_watch_mute(streamer);
+        }
         if leave {
             for w in self.watching.iter_mut() {
                 w.fullscreen = false;
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
+    }
+
+    /// Discord's stream popout: while you watch a stream and look at something other than
+    /// its call, the stream keeps playing in a small window over the bottom right of the
+    /// app. A click goes back to the call, dragging moves it, and on hover it has the
+    /// stream's controls and Stop Watching. It shows the picture the call view would, so it
+    /// costs no more memory.
+    pub fn stream_popout_ui(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.focused_watch() else { return };
+        let (streamer, channel) = (w.streamer, w.channel);
+        let on_call = self.showing_call_view() && self.current_channel == Some(channel);
+        if on_call || w.fullscreen || self.settings_open {
+            return;
+        }
+        self.refresh_frames(ctx);
+        let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return };
+        let Some(tex) = w.frame.clone() else { return };
+        let (size, muted) = (w.size, w.muted);
+        let width = 320.0_f32;
+        let height = (width * size.1.max(1) as f32 / size.0.max(1) as f32).clamp(120.0, 240.0);
+        let screen = ctx.screen_rect();
+        let mut back = false;
+        let mut stop = false;
+        let mut mute = false;
+        let mut full = false;
+        let mut menu_at = None;
+        egui::Area::new(egui::Id::new("stream_popout"))
+            .order(Order::Foreground)
+            .movable(true)
+            .constrain(true)
+            .default_pos(pos2(screen.right() - width - 24.0, screen.bottom() - height - 96.0))
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(rect.expand(1.0), 9.0, Color32::from_black_alpha(120));
+                p.rect_filled(rect, 8.0, Color32::BLACK);
+                let video = fit(rect, size.0 as f32, size.1 as f32);
+                egui::Image::new((tex.id(), video.size())).rounding(8.0).paint_at(ui, video);
+                if ui.rect_contains_pointer(rect) {
+                    let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+                    let name = self.store.nick_in(gid, Some(channel), streamer).or_else(|| self.store.users.get(&streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
+                    let bold = FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+                    let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 40.0));
+                    ui.painter().rect_filled(top, egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, Color32::from_black_alpha(140));
+                    let live = paint_live(ui.painter(), pos2(rect.left() + 10.0, top.center().y), 11.0);
+                    ui.painter().text(pos2(rect.left() + 18.0 + live, top.center().y), Align2::LEFT_CENTER, name, bold, Color32::WHITE);
+                    let x = Rect::from_center_size(pos2(rect.right() - 20.0, top.center().y), vec2(28.0, 28.0));
+                    let xr = ui.interact(x, egui::Id::new("stream_popout_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(x, 6.0, if xr.hovered() { LIVE_RED } else { Color32::from_black_alpha(120) });
+                    ui.painter().text(x.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(11.0), Color32::WHITE);
+                    stop = xr.on_hover_text(crate::i18n::tr("Stop Watching")).clicked();
+                    let controls = stream_controls(ui, rect, egui::Id::new("stream_popout_controls"), muted, false);
+                    mute = controls.mute;
+                    full = controls.fullscreen;
+                }
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Return to Call"));
+                back = resp.clicked() && !stop && !mute && !full;
+                if resp.secondary_clicked() {
+                    menu_at = resp.interact_pointer_pos();
+                }
+            });
+        if stop {
+            self.stop_watch(streamer);
+        } else if full {
+            self.toggle_watch_fullscreen(streamer);
+        } else if mute {
+            self.toggle_watch_mute(streamer);
+        } else if back {
+            self.open_call_of(channel);
+        }
+        if let Some(at) = menu_at {
+            self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::Stream(streamer), Rect::from_min_size(at, vec2(1.0, 1.0)));
+        }
+    }
+
+    /// Go to `channel`'s call view (its server, then the channel).
+    fn open_call_of(&mut self, channel: Id) {
+        let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        if guild.is_some() && self.current_guild != guild {
+            self.current_guild = guild;
+        }
+        self.friends_open = false;
+        self.select_channel(Some(channel));
     }
 
     /// The picture Discord shows for a live stream (refreshed every minute while
