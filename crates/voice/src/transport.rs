@@ -357,7 +357,7 @@ fn camera_feedback(
     next_keyframe: &mut Instant,
 ) {
     let now = Instant::now();
-    rate.observe(feedback.loss, feedback.bitrate);
+    rate.observe(feedback.loss, feedback.nacks.len());
     let missing = if rtx_ssrc != 0 { history.request(&feedback.nacks, now) } else { !feedback.nacks.is_empty() };
     if feedback.keyframe || missing {
         video.stats.keyframe_request();
@@ -881,9 +881,11 @@ pub(crate) async fn run(
                         video.stats.bytes(sealed.len());
                     }
                 }
-                for packet in outgoing.next_batch(now, rate.target) {
+                let target = rate.target;
+                for packet in outgoing.next_batch(now, target) {
                     let sealed = crypto.seal(&packet.header, &packet.payload)?;
                     udp_failures.send(socket, &sealed, "Camera UDP send failed")?;
+                    rate.sent(sealed.len());
                     if let Some(video) = &video {
                         video.stats.bytes(sealed.len());
                     }
@@ -1066,6 +1068,7 @@ pub(crate) async fn run(
                     video = next;
                     if let Some(source) = &video {
                         rate = crate::video::Rate::new(source.settings.bit_rate(), now);
+                        source.bitrate.store(rate.target, Atomic::Release);
                     }
                 }
                 if withdraw {

@@ -124,68 +124,115 @@ impl Pacer {
     }
 }
 
-/// Conservative loss-based control, with REMB as a ceiling and no growth without feedback.
+/// Where a stream's bitrate starts: about Discord's server's first estimate (4.2 Mbit/s).
+/// Starting at a 1080p360 stream's cap lost most packets on home connections.
+const START_BITRATE: u32 = 4_000_000;
+/// The fewest bit/s the control lowers a stream to.
+const MIN_BITRATE: u32 = 500_000;
+/// Packets a second needs before resend requests say how much was lost.
+const LOSS_SAMPLE: u32 = 50;
+/// Seconds without loss after which the ceiling heavy loss left rises a tenth.
+const RAISE_CEILING: u32 = 90;
+/// The share of that ceiling the bitrate stays under.
+const CEILING_HOLD: f64 = 0.9;
+
+/// How a stream's bitrate follows the packets lost on the way, as libwebrtc's loss-based
+/// estimate does in Discord's client: from [`START_BITRATE`] it grows 8% a second while
+/// under 2% of packets are lost, up to the cap for the stream's quality, holds between 2%
+/// and 10%, and above that drops by half the fraction lost. Loss is the larger of the
+/// server's receiver reports and the share of packets viewers asked for again.
+///
+/// It grows only while the encoder uses what it has (at most one and a half times what
+/// was sent in the last second), so a calm screen doesn't run its target up and then
+/// burst past what the path carries when the picture gets busy.
+///
+/// Discord's server's estimate (REMB) is not followed: it only grows past what it receives
+/// once the sender probes with padding, so following it held 1080p streams near 1.5 Mbit/s
+/// on paths that carried far more.
 pub(crate) struct Rate {
     pub target: u32,
     maximum: u32,
     at: Instant,
-    last_congestion: Instant,
-    loss: Option<u8>,
-    limit: Option<(u32, Instant)>,
-    estimate: Option<u32>,
+    /// The bitrate heavy loss last came at.
+    ceiling: Option<u32>,
+    /// Seconds in a row with hardly any loss.
+    clear: u32,
+    reported: Option<u8>,
+    nacked: u32,
+    sent_packets: u32,
+    sent_bytes: u64,
 }
 impl Rate {
     pub fn new(maximum: u32, now: Instant) -> Self {
         Self {
-            target: maximum,
+            target: START_BITRATE.min(maximum),
             maximum,
             at: now,
-            last_congestion: now,
-            loss: None,
-            limit: None,
-            estimate: None,
+            ceiling: None,
+            clear: 0,
+            reported: None,
+            nacked: 0,
+            sent_packets: 0,
+            sent_bytes: 0,
         }
     }
-    pub fn observe(&mut self, loss: Option<u8>, estimate: Option<u32>) {
+    /// A receiver report's fraction lost (/256), and resend requests for `nacks` packets.
+    pub fn observe(&mut self, loss: Option<u8>, nacks: usize) {
         if let Some(loss) = loss {
-            self.loss = Some(self.loss.map_or(loss, |old| old.max(loss)));
+            self.reported = Some(self.reported.map_or(loss, |old| old.max(loss)));
         }
-        if let Some(estimate) = estimate {
-            // REMB describes the wire rate; leave room for RTP/AEAD and bounded repairs.
-            let estimate = (u64::from(estimate) * 4 / 5) as u32;
-            self.estimate = Some(self.estimate.map_or(estimate, |old| old.min(estimate)));
-        }
+        self.nacked = self.nacked.saturating_add(nacks as u32);
+    }
+    /// A media packet of `bytes` went out.
+    pub fn sent(&mut self, bytes: usize) {
+        self.sent_packets += 1;
+        self.sent_bytes += bytes as u64;
     }
     pub fn tick(&mut self, now: Instant) -> Option<u32> {
-        if now.duration_since(self.at) < Duration::from_secs(1) {
+        let elapsed = now.duration_since(self.at);
+        if elapsed < Duration::from_secs(1) {
             return None;
         }
         self.at = now;
-        let loss = self.loss.take();
-        let estimate = self.estimate.take();
-        if let Some(estimate) = estimate {
-            self.limit = Some((estimate, now));
-        }
-        let ceiling = self
-            .limit
-            .filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(5))
-            .map_or(self.maximum, |(limit, _)| limit.min(self.maximum))
-            .max(250_000.min(self.maximum));
-        let mut target = self.target.min(ceiling);
-        // Fraction lost is /256. Reduce at >=5%, recover only below 2% for two seconds.
-        if loss.is_some_and(|loss| loss >= 13) {
-            target = target.saturating_mul(4) / 5;
-            self.last_congestion = now;
-        } else if target < self.target {
-            self.last_congestion = now;
-        } else if (loss.is_some_and(|loss| loss <= 5) || (loss.is_none() && estimate.is_some()))
-            && now.duration_since(self.last_congestion) >= Duration::from_secs(2)
-        {
-            target = target
-                .saturating_add((target / 20).max(25_000))
-                .min(ceiling);
-        }
-        target = target.clamp(250_000.min(self.maximum), self.maximum);
+        let reported = self.reported.take().map(|l| f64::from(l) / 256.0);
+        let nacked = (self.sent_packets >= LOSS_SAMPLE)
+            .then(|| (f64::from(self.nacked) / f64::from(self.sent_packets)).min(1.0));
+        let sent_bps = self.sent_bytes as f64 * 8.0 / elapsed.as_secs_f64();
+        self.nacked = 0;
+        self.sent_packets = 0;
+        self.sent_bytes = 0;
+        let loss = match (reported, nacked) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let rate = f64::from(self.target);
+        let next = match loss {
+            Some(loss) if loss > 0.10 => {
+                self.ceiling = Some(self.target);
+                self.clear = 0;
+                rate * (1.0 - 0.5 * loss.min(1.0))
+            }
+            Some(loss) if loss >= 0.02 => {
+                self.clear = 0;
+                rate
+            }
+            Some(_) => {
+                self.clear += 1;
+                if self.clear >= RAISE_CEILING {
+                    self.clear = 0;
+                    self.ceiling = self.ceiling.map(|c| c + c / 10).filter(|&c| c < self.maximum);
+                }
+                let near = self.ceiling.is_some_and(|c| rate >= f64::from(c) * 0.85);
+                let mut next = if near { rate * 1.01 + 1000.0 } else { rate * 1.08 + 1000.0 };
+                if let Some(c) = self.ceiling {
+                    next = next.min((f64::from(c) * CEILING_HOLD).max(rate));
+                }
+                next.min((1.5 * sent_bps + 10_000.0).max(rate))
+            }
+            // Too few packets to tell.
+            None => rate,
+        };
+        let target = (next.round() as u32).clamp(MIN_BITRATE.min(self.maximum), self.maximum);
         if target == self.target {
             return None;
         }
@@ -434,6 +481,53 @@ fn nalus(frame: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Sends a second of `packets` packets of 1200 bytes, `nacks` of them asked for again.
+    fn second(rate: &mut Rate, now: &mut Instant, packets: u32, nacks: usize) -> u32 {
+        for _ in 0..packets {
+            rate.sent(1200);
+        }
+        rate.observe(None, nacks);
+        *now += Duration::from_secs(1);
+        rate.tick(*now);
+        rate.target
+    }
+
+    #[test]
+    fn the_stream_bitrate_climbs_from_four_megabits_and_halves_loss() {
+        let mut now = Instant::now();
+        let mut rate = Rate::new(17_500_000, now);
+        assert_eq!(rate.target, 4_000_000);
+        // A busy picture using what it has: 8% a second up to the cap, REMB or not.
+        let mut last = rate.target;
+        for _ in 0..30 {
+            let busy = last / (1200 * 8) + 1;
+            let next = second(&mut rate, &mut now, busy, 0);
+            assert!(next >= last);
+            last = next;
+        }
+        assert_eq!(last, 17_500_000);
+        // 20% lost: down by a tenth, and the ceiling stays below where loss came.
+        let lost = second(&mut rate, &mut now, 1000, 200);
+        assert_eq!(lost, 15_750_000);
+        for _ in 0..30 {
+            second(&mut rate, &mut now, 2000, 0);
+        }
+        assert_eq!(rate.target, 15_750_000, "held under 90% of where loss came");
+    }
+
+    #[test]
+    fn a_calm_picture_does_not_run_its_target_up() {
+        let mut now = Instant::now();
+        let mut rate = Rate::new(17_500_000, now);
+        for _ in 0..30 {
+            // About 1 Mbit/s actually sent.
+            second(&mut rate, &mut now, 100, 0);
+        }
+        assert_eq!(rate.target, 4_000_000);
+        // Too few packets and no report: nothing to go by, so it holds.
+        assert_eq!(second(&mut rate, &mut now, 10, 0), 4_000_000);
+    }
     use super::*;
     use crate::{crypto::Dave, test_mls::Delivery};
 

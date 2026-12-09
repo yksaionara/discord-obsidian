@@ -207,6 +207,7 @@ fn swap_video(
         *share_audio = share_audio_for(Some(&next))?;
     }
     *rate = crate::video::Rate::new(next.settings.bit_rate(), Instant::now());
+    next.bitrate.store(rate.target, Ordering::Release);
     *video = Some(next);
     *announced = false;
     *awaiting_keyframe = true;
@@ -511,6 +512,10 @@ pub(crate) async fn run_stream(
             .map_or(250_000, |video| video.settings.bit_rate()),
         Instant::now(),
     );
+    // The encoder starts where the rate control does, not at the quality's cap.
+    if let Some(video) = &video {
+        video.bitrate.store(rate.target, Ordering::Release);
+    }
     let mut heartbeat_ms = None;
     let mut heartbeat_at = Instant::now();
     let mut heartbeat_sent = Instant::now();
@@ -586,10 +591,12 @@ pub(crate) async fn run_stream(
                     udp_failures.send(socket, &sealed, "Stream retransmission failed")?;
                     stats.bytes(sealed.len());
                 }
-                for packet in outgoing.next_batch(now, rate.target) {
+                let target = rate.target;
+                for packet in outgoing.next_batch(now, target) {
                     let sealed = crypto.seal(&packet.header, &packet.payload)?;
                     udp_failures.send(socket, &sealed, "Stream UDP send failed")?;
                     stats.bytes(sealed.len());
+                    rate.sent(sealed.len());
                     if rtx_ssrc != 0 {
                         history.remember(packet, now);
                     }
@@ -874,7 +881,7 @@ pub(crate) async fn run_stream(
                 if let Some(video) = &video && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc) {
                     if announced && dave.ready && !dave.transitioning() && video.ready.load(Ordering::Acquire) {
                         let now = Instant::now();
-                        rate.observe(feedback.loss, feedback.bitrate);
+                        rate.observe(feedback.loss, feedback.nacks.len());
                         let missing = if rtx_ssrc != 0 {
                             history.request(&feedback.nacks, now)
                         } else {

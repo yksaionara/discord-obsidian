@@ -116,14 +116,35 @@ impl Encoder {
             let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
             let codec: ICodecAPI = transform.cast().map_err(|_| UNAVAILABLE)?;
             let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
-            let _ = codec.SetValue(
-                &CODECAPI_AVEncCommonRateControlMode,
-                &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
-            );
+            // Peak-constrained VBR, as the earlier Discord Obsidian asked NVENC and AMF for:
+            // a calm picture spends less and a busy one gets the bits, never past the
+            // target. Encoders without it keep CBR.
+            let vbr = codec
+                .SetValue(
+                    &CODECAPI_AVEncCommonRateControlMode,
+                    &VARIANT::from(eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32),
+                )
+                .is_ok();
+            if !vbr {
+                let _ = codec.SetValue(
+                    &CODECAPI_AVEncCommonRateControlMode,
+                    &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
+                );
+            }
             let _ = codec.SetValue(
                 &CODECAPI_AVEncCommonMeanBitRate,
                 &VARIANT::from(config.bit_rate),
             );
+            let _ = codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(config.bit_rate));
+            // How hard the encoder works on a frame, as the old NVENC presets were chosen:
+            // the best up to 60 fps, less as frames come faster so each is still done in time.
+            let quality: u32 = match config.fps {
+                0..=60 => 100,
+                61..=120 => 75,
+                121..=240 => 50,
+                _ => 33,
+            };
+            let _ = codec.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(quality));
             // Half a second of rate-control buffer (in bits): low latency, and a keyframe
             // stays well under the transport's frame limit even at 20 Mbit/s.
             let _ = codec.SetValue(
@@ -201,6 +222,8 @@ impl Encoder {
     pub(crate) fn set_bitrate(&mut self, bitrate: u32) -> Result<(), &'static str> {
         // SAFETY: Dynamic codec control stays on the encoder's owning worker.
         unsafe {
+            // The peak follows the mean (an encoder in CBR ignores it).
+            let _ = self.codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(bitrate));
             self.codec
                 .SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate))
                 .map_err(|_| FAILED)

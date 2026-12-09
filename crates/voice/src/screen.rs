@@ -46,8 +46,9 @@ pub(crate) const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const PREVIEW_WIDTH: usize = 1280;
 /// Seconds between periodic keyframes. Viewers that lose a picture or join late ask for
 /// one (PLI); the periodic ones only bound recovery if such a request gets lost. Each IDR
-/// costs many predicted frames' worth of bits, so they are kept rare (Serein used 2 s).
-pub(crate) const KEYFRAME_SECONDS: u32 = 5;
+/// costs many predicted frames' worth of bits, and at a capped bitrate the frames around it
+/// go soft, so they are a minute apart, as the earlier Discord Obsidian's streams were.
+pub(crate) const KEYFRAME_SECONDS: u32 = 60;
 /// The preview refreshes at most this often, and only while the application reads it.
 const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(66);
 /// Longest system-audio chunk accepted from the OS: 100 ms of 48 kHz stereo.
