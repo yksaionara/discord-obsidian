@@ -28,6 +28,9 @@ use windows::{
 
 const UNAVAILABLE: &str = "Windows hardware video encoding is unavailable";
 const FAILED: &str = "Windows hardware video encoding failed";
+const REFUSED_OUTPUT: &str = "the GPU encoder refused the stream's H.264 settings";
+const REFUSED_INPUT: &str = "the GPU encoder refused the stream's picture format";
+const NOT_STARTED: &str = "the GPU encoder didn't start";
 /// One encoded picture exceeded `Config::max_bytes`; the encoder itself is fine.
 pub(crate) const OVERSIZED: &str = "Encoded screen frame exceeds the sharing limit";
 
@@ -70,6 +73,9 @@ pub(crate) struct Config {
     pub max_bytes: usize,
     /// Pictures between periodic keyframes (GOP length).
     pub keyframe_interval: u32,
+    /// Peak-constrained VBR and quality-for-speed by frame rate; without, constant bitrate
+    /// and the encoder's own quality, which every hardware encoder takes.
+    pub tuned: bool,
 }
 
 pub(crate) struct Encoder {
@@ -119,12 +125,13 @@ impl Encoder {
             // Peak-constrained VBR, as the earlier Discord Obsidian asked NVENC and AMF for:
             // a calm picture spends less and a busy one gets the bits, never past the
             // target. Encoders without it keep CBR.
-            let vbr = codec
-                .SetValue(
-                    &CODECAPI_AVEncCommonRateControlMode,
-                    &VARIANT::from(eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32),
-                )
-                .is_ok();
+            let vbr = config.tuned
+                && codec
+                    .SetValue(
+                        &CODECAPI_AVEncCommonRateControlMode,
+                        &VARIANT::from(eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32),
+                    )
+                    .is_ok();
             if !vbr {
                 let _ = codec.SetValue(
                     &CODECAPI_AVEncCommonRateControlMode,
@@ -135,16 +142,19 @@ impl Encoder {
                 &CODECAPI_AVEncCommonMeanBitRate,
                 &VARIANT::from(config.bit_rate),
             );
-            let _ = codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(config.bit_rate));
-            // How hard the encoder works on a frame, as the old NVENC presets were chosen:
-            // the best up to 60 fps, less as frames come faster so each is still done in time.
-            let quality: u32 = match config.fps {
-                0..=60 => 100,
-                61..=120 => 75,
-                121..=240 => 50,
-                _ => 33,
-            };
-            let _ = codec.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(quality));
+            if config.tuned {
+                let _ = codec.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(config.bit_rate));
+                // How hard the encoder works on a frame, as the old NVENC presets were chosen:
+                // the best up to 60 fps, less as frames come faster so each is still done in
+                // time.
+                let quality: u32 = match config.fps {
+                    0..=60 => 100,
+                    61..=120 => 75,
+                    121..=240 => 50,
+                    _ => 33,
+                };
+                let _ = codec.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(quality));
+            }
             // Half a second of rate-control buffer (in bits): low latency, and a keyframe
             // stays well under the transport's frame limit even at 20 Mbit/s.
             let _ = codec.SetValue(
@@ -168,7 +178,7 @@ impl Encoder {
             let _ = output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32);
             transform
                 .SetOutputType(0, &output, 0)
-                .map_err(|_| UNAVAILABLE)?;
+                .map_err(|_| REFUSED_OUTPUT)?;
 
             let input = video_type(config, MFVideoFormat_NV12)?;
             input
@@ -176,7 +186,7 @@ impl Encoder {
                 .map_err(|_| UNAVAILABLE)?;
             transform
                 .SetInputType(0, &input, 0)
-                .map_err(|_| UNAVAILABLE)?;
+                .map_err(|_| REFUSED_INPUT)?;
 
             let info = transform.GetOutputStreamInfo(0).map_err(|_| UNAVAILABLE)?;
             // cbSize is minimum output-buffer capacity, not the encoded sample length.
@@ -198,10 +208,10 @@ impl Encoder {
             let events = transform.cast().map_err(|_| UNAVAILABLE)?;
             transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-                .map_err(|_| UNAVAILABLE)?;
+                .map_err(|_| NOT_STARTED)?;
             transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-                .map_err(|_| UNAVAILABLE)?;
+                .map_err(|_| NOT_STARTED)?;
             Ok(Self {
                 transform,
                 events,

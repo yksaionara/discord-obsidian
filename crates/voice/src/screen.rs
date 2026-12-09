@@ -626,26 +626,62 @@ struct ScreenEncoder {
     /// Reused I420 picture for OpenH264.
     i420: Vec<u8>,
     hardware: Option<hardware::Encoder>,
+    /// The GPU encoder refused the tuned setup (or failed with it), and runs the plain one.
+    plain: bool,
     settings: Settings,
     bitrate: u32,
     /// The previous picture was dropped after encoding: the next one must be a keyframe.
     restart: bool,
 }
 
+/// The GPU encoder's setup for a share: tuned (peak-constrained VBR, quality by frame rate,
+/// keyframes a minute apart) unless `plain` (constant bitrate, keyframes 5 s apart).
+#[cfg(target_os = "windows")]
+fn hardware_config(settings: Settings, bitrate: u32, plain: bool) -> hardware::Config {
+    hardware::Config {
+        width: settings.width,
+        height: settings.height,
+        fps: settings.fps,
+        bit_rate: bitrate,
+        max_bytes: MAX_ENCODED_BYTES,
+        keyframe_interval: settings.fps * if plain { 5 } else { KEYFRAME_SECONDS },
+        tuned: !plain,
+    }
+}
+
 #[cfg(target_os = "windows")]
 impl ScreenEncoder {
     fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
-        let config = hardware::Config {
-            width: settings.width,
-            height: settings.height,
-            fps: settings.fps,
-            bit_rate: bitrate,
-            max_bytes: MAX_ENCODED_BYTES,
-            keyframe_interval: settings.fps * KEYFRAME_SECONDS,
-        };
-        let hardware = crate::settings::video_hardware_acceleration()
-            .then(|| hardware::Encoder::new(config).ok())
-            .flatten();
+        Self::with(settings, bitrate, false)
+    }
+
+    /// The GPU encoder, tuned unless `plain`; a refusal of the tuned setup tries the plain
+    /// one (what every GPU encoder takes) before OpenH264, which can't keep up with a fast
+    /// 1080p share.
+    fn with(settings: Settings, bitrate: u32, mut plain: bool) -> Result<Self, &'static str> {
+        let mut hardware = None;
+        if crate::settings::video_hardware_acceleration() {
+            loop {
+                match hardware::Encoder::new(hardware_config(settings, bitrate, plain)) {
+                    Ok(encoder) => {
+                        hardware = Some(encoder);
+                        break;
+                    }
+                    Err(reason) => {
+                        log::warn!(
+                            "Go Live: the GPU's H.264 encoder refused the {} setup ({reason})",
+                            if plain { "plain" } else { "tuned" }
+                        );
+                        if plain {
+                            break;
+                        }
+                        plain = true;
+                    }
+                }
+            }
+        } else {
+            log::info!("Go Live: encoding on the CPU (video hardware acceleration is off)");
+        }
         let software = if hardware.is_none() {
             Some(encoder(settings, bitrate)?)
         } else {
@@ -655,6 +691,7 @@ impl ScreenEncoder {
             software,
             i420: Vec::new(),
             hardware,
+            plain,
             settings,
             bitrate,
             restart: false,
@@ -685,7 +722,7 @@ impl ScreenEncoder {
             // Reopen native encoders that refuse a live rate change at the target rate.
             // Release scarce hardware sessions before requesting their replacement.
             self.hardware = None;
-            *self = Self::new(self.settings, bitrate)?;
+            *self = Self::with(self.settings, bitrate, self.plain)?;
         }
         Ok(true)
     }
@@ -721,10 +758,19 @@ impl ScreenEncoder {
                     self.restart = true;
                     return Ok((Vec::new(), false));
                 }
-                Err(_) => {}
+                Err(reason) => log::warn!(
+                    "Go Live: the GPU's H.264 encoder failed with the {} setup ({reason})",
+                    if self.plain { "plain" } else { "tuned" }
+                ),
             }
-            // The viewer must restart from a keyframe once the software encoder takes over.
             self.hardware = None;
+            // A tuned encoder that fails gets the plain setup on the GPU; the viewer restarts
+            // from a keyframe either way.
+            if !self.plain {
+                *self = Self::with(self.settings, self.bitrate, true)?;
+                self.restart = true;
+                return self.encode(frame, true);
+            }
             self.software = Some(encoder(self.settings, self.bitrate)?);
             software_force = true;
         }

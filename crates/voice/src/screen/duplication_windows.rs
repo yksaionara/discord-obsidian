@@ -8,9 +8,9 @@
 //! the screen shows (360 fps on a 360 Hz screen), and draws no border. Where it can't be used
 //! (a screen turned to portrait, a refusal), Windows Graphics Capture shares the screen.
 //!
-//! While Windows keeps the screen away for longer than a mode switch takes (a game in full
-//! screen that bypasses the desktop), the game's window itself is captured meanwhile
-//! (window_windows.rs), so the share shows the game rather than the last desktop picture.
+//! While Windows keeps taking the screen away (a game in full screen that bypasses the
+//! desktop), the game's window itself is captured meanwhile (window_windows.rs), so the share
+//! shows the game rather than the last desktop picture.
 #![allow(unsafe_code)]
 
 use super::Flags;
@@ -20,7 +20,7 @@ use std::sync::{
     mpsc::sync_channel,
 };
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{E_ACCESSDENIED, HMODULE},
     Graphics::{
@@ -48,8 +48,15 @@ use windows::core::Interface;
 const WAIT_MS: u32 = 100;
 /// The pause before opening the screen again after Windows took it away.
 const REOPEN_DELAY: Duration = Duration::from_millis(250);
-/// Failed reopenings before the window filling the screen is captured meanwhile.
+/// Losses in a row before the window filling the screen is captured meanwhile.
 const STAND_IN_AFTER: u32 = 3;
+/// How often the screen is tried again while the game's window stands in for it.
+const STAND_IN_RETRY: Duration = Duration::from_secs(2);
+/// How long a screen with a game in front may give no picture before the game's window is
+/// captured instead (a game renders continuously; a still desktop doesn't count).
+const QUIET_GAME: Duration = Duration::from_secs(1);
+/// As long for a screen opened again while the game's window stands in.
+const QUIET_RETRY: Duration = Duration::from_millis(200);
 /// How many times, [`OPEN_RETRY`] apart, a share's start asks a screen that refuses: a screen
 /// between modes refuses for a moment, as one does while a game in full screen takes it.
 const OPEN_TRIES: u32 = 20;
@@ -150,82 +157,121 @@ impl Error {
 /// Hands on pictures until stopped, opening the screen again whenever Windows takes it away
 /// (as the earlier Discord Obsidian did: the last picture stays meanwhile, however long it
 /// takes). Only a failure of the picture itself ends the share.
-fn run(mut screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBool) {
+///
+/// A game in full screen can keep taking the screen away the moment it's opened again, three
+/// or four times a second; after [`STAND_IN_AFTER`] such losses without a picture between,
+/// the window filling the screen in front is captured instead, and the screen is only tried
+/// again every [`STAND_IN_RETRY`].
+fn run(screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBool) {
     let stopped =
         |flags: &Flags| quit.load(Ordering::Acquire) || flags.stop.load(Ordering::Acquire);
+    let mut screen = Some(screen);
+    // Times in a row the screen was lost or refused, without a picture between.
+    let mut losses = 0u32;
+    let mut stand_in: Option<super::window::Window> = None;
+    let mut retry_at = Instant::now();
+    // When the screen last gave a picture, or was opened.
+    let mut last_picture = Instant::now();
     while !stopped(flags) {
-        let error = match screen.next(flags) {
-            Ok(sent) => {
-                if sent && flags.once {
+        if let Some(current) = &mut screen {
+            match current.next(flags) {
+                Ok(true) => {
+                    if losses > 0 {
+                        log::info!("Go Live: the screen is back");
+                    }
+                    losses = 0;
+                    stand_in = None;
+                    last_picture = Instant::now();
+                    if flags.once {
+                        return;
+                    }
+                }
+                // No picture for a while: a game that bypasses the desktop shows nothing on
+                // it, without Windows saying so. Its window is captured instead.
+                Ok(false) => {
+                    // With the game's window standing in, a screen opened again to see whether
+                    // it's back gets a moment, not a second of the share stalling.
+                    let quiet = if stand_in.is_some() { QUIET_RETRY } else { QUIET_GAME };
+                    if last_picture.elapsed() >= quiet
+                        && (stand_in.is_some()
+                            || super::front_window_filling(monitor.0 as usize).is_some())
+                    {
+                        if stand_in.is_none() {
+                            log::info!("Go Live: the screen shows nothing new while a game is in front");
+                        }
+                        screen = None;
+                        losses = losses.max(STAND_IN_AFTER);
+                        retry_at = Instant::now() + STAND_IN_RETRY;
+                    }
+                }
+                Err(Error::Failed(reason)) => {
+                    log::warn!("Go Live: the screen can't be shared any more ({reason})");
+                    flags.stop.store(true, Ordering::Release);
                     return;
                 }
-                continue;
+                Err(Error::Lost) => {
+                    screen = None;
+                    // A picture that didn't go out frees the encoder's slot for the next one.
+                    flags.pending.store(false, Ordering::Release);
+                    losses += 1;
+                    if losses == 1 {
+                        log::info!("Go Live: Windows took the screen away; opening it again");
+                    }
+                    retry_at = Instant::now() + retry_delay(stand_in.is_some());
+                }
             }
-            Err(error) => error,
-        };
-        // A picture that didn't go out frees the encoder's slot for the next one.
-        flags.pending.store(false, Ordering::Release);
-        if let Error::Failed(reason) = error {
-            log::warn!("Go Live: the screen can't be shared any more ({reason})");
-            flags.stop.store(true, Ordering::Release);
-            return;
+            continue;
         }
-        log::info!("Go Live: Windows took the screen away; opening it again");
-        let mut failures = 0;
-        // The window filling the screen in front, captured while the screen is away.
-        let mut stand_in: Option<super::window::Window> = None;
-        loop {
+        if stand_in.is_none() && losses >= STAND_IN_AFTER {
+            if let Some(hwnd) = super::front_window_filling(monitor.0 as usize) {
+                match super::window::Window::open(hwnd) {
+                    Ok(window) => {
+                        log::info!(
+                            "Go Live: Windows keeps taking the screen away; capturing the game in front instead"
+                        );
+                        stand_in = Some(window);
+                        retry_at = Instant::now() + STAND_IN_RETRY;
+                    }
+                    Err(reason) => {
+                        if losses == STAND_IN_AFTER {
+                            log::info!("Go Live: the game in front can't be captured either ({reason})");
+                        }
+                    }
+                }
+            }
+        }
+        let left = retry_at.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
             match &mut stand_in {
                 Some(window) => {
-                    let until = std::time::Instant::now() + REOPEN_DELAY;
-                    while !stopped(flags) {
-                        let left = until.saturating_duration_since(std::time::Instant::now());
-                        if left.is_zero() {
-                            break;
-                        }
-                        if window.next(flags, left).is_err() {
-                            flags.pending.store(false, Ordering::Release);
-                            stand_in = None;
-                            break;
-                        }
+                    if window.next(flags, left.min(Duration::from_millis(u64::from(WAIT_MS)))).is_err() {
+                        flags.pending.store(false, Ordering::Release);
+                        stand_in = None;
                     }
                 }
-                None => std::thread::sleep(REOPEN_DELAY),
+                None => std::thread::sleep(left.min(Duration::from_millis(u64::from(WAIT_MS)))),
             }
-            if stopped(flags) {
-                return;
+            continue;
+        }
+        match Screen::open(monitor) {
+            Ok(reopened) => {
+                screen = Some(reopened);
+                last_picture = Instant::now();
             }
-            match Screen::open(monitor) {
-                Ok(reopened) => {
-                    screen = reopened;
-                    flags.pending.store(false, Ordering::Release);
-                    log::info!("Go Live: the screen is back");
-                    break;
+            Err(error) => {
+                losses += 1;
+                if losses == 2 {
+                    log::info!("Go Live: the screen isn't back yet ({})", error.reason());
                 }
-                Err(error) => {
-                    failures += 1;
-                    if failures == 1 {
-                        log::info!("Go Live: the screen isn't back yet ({})", error.reason());
-                    }
-                }
-            }
-            if stand_in.is_none() && failures >= STAND_IN_AFTER {
-                if let Some(hwnd) = super::front_window_filling(monitor.0 as usize) {
-                    match super::window::Window::open(hwnd) {
-                        Ok(window) => {
-                            log::info!("Go Live: capturing the game in front until the screen is back");
-                            stand_in = Some(window);
-                        }
-                        Err(reason) => {
-                            if failures == STAND_IN_AFTER {
-                                log::info!("Go Live: the game in front can't be captured either ({reason})");
-                            }
-                        }
-                    }
-                }
+                retry_at = Instant::now() + retry_delay(stand_in.is_some());
             }
         }
     }
+}
+
+/// How long until the screen is opened again: soon, unless a stand-in is showing the game.
+fn retry_delay(standing_in: bool) -> Duration {
+    if standing_in { STAND_IN_RETRY } else { REOPEN_DELAY }
 }
 
 /// One screen's duplication and the Direct3D device it copies pictures with.
