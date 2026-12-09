@@ -50,9 +50,9 @@ const SECTION_HEADER: f32 = 33.0;
 const CELL: f32 = 48.0;
 /// Segoe Fluent Icons.
 const GLYPH_RECENT: &str = "\u{E823}";
-const GLYPH_STAR: &str = "\u{E734}";
-const GLYPH_STAR_FILLED: &str = "\u{E735}";
-const GOLD: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
+pub(super) const GLYPH_STAR: &str = "\u{E734}";
+pub(super) const GLYPH_STAR_FILLED: &str = "\u{E735}";
+pub(super) const GOLD: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
 const FREQUENT_STICKERS: usize = 16;
 const FRECENCY_PATH: &str = "/users/@me/settings-proto/2";
 /// GIF categories (Discord's own picker asks for MP4 clips).
@@ -1058,6 +1058,9 @@ impl RustCord {
                 Ok(Some(Ok(f))) => {
                     self.compose.frecency = Some(f);
                     self.replay_pending_emoji();
+                    if let Some(gif) = self.compose.favorite_waiting.take() {
+                        self.toggle_favorite_gif(gif);
+                    }
                 }
                 Ok(_) => log::warn!("frecency settings: couldn't decode"),
                 Err(e) => log::warn!("frecency settings: {e}"),
@@ -1092,6 +1095,22 @@ impl RustCord {
                 self.want_frecency();
             }
         }
+    }
+
+    /// The star on a picture or video in chat: the same, once the
+    /// favourites are known (they load first if they haven't).
+    pub(crate) fn favorite_media(&mut self, gif: FavoriteGif) {
+        if self.compose.frecency.is_none() {
+            if self.demo {
+                self.compose.frecency = Some(Default::default());
+            } else {
+                self.compose.favorite_waiting = Some(gif);
+                self.compose.frecency_at = None;
+                self.want_frecency();
+                return;
+            }
+        }
+        self.toggle_favorite_gif(gif);
     }
 
     /// The star on a GIF: favourite it, or unfavourite it.

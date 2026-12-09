@@ -395,6 +395,9 @@ impl RustCord {
             };
             let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
+            // Tenor's page is what a favourite sends; the clip is what it plays.
+            let src = video.clone().or_else(|| e.gif_url()).unwrap_or_else(|| media.url.clone());
+            self.favorite_star(ui, r.rect, e.url.as_deref().unwrap_or(&media.url), &src, video.is_some(), (dw, dh), actions);
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 let image = e.gif_url().unwrap_or_else(|| still.clone());
                 let link = e.url.clone().unwrap_or_else(|| media.url.clone());
@@ -417,6 +420,7 @@ impl RustCord {
         let shown = media_sized(ui, img, w, h);
         let r = super::media_image(ui, super::anim(&shown), vec2(w, h), rounding, img.placeholder.as_deref());
         super::note_media(ui, &r, &url, &img.url);
+        self.favorite_star(ui, r.rect, &img.url, &url, false, (dw, dh), actions);
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: img.url.clone(), size: Some((dw, dh)) }));
         }
@@ -433,7 +437,8 @@ impl RustCord {
         // Discord never lets a player get smaller than 150 × 144.
         let size = vec2(w.max(150.0).min(ui.available_width()), h.max(144.0));
         if let Some(file) = v.proxy_url.as_deref().filter(|p| !p.is_empty()) {
-            self.video_box(ui, file, parts.poster.as_deref(), size, rounding, actions);
+            let rect = self.video_box(ui, file, parts.poster.as_deref(), size, rounding, actions);
+            self.favorite_star(ui, rect, &v.url, file, true, (dw, dh), actions);
             return;
         }
         let provider = e.provider.as_ref().map(|p| p.name.as_str());
@@ -529,7 +534,7 @@ impl RustCord {
 
     /// Discord's video player box: poster and a round play button, then the
     /// playing picture with its controls (shown while hovered or paused).
-    pub(super) fn video_box(&self, ui: &mut Ui, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) {
+    pub(super) fn video_box(&self, ui: &mut Ui, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) -> Rect {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
@@ -552,6 +557,7 @@ impl RustCord {
             }
         }
         self.video_overlay(ui, rect, &resp, url, rounding, bare, actions);
+        rect
     }
 
     /// The player's buttons over `rect` (shared by the chat and full screen),

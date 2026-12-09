@@ -17,6 +17,8 @@ use eframe::egui::{
 };
 
 pub enum UiAction {
+    /// The star on a picture or video: into (or out of) your favourite GIFs.
+    FavoriteMedia(discord::settings_proto::FavoriteGif),
     /// The DM start header's Add Friend / Accept (true), Remove Friend / Unblock (false).
     Relationship { user: Id, add: bool },
     Block(Id),
@@ -1213,6 +1215,7 @@ impl RustCord {
     pub(super) fn apply_action(&mut self, action: UiAction) {
         match action {
             UiAction::CopyMessageId(msg) => self.ctx.copy_text(msg.to_string()),
+            UiAction::FavoriteMedia(gif) => self.favorite_media(gif),
             UiAction::CopyMessageLink { channel, msg } => self.copy_link(channel, msg),
             UiAction::MarkUnread { channel, msg } => self.mark_unread(channel, msg),
             UiAction::TogglePin { channel, msg } => {
@@ -2365,7 +2368,8 @@ impl RustCord {
                 // Discord's player; the poster is a still from its media proxy.
                 let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
                 let poster = format!("{proxy}{}format=webp&width={}&height={}", if proxy.contains('?') { '&' } else { '?' }, w as u32, h as u32);
-                self.video_box(ui, &a.url, Some(&poster), vec2(w.max(150.0), h.max(80.0)), 8.0, actions);
+                let rect = self.video_box(ui, &a.url, Some(&poster), vec2(w.max(150.0), h.max(80.0)), 8.0, actions);
+                self.favorite_star(ui, rect, &a.url, proxy, true, (w, h), actions);
             } else if crate::audio::is_audio(&a.filename, a.content_type.as_deref()) {
                 self.audio_card(ui, a, actions);
             } else if a.is_image() {
@@ -2384,6 +2388,9 @@ impl RustCord {
                 };
                 let r = super::media_image(ui, url, vec2(w, h), 8.0, a.placeholder.as_deref());
                 super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
+                if !base.starts_with("bytes://") {
+                    self.favorite_star(ui, r.rect, &a.url, if is_gif { &a.url } else { base }, false, (w, h), actions);
+                }
                 // Discord's "ALT" tag: the picture's description on hover.
                 if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
                     let chip = Rect::from_min_size(pos2(r.rect.left() + 6.0, r.rect.bottom() - 26.0), vec2(34.0, 20.0));
@@ -2426,6 +2433,27 @@ impl RustCord {
                         });
                     });
             }
+        }
+    }
+
+    /// Discord's star at the top right of a picture or video under the
+    /// pointer: adds it to your favourite GIFs (gold once it's there), or
+    /// takes it out. `url` is what a favourite sends, `src` what it shows.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn favorite_star(&self, ui: &mut Ui, media: Rect, url: &str, src: &str, video: bool, size: (f32, f32), actions: &mut Vec<UiAction>) {
+        if media.width() < 64.0 || media.height() < 48.0 || !ui.rect_contains_pointer(media) {
+            return;
+        }
+        let r = Rect::from_min_size(pos2(media.right() - 38.0, media.top() + 6.0), vec2(32.0, 32.0));
+        let resp = ui.interact(r, egui::Id::new(("fav_media", url)), Sense::click());
+        let fav = self.compose.frecency.as_ref().is_some_and(|f| f.is_favorite_gif(url));
+        ui.painter().rect_filled(r, 6.0, Color32::from_black_alpha(if resp.hovered() { 210 } else { 150 }));
+        let (glyph, c) = if fav { (super::expression::GLYPH_STAR_FILLED, super::expression::GOLD) } else { (super::expression::GLYPH_STAR, if resp.hovered() { super::expression::GOLD } else { Color32::WHITE }) };
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(17.0), c);
+        let tip = if fav { "Remove from Favourites" } else { "Add to Favourites" };
+        if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(tip)).clicked() {
+            let gif = discord::settings_proto::FavoriteGif { url: url.to_string(), src: src.to_string(), format: if video { 2 } else { 1 }, width: size.0 as u32, height: size.1 as u32, order: 0 };
+            actions.push(UiAction::FavoriteMedia(gif));
         }
     }
 

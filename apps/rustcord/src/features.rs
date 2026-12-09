@@ -154,6 +154,8 @@ pub struct ComposeTools {
     pub frecency_at: Option<std::time::Instant>,
     /// A favourite-GIF change waiting for Discord: (gif, add, already retried).
     pub frecency_patch: Option<(discord::settings_proto::FavoriteGif, bool, bool)>,
+    /// A picture or video starred in chat before the favourites had loaded.
+    pub favorite_waiting: Option<discord::settings_proto::FavoriteGif>,
     /// Emoji uses Discord hasn't been told about yet (see `emoji_frecency`),
     /// when to tell it, and how many the request on its way carries.
     pub emoji_pending: Vec<crate::ui::emoji_frecency::PendingUse>,
