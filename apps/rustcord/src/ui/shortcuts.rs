@@ -319,6 +319,13 @@ impl RustCord {
         let mut actions = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|e| {
+                // The mouse's side buttons: back and forward, as in Discord.
+                if let egui::Event::PointerButton { button: button @ (egui::PointerButton::Extra1 | egui::PointerButton::Extra2), pressed, .. } = e {
+                    if *pressed && signed_in {
+                        actions.push(if *button == egui::PointerButton::Extra1 { Action::Back } else { Action::Forward });
+                    }
+                    return false;
+                }
                 let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else {
                     return true;
                 };

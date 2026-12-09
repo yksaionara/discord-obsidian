@@ -33,6 +33,14 @@ pub enum UiAction {
     Reply { channel: Id, msg: Id },
     StartEdit { channel: Id, msg: Id },
     Forward { channel: Id, msg: Id },
+    /// The Shift toolbar's (and the message menu's) actions on a message.
+    CopyMessageId(Id),
+    CopyMessageLink { channel: Id, msg: Id },
+    MarkUnread { channel: Id, msg: Id },
+    /// Pin or unpin (asks first, unless Shift is held).
+    TogglePin { channel: Id, msg: Id },
+    /// Delete (asks first, unless Shift is held).
+    DeleteMessage { channel: Id, msg: Id },
     OpenPicker { channel: Id, msg: Id, pos: Pos2 },
     OpenProfile { user: Box<User>, guild: Option<Id>, pos: Pos2 },
     /// A server message's author was right-clicked: the member menu.
@@ -1204,6 +1212,20 @@ impl RustCord {
 
     pub(super) fn apply_action(&mut self, action: UiAction) {
         match action {
+            UiAction::CopyMessageId(msg) => self.ctx.copy_text(msg.to_string()),
+            UiAction::CopyMessageLink { channel, msg } => self.copy_link(channel, msg),
+            UiAction::MarkUnread { channel, msg } => self.mark_unread(channel, msg),
+            UiAction::TogglePin { channel, msg } => {
+                if let Some(m) = self.store.message(channel, msg).cloned() {
+                    let pin = !m.pinned;
+                    self.ask_pin(m, pin);
+                }
+            }
+            UiAction::DeleteMessage { channel, msg } => {
+                if let Some(m) = self.store.message(channel, msg).cloned() {
+                    self.ask_delete(m);
+                }
+            }
             UiAction::OpenContext { channel, msg, pos } => {
                 super::claim_menu_media(&self.ctx);
                 self.context_menu = Some(ContextMenu { channel, msg, pos, opened_frame: self.ctx.cumulative_pass_nr() })
@@ -2087,7 +2109,21 @@ impl RustCord {
             });
     }
 
-    /// Discord-style floating action bar on the hovered message.
+    /// Whether you may delete `m`: your own (or one that never reached Discord), or
+    /// anyone's with Manage Messages in its channel.
+    pub(crate) fn can_delete(&self, m: &Message) -> bool {
+        const MANAGE_MESSAGES: u64 = 1 << 13;
+        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
+        let moderates = self.store.channels.get(&m.channel_id).and_then(|c| Some((c.guild_id?, self.store.channel_perms(c)))).is_some_and(|(g, p)| match p {
+            Some(p) => p & MANAGE_MESSAGES != 0,
+            None => self.store.has_perm(g, MANAGE_MESSAGES),
+        });
+        (Some(m.author.id) == self.store.me_id() || m.meta.failed || (moderates && live)) && !m.meta.deleted
+    }
+
+    /// Discord-style floating action bar on the hovered message. With Shift held,
+    /// Discord's full bar: Copy ID, Copy Message Link, Mark Unread, Pin and Delete
+    /// in place of the quick reactions (Pin and Delete then skip their question).
     fn hover_toolbar_ui(&self, ui: &mut Ui, m: &Message, rect: Rect, me: Option<Id>, actions: &mut Vec<UiAction>) {
         enum Tool<'a> {
             React(&'a str),
@@ -2096,14 +2132,32 @@ impl RustCord {
             Forward,
             Edit,
             More,
+            CopyId,
+            CopyLink,
+            MarkUnread,
+            Pin,
+            Delete,
         }
         let t = &self.theme;
         let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
+        let shift = ui.input(|i| i.modifiers.shift);
         let mut tools = Vec::new();
         let quick = self.quick_reactions(3);
+        if shift {
+            tools.push(Tool::CopyId);
+            if live {
+                tools.push(Tool::CopyLink);
+                tools.push(Tool::MarkUnread);
+                if self.can_pin(m.channel_id) {
+                    tools.push(Tool::Pin);
+                }
+            }
+        }
         if live {
             if self.can_add_reactions(m.channel_id) {
-                tools.extend(quick.iter().map(|e| Tool::React(e.as_str())));
+                if !shift {
+                    tools.extend(quick.iter().map(|e| Tool::React(e.as_str())));
+                }
                 tools.push(Tool::AddReaction);
             }
             tools.push(Tool::Reply);
@@ -2112,7 +2166,11 @@ impl RustCord {
                 tools.push(Tool::Edit);
             }
         }
-        tools.push(Tool::More);
+        if shift && self.can_delete(m) {
+            tools.push(Tool::Delete);
+        } else {
+            tools.push(Tool::More);
+        }
 
         const CELL: f32 = 32.0;
         let width = CELL * tools.len() as f32 + 4.0;
@@ -2133,6 +2191,9 @@ impl RustCord {
             let glyph = |g: &str| {
                 let c = if r.hovered() { t.interactive_hover } else { t.interactive_normal };
                 ui.painter().text(cell.center(), Align2::CENTER_CENTER, g, icon_font(18.0), c);
+            };
+            let danger = |g: &str| {
+                ui.painter().text(cell.center(), Align2::CENTER_CENTER, g, icon_font(18.0), t.danger);
             };
             let (tip, action) = match tool {
                 Tool::React(e) => {
@@ -2160,6 +2221,26 @@ impl RustCord {
                 Tool::More => {
                     glyph(icon::MORE);
                     ("More", UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos: cell.left_bottom() + vec2(-200.0, 4.0) })
+                }
+                Tool::CopyId => {
+                    glyph(icon::ID);
+                    ("Copy Message ID", UiAction::CopyMessageId(m.id))
+                }
+                Tool::CopyLink => {
+                    glyph(icon::LINK);
+                    ("Copy Message Link", UiAction::CopyMessageLink { channel: m.channel_id, msg: m.id })
+                }
+                Tool::MarkUnread => {
+                    glyph(icon::UNREAD);
+                    ("Mark Unread", UiAction::MarkUnread { channel: m.channel_id, msg: m.id })
+                }
+                Tool::Pin => {
+                    glyph(if m.pinned { icon::UNPIN } else { icon::PIN });
+                    (if m.pinned { "Unpin Message" } else { "Pin Message" }, UiAction::TogglePin { channel: m.channel_id, msg: m.id })
+                }
+                Tool::Delete => {
+                    danger(icon::DELETE);
+                    ("Delete Message", UiAction::DeleteMessage { channel: m.channel_id, msg: m.id })
                 }
             };
             if r.on_hover_text(crate::i18n::tr(tip)).clicked() {
@@ -4542,12 +4623,8 @@ impl RustCord {
         let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
         let can_pin = self.can_pin(cm.channel);
         let can_react = self.can_add_reactions(cm.channel);
-        // Moderators (Manage Messages in the channel) delete anyone's messages.
-        const MANAGE_MESSAGES: u64 = 1 << 13;
-        let moderates = self.store.channels.get(&cm.channel).and_then(|c| Some((c.guild_id?, self.store.channel_perms(c)))).is_some_and(|(g, p)| match p {
-            Some(p) => p & MANAGE_MESSAGES != 0,
-            None => self.store.has_perm(g, MANAGE_MESSAGES),
-        });
+        // Yours, or anyone's for moderators (Manage Messages in the channel).
+        let deletable = self.can_delete(&m);
         let plugin_actions = self.rencord.message_actions(&m);
         let quick: Vec<String> = self.quick_reactions(4);
 
@@ -4643,7 +4720,7 @@ impl RustCord {
                                 choice = Some(Choice::Speak);
                             }
                         }
-                        if (mine || m.meta.failed || (moderates && live)) && !m.meta.deleted {
+                        if deletable {
                             menu_separator(ui, &t);
                             if menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
                                 choice = Some(Choice::Delete);
