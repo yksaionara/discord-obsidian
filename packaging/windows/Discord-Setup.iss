@@ -11,7 +11,7 @@
 ; again, with the arguments given as /LAUNCH=.
 ;
 ; Build it with packaging/windows/build-installer, or by hand on Windows:
-;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.6.2 /DSrc=target\release packaging\windows\Discord-Setup.iss
+;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=0.6.3 /DSrc=target\release packaging\windows\Discord-Setup.iss
 ; The output goes to dist\.
 
 #ifndef AppVersion
