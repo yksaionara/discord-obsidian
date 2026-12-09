@@ -3351,5 +3351,6 @@
   "Return to Call": "Вернуться к звонку",
   "Later": "Позже",
   "Update Ready! Restart into Discord Obsidian {version}": "Обновление готово! Перезапустите Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} загружен. Перезапустите, чтобы обновить."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} загружен. Перезапустите, чтобы обновить.",
+  "Automatically determine input sensitivity": "Автоматически определять чувствительность ввода"
 }

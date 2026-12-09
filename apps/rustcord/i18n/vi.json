@@ -3328,5 +3328,6 @@
   "Return to Call": "Quay lại cuộc gọi",
   "Later": "Để sau",
   "Update Ready! Restart into Discord Obsidian {version}": "Bản cập nhật đã sẵn sàng! Khởi động lại vào Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Đã tải xuống Discord Obsidian {version}. Khởi động lại để cập nhật."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Đã tải xuống Discord Obsidian {version}. Khởi động lại để cập nhật.",
+  "Automatically determine input sensitivity": "Tự động xác định độ nhạy đầu vào"
 }

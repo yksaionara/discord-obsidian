@@ -3328,5 +3328,6 @@
   "Return to Call": "Aramaya Dön",
   "Later": "Daha Sonra",
   "Update Ready! Restart into Discord Obsidian {version}": "Güncelleme Hazır! Discord Obsidian {version} ile yeniden başlat",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} indirildi. Güncellemek için yeniden başlat."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} indirildi. Güncellemek için yeniden başlat.",
+  "Automatically determine input sensitivity": "Giriş hassasiyetini otomatik olarak belirle"
 }

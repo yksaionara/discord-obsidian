@@ -3278,5 +3278,6 @@
   "Return to Call": "Tilbage til opkald",
   "Later": "Senere",
   "Update Ready! Restart into Discord Obsidian {version}": "Opdatering klar! Genstart til Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} er downloadet. Genstart for at opdatere."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} er downloadet. Genstart for at opdatere.",
+  "Automatically determine input sensitivity": "Bestem inputfølsomhed automatisk"
 }

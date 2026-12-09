@@ -3348,5 +3348,6 @@
   "Return to Call": "통화로 돌아가기",
   "Later": "나중에",
   "Update Ready! Restart into Discord Obsidian {version}": "업데이트 준비 완료! Discord Obsidian {version}(으)로 다시 시작",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version}을(를) 다운로드했어요. 다시 시작하면 업데이트돼요."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version}을(를) 다운로드했어요. 다시 시작하면 업데이트돼요.",
+  "Automatically determine input sensitivity": "입력 감도 자동 조절"
 }

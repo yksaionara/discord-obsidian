@@ -3321,5 +3321,6 @@
   "Return to Call": "Wróć do rozmowy",
   "Later": "Później",
   "Update Ready! Restart into Discord Obsidian {version}": "Aktualizacja gotowa! Uruchom ponownie w Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} został pobrany. Uruchom ponownie, aby zaktualizować."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} został pobrany. Uruchom ponownie, aby zaktualizować.",
+  "Automatically determine input sensitivity": "Automatycznie ustalaj czułość wejścia"
 }

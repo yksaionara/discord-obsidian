@@ -3339,5 +3339,6 @@
   "Return to Call": "กลับไปที่การโทร",
   "Later": "ภายหลัง",
   "Update Ready! Restart into Discord Obsidian {version}": "อัปเดตพร้อมแล้ว! รีสตาร์ทเป็น Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "ดาวน์โหลด Discord Obsidian {version} แล้ว รีสตาร์ทเพื่ออัปเดต"
+  "Discord Obsidian {version} is downloaded. Restart to update.": "ดาวน์โหลด Discord Obsidian {version} แล้ว รีสตาร์ทเพื่ออัปเดต",
+  "Automatically determine input sensitivity": "กำหนดความไวของอินพุตโดยอัตโนมัติ"
 }

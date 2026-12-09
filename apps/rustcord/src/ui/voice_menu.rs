@@ -383,7 +383,9 @@ impl RustCord {
         let iso = self.voice_ui.prefs.voice_isolation;
         let custom = self.voice_ui.prefs.custom_profile;
         let listen = self.voice_ui.prefs.listen_to_mic;
-        let sens = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0);
+        let auto_sens = self.voice_ui.prefs.auto_sensitivity;
+        // (With automatic sensitivity the whole meter is lit: the detector decides.)
+        let sens = if auto_sens { -70.0 } else { self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) };
         let mut in_vol = self.voice_ui.prefs.input_volume;
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
@@ -516,11 +518,13 @@ impl RustCord {
                                     level_row(ui, &t, level, sens);
                                 }
                                 // Same scale as the meter above: -70 dB at the left, 0 at the right.
-                                let mut v = sens + 70.0;
-                                let (changed, done) =
-                                    slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
-                                if changed || done {
-                                    acts.push(Act::Sensitivity(v - 70.0, done));
+                                if !auto_sens {
+                                    let mut v = sens + 70.0;
+                                    let (changed, done) =
+                                        slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+                                    if changed || done {
+                                        acts.push(Act::Sensitivity(v - 70.0, done));
+                                    }
                                 }
                             }
                             if kind != VoiceMenuKind::Input {

@@ -3268,5 +3268,6 @@
   "Return to Call": "Terug naar gesprek",
   "Later": "Later",
   "Update Ready! Restart into Discord Obsidian {version}": "Update klaar! Herstart in Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} is gedownload. Herstart om bij te werken."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} is gedownload. Herstart om bij te werken.",
+  "Automatically determine input sensitivity": "Invoergevoeligheid automatisch bepalen"
 }

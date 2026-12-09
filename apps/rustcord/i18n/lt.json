@@ -3337,5 +3337,6 @@
   "Return to Call": "Grįžti į skambutį",
   "Later": "Vėliau",
   "Update Ready! Restart into Discord Obsidian {version}": "Naujinys paruoštas! Paleiskite iš naujo į Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} atsisiųsta. Paleiskite iš naujo, kad atnaujintumėte."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} atsisiųsta. Paleiskite iš naujo, kad atnaujintumėte.",
+  "Automatically determine input sensitivity": "Automatiškai nustatyti įvesties jautrumą"
 }

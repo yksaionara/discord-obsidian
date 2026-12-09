@@ -3312,5 +3312,6 @@
   "Return to Call": "Retour à l'appel",
   "Later": "Plus tard",
   "Update Ready! Restart into Discord Obsidian {version}": "Mise à jour prête ! Redémarre dans Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} est téléchargé. Redémarre pour mettre à jour."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} est téléchargé. Redémarre pour mettre à jour.",
+  "Automatically determine input sensitivity": "Déterminer automatiquement la sensibilité d'entrée"
 }

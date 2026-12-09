@@ -443,7 +443,7 @@ fn worker(
             }
             // The sensitivity and meters judge the microphone's own level, not the gain
             // control's: raised room noise must not open the gate.
-            let raised = processing.apply(&mut frame);
+            let (raised, speech) = processing.apply(&mut frame);
             // "Listen to Microphone": your own voice, mixed in by the speaker callback.
             // A full ring drops the frame, which bounds the delay.
             if !loopback && crate::settings::listen_to_mic() {
@@ -457,7 +457,7 @@ fn worker(
                 CALL_INPUT_LEVEL.store(level.to_bits(), Ordering::Relaxed);
             }
             // (The mic test ignores Push to Talk: it shows what your microphone picks up.)
-            let threshold = if loopback { crate::settings::send_threshold_db() } else { crate::settings::call_threshold_db() };
+            let threshold = crate::settings::gate_threshold_db(loopback, speech);
             let threshold = threshold.saturating_add(raised.round() as i16);
             if active.send_gate.apply(&mut frame, Some(threshold)) {
                 let lead = active.send_gate.take_lead();

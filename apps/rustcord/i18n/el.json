@@ -3328,5 +3328,6 @@
   "Return to Call": "Επιστροφή στην κλήση",
   "Later": "Αργότερα",
   "Update Ready! Restart into Discord Obsidian {version}": "Η ενημέρωση είναι έτοιμη! Επανεκκίνηση στο Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Το Discord Obsidian {version} λήφθηκε. Κάνε επανεκκίνηση για ενημέρωση."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Το Discord Obsidian {version} λήφθηκε. Κάνε επανεκκίνηση για ενημέρωση.",
+  "Automatically determine input sensitivity": "Αυτόματος προσδιορισμός ευαισθησίας εισόδου"
 }

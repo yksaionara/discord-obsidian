@@ -3347,5 +3347,6 @@
   "Return to Call": "Повернутися до дзвінка",
   "Later": "Пізніше",
   "Update Ready! Restart into Discord Obsidian {version}": "Оновлення готове! Перезапустіть у Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} завантажено. Перезапустіть, щоб оновити."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} завантажено. Перезапустіть, щоб оновити.",
+  "Automatically determine input sensitivity": "Автоматично визначати чутливість вводу"
 }

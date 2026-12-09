@@ -3305,5 +3305,6 @@
   "Return to Call": "Natrag na poziv",
   "Later": "Kasnije",
   "Update Ready! Restart into Discord Obsidian {version}": "Ažuriranje je spremno! Ponovno pokreni u Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} je preuzet. Ponovno pokreni za ažuriranje."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} je preuzet. Ponovno pokreni za ažuriranje.",
+  "Automatically determine input sensitivity": "Automatski odredi osjetljivost ulaza"
 }

@@ -3303,5 +3303,6 @@
   "Return to Call": "Tilbake til samtalen",
   "Later": "Senere",
   "Update Ready! Restart into Discord Obsidian {version}": "Oppdatering klar! Start på nytt i Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} er lastet ned. Start på nytt for å oppdatere."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} er lastet ned. Start på nytt for å oppdatere.",
+  "Automatically determine input sensitivity": "Bestem inndatafølsomhet automatisk"
 }

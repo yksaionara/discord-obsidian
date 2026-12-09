@@ -3335,5 +3335,6 @@
   "Return to Call": "Palaa puheluun",
   "Later": "Myöhemmin",
   "Update Ready! Restart into Discord Obsidian {version}": "Päivitys valmis! Käynnistä uudelleen Discord Obsidian {version}",
-  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} on ladattu. Käynnistä uudelleen päivittääksesi."
+  "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} on ladattu. Käynnistä uudelleen päivittääksesi.",
+  "Automatically determine input sensitivity": "Määritä syötteen herkkyys automaattisesti"
 }

@@ -39,6 +39,9 @@ pub struct AudioSettings {
     /// Input sensitivity: the microphone level (dBFS, `-80.0..=0.0`) above which you are sent
     /// and shown as speaking. Quieter sound, such as headphone bleed, is dropped.
     pub input_sensitivity_db: f32,
+    /// "Automatically determine input sensitivity" (Discord's default): a speech detector
+    /// (RNNoise's) decides when you're talking, instead of `input_sensitivity_db`.
+    pub auto_sensitivity: bool,
 }
 impl Default for AudioSettings {
     fn default() -> Self {
@@ -52,6 +55,7 @@ impl Default for AudioSettings {
             automatic_gain_control: false,
             listen_to_mic: false,
             input_sensitivity_db: f32::from(crate::audio::SEND_THRESHOLD_DB),
+            auto_sensitivity: true,
         }
     }
 }
@@ -67,6 +71,7 @@ static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static ISOLATION: AtomicBool = AtomicBool::new(false);
 static ECHO_CANCELLATION: AtomicBool = AtomicBool::new(false);
 static GAIN_CONTROL: AtomicBool = AtomicBool::new(false);
+static AUTO_SENSITIVITY: AtomicBool = AtomicBool::new(true);
 
 fn devices() -> std::sync::MutexGuard<'static, (Option<String>, Option<String>)> {
     DEVICES
@@ -90,6 +95,7 @@ pub fn set_audio_settings(settings: &AudioSettings) {
     ECHO_CANCELLATION.store(settings.echo_cancellation, Ordering::Release);
     GAIN_CONTROL.store(settings.automatic_gain_control, Ordering::Release);
     LISTEN.store(settings.listen_to_mic, Ordering::Release);
+    AUTO_SENSITIVITY.store(settings.auto_sensitivity, Ordering::Release);
     let sensitivity = if settings.input_sensitivity_db.is_finite() {
         settings.input_sensitivity_db.clamp(-80.0, 0.0).round() as i16
     } else {
@@ -117,6 +123,7 @@ pub fn audio_settings() -> AudioSettings {
         automatic_gain_control: GAIN_CONTROL.load(Ordering::Acquire),
         listen_to_mic: listen_to_mic(),
         input_sensitivity_db: f32::from(send_threshold_db()),
+        auto_sensitivity: auto_sensitivity(),
     }
 }
 
@@ -166,13 +173,39 @@ pub fn set_push_to_talk(mode: Option<bool>) {
 }
 
 /// The call's send threshold: the input sensitivity, or with Push to Talk a level
-/// nothing reaches (key up) or everything does (key held).
+/// nothing reaches (key up) or everything does (key held). With automatic sensitivity
+/// the speech detector has already decided what is sent, so anything audible counts.
 pub(crate) fn call_threshold_db() -> i16 {
     match PUSH_TO_TALK.load(Ordering::Acquire) {
         1 => i16::MAX,
         2 => i16::MIN,
+        _ if auto_sensitivity() => AUDIBLE_DB,
         _ => send_threshold_db(),
     }
+}
+
+/// The send gate's threshold for one frame: `speech` is the speech detector's verdict,
+/// there while automatic sensitivity is on. The mic test ignores Push to Talk.
+pub(crate) fn gate_threshold_db(mic_test: bool, speech: Option<bool>) -> i16 {
+    let push_to_talk = !mic_test && PUSH_TO_TALK.load(Ordering::Acquire) != 0;
+    match speech {
+        Some(speech) if !push_to_talk => {
+            if speech {
+                AUDIBLE_DB
+            } else {
+                i16::MAX
+            }
+        }
+        _ if mic_test => send_threshold_db(),
+        _ => call_threshold_db(),
+    }
+}
+
+/// With automatic sensitivity: the level a frame the detector passed counts as sound.
+const AUDIBLE_DB: i16 = -80;
+
+pub(crate) fn auto_sensitivity() -> bool {
+    AUTO_SENSITIVITY.load(Ordering::Acquire)
 }
 
 /// The send gate's and the speaking indicator's threshold, in dBFS.
@@ -207,15 +240,52 @@ pub(crate) fn scale(frame: &mut Frame, gain: f32) {
     }
 }
 
-/// Microphone processing before the send gate: echo cancellation (`echo.rs`, about 9 ms of
-/// added latency), automatic gain control, "Voice Isolation" (RNNoise at 48 kHz, two 10 ms
-/// hops per 20 ms frame, about 10 ms of added latency) and the microphone volume. Each stage
-/// only exists while it is on.
+/// Microphone processing before the send gate, in WebRTC's order as Discord runs it: echo
+/// cancellation with its high-pass filter (`echo.rs`, about 9 ms of added latency), "Voice
+/// Isolation" (RNNoise at 48 kHz, two 10 ms hops per 20 ms frame, about 10 ms of added
+/// latency), automatic gain control (WebRTC's AGC2, `agc.rs`) and the microphone volume.
+/// With automatic sensitivity, RNNoise's speech detector also judges each frame (the
+/// denoiser's own when Voice Isolation is on). Each stage only exists while it is on.
 #[derive(Default)]
 pub(crate) struct Processing {
     echo: Option<Box<crate::echo::Canceller>>,
-    agc: Option<crate::agc::Agc>,
+    agc: Option<Box<crate::agc::Agc>>,
     denoiser: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    /// RNNoise run only for its speech detector, while Voice Isolation is off.
+    detector: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    /// Frames the speech verdict still holds after the detector last heard speech.
+    speech_hold: u8,
+}
+
+/// RNNoise's speech probability from which a 10 ms hop counts as speech.
+const SPEECH_PROBABILITY: f32 = 0.6;
+/// Frames (20 ms) the verdict holds after the last speech, before the send gate's own
+/// 200 ms release: the ends of words and short pauses inside a sentence are kept.
+const SPEECH_HOLD: u8 = 8;
+
+/// RNNoise over `frame` in 10 ms hops: the denoised sound written back when `write`, and
+/// the highest speech probability of the hops.
+fn rnnoise(state: &mut nnnoiseless::DenoiseState<'static>, frame: &mut Frame, write: bool) -> f32 {
+    const HOP: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+    // RNNoise works on 16-bit-scaled samples.
+    let mut input = [0.0f32; HOP];
+    let mut output = [0.0f32; HOP];
+    let mut speech = 0.0f32;
+    for hop in frame.chunks_exact_mut(HOP) {
+        for (scaled, sample) in input.iter_mut().zip(hop.iter()) {
+            *scaled = sample * 32_768.0;
+        }
+        let probability = state.process_frame(&mut output, &input);
+        if probability.is_finite() {
+            speech = speech.max(probability);
+        }
+        if write {
+            for (sample, denoised) in hop.iter_mut().zip(output.iter()) {
+                *sample = if denoised.is_finite() { (denoised / 32_768.0).clamp(-1.0, 1.0) } else { 0.0 };
+            }
+        }
+    }
+    speech
 }
 impl Processing {
     /// 20 ms the speakers played: the echo canceller's reference (ignored while it is off).
@@ -229,8 +299,9 @@ impl Processing {
         self.echo = None;
     }
     /// Processes `frame` in place; returns the automatic gain it was raised by (dB), which
-    /// the send gate discounts so the input sensitivity keeps meaning the microphone's level.
-    pub fn apply(&mut self, frame: &mut Frame) -> f32 {
+    /// the send gate discounts so the input sensitivity keeps meaning the microphone's level,
+    /// and with automatic sensitivity whether it is speech.
+    pub fn apply(&mut self, frame: &mut Frame) -> (f32, Option<bool>) {
         // First, as in WebRTC: the gain control and denoiser would change the echo path the
         // canceller learns.
         if ECHO_CANCELLATION.load(Ordering::Acquire) {
@@ -238,39 +309,45 @@ impl Processing {
         } else {
             self.echo = None;
         }
-        // Before noise suppression, which handles soft speech badly.
+        let auto = auto_sensitivity();
+        let probability = if ISOLATION.load(Ordering::Acquire) {
+            self.detector = None;
+            let denoiser = self.denoiser.get_or_insert_with(nnnoiseless::DenoiseState::new);
+            Some(rnnoise(denoiser, frame, true))
+        } else {
+            self.denoiser = None;
+            if auto {
+                let detector = self.detector.get_or_insert_with(nnnoiseless::DenoiseState::new);
+                let mut copy = *frame;
+                Some(rnnoise(detector, &mut copy, false))
+            } else {
+                self.detector = None;
+                None
+            }
+        };
+        let speech = match probability {
+            Some(p) if auto => {
+                if p >= SPEECH_PROBABILITY {
+                    self.speech_hold = SPEECH_HOLD;
+                } else {
+                    self.speech_hold = self.speech_hold.saturating_sub(1);
+                }
+                Some(self.speech_hold > 0)
+            }
+            _ => {
+                self.speech_hold = 0;
+                None
+            }
+        };
+        // After noise suppression, as in WebRTC: the gain follows the voice, not the room.
         let raised = if GAIN_CONTROL.load(Ordering::Acquire) {
             self.agc.get_or_insert_default().apply(frame)
         } else {
             self.agc = None;
             0.0
         };
-        if ISOLATION.load(Ordering::Acquire) {
-            const HOP: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
-            let denoiser = self
-                .denoiser
-                .get_or_insert_with(nnnoiseless::DenoiseState::new);
-            // RNNoise works on 16-bit-scaled samples.
-            let mut input = [0.0f32; HOP];
-            let mut output = [0.0f32; HOP];
-            for hop in frame.chunks_exact_mut(HOP) {
-                for (scaled, sample) in input.iter_mut().zip(hop.iter()) {
-                    *scaled = sample * 32_768.0;
-                }
-                denoiser.process_frame(&mut output, &input);
-                for (sample, denoised) in hop.iter_mut().zip(output.iter()) {
-                    *sample = if denoised.is_finite() {
-                        (denoised / 32_768.0).clamp(-1.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                }
-            }
-        } else {
-            self.denoiser = None;
-        }
         scale(frame, input_gain());
-        raised
+        (raised, speech)
     }
 }
 
@@ -379,6 +456,7 @@ mod tests {
             automatic_gain_control: true,
             listen_to_mic: true,
             input_sensitivity_db: -200.0,
+            auto_sensitivity: true,
         });
         let now = audio_settings();
         assert!(now.listen_to_mic && now.echo_cancellation);
@@ -450,6 +528,26 @@ mod tests {
         processing.apply(&mut mic);
         assert!(processing.echo.is_none());
         assert_eq!(mic, frame(&echo, 0), "off leaves the microphone as it is");
+    }
+
+    #[test]
+    fn automatic_sensitivity_judges_frames_and_keeps_silence_out() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut processing = Processing::default();
+        AUTO_SENSITIVITY.store(true, Ordering::Release);
+        for _ in 0..20 {
+            let mut frame = [0.0; 960];
+            assert_eq!(processing.apply(&mut frame).1, Some(false));
+        }
+        assert!(processing.detector.is_some(), "Voice Isolation off: a detector of its own");
+        assert_eq!(gate_threshold_db(false, Some(false)), i16::MAX, "no speech: nothing is sent");
+        assert_eq!(gate_threshold_db(false, Some(true)), AUDIBLE_DB);
+        AUTO_SENSITIVITY.store(false, Ordering::Release);
+        let mut frame = [0.0; 960];
+        assert_eq!(processing.apply(&mut frame).1, None);
+        assert!(processing.detector.is_none());
+        assert_eq!(gate_threshold_db(true, None), send_threshold_db());
+        AUTO_SENSITIVITY.store(true, Ordering::Release);
     }
 
     /// This machine's device list as RustCord sees it:
