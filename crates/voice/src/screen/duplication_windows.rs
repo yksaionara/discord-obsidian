@@ -44,13 +44,18 @@ use windows::core::Interface;
 const WAIT_MS: u32 = 100;
 /// The pause before opening the screen again after Windows took it away.
 const REOPEN_DELAY: Duration = Duration::from_millis(250);
+/// How many times, [`OPEN_RETRY`] apart, a share's start asks a screen that refuses: a screen
+/// between modes refuses for a moment, as one does while a game in full screen takes it.
+const OPEN_TRIES: u32 = 20;
+const OPEN_RETRY: Duration = Duration::from_millis(100);
 
 /// Why the screen can't be duplicated (now).
 enum Error {
-    /// Windows took it away for a moment: the display mode changed, or the secure desktop
-    /// (a UAC prompt, Ctrl+Alt+Del) is up. It can be opened again.
+    /// Windows took it away: the display mode changed (a game in full screen taking the
+    /// screen or handing it back), the secure desktop (a UAC prompt, Ctrl+Alt+Del) is up,
+    /// the graphics driver reset. The last picture stays while it's opened again.
     Lost,
-    /// For good: the screen is gone or turned, or Windows refuses.
+    /// For good: the screen is turned, its pictures can't be read, or Windows refuses.
     Failed(&'static str),
 }
 
@@ -87,11 +92,19 @@ pub(super) fn start(monitor: HMONITOR, flags: Flags) -> Result<Duplication, Box<
         .name("rustcord-screen-duplication".into())
         .spawn(move || {
             let monitor = HMONITOR(screen_id as *mut _);
-            let screen = match Screen::open(monitor) {
-                Ok(screen) => screen,
-                Err(error) => {
-                    let _ = opened.send(Err(error.reason()));
-                    return;
+            let mut tries = 1;
+            let screen = loop {
+                match Screen::open(monitor) {
+                    Ok(screen) => break screen,
+                    Err(error) if tries < OPEN_TRIES && !thread_quit.load(Ordering::Acquire) => {
+                        tries += 1;
+                        log::debug!("Go Live: the screen isn't ready to duplicate yet ({})", error.reason());
+                        std::thread::sleep(OPEN_RETRY);
+                    }
+                    Err(error) => {
+                        let _ = opened.send(Err(error.reason()));
+                        return;
+                    }
                 }
             };
             let _ = opened.send(Ok(()));
@@ -128,8 +141,9 @@ impl Error {
     }
 }
 
-/// Hands on pictures until stopped, opening the screen again whenever Windows takes it away.
-/// A screen that is gone for good ends the share, as Windows Graphics Capture does.
+/// Hands on pictures until stopped, opening the screen again whenever Windows takes it away
+/// (as the earlier Discord Obsidian did: the last picture stays meanwhile, however long it
+/// takes). Only a failure of the picture itself ends the share.
 fn run(mut screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBool) {
     let stopped =
         |flags: &Flags| quit.load(Ordering::Acquire) || flags.stop.load(Ordering::Acquire);
@@ -150,6 +164,8 @@ fn run(mut screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBo
             flags.stop.store(true, Ordering::Release);
             return;
         }
+        log::info!("Go Live: Windows took the screen away; opening it again");
+        let mut said = false;
         loop {
             std::thread::sleep(REOPEN_DELAY);
             if stopped(flags) {
@@ -158,13 +174,14 @@ fn run(mut screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBo
             match Screen::open(monitor) {
                 Ok(reopened) => {
                     screen = reopened;
+                    log::info!("Go Live: the screen is back");
                     break;
                 }
-                Err(Error::Lost) => {}
-                Err(Error::Failed(reason)) => {
-                    log::warn!("Go Live: the screen can't be shared any more ({reason})");
-                    flags.stop.store(true, Ordering::Release);
-                    return;
+                Err(error) => {
+                    if !said {
+                        said = true;
+                        log::info!("Go Live: the screen isn't back yet ({})", error.reason());
+                    }
                 }
             }
         }
@@ -178,6 +195,8 @@ struct Screen {
     duplication: IDXGIOutputDuplication,
     /// A copy of the picture the processor can read, remade when the size changes.
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// The staging copy holds a picture not handed on yet (it came before a frame was due).
+    dirty: bool,
 }
 
 impl Screen {
@@ -239,6 +258,7 @@ impl Screen {
                         context,
                         duplication,
                         staging: None,
+                        dirty: false,
                     });
                 }
             }
@@ -246,34 +266,53 @@ impl Screen {
         }
     }
 
-    /// Waits a moment for a new picture and hands it on when a frame is due. `true` once a
-    /// frame went out.
+    /// Waits a moment for a new picture and hands on the latest one when a frame is due.
+    /// Each new picture is copied (on the GPU) as it comes, so one that came just before a
+    /// frame was due still goes out then, not only once the screen changes again. `true`
+    /// once a frame went out.
     fn next(&mut self, flags: &mut Flags) -> Result<bool, Error> {
+        // With a picture waiting, only until it's due.
+        let wait = if self.dirty {
+            let until = flags.next_frame.saturating_duration_since(std::time::Instant::now());
+            (until.as_millis() as u32).clamp(2, WAIT_MS)
+        } else {
+            WAIT_MS
+        };
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: both out pointers are locals of the types the call writes.
-        match unsafe {
-            self.duplication
-                .AcquireNextFrame(WAIT_MS, &mut info, &mut resource)
-        } {
-            Ok(()) => {}
-            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
-            Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => return Err(Error::Lost),
-            Err(_) => return Err(Error::Failed("Windows stopped duplicating the screen")),
+        match unsafe { self.duplication.AcquireNextFrame(wait, &mut info, &mut resource) } {
+            Ok(()) => {
+                let copied = self.copy(resource);
+                // SAFETY: a picture was acquired above; it goes back as soon as it is copied.
+                let released = unsafe { self.duplication.ReleaseFrame() };
+                copied?;
+                if released.is_err() {
+                    return Err(Error::Lost);
+                }
+                self.dirty = true;
+            }
+            Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                if !self.dirty {
+                    return Ok(false);
+                }
+            }
+            // Any failure of the screen's own (lost, a mode change, a driver reset): open it
+            // again, keeping the last picture.
+            Err(error) => {
+                if error.code() != DXGI_ERROR_ACCESS_LOST {
+                    log::debug!("Go Live: the screen's duplication stopped ({error})");
+                }
+                return Err(Error::Lost);
+            }
         }
-        let copied = if flags.due() {
-            self.copy(resource).map(Some)
-        } else {
-            Ok(None)
-        };
-        // SAFETY: a picture was acquired above; it goes back as soon as it is copied.
-        let released = unsafe { self.duplication.ReleaseFrame() };
-        let Some((staging, width, height)) = copied? else {
+        if !flags.due() {
+            return Ok(false);
+        }
+        self.dirty = false;
+        let Some((staging, width, height)) = self.staging.clone() else {
             return Ok(false);
         };
-        if released.is_err() {
-            return Err(Error::Lost);
-        }
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: the staging texture is the processor-readable one made for this device.
         unsafe {
@@ -333,8 +372,9 @@ impl Screen {
                     self.device
                         .CreateTexture2D(&staging_desc, None, Some(&mut texture))
                 }
-                .map_err(|_| Error::Failed("no memory for the screen's picture"))?;
-                let texture = texture.ok_or(Error::Failed("no memory for the screen's picture"))?;
+                // (A device gone with a driver reset fails here too: opened again.)
+                .map_err(|_| Error::Lost)?;
+                let texture = texture.ok_or(Error::Lost)?;
                 self.staging = Some((texture.clone(), width, height));
                 texture
             }
