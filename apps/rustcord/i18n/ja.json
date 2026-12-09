@@ -3344,5 +3344,7 @@
   "Later": "後で",
   "Update Ready! Restart into Discord Obsidian {version}": "アップデートの準備ができました！Discord Obsidian {version} で再起動",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} をダウンロードしました。再起動してアップデートします。",
-  "Automatically determine input sensitivity": "入力感度を自動調整"
+  "Automatically determine input sensitivity": "入力感度を自動調整",
+  "Toggle Mute": "ミュート切り替え",
+  "Toggle Deafen": "スピーカーミュート切り替え"
 }

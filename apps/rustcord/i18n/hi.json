@@ -3343,5 +3343,7 @@
   "Later": "बाद में",
   "Update Ready! Restart into Discord Obsidian {version}": "अपडेट तैयार है! Discord Obsidian {version} में रीस्टार्ट करें",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} डाउनलोड हो गया है। अपडेट करने के लिए रीस्टार्ट करें।",
-  "Automatically determine input sensitivity": "इनपुट संवेदनशीलता अपने आप तय करें"
+  "Automatically determine input sensitivity": "इनपुट संवेदनशीलता अपने आप तय करें",
+  "Toggle Mute": "म्यूट टॉगल करें",
+  "Toggle Deafen": "डिफ़न टॉगल करें"
 }

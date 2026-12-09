@@ -3333,5 +3333,7 @@
   "Later": "Később",
   "Update Ready! Restart into Discord Obsidian {version}": "A frissítés kész! Újraindítás: Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "A Discord Obsidian {version} letöltve. Indítsd újra a frissítéshez.",
-  "Automatically determine input sensitivity": "Bemeneti érzékenység automatikus meghatározása"
+  "Automatically determine input sensitivity": "Bemeneti érzékenység automatikus meghatározása",
+  "Toggle Mute": "Némítás be/ki",
+  "Toggle Deafen": "Süketítés be/ki"
 }

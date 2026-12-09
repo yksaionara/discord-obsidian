@@ -1,10 +1,12 @@
-//! A whole screen through DXGI Desktop Duplication, for Windows 10.
+//! A whole screen through DXGI Desktop Duplication: every shared screen, and a shared window
+//! while it fills its screen in front (a game being played).
 //!
-//! On Windows 10, Windows Graphics Capture draws a yellow border around a shared screen, and
-//! nothing turns it off: `IsBorderRequired` arrived with Windows 11 (issue #208). Desktop
-//! Duplication, which OBS's display capture also uses, draws no border. Where it can't be used
-//! (a screen turned to portrait, a refusal), Windows Graphics Capture shares the screen as
-//! before. Windows 11 keeps Windows Graphics Capture, which hides its border there.
+//! It is what WebRTC's screen capturer (Discord's client), OBS's display capture and the
+//! earlier Discord Obsidian use. It keeps seeing a game in full screen, exclusive or
+//! borderless, anti-cheat-protected ones included, where Windows Graphics Capture of a
+//! screen gets no new pictures once the game takes the display over; it gives every frame
+//! the screen shows (360 fps on a 360 Hz screen), and draws no border. Where it can't be used
+//! (a screen turned to portrait, a refusal), Windows Graphics Capture shares the screen.
 #![allow(unsafe_code)]
 
 use super::Flags;

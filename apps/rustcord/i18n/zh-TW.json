@@ -3348,5 +3348,7 @@
   "Later": "稍後",
   "Update Ready! Restart into Discord Obsidian {version}": "更新已就緒！重新啟動以使用 Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} 已下載。重新啟動即可更新。",
-  "Automatically determine input sensitivity": "自動決定輸入靈敏度"
+  "Automatically determine input sensitivity": "自動決定輸入靈敏度",
+  "Toggle Mute": "切換靜音",
+  "Toggle Deafen": "切換拒聽"
 }

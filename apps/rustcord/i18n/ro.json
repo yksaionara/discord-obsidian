@@ -3298,5 +3298,7 @@
   "Later": "Mai târziu",
   "Update Ready! Restart into Discord Obsidian {version}": "Actualizare pregătită! Repornește în Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} a fost descărcat. Repornește pentru a actualiza.",
-  "Automatically determine input sensitivity": "Determină automat sensibilitatea intrării"
+  "Automatically determine input sensitivity": "Determină automat sensibilitatea intrării",
+  "Toggle Mute": "Comută dezactivarea microfonului",
+  "Toggle Deafen": "Comută dezactivarea sunetului"
 }

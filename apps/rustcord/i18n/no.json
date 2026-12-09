@@ -3304,5 +3304,7 @@
   "Later": "Senere",
   "Update Ready! Restart into Discord Obsidian {version}": "Oppdatering klar! Start på nytt i Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} er lastet ned. Start på nytt for å oppdatere.",
-  "Automatically determine input sensitivity": "Bestem inndatafølsomhet automatisk"
+  "Automatically determine input sensitivity": "Bestem inndatafølsomhet automatisk",
+  "Toggle Mute": "Slå demping av/på",
+  "Toggle Deafen": "Slå døving av/på"
 }

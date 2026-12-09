@@ -1,15 +1,86 @@
-//! Keys read system-wide (also while RustCord isn't the focused window):
-//! Push-to-Talk's shortcut. Windows only; elsewhere nothing is ever pressed.
+//! Keys read system-wide, also while a game or any other app is in front, as
+//! Discord's keybinds are: Push to Talk's shortcut, and the Toggle Mute and
+//! Toggle Deafen keybinds (a key, or keys held together such as Ctrl+Shift+M).
+//! Windows only; elsewhere nothing is ever pressed.
 //!
-//! While Push to Talk is on, a small thread looks at the key every 8 ms and
-//! tells the voice engine whether to send; with it off the thread sleeps.
+//! While any of them is set, a small thread looks at the keys every 8 ms: it
+//! tells the voice engine whether to send, and hands a pressed keybind to the
+//! app (waking it). The key still reaches the app in front, as with Discord.
+//! A keybind without Ctrl, Alt, Shift or the Windows key doesn't fire while
+//! you're typing in Discord Obsidian. With nothing set the thread sleeps.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, Once, OnceLock};
 
 /// The Push-to-Talk key (a Windows virtual-key code); 0 = voice activity.
 static PTT_KEY: AtomicU32 = AtomicU32::new(0);
 static WATCHER: Once = Once::new();
+
+/// What a keybind does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    ToggleMute,
+    ToggleDeafen,
+}
+
+/// The keybinds (each the keys held together), set from Voice & Video's prefs.
+static BINDS: Mutex<Vec<(Action, Vec<u32>)>> = Mutex::new(Vec::new());
+/// Keybinds pressed since the app last looked.
+static PRESSED: Mutex<Vec<Action>> = Mutex::new(Vec::new());
+/// Whether you're typing in Discord Obsidian right now.
+static TYPING: AtomicBool = AtomicBool::new(false);
+/// To wake the app when a keybind is pressed.
+static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+/// The modifier keys (left and right Shift, Ctrl, Alt, and the Windows keys).
+const MODIFIERS: [u32; 8] = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c];
+
+pub fn is_modifier(vk: u32) -> bool {
+    MODIFIERS.contains(&vk)
+}
+
+/// Set the keybinds; an empty list of keys is a keybind not set.
+pub fn set_keybinds(binds: &[(Action, &[u32])]) {
+    let list: Vec<(Action, Vec<u32>)> = binds.iter().filter(|(_, keys)| !keys.is_empty()).map(|(a, keys)| (*a, keys.to_vec())).collect();
+    let any = !list.is_empty();
+    if let Ok(mut b) = BINDS.lock() {
+        *b = list;
+    }
+    if any {
+        start_watcher();
+    }
+}
+
+/// Each frame: tells the watcher whether you're typing in Discord Obsidian
+/// (and how to wake the app), and gives the keybinds pressed since the last call.
+pub fn poll(ctx: &eframe::egui::Context, typing: bool) -> Vec<Action> {
+    let _ = CTX.set(ctx.clone());
+    TYPING.store(typing, Ordering::Relaxed);
+    match PRESSED.lock() {
+        Ok(mut p) if !p.is_empty() => std::mem::take(&mut *p),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the keybind `keys` is held now: all its keys, and no modifier it
+/// doesn't have (so V doesn't fire on Ctrl+V).
+fn held(keys: &[u32]) -> bool {
+    !keys.is_empty() && keys.iter().all(|k| pressed(*k)) && MODIFIERS.iter().all(|m| keys.contains(m) || !pressed(*m))
+}
+
+/// The keys held together for a keybind being recorded: once a key that isn't
+/// a modifier goes down, the modifiers held with it and that key. None until then.
+pub fn combo_pressed() -> Option<Vec<u32>> {
+    let key = (4..=254u32).filter(|vk| !matches!(vk, 7 | 0x10..=0x12) && !is_modifier(*vk)).find(|vk| pressed(*vk))?;
+    let mut keys: Vec<u32> = MODIFIERS.iter().copied().filter(|m| pressed(*m)).collect();
+    keys.push(key);
+    Some(keys)
+}
+
+/// What to call a keybind ("CTRL + SHIFT + M").
+pub fn combo_name(keys: &[u32]) -> String {
+    keys.iter().map(|k| name(*k)).collect::<Vec<_>>().join(" + ")
+}
 
 /// How long you keep sending after letting go (Discord's default release delay).
 const RELEASE_MS: u64 = 20;
@@ -82,6 +153,8 @@ pub fn name(vk: u32) -> String {
         0xa3 => "Right Ctrl".into(),
         0xa4 => "Left Alt".into(),
         0xa5 => "Right Alt".into(),
+        0x5b => "Left Win".into(),
+        0x5c => "Right Win".into(),
         0xba => ";".into(),
         0xbb => "=".into(),
         0xbc => ",".into(),
@@ -111,29 +184,64 @@ pub fn set_push_to_talk(key: Option<u32>) {
     if before == 0 {
         voice::set_push_to_talk(Some(false));
     }
+    start_watcher();
+}
+
+/// The thread that looks at the keys (once; it sleeps while nothing is set).
+fn start_watcher() {
     WATCHER.call_once(|| {
-        let _ = std::thread::Builder::new().name("rustcord-ptt".into()).spawn(|| {
+        let _ = std::thread::Builder::new().name("rustcord-hotkeys".into()).spawn(|| {
             let mut released_at: Option<std::time::Instant> = None;
             let mut sending = false;
+            // Which keybinds were held at the last look, to fire once per press.
+            let mut down: Vec<Action> = Vec::new();
             loop {
                 let vk = PTT_KEY.load(Ordering::Acquire);
-                if vk == 0 {
+                let binds = BINDS.lock().map(|b| b.clone()).unwrap_or_default();
+                if vk == 0 && binds.is_empty() {
                     sending = false;
+                    down.clear();
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     continue;
                 }
-                let want = if pressed(vk) {
-                    released_at = None;
-                    true
+                if vk != 0 {
+                    let want = if pressed(vk) {
+                        released_at = None;
+                        true
+                    } else {
+                        let since = *released_at.get_or_insert_with(std::time::Instant::now);
+                        sending && since.elapsed() < std::time::Duration::from_millis(RELEASE_MS)
+                    };
+                    if want != sending {
+                        sending = want;
+                        // (Checked again: the mode may have changed while RustCord looked.)
+                        if PTT_KEY.load(Ordering::Acquire) != 0 {
+                            voice::set_push_to_talk(Some(sending));
+                        }
+                    }
                 } else {
-                    let since = *released_at.get_or_insert_with(std::time::Instant::now);
-                    sending && since.elapsed() < std::time::Duration::from_millis(RELEASE_MS)
-                };
-                if want != sending {
-                    sending = want;
-                    // (Checked again: the mode may have changed while RustCord looked.)
-                    if PTT_KEY.load(Ordering::Acquire) != 0 {
-                        voice::set_push_to_talk(Some(sending));
+                    sending = false;
+                }
+                let typing = TYPING.load(Ordering::Relaxed);
+                let mut fired = false;
+                for (action, keys) in &binds {
+                    let now = held(keys);
+                    let was = down.contains(action);
+                    if now && !was {
+                        down.push(*action);
+                        if !(typing && !keys.iter().any(|k| is_modifier(*k))) {
+                            if let Ok(mut p) = PRESSED.lock() {
+                                p.push(*action);
+                            }
+                            fired = true;
+                        }
+                    } else if !now && was {
+                        down.retain(|a| a != action);
+                    }
+                }
+                if fired {
+                    if let Some(ctx) = CTX.get() {
+                        ctx.request_repaint();
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(8));

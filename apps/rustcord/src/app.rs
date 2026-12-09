@@ -4405,6 +4405,14 @@ impl eframe::App for RustCord {
                 }
             }
         }
+        // Keybinds pressed anywhere, a game in front included.
+        let typing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
+        for action in crate::hotkey::poll(ctx, typing) {
+            match action {
+                crate::hotkey::Action::ToggleMute => self.toggle_self_mute(),
+                crate::hotkey::Action::ToggleDeafen => self.toggle_self_deaf(),
+            }
+        }
         self.trim_memory(ctx);
         ctx.input(|i| crate::presence::note(&i.events));
         {

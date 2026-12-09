@@ -3322,5 +3322,7 @@
   "Later": "Později",
   "Update Ready! Restart into Discord Obsidian {version}": "Aktualizace je připravena! Restartujte do Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} je stažen. Restartujte pro aktualizaci.",
-  "Automatically determine input sensitivity": "Automaticky určit citlivost vstupu"
+  "Automatically determine input sensitivity": "Automaticky určit citlivost vstupu",
+  "Toggle Mute": "Přepnout ztlumení",
+  "Toggle Deafen": "Přepnout ohlušení"
 }

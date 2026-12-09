@@ -3238,5 +3238,7 @@
   "Later": "Nanti",
   "Update Ready! Restart into Discord Obsidian {version}": "Pembaruan Siap! Mulai ulang ke Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} sudah diunduh. Mulai ulang untuk memperbarui.",
-  "Automatically determine input sensitivity": "Tentukan sensitivitas input secara otomatis"
+  "Automatically determine input sensitivity": "Tentukan sensitivitas input secara otomatis",
+  "Toggle Mute": "Alihkan Bisu",
+  "Toggle Deafen": "Alihkan Tuli"
 }

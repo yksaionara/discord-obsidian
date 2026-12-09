@@ -3279,5 +3279,7 @@
   "Later": "Senere",
   "Update Ready! Restart into Discord Obsidian {version}": "Opdatering klar! Genstart til Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} er downloadet. Genstart for at opdatere.",
-  "Automatically determine input sensitivity": "Bestem inputfølsomhed automatisk"
+  "Automatically determine input sensitivity": "Bestem inputfølsomhed automatisk",
+  "Toggle Mute": "Slå mikrofon til/fra",
+  "Toggle Deafen": "Slå lyd til/fra"
 }

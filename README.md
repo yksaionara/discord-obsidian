@@ -60,8 +60,9 @@ out first, for networks those two don't fool; `OBSIDIAN_NO_VOICE_PREAMBLE` set t
 it all off.
 
 **360 fps screen sharing:** Go Live offers 15, 30 and 60 fps, as Discord does, then 120, 144, 240
-and 360, and every resolution, with or without Nitro. A screen shared past 60 fps is captured
-with DXGI Desktop Duplication, which gives every frame the screen shows, so it runs at up to the
+and 360, and every resolution, with or without Nitro. A shared screen is captured with DXGI
+Desktop Duplication, as Discord's client and the earlier Discord Obsidian capture one: it keeps
+seeing a game in full screen, and gives every frame the screen shows, so it runs at up to the
 screen's refresh rate (and as fast as the PC encodes it). A shared window that fills its screen
 in front, as a game being played does, is captured the same way, so full-screen and
 anti-cheat-protected games (Valorant) show; behind other windows, the window itself is captured.
@@ -296,6 +297,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 <details>
 <summary><b>🎙️ Voice and video</b></summary>
 
+- Keybinds that work in any app, a game in front included: Push to Talk, Toggle Mute and Toggle
+  Deafen, each a key, a mouse button or keys held together (Settings → Keybinds)
 - Voice channels and calls: mute, deafen, devices, volumes, ping stats and automatic rejoin. The
   microphone goes out as Discord's own client sends it: WebRTC's echo cancellation (AEC3) and
   automatic gain control (AGC2) around Voice Isolation's noise suppression (RNNoise, where

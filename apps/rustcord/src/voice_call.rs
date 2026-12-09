@@ -211,6 +211,10 @@ pub struct VoicePrefs {
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
+    /// Keybinds → Toggle Mute and Toggle Deafen: the keys held together
+    /// (Windows virtual-key codes; empty: not set). They work in any app.
+    pub mute_keybind: Vec<u32>,
+    pub deafen_keybind: Vec<u32>,
     /// Input Profile → Custom: the processing switches are yours to set.
     pub custom_profile: bool,
     /// Chosen camera (`voice::CameraDevice::id`) and its name; `None`: the first one.
@@ -252,6 +256,8 @@ impl Default for VoicePrefs {
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
+            mute_keybind: Vec::new(),
+            deafen_keybind: Vec::new(),
             custom_profile: false,
             camera_device: None,
             camera_device_name: None,
@@ -328,6 +334,10 @@ impl VoiceUi {
         voice::set_video_hardware_acceleration(self.prefs.video_hardware_acceleration);
         // (Push to Talk without a key yet would mute you for good: voice activity until one is set.)
         crate::hotkey::set_push_to_talk((self.prefs.push_to_talk && self.prefs.ptt_key != 0).then_some(self.prefs.ptt_key));
+        crate::hotkey::set_keybinds(&[
+            (crate::hotkey::Action::ToggleMute, &self.prefs.mute_keybind),
+            (crate::hotkey::Action::ToggleDeafen, &self.prefs.deafen_keybind),
+        ]);
     }
 
     /// Apply and save.

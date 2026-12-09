@@ -3347,5 +3347,7 @@
   "Later": "По-късно",
   "Update Ready! Restart into Discord Obsidian {version}": "Актуализацията е готова! Рестартирайте в Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} е изтеглен. Рестартирайте, за да актуализирате.",
-  "Automatically determine input sensitivity": "Автоматично определяне на чувствителността на входа"
+  "Automatically determine input sensitivity": "Автоматично определяне на чувствителността на входа",
+  "Toggle Mute": "Превключване на заглушаването",
+  "Toggle Deafen": "Превключване на изключения звук"
 }

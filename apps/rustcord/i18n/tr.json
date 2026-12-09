@@ -3329,5 +3329,7 @@
   "Later": "Daha Sonra",
   "Update Ready! Restart into Discord Obsidian {version}": "Güncelleme Hazır! Discord Obsidian {version} ile yeniden başlat",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} indirildi. Güncellemek için yeniden başlat.",
-  "Automatically determine input sensitivity": "Giriş hassasiyetini otomatik olarak belirle"
+  "Automatically determine input sensitivity": "Giriş hassasiyetini otomatik olarak belirle",
+  "Toggle Mute": "Sessize Almayı Aç/Kapat",
+  "Toggle Deafen": "Sağırlaştırmayı Aç/Kapat"
 }

@@ -2827,12 +2827,16 @@ impl RustCord {
             }
         }
         section(ui, t, general, "Custom Keybinds");
-        note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
+        note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. They work in any app, games included.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
             self.voice_ui.changed();
         }
         self.ptt_shortcut_row(ui, t);
+        ui.add_space(8.0);
+        for deafen in [false, true] {
+            self.keybind_row(ui, t, deafen);
+        }
 
         section(ui, t, general + 1, "Default Keybinds");
         use super::shortcuts::{groups, hint, key_text, COMBOS_TOGGLE, MAC};
@@ -3220,6 +3224,54 @@ impl RustCord {
             self.voice_ui.changed();
         }
         note(ui, t, "Your camera is sent end-to-end encrypted, like your voice.");
+    }
+
+    /// Toggle Mute or Toggle Deafen: its keys, a button that records the next
+    /// keys held together (Esc cancels), and one that clears it.
+    fn keybind_row(&mut self, ui: &mut Ui, t: &Theme, deafen: bool) {
+        let rec_id = egui::Id::new(("settings_keybind_recording", deafen));
+        let recording = ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
+        let keys = if deafen { self.voice_ui.prefs.deafen_keybind.clone() } else { self.voice_ui.prefs.mute_keybind.clone() };
+        let mut set: Option<Vec<u32>> = None;
+        ui.horizontal(|ui| {
+            ui.set_height(40.0);
+            ui.label(RichText::new(crate::i18n::tr(if deafen { "Toggle Deafen" } else { "Toggle Mute" })).font(crate::style::medium(16.0)).color(t.header_primary));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !keys.is_empty() && !recording && secondary_button(ui, t, "Remove").clicked() {
+                    set = Some(Vec::new());
+                }
+                let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if keys.is_empty() { "Record Keybind" } else { "Edit Keybind" }) };
+                if b.clicked() {
+                    ui.data_mut(|d| d.insert_temp(rec_id, !recording));
+                }
+                ui.add_space(8.0);
+                if keys.is_empty() {
+                    ui.label(RichText::new(crate::i18n::tr("No keybind set")).size(14.0).color(t.text_muted));
+                } else {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for k in keys.iter().rev() {
+                        keycap(ui, t, &crate::hotkey::name(*k).to_uppercase());
+                    }
+                }
+            });
+        });
+        if recording {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                ui.data_mut(|d| d.insert_temp(rec_id, false));
+            } else if let Some(combo) = crate::hotkey::combo_pressed().filter(|c| c.last() != Some(&0x1b)) {
+                set = Some(combo);
+                ui.data_mut(|d| d.insert_temp(rec_id, false));
+            }
+        }
+        if let Some(keys) = set {
+            if deafen {
+                self.voice_ui.prefs.deafen_keybind = keys;
+            } else {
+                self.voice_ui.prefs.mute_keybind = keys;
+            }
+            self.voice_ui.changed();
+        }
     }
 
     /// The Push-to-Talk shortcut: its key, and a button that records the

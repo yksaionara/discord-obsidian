@@ -3307,5 +3307,7 @@
   "Later": "Senare",
   "Update Ready! Restart into Discord Obsidian {version}": "Uppdatering klar! Starta om i Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} har laddats ner. Starta om för att uppdatera.",
-  "Automatically determine input sensitivity": "Avgör ingångskänsligheten automatiskt"
+  "Automatically determine input sensitivity": "Avgör ingångskänsligheten automatiskt",
+  "Toggle Mute": "Växla mikrofon av/på",
+  "Toggle Deafen": "Växla ljud av/på"
 }

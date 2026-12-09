@@ -3322,5 +3322,7 @@
   "Later": "Más tarde",
   "Update Ready! Restart into Discord Obsidian {version}": "¡Actualización lista! Reinicia en Discord Obsidian {version}",
   "Discord Obsidian {version} is downloaded. Restart to update.": "Discord Obsidian {version} se ha descargado. Reinicia para actualizar.",
-  "Automatically determine input sensitivity": "Determinar automáticamente la sensibilidad de entrada"
+  "Automatically determine input sensitivity": "Determinar automáticamente la sensibilidad de entrada",
+  "Toggle Mute": "Activar/desactivar silencio",
+  "Toggle Deafen": "Activar/desactivar ensordecer"
 }

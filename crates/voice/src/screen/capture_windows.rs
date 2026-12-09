@@ -397,7 +397,6 @@ impl Capture {
             SourceId::Display(id) => start_display(
                 find_monitor(id)?,
                 settings.cursor,
-                settings.fps,
                 parts.flags(),
                 &cancel,
             ),
@@ -465,11 +464,14 @@ impl Item for Window {
 fn start_display(
     monitor: Monitor,
     cursor: bool,
-    fps: u32,
     mut flags: Flags,
     cancel: &AtomicBool,
 ) -> Result<Started, &'static str> {
-    if fps > 60 || !GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
+    // Always Desktop Duplication first, as the earlier Discord Obsidian (and WebRTC's screen
+    // capturer, which Discord's client uses) did: it keeps seeing a game in full screen,
+    // which Windows Graphics Capture of a screen stops getting pictures from once the game
+    // takes the display over (the share froze on its first picture).
+    {
         let Some((width, height)) = monitor.dimensions() else {
             return Err("Selected source dimensions are unavailable");
         };
@@ -791,7 +793,7 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
     };
     let cancel = AtomicBool::new(false);
     let started = match id {
-        SourceId::Display(id) => start_display(find_monitor(id).ok()?, false, 0, flags, &cancel),
+        SourceId::Display(id) => start_display(find_monitor(id).ok()?, false, flags, &cancel),
         SourceId::Window(id) => {
             start_item(find_window(id).ok()?, false, flags, &cancel).map(Started::Graphics)
         }
