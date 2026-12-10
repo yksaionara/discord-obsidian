@@ -26,6 +26,9 @@ pub const VOICE_GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 pub const VOICE_PANEL_H: f32 = 6.0 + 44.0 + 7.0 + 32.0 + 12.0;
 /// The line Rencord's CallTimer adds under the channel in the Voice Connected panel.
 pub const CALL_TIMER_LINE: f32 = 16.0;
+/// What Rencord's WhosWatching adds under the call buttons while you're live:
+/// a gap, the "Spectators — N" heading and a row of faces.
+pub const SPECTATORS_H: f32 = 8.0 + 18.0 + 24.0;
 const VOICE_YELLOW: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
 const VOICE_RED: Color32 = Color32::from_rgb(0xf2, 0x3f, 0x43);
 /// Segoe Fluent Icons used by the voice UI.
@@ -1195,6 +1198,88 @@ impl RustCord {
         self.voice.as_ref().filter(|v| v.connected)?.connected_at
     }
 
+    /// Your stream's viewers when Rencord's WhosWatching shows them under the
+    /// Voice Connected panel (the panel is [`SPECTATORS_H`] taller then).
+    pub fn whos_watching_panel(&self) -> Option<&[Id]> {
+        let plugin = self.rencord.enabled(rencord::plugins::ui_plugins::WHOS_WATCHING_ID)?;
+        let live = self.go_live.as_ref().filter(|_| plugin.settings.bool("showPanel"))?;
+        Some(&live.viewers)
+    }
+
+    /// WhosWatching's tooltip (Equicord's): "Spectators — N" over each
+    /// viewer's face and name, and how many more aren't loaded yet.
+    pub fn spectators_tooltip(&self, ui: &mut Ui, viewers: &[Id], guild: Option<Id>) {
+        let t = &self.theme;
+        if viewers.is_empty() {
+            ui.label(RichText::new(crate::i18n::tr("No spectators")).color(t.text_muted));
+            return;
+        }
+        let heading = crate::i18n::trf("Spectators — {n}", &[("n", &viewers.len())]).to_uppercase();
+        ui.label(RichText::new(heading).font(FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_secondary));
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let mut missing = 0;
+        for id in viewers {
+            let Some(user) = self.store.users.get(id) else {
+                missing += 1;
+                continue;
+            };
+            let name = self.store.name_in(guild, None, user);
+            ui.horizontal(|ui| {
+                let (av, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                crate::ui::paint_avatar(ui, av, Some(user.avatar_or_default(32)), &name);
+                ui.label(RichText::new(name).color(t.text_normal));
+            });
+        }
+        if missing > 0 {
+            ui.label(RichText::new(crate::i18n::trf("+ {n} more", &[("n", &missing)])).color(t.text_muted));
+        }
+    }
+
+    /// WhosWatching's panel under the call buttons: the heading, then as many
+    /// faces as fit (a click opens that profile) and "+N" for the rest, whose
+    /// tooltip lists everyone. Returns the face clicked.
+    fn spectators_row(&self, ui: &mut Ui, t: &Theme) -> Option<(Id, egui::Pos2)> {
+        let viewers = self.whos_watching_panel()?;
+        let guild = self.voice.as_ref().and_then(|v| v.guild);
+        ui.add_space(8.0);
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        let heading = crate::i18n::trf("Spectators — {n}", &[("n", &viewers.len())]).to_uppercase();
+        let bold = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        ui.painter().text(pos2(head.left() + 6.0, head.center().y), Align2::LEFT_CENTER, heading, bold.clone(), t.header_secondary);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+        if viewers.is_empty() {
+            ui.painter().text(pos2(row.left() + 6.0, row.center().y), Align2::LEFT_CENTER, crate::i18n::tr("No spectators"), FontId::proportional(12.5), t.text_muted);
+            return None;
+        }
+        const STEP: f32 = 28.0;
+        let fit = ((row.width() - 6.0) / STEP).max(0.0) as usize;
+        let (shown, extra) = rencord::plugins::ui_plugins::spectator_faces(viewers.len(), fit);
+        let mut clicked = None;
+        let mut x = row.left() + 6.0;
+        for &id in &viewers[..shown] {
+            let user = self.store.users.get(&id);
+            let av = Rect::from_min_size(pos2(x, row.top()), vec2(24.0, 24.0));
+            let resp = ui.interact(av, egui::Id::new(("whos_watching_face", id.0)), Sense::click());
+            crate::ui::paint_avatar(ui, av, user.map(|u| u.avatar_or_default(48)), user.map_or("?", |u| u.display_name()));
+            if let Some(user) = user {
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let resp = if resp.hovered() { resp.on_hover_text(self.store.name_in(guild, None, user)) } else { resp };
+                if resp.clicked() {
+                    clicked = Some((id, av.center()));
+                }
+            }
+            x += STEP;
+        }
+        if extra > 0 {
+            let g = ui.painter().layout_no_wrap(format!("+{extra}"), bold, t.header_primary);
+            let pill = Rect::from_min_size(pos2(x, row.top()), vec2((g.size().x + 12.0).max(24.0), 24.0));
+            ui.painter().rect_filled(pill, 12.0, t.bg_tertiary);
+            ui.painter().galley(pill.center() - g.size() / 2.0, g, t.header_primary);
+            ui.interact(pill, egui::Id::new("whos_watching_more"), Sense::hover()).on_hover_ui(|ui| self.spectators_tooltip(ui, viewers, guild));
+        }
+        clicked
+    }
+
     /// Discord's "Voice Connected" box: status (hover for the ping, click for
     /// the connection stats), channel / server (click for the call view),
     /// voice isolation and disconnect. Returns true if it drew something.
@@ -1318,6 +1403,12 @@ impl RustCord {
         self.soundboard_anchor(sb);
         if br.on_hover_text(crate::i18n::tr("Open Soundboard")).clicked() {
             self.toggle_soundboard(sb);
+        }
+        // Rencord's WhosWatching (Equicord's): who's watching your stream.
+        let spectator = self.spectators_row(ui, t).and_then(|(id, at)| Some((self.store.users.get(&id)?.clone(), at)));
+        if let Some((user, at)) = spectator {
+            let guild = self.voice.as_ref().and_then(|v| v.guild);
+            self.open_profile(user, guild, at);
         }
         if share_clicked {
             if live {

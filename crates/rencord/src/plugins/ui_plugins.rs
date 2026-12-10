@@ -8,6 +8,7 @@ pub const READ_ALL_ID: &str = "ReadAllNotificationsButton";
 pub const SHOW_ME_YOUR_NAME_ID: &str = "ShowMeYourName";
 pub const TYPING_INDICATOR_ID: &str = "TypingIndicator";
 pub const CALL_TIMER_ID: &str = "CallTimer";
+pub const WHOS_WATCHING_ID: &str = "WhosWatching";
 
 fn meta(id: &'static str, description: &'static str) -> PluginMeta {
     PluginMeta { id, name: id, description, authors: &["RustCord", "MidnightKingg"], vencord_equivalent: Some(id), default_enabled: false }
@@ -86,6 +87,39 @@ impl Plugin for CallTimer {
     }
 }
 
+/// Equicord's WhosWatching: who is watching your Go Live, in a tooltip on
+/// your own row in the channel list and, with `showPanel`, as faces under
+/// the Voice Connected panel.
+pub struct WhosWatching;
+
+impl Plugin for WhosWatching {
+    fn meta(&self) -> PluginMeta {
+        PluginMeta {
+            authors: &["RustCord", "Fres", "thororen"],
+            ..meta(WHOS_WATCHING_ID, "Shows who is watching your stream: hover your name in the voice channel, or see them under the Voice Connected panel.")
+        }
+    }
+
+    fn settings(&self) -> Vec<SettingDef> {
+        vec![SettingDef::bool("showPanel", "Show under the Voice Connected panel", "Show your stream's spectators under the Voice Connected panel while you're live.", true)]
+    }
+}
+
+/// The most faces WhosWatching's panel shows, as Equicord's (UserSummaryItem's max).
+pub const SPECTATOR_FACES: usize = 12;
+
+/// How many of `viewers` faces to draw in a row with room for `fit`, and
+/// the "+N" after them: when they don't all fit, the "+N" takes the last place.
+pub fn spectator_faces(viewers: usize, fit: usize) -> (usize, usize) {
+    let fit = fit.min(SPECTATOR_FACES);
+    if viewers <= fit {
+        (viewers, 0)
+    } else {
+        let shown = fit.saturating_sub(1);
+        (shown, viewers - shown)
+    }
+}
+
 /// A call's length for CallTimer, as a stopwatch or in words.
 pub fn call_time(secs: u64, words: bool) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
@@ -116,5 +150,14 @@ mod tests {
         assert_eq!(call_time(3723, false), "1:02:03");
         assert_eq!(call_time(42, true), "42s");
         assert_eq!(call_time(3723, true), "1h 2m 3s");
+    }
+
+    #[test]
+    fn whos_watching_shows_the_faces_that_fit_then_the_rest_as_a_count() {
+        assert_eq!(spectator_faces(0, 8), (0, 0));
+        assert_eq!(spectator_faces(8, 8), (8, 0), "all fit: no count");
+        assert_eq!(spectator_faces(9, 8), (7, 2), "the count takes the last place");
+        assert_eq!(spectator_faces(30, 40), (11, 19), "never more than twelve places");
+        assert_eq!(spectator_faces(3, 0), (0, 3));
     }
 }

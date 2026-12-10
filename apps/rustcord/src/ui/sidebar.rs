@@ -1814,6 +1814,12 @@ impl RustCord {
                             if flags.streaming && vresp.hovered() {
                                 stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0), r));
                             }
+                            // Rencord's WhosWatching: your own live row lists who's watching.
+                            let whos_watching = flags.streaming && Some(uid) == me && self.rencord.enabled(rencord::plugins::ui_plugins::WHOS_WATCHING_ID).is_some();
+                            let vresp = match self.go_live.as_ref().filter(|_| whos_watching) {
+                                Some(live) => vresp.on_hover_ui(|ui| self.spectators_tooltip(ui, &live.viewers, Some(gid))),
+                                None => vresp,
+                            };
                             if vresp.secondary_clicked() {
                                 voice_menu = Some((uid, *id, vresp.interact_pointer_pos().unwrap_or(row.center())));
                             }

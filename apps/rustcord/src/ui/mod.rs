@@ -510,10 +510,12 @@ impl RustCord {
 
     /// The floating user panel's height (Discord's --custom-app-panels-height):
     /// the 56 px account row inside a 1 px border, plus "Voice Connected" in a
-    /// call (a line more with Rencord's CallTimer).
+    /// call (a line more with Rencord's CallTimer, and your stream's
+    /// spectators with its WhosWatching).
     pub fn user_panel_height(&self) -> f32 {
         let timer = if self.call_timer_since().is_some() { crate::voice_call::CALL_TIMER_LINE } else { 0.0 };
-        let voice = if self.voice.is_some() { crate::voice_call::VOICE_PANEL_H + timer } else { 0.0 };
+        let spectators = if self.whos_watching_panel().is_some() { crate::voice_call::SPECTATORS_H } else { 0.0 };
+        let voice = if self.voice.is_some() { crate::voice_call::VOICE_PANEL_H + timer + spectators } else { 0.0 };
         58.0 + voice + self.spotify_panel_height()
     }
 
