@@ -455,10 +455,19 @@ fn worker(
             gate.level.store(level.to_bits(), Ordering::Release);
             if !loopback {
                 CALL_INPUT_LEVEL.store(level.to_bits(), Ordering::Relaxed);
+                crate::health::count(&crate::health::MIC_HEARD);
+                if level > crate::health::LOUD_DB {
+                    crate::health::count(&crate::health::MIC_LOUD);
+                }
             }
             // (The mic test ignores Push to Talk: it shows what your microphone picks up.)
             let threshold = crate::settings::gate_threshold_db(loopback, speech);
-            let threshold = threshold.saturating_add(raised.round() as i16);
+            // Push to Talk's "held" (everything) and "let go" (nothing) aren't levels.
+            let threshold = if matches!(threshold, i16::MIN | i16::MAX) {
+                threshold
+            } else {
+                threshold.saturating_add(raised.round() as i16)
+            };
             if active.send_gate.apply(&mut frame, Some(threshold)) {
                 let lead = active.send_gate.take_lead();
                 for mut frame in lead.into_iter().chain([frame]) {
@@ -468,6 +477,8 @@ fn worker(
                     } else if capture.try_send(frame).is_err() {
                         // A full queue means the media loop is 320 ms behind; drop rather than block.
                         crate::health::count(&crate::health::CAPTURE_DROPPED);
+                    } else {
+                        crate::health::count(&crate::health::MIC_PASSED);
                     }
                 }
             }

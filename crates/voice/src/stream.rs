@@ -451,6 +451,10 @@ pub(crate) async fn run_stream(
     };
     let mut receivers = Receivers::default();
     let mut next_keyframe = Instant::now();
+    // A viewer asked for a keyframe within the half second after the last one: it's sent
+    // when that half second is up, not forgotten (one viewer's request could otherwise
+    // swallow another's, who then waits up to a minute).
+    let mut keyframe_owed = false;
     let mut mixer = crate::stream_audio_receive::Audio::default();
     let mut sync = crate::stream_sync::Sync::default();
     let mut next_sink_wants = Instant::now();
@@ -689,6 +693,13 @@ pub(crate) async fn run_stream(
                 if secure && let Some(video) = &video && let Some(target) = rate.tick(now) {
                     video.bitrate.store(target, Ordering::Release);
                 }
+                if keyframe_owed && now >= next_keyframe && let Some(video) = &video {
+                    keyframe_owed = false;
+                    if secure {
+                        video.keyframe.store(true, Ordering::Release);
+                        next_keyframe = now + Duration::from_millis(500);
+                    }
+                }
                 if secure && !announced {
                     invalidate_stream(&mut video, &mut share_audio);
                     if let Some(video) = &video {
@@ -890,9 +901,14 @@ pub(crate) async fn run_stream(
                         if feedback.keyframe || missing {
                             stats.keyframe_request();
                         }
-                        if (feedback.keyframe || missing) && now >= next_keyframe {
-                            video.keyframe.store(true, Ordering::Release);
-                            next_keyframe = now + Duration::from_millis(500);
+                        if feedback.keyframe || missing {
+                            if now >= next_keyframe {
+                                video.keyframe.store(true, Ordering::Release);
+                                next_keyframe = now + Duration::from_millis(500);
+                                keyframe_owed = false;
+                            } else {
+                                keyframe_owed = true;
+                            }
                         }
                     }
                     continue;

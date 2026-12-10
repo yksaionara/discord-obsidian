@@ -75,7 +75,10 @@ A stream's bitrate follows packet loss, as the earlier Discord Obsidian's did: i
 4 Mbit/s and climbs to the quality's ceiling (17.5 Mbit/s at 1080p past 90 fps) unless packets
 go missing. The GPU encoder's rate-control buffer holds four frames, so what it sends stays
 near its target from one tenth of a second to the next, even at a scene change after a calm
-picture, and packets leave at no more than one and a half times the target.
+picture, and packets leave at no more than one and a half times the target. The GPU encoder
+spends its bitrate per picture, so when the screen or game delivers fewer pictures than the
+share's frame rate (a 240 fps share of a 144 Hz screen) it's given more, up to three times,
+to send what the stream aims for. A viewer joining or leaving keeps the encoder running.
 
 <a id="highlights"></a>
 ## ⚡ Highlights

@@ -1150,6 +1150,13 @@ pub(crate) async fn run(
                     0
                 };
                 let active = enabled && !control.muted && !control.deafened && latest.is_some();
+                // Sending stopped (alone in the call, a key change): speech afterwards says
+                // it's speaking again, so a peer who joined meanwhile learns whose it is. Kept
+                // as speaking, an open microphone that never pauses was never heard by them.
+                if !enabled && speaking_now {
+                    speaking_now = false;
+                    silence = 0;
+                }
                 if active && !speaking_now {
                     json_send(&mut ws, speaking(true, ssrc)).await?;
                     speaking_now = true;
@@ -1179,6 +1186,9 @@ pub(crate) async fn run(
                         udp_failures.send(socket, &wire, "Voice UDP send failed")?;
                     }
                     sequence = sequence.wrapping_add(1);
+                    if active {
+                        crate::health::count(&crate::health::MIC_SENT);
+                    }
                     if !active && silence == 0 {
                         json_send(&mut ws, speaking(false, ssrc)).await?;
                         speaking_now = false;

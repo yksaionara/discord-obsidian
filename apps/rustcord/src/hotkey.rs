@@ -170,10 +170,18 @@ pub fn name(vk: u32) -> String {
     }
 }
 
+/// Held while the Push-to-Talk mode or key state is handed to the voice
+/// engine, so a change of mode and the watcher's "held"/"let go" can't
+/// overtake each other: a watcher's late "let go" landing after Push to Talk
+/// was turned off kept calls silent for good (the mic test still worked).
+static PTT_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Voice & Video → Input Mode: `Some(key)` sends your microphone only while
-/// that key is held; `None` goes back to voice activity.
+/// that key is held; `None` goes back to voice activity. (Elsewhere than on
+/// Windows no key is ever seen held, so it stays voice activity there.)
 pub fn set_push_to_talk(key: Option<u32>) {
-    let key = key.filter(|k| *k != 0);
+    let key = key.filter(|k| *k != 0 && cfg!(windows));
+    let _write = PTT_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = PTT_KEY.swap(key.unwrap_or(0), Ordering::AcqRel);
     if key.is_none() {
         voice::set_push_to_talk(None);
@@ -184,6 +192,7 @@ pub fn set_push_to_talk(key: Option<u32>) {
     if before == 0 {
         voice::set_push_to_talk(Some(false));
     }
+    drop(_write);
     start_watcher();
 }
 
@@ -214,8 +223,10 @@ fn start_watcher() {
                     };
                     if want != sending {
                         sending = want;
-                        // (Checked again: the mode may have changed while RustCord looked.)
-                        if PTT_KEY.load(Ordering::Acquire) != 0 {
+                        // Only while that key is still Push to Talk's: the mode may
+                        // have changed while the key was looked at.
+                        let _write = PTT_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if PTT_KEY.load(Ordering::Acquire) == vk {
                             voice::set_push_to_talk(Some(sending));
                         }
                     }

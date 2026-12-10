@@ -49,6 +49,12 @@ pub(crate) const PREVIEW_WIDTH: usize = 1280;
 /// costs many predicted frames' worth of bits, and at a capped bitrate the frames around it
 /// go soft, so they are a minute apart, as the earlier Discord Obsidian's streams were.
 pub(crate) const KEYFRAME_SECONDS: u32 = 60;
+
+/// How long the encoder is kept while nobody can be sent to (a key change takes a moment).
+const ENCODER_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How far back the pictures a second are counted, for what the GPU encoder is given.
+const DELIVERED_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 /// The preview refreshes at most this often, and only while the application reads it.
 const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(66);
 /// Longest system-audio chunk accepted from the OS: 100 ms of 48 kHz stereo.
@@ -224,6 +230,31 @@ struct Encoded {
     keyframe: bool,
     /// A keyframe was asked for with this picture.
     forced: bool,
+    /// When its picture was captured, for the stream's timestamp.
+    captured: std::time::Instant,
+}
+
+/// One clock for every stream this run, so a stream whose capture is swapped (another
+/// source or quality) keeps its timestamps going forward.
+fn stream_clock() -> std::time::Instant {
+    static CLOCK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *CLOCK.get_or_init(std::time::Instant::now)
+}
+
+/// A picture's RTP timestamp (90 kHz) from when it was captured.
+fn rtp_timestamp(captured: std::time::Instant) -> u32 {
+    (captured.saturating_duration_since(stream_clock()).as_micros() * 90 / 1000) as u32
+}
+
+/// The bitrate to give the GPU encoder so a share sends `target`: it gives each picture
+/// `bitrate / fps` whatever the pictures' times say, so a screen that delivers fewer pictures
+/// than the share asks for (a 240 fps share of a 144 Hz screen, a game running slower) would
+/// send that much less, and the rate control, which only grows while it's used, never climbs.
+/// `delivered` is the pictures a second lately; at most three times the target (a 360 fps
+/// share of a 144 Hz screen is 2.5).
+fn compensated_bitrate(target: u32, fps: u32, delivered: u32) -> u32 {
+    let delivered = delivered.clamp(fps.div_ceil(3).max(1), fps.max(1));
+    u32::try_from(u64::from(target) * u64::from(fps) / u64::from(delivered)).unwrap_or(u32::MAX)
 }
 
 pub(crate) struct EncodedFrame {
@@ -326,8 +357,9 @@ impl Worker {
         let failure = Arc::new(std::sync::OnceLock::new());
         let stats = preview.stats.clone();
         stats.set_size(settings.width as usize, settings.height as usize);
-        // A few frames of slack absorbs send jitter without forcing keyframes on every hiccup.
-        let (send, frames) = tokio::sync::mpsc::channel(3);
+        // Slack for send jitter, and for a keyframe or scene change taking a few frame times
+        // to leave at a low bitrate: 50 ms of pictures, at least three.
+        let (send, frames) = tokio::sync::mpsc::channel((settings.fps as usize / 20).max(3));
         let (audio_send, audio) = if settings.audio {
             let (send, receive) = tokio::sync::mpsc::channel(4);
             (Some(send), Some(receive))
@@ -436,7 +468,7 @@ fn encode_loop(
     if stop.load(Ordering::Acquire) || send.is_closed() {
         return Ok(());
     }
-    let origin = Instant::now();
+    stream_clock();
     let (raw_send, raw) = mpsc::sync_channel(1);
     let (recycle_send, recycle) = mpsc::sync_channel::<Vec<u8>>(2);
     let capture_stop = Arc::new(AtomicBool::new(false));
@@ -475,6 +507,21 @@ fn encode_loop(
         }
     };
     let mut encoding: Option<ScreenEncoder> = None;
+    // The newest picture hasn't been encoded yet (it came before its slot, or the transport
+    // was behind): it goes out at the next slot even if no other picture follows, so a still
+    // screen doesn't keep showing viewers the picture before its last change.
+    let mut unsent = false;
+    // When the newest picture was captured.
+    let mut latest_at = Instant::now();
+    // Since when the stream hasn't been secure (a viewer joining or leaving changes the
+    // keys): the encoder is kept meanwhile, opening another takes half a second.
+    let mut not_ready_since: Option<Instant> = None;
+    // When the last pictures were encoded, over `DELIVERED_WINDOW`, and the bitrate the GPU
+    // encoder was last given.
+    let mut encoded_at: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
+    let mut given = 0u32;
+    // When the last picture encoded was captured.
+    let mut last_captured = Instant::now();
     // A game minimized while the share starts draws nothing until it's back in front.
     let first_wait = if matches!(settings.source, SourceId::Window(_)) { 120 } else { 15 };
     let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(first_wait));
@@ -497,7 +544,7 @@ fn encode_loop(
         }
         let frame = EncodedFrame {
             data: encoded.data,
-            timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
+            timestamp: rtp_timestamp(encoded.captured),
             keyframe: encoded.keyframe,
         };
         if send.try_send(frame).is_err() {
@@ -517,7 +564,10 @@ fn encode_loop(
         // With a picture still in the encoder, no longer than a frame: on a still screen no
         // next picture comes to push it out.
         let encoding_now = encoding.as_ref().is_some_and(ScreenEncoder::pending);
-        let wait = if encoding_now { interval } else { Duration::from_millis(100) };
+        let mut wait = if encoding_now { interval } else { Duration::from_millis(100) };
+        if unsent {
+            wait = wait.min(next_frame.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+        }
         let frame = match raw.recv_timeout(wait) {
             Ok(frame) => {
                 raw_pending.store(false, Ordering::Release);
@@ -547,6 +597,7 @@ fn encode_loop(
         let now = Instant::now();
         if let Some(frame) = &frame {
             first_frame_deadline = None;
+            latest_at = now;
             if last_preview.is_none_or(|at| now.duration_since(at) >= PREVIEW_INTERVAL)
                 && preview_wanted.swap(false, Ordering::AcqRel)
             {
@@ -571,16 +622,27 @@ fn encode_loop(
         )?;
         // Local capture remains available while alone; only secure media is encoded or queued.
         if !ready.load(Ordering::Acquire) {
-            encoding = None;
+            // The picture still in the encoder was for before; the next one is a keyframe.
+            if let Some(encoder) = encoding.as_mut().filter(|encoder| encoder.pending()) {
+                let _ = encoder.finish()?;
+            }
+            // Kept through a key change, let go once nobody has watched for a while.
+            let since = *not_ready_since.get_or_insert(now);
+            if now.duration_since(since) >= ENCODER_IDLE {
+                encoding = None;
+            }
             keyframe.store(true, Ordering::Release);
+            unsent = latest_frame.is_some();
             continue;
         }
-        if !encode {
+        not_ready_since = None;
+        if !encode && !(unsent && latest_frame.is_some()) {
             continue;
         }
         // Pace on an accumulating schedule with a little tolerance: capture timing jitter must
         // not skip every other frame, and a stalled encoder resumes from now instead of bursting.
         if now + Duration::from_millis(2) < next_frame {
+            unsent = true;
             continue;
         }
         next_frame = (next_frame + interval).max(now + interval / 2);
@@ -588,24 +650,52 @@ fn encode_loop(
         // a picture the receiver did not get.
         if send.capacity() == 0 {
             preview.stats.dropped(1);
+            unsent = true;
             continue;
         }
+        unsent = false;
         let target = bitrate
             .load(Ordering::Acquire)
             .clamp(250_000, settings.bit_rate());
         if encoding.is_none() {
             encoding = Some(ScreenEncoder::new(settings, target)?);
+            given = target;
         }
         let encoder = encoding.as_mut().expect("secure screen encoder");
-        if encoder.set_bitrate(target)? {
+        // What the GPU encoder is given makes up for pictures the screen doesn't deliver.
+        while encoded_at.front().is_some_and(|at| now.duration_since(*at) > DELIVERED_WINDOW) {
+            encoded_at.pop_front();
+        }
+        encoded_at.push_back(now);
+        let span = now.duration_since(*encoded_at.front().expect("just pushed"));
+        let wanted = if encoder.engine() == Engine::MediaFoundationHardware && span >= DELIVERED_WINDOW / 2 {
+            // Over the last second, or the last quarter if it's faster: a still screen that
+            // starts moving gets its per-picture share back within a quarter second.
+            let long = encoded_at.len() as f64 / span.as_secs_f64().max(1e-3);
+            let quarter = DELIVERED_WINDOW / 4;
+            let recent = encoded_at.iter().rev().take_while(|at| now.duration_since(**at) <= quarter).count();
+            let delivered = long.max(recent as f64 / quarter.as_secs_f64()).round() as u32;
+            compensated_bitrate(target, settings.fps, delivered)
+        } else {
+            target
+        };
+        // Not for every small wobble: a tenth either way.
+        if wanted.abs_diff(given) > given / 10 || (wanted == target && given != target) {
+            given = wanted;
+        }
+        if encoder.set_bitrate(given)? {
             keyframe.store(true, Ordering::Release);
         }
         // Retain one current source snapshot, never encoded media, for a viewer's keyframe
         // request on an unchanged desktop.
         let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
+        // A picture sent before and encoded again (a keyframe for a viewer) is stamped now.
+        let captured = if latest_at > last_captured { latest_at } else { now };
+        last_captured = captured;
         let encoded = encoder.encode(
             latest_frame.as_ref().expect("latest screen frame"),
             force_keyframe,
+            captured,
         )?;
         preview.stats.set_engine(encoder.engine());
         if let Some(encoded) = encoded {
@@ -657,8 +747,11 @@ struct ScreenEncoder {
     bitrate: u32,
     /// The previous picture was dropped after encoding: the next one must be a keyframe.
     restart: bool,
-    /// Whether a keyframe was asked for with each picture in the GPU encoder, oldest first.
-    forced: std::collections::VecDeque<bool>,
+    /// A picture was dropped after encoding: pictures up to the next keyframe are too.
+    skipping: bool,
+    /// Whether a keyframe was asked for with each picture in the GPU encoder, oldest first,
+    /// and when it was captured.
+    forced: std::collections::VecDeque<(bool, std::time::Instant)>,
 }
 
 /// The GPU encoder's setup for a share, at a constant bitrate: tuned (quality by frame rate,
@@ -735,6 +828,7 @@ impl ScreenEncoder {
             settings,
             bitrate,
             restart: false,
+            skipping: false,
             forced: std::collections::VecDeque::with_capacity(2),
         })
     }
@@ -762,14 +856,23 @@ impl ScreenEncoder {
         let Some(hardware) = self.hardware.as_mut() else { return Ok(None) };
         let output = hardware.take(wait)?;
         Ok(output.map(|output| {
-            let forced = self.forced.pop_front().unwrap_or(false);
+            let (forced, captured) = self.forced.pop_front().unwrap_or((false, std::time::Instant::now()));
             match output {
-                hardware::Output::Picture(data, keyframe) => Encoded { data, keyframe, forced },
+                // The picture after a dropped one was already submitted, referencing it:
+                // dropped too, up to the keyframe the drop asked for.
+                hardware::Output::Picture(_, false) if self.skipping => {
+                    Encoded { data: Vec::new(), keyframe: false, forced, captured }
+                }
+                hardware::Output::Picture(data, keyframe) => {
+                    self.skipping = false;
+                    Encoded { data, keyframe, forced, captured }
+                }
                 // One picture over the transport limit is dropped, not a broken encoder.
                 // Later pictures would reference it, so the next one is a keyframe.
                 hardware::Output::Oversized => {
                     self.restart = true;
-                    Encoded { data: Vec::new(), keyframe: false, forced }
+                    self.skipping = true;
+                    Encoded { data: Vec::new(), keyframe: false, forced, captured }
                 }
             }
         }))
@@ -790,6 +893,7 @@ impl ScreenEncoder {
         }
         self.forced.clear();
         self.restart = true;
+        self.skipping = false;
         Ok(())
     }
 
@@ -836,6 +940,7 @@ impl ScreenEncoder {
         &mut self,
         frame: &RawFrame,
         force_keyframe: bool,
+        captured: std::time::Instant,
     ) -> Result<Option<Encoded>, &'static str> {
         let (width, height) = (self.settings.width as usize, self.settings.height as usize);
         let force_keyframe = force_keyframe || self.restart;
@@ -845,7 +950,7 @@ impl ScreenEncoder {
             });
             let taken = submitted.and_then(|()| {
                 self.restart = false;
-                self.forced.push_back(force_keyframe);
+                self.forced.push_back((force_keyframe, captured));
                 // One picture stays in the encoder; any older one is waited for.
                 let wait = self.hardware.as_ref().is_some_and(|encoder| encoder.in_flight() > 1);
                 self.take(wait)
@@ -855,7 +960,7 @@ impl ScreenEncoder {
                 Err(reason) => self.hardware_failed(reason)?,
             }
             if self.hardware.is_some() {
-                return self.encode(frame, true);
+                return self.encode(frame, true, captured);
             }
         }
         let (data, keyframe) = encode_bgra(
@@ -866,7 +971,7 @@ impl ScreenEncoder {
             force_keyframe,
         )?;
         self.restart = false;
-        Ok(Some(Encoded { data, keyframe, forced: force_keyframe }))
+        Ok(Some(Encoded { data, keyframe, forced: force_keyframe, captured }))
     }
 }
 
@@ -910,11 +1015,12 @@ impl ScreenEncoder {
         &mut self,
         frame: &RawFrame,
         force_keyframe: bool,
+        captured: std::time::Instant,
     ) -> Result<Option<Encoded>, &'static str> {
         let size = (self.settings.width as usize, self.settings.height as usize);
         let (data, keyframe) =
             encode_bgra(&mut self.software, &mut self.i420, frame, size, force_keyframe)?;
-        Ok(Some(Encoded { data, keyframe, forced: force_keyframe }))
+        Ok(Some(Encoded { data, keyframe, forced: force_keyframe, captured }))
     }
 
     fn pending(&self) -> bool {
@@ -1195,6 +1301,27 @@ mod tests {
         assert!(Settings::new(SourceId::Window(0), (1280, 720), quality(720, 30), false).is_err());
     }
 
+    #[test]
+    fn a_screen_slower_than_the_share_still_gets_the_bitrate() {
+        // A 360 fps share of a 144 Hz screen: each picture gets 2.5 times the share.
+        assert_eq!(compensated_bitrate(4_000_000, 360, 144), 10_000_000);
+        // Delivering what it asks for, or more, changes nothing.
+        assert_eq!(compensated_bitrate(4_000_000, 240, 240), 4_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 300), 4_000_000);
+        // A still screen delivering a few pictures doesn't get more than three times.
+        assert_eq!(compensated_bitrate(4_000_000, 240, 2), 12_000_000);
+        assert_eq!(compensated_bitrate(u32::MAX, 240, 80), u32::MAX);
+    }
+
+    #[test]
+    fn stream_timestamps_follow_capture_on_one_clock() {
+        let start = std::time::Instant::now();
+        let first = rtp_timestamp(start);
+        let later = rtp_timestamp(start + std::time::Duration::from_millis(100));
+        // 90 kHz, give or take the rounding of each.
+        assert!(later.wrapping_sub(first).abs_diff(9000) <= 1);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn the_encoders_buffer_holds_four_frames_at_the_top_bitrate() {
@@ -1387,7 +1514,7 @@ mod tests {
         let mut keyframes = 0;
         let mut outputs = Vec::new();
         for index in 0..6 {
-            outputs.extend(encoder.encode(&frame, index == 0 || index == 4).unwrap());
+            outputs.extend(encoder.encode(&frame, index == 0 || index == 4, std::time::Instant::now()).unwrap());
         }
         // The GPU encoder still holds the last picture.
         while encoder.pending() {
@@ -1415,7 +1542,7 @@ mod tests {
         assert!(keyframes >= 1, "a requested keyframe never arrived");
         // A large bitrate change is applied (hardware live, software by restarting).
         encoder.set_bitrate(1_000_000).unwrap();
-        let encoded = encoder.encode(&frame, true).unwrap();
+        let encoded = encoder.encode(&frame, true, std::time::Instant::now()).unwrap();
         assert!(encoded.is_some_and(|encoded| !encoded.data.is_empty()) || encoder.hardware.is_some());
     }
 
@@ -1592,7 +1719,7 @@ mod tests {
             downscale_bgra(&frame, preview_width, preview_height, &mut preview).unwrap();
             preview_time += started.elapsed();
             let started = Instant::now();
-            let encoded = encoder.encode(&frame, index == 0).unwrap();
+            let encoded = encoder.encode(&frame, index == 0, std::time::Instant::now()).unwrap();
             encode_time += started.elapsed();
             stream.extend(encoded.filter(|e| !e.data.is_empty()).map(|e| (e.data, e.keyframe)));
         }
