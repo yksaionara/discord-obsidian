@@ -4315,6 +4315,7 @@ impl eframe::App for RustCord {
         self.compose.paste_key = crate::clipboard::paste_pressed() && ctx.input(|i| i.focused);
         self.track_missed(ctx);
         self.update_badge();
+        self.update_call_icon();
         self.follow_device_theme();
         self.auto_ack(ctx);
         if self.screen == Screen::Main {

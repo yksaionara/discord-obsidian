@@ -59,6 +59,8 @@ socket2 = "=0.6.5"
 windows = { version = "=0.61.3", features = [
     "Win32_Media",
     "Win32_System_Threading",
+    # NVIDIA's encoder (nvEncodeAPI64.dll), loaded when a share starts.
+    "Win32_System_LibraryLoader",
     # Windows 10 Go Live audio: which processes are RustCord's own (ToolHelp snapshot).
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Foundation",

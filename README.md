@@ -72,10 +72,17 @@ show. A game shared while minimized is sent at its screen's size and appears onc
 in front. Both ask Direct3D for the highest GPU priority, so a game using the whole GPU doesn't
 hold the share's copies back.
 A stream's bitrate follows packet loss, as the earlier Discord Obsidian's did: it starts at
-4 Mbit/s and climbs to the quality's ceiling (17.5 Mbit/s at 1080p past 90 fps) unless packets
-go missing. The GPU encoder's rate-control buffer holds four frames, so what it sends stays
-near its target from one tenth of a second to the next, even at a scene change after a calm
-picture, and packets leave at no more than one and a half times the target. The GPU encoder
+4 Mbit/s and climbs to Discord's own ceiling (9 Mbit/s above 720p or 30 fps, 3.5 Mbit/s
+otherwise) unless packets go missing, 1.5x a second until the first loss (so a busy picture
+reaches the ceiling in about two seconds, as Discord's client does) and 8% a second after.
+On an NVIDIA graphics card the stream is encoded the way Discord's client encodes it: NVIDIA's
+encoder is called directly (not through Media Foundation), H.264 at preset P4 with low-latency
+tuning and a constant bitrate, and a rate-control buffer of a quarter second of the bitrate,
+renewed with each bitrate change, so a busy picture takes the bits it needs and motion stays
+sharp. The pictures behind such a picture wait in a send queue of half a second instead of
+being skipped. Other graphics cards, or an NVIDIA driver older than 522, use the GPU encoder
+through Media Foundation, whose rate-control buffer holds four frames: it overshoots a larger
+one. Either way packets leave at no more than one and a half times the target. The GPU encoder
 spends its bitrate per picture, so when the screen or game delivers fewer pictures than the
 share's frame rate (a 240 fps share of a 144 Hz screen) it's given more, up to three times,
 to send what the stream aims for. A viewer joining or leaving keeps the encoder running.
@@ -299,7 +306,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Friends page (online, all, pending, blocked), quick switcher, invites, muting and notification levels
 - Remembers where you were in every server and chat, also after a restart
 - Desktop notifications, and a tray icon: closing the window leaves Discord Obsidian running there, as in
-  Discord (System → General → Minimize Discord Obsidian to System Tray)
+  Discord (System → General → Minimize Discord Obsidian to System Tray). In a call it turns into
+  Discord's circle: grey, green while you talk, red while you're muted or deafened
 - Opens on the monitor, at the place and size it was closed at (Windows)
 
 </details>
@@ -383,6 +391,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | TypingIndicator | TypingIndicator | Dots after a channel's name while someone types in it; who, in the tooltip. |
 | CallTimer | CallTimer | "Connected for 1:02:03" in the Voice Connected panel. |
 | WhosWatching | WhosWatching (Equicord) | Who's watching your stream: hover your own row in the voice channel, or see their faces under the Voice Connected panel. |
+| VolumeBooster | VolumeBooster (Equicord) | User Volume and Stream Volume go past 200%, to 200% times its multiplier (1 to 5, so up to 1000%). |
 | AlwaysTrust | AlwaysTrust | Links to other sites open without the "Leaving Discord Obsidian" prompt. Off unless you switch it on. |
 | NoBlockedMessages | NoBlockedMessages | Messages from people you've blocked (and, if you like, ignored) aren't shown, and don't count as missed. |
 | BetterNsfwTag | (none) | An NSFW badge after the name of age-restricted channels. |

@@ -584,6 +584,7 @@ impl RustCord {
             return;
         }
         let key = stream_key(guild, channel, streamer);
+        let max = self.volume_max();
         log::info!("watch: requesting {key}");
         self.backend.send(Command::StreamWatch(key.clone()));
         self.watching.push(Watching {
@@ -598,7 +599,7 @@ impl RustCord {
             frame: None,
             seq: 0,
             size: (16, 9),
-            volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v / 100.0),
+            volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v.min(max) / 100.0),
             muted: false,
             zoom: Zoom::default(),
             fullscreen: false,
@@ -758,7 +759,7 @@ impl RustCord {
                 if let Some(h) = g.handle.take() {
                     h.stop();
                 }
-                log::info!("go live: connecting (stream {})", g.gen);
+                log::info!("go live: connecting to {} (stream {})", crate::voice_call::endpoint_name(&c.endpoint), g.gen);
                 self.backend.send(Command::GoLiveConnect { gen: g.gen, cfg: c, source: g.source.clone(), quality: g.quality, audio: g.audio });
             }
         }
@@ -1082,11 +1083,13 @@ impl RustCord {
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
     }
 
-    /// `streamer`'s stream volume (0–2), applied at once; remembered for that
-    /// streamer and saved when `save` (the slider let go).
+    /// `streamer`'s stream volume (0–2, or past it with VolumeBooster),
+    /// applied at once; remembered for that streamer and saved when `save`
+    /// (the slider let go).
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
+        let max = self.volume_max() / 100.0;
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
-        w.volume = v.clamp(0.0, 2.0);
+        w.volume = v.clamp(0.0, max);
         // Moving the slider unmutes, as in Discord.
         w.muted = false;
         if let Some(h) = &w.handle {

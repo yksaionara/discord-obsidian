@@ -293,12 +293,13 @@ impl VoiceHandle {
         self.shared.update(|controls| controls.deafened = deaf);
     }
 
-    /// Per-user playback volume, `0.0..=2.0` (1.0 is unchanged). Non-finite values are ignored.
+    /// Per-user playback volume, `0.0..=MAX_VOLUME` (1.0 is unchanged). Non-finite values are
+    /// ignored.
     pub fn set_user_volume(&self, user_id: u64, volume: f32) {
         if user_id == 0 || !volume.is_finite() {
             return;
         }
-        let percent = (volume.clamp(0.0, 2.0) * 100.0).round() as u16;
+        let percent = (volume.clamp(0.0, MAX_VOLUME) * 100.0).round() as u16;
         self.shared
             .update(|controls| set_volume(&mut controls.user_volumes, user_id, percent));
     }
@@ -481,6 +482,12 @@ fn forward(
         Status::RemoteAudio => {}
     }
 }
+
+/// The loudest a person or a watched stream plays: 1000%, Rencord's VolumeBooster at its top
+/// (Discord's own sliders stop at 200%). Samples are still limited to full scale.
+pub const MAX_VOLUME: f32 = 10.0;
+/// [`MAX_VOLUME`] in percent.
+pub(crate) const MAX_PERCENT: u16 = 1000;
 
 /// Store a playback percentage; 100% frees the slot. At most 64 users are tracked.
 fn set_volume(volumes: &mut [(u64, u16); 64], user: u64, percent: u16) {
@@ -930,10 +937,10 @@ impl WatchHandle {
     pub fn stats(&self) -> StreamStats {
         self.inner.output.stats.snapshot()
     }
-    /// Stream audio volume, `0.0..=2.0` (1.0 is unchanged). Non-finite values are ignored.
+    /// Stream audio volume, `0.0..=MAX_VOLUME` (1.0 is unchanged). Non-finite values are ignored.
     pub fn set_volume(&self, volume: f32) {
         if volume.is_finite() {
-            let percent = (volume.clamp(0.0, 2.0) * 100.0).round() as u16;
+            let percent = (volume.clamp(0.0, MAX_VOLUME) * 100.0).round() as u16;
             self.inner.volume.store(percent, Ordering::Relaxed);
         }
     }
@@ -1327,13 +1334,13 @@ mod tests {
         assert_eq!(volumes.iter().filter(|(id, _)| *id != 0).count(), 64);
         // The handle converts 0.0..=2.0 to percentages, clamping out-of-range values.
         let (handle, receiver) = idle_handle();
-        handle.set_user_volume(9, 3.5);
+        handle.set_user_volume(9, 12.0);
         handle.set_user_volume(10, -1.0);
         handle.set_user_volume(11, 0.256);
         handle.set_user_volume(12, f32::NAN);
         handle.set_self_mute(true);
         let controls = *receiver.borrow();
-        assert!(controls.user_volumes.contains(&(9, 200)));
+        assert!(controls.user_volumes.contains(&(9, 1000)));
         assert!(controls.user_volumes.contains(&(10, 0)));
         assert!(controls.user_volumes.contains(&(11, 26)));
         assert!(!controls.user_volumes.iter().any(|(id, _)| *id == 12));

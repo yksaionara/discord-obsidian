@@ -30,7 +30,8 @@ use windows::Win32::{
     Graphics::{
         Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
         Direct3D11::{
-            D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+            D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_FLAG_DO_NOT_WAIT,
+            D3D11_MAP_READ,
             D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
             D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
         },
@@ -39,7 +40,7 @@ use windows::Win32::{
                 DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90,
                 DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_SAMPLE_DESC,
             },
-            CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
+            CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_ERROR_WAS_STILL_DRAWING,
             DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
             IDXGIResource,
         },
@@ -331,10 +332,22 @@ struct Screen {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
-    /// A copy of the picture the processor can read, remade when the size changes.
-    staging: Option<(ID3D11Texture2D, u32, u32)>,
-    /// The staging copy holds a picture not handed on yet (it came before a frame was due).
-    dirty: bool,
+    /// Two copies the processor can read, remade when the size changes. A picture is copied
+    /// into one while the other, copied a picture earlier, is read: reading the one just
+    /// copied waits for the GPU, behind whatever a game has queued, and held a 285 fps game's
+    /// share of a 1440p screen to about 190.
+    staging: [Option<(ID3D11Texture2D, u32, u32)>; 2],
+    /// The copy holding the latest picture not handed on yet, and the one holding the picture
+    /// before it if that wasn't handed on either.
+    newest: Option<usize>,
+    previous: Option<usize>,
+    /// Pictures Windows gave and pictures handed on since `counted`, and the time spent
+    /// waiting to read them back (total, longest), for a log line every ten seconds.
+    acquired: u32,
+    handed: u32,
+    read_wait: Duration,
+    read_longest: Duration,
+    counted: Instant,
 }
 
 impl Screen {
@@ -412,8 +425,14 @@ impl Screen {
                         device,
                         context,
                         duplication,
-                        staging: None,
-                        dirty: false,
+                        staging: [None, None],
+                        newest: None,
+                        previous: None,
+                        acquired: 0,
+                        handed: 0,
+                        read_wait: Duration::ZERO,
+                        read_longest: Duration::ZERO,
+                        counted: Instant::now(),
                     });
                 }
             }
@@ -428,7 +447,7 @@ impl Screen {
     /// With `pictures_only`, a moved pointer over an unchanged picture doesn't count.
     fn next(&mut self, flags: &mut Flags, longest: u32, pictures_only: bool) -> Result<bool, Error> {
         // With a picture waiting, only until it's due.
-        let wait = if self.dirty {
+        let wait = if self.newest.is_some() {
             let until = flags.next_frame.saturating_duration_since(std::time::Instant::now());
             (until.as_millis() as u32).clamp(2, longest.max(2))
         } else {
@@ -453,10 +472,10 @@ impl Screen {
                 if released.is_err() {
                     return Err(Error::Lost);
                 }
-                self.dirty = true;
+                self.acquired += 1;
             }
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                if !self.dirty {
+                if self.newest.is_none() {
                     return Ok(false);
                 }
             }
@@ -469,20 +488,52 @@ impl Screen {
                 return Err(Error::Lost);
             }
         }
-        if !flags.due() {
+        let Some(newest) = self.newest else { return Ok(false) };
+        if !flags.ready() {
             return Ok(false);
         }
-        self.dirty = false;
-        let Some((staging, width, height)) = self.staging.clone() else {
+        // The latest picture if its copy is done, else the one before it; with neither,
+        // the next turn looks again (a new picture may come meanwhile).
+        let reading = Instant::now();
+        let (slot, mapped) = match self.map(newest, false)? {
+            Some(mapped) => (newest, mapped),
+            None => match self.previous {
+                Some(previous) => match self.map(previous, true)? {
+                    Some(mapped) => (previous, mapped),
+                    None => return Ok(false),
+                },
+                None => return Ok(false),
+            },
+        };
+        let Some((staging, width, height)) = self.staging[slot].clone() else {
             return Ok(false);
         };
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: the staging texture is the processor-readable one made for this device.
-        unsafe {
-            self.context
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        if !flags.due() {
+            // SAFETY: mapped above.
+            unsafe { self.context.Unmap(&staging, 0) };
+            return Ok(false);
         }
-        .map_err(|_| Error::Lost)?;
+        if slot == newest {
+            (self.newest, self.previous) = (None, None);
+        } else {
+            self.previous = None;
+        }
+        let waited = reading.elapsed();
+        self.read_wait += waited;
+        self.read_longest = self.read_longest.max(waited);
+        self.handed += 1;
+        if self.counted.elapsed() >= Duration::from_secs(10) {
+            let seconds = self.counted.elapsed().as_secs_f64();
+            log::info!(
+                "Go Live: the screen gave {:.0} pictures a second, {:.0} went on; reading each back waited {:.1} ms on average, {:.1} at most",
+                f64::from(self.acquired) / seconds,
+                f64::from(self.handed) / seconds,
+                self.read_wait.as_secs_f64() * 1000.0 / f64::from(self.handed.max(1)),
+                self.read_longest.as_secs_f64() * 1000.0,
+            );
+            (self.acquired, self.handed, self.read_wait, self.read_longest) = (0, 0, Duration::ZERO, Duration::ZERO);
+            self.counted = Instant::now();
+        }
         let stride = mapped.RowPitch as usize;
         // SAFETY: a mapped texture's memory holds `RowPitch` bytes for each of its rows, and
         // stays mapped until the Unmap below.
@@ -518,7 +569,8 @@ impl Screen {
             return Err(Error::Failed("the screen's picture format is not BGRA"));
         }
         let (width, height) = (desc.Width, desc.Height);
-        let staging = match &self.staging {
+        let slot = self.newest.map_or(0, |newest| 1 - newest);
+        let staging = match &self.staging[slot] {
             Some((texture, w, h)) if (*w, *h) == (width, height) => texture.clone(),
             _ => {
                 let staging_desc = D3D11_TEXTURE2D_DESC {
@@ -545,13 +597,32 @@ impl Screen {
                 // (A device gone with a driver reset fails here too: opened again.)
                 .map_err(|_| Error::Lost)?;
                 let texture = texture.ok_or(Error::Lost)?;
-                self.staging = Some((texture.clone(), width, height));
+                self.staging[slot] = Some((texture.clone(), width, height));
                 texture
             }
         };
         // SAFETY: two textures of the same size and format on this device.
         unsafe { self.context.CopyResource(&staging, &picture) };
+        // A picture of another size in the other copy can't go out any more.
+        let other = self.newest.filter(|&other| {
+            self.staging[other].as_ref().is_some_and(|(_, w, h)| (*w, *h) == (width, height))
+        });
+        (self.previous, self.newest) = (other, Some(slot));
         Ok((staging, width, height))
+    }
+
+    /// Maps copy `slot` for reading: `None` while the GPU hasn't finished copying into it,
+    /// unless `wait`.
+    fn map(&self, slot: usize, wait: bool) -> Result<Option<D3D11_MAPPED_SUBRESOURCE>, Error> {
+        let Some((staging, _, _)) = &self.staging[slot] else { return Ok(None) };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let flags = if wait { 0 } else { D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32 };
+        // SAFETY: the staging texture is the processor-readable one made for this device.
+        match unsafe { self.context.Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped)) } {
+            Ok(()) => Ok(Some(mapped)),
+            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(None),
+            Err(_) => Err(Error::Lost),
+        }
     }
 }
 

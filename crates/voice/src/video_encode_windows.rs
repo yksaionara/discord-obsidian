@@ -708,6 +708,90 @@ mod tests {
         }
     }
 
+    /// What the GPU encoder sends with each rate-control buffer, on a picture that is calm for
+    /// two seconds and then moves (a game's menu, then a round), at 9 Mbit/s:
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture gpu_encoder_buffers`.
+    /// Per buffer: the busiest second and 100 ms, the largest frame, and the longest a frame
+    /// waits behind a pacer sending 1.5 times the bitrate.
+    #[test]
+    #[ignore = "needs a GPU with an H.264 encoder"]
+    fn gpu_encoder_buffers() {
+        let (width, height, bit_rate) = (1920u32, 1080u32, 9_000_000u32);
+        for fps in [144u32, 240] {
+            for (label, buffer_bits) in [
+                ("four frames", bit_rate * 4 / fps),
+                ("an eighth of a second", bit_rate / 8),
+                ("a quarter second (Discord's)", bit_rate / 4),
+            ] {
+                let config = Config {
+                    width,
+                    height,
+                    fps,
+                    bit_rate,
+                    max_bytes: crate::screen::MAX_ENCODED_BYTES,
+                    keyframe_interval: fps * 60,
+                    buffer_bits,
+                    tuned: true,
+                };
+                let mut encoder = Encoder::new(config).unwrap();
+                let length = (width * height * 3 / 2) as usize;
+                let frames = fps * 6;
+                let mut sizes = Vec::with_capacity(frames as usize);
+                let mut count = |output: Option<Output>| {
+                    if let Some(Output::Picture(data, _)) = output {
+                        sizes.push(data.len());
+                    }
+                };
+                for frame in 0..frames {
+                    // Still for two seconds, then moving.
+                    let moving = if frame < fps * 2 { 0 } else { frame };
+                    encoder
+                        .submit(length, frame == 0, |nv12| {
+                            let (luma, chroma) = nv12.split_at_mut((width * height) as usize);
+                            for (y, row) in luma.chunks_exact_mut(width as usize).enumerate() {
+                                let base = y as u32 / 6 + moving * 6 / 8;
+                                for (x, value) in row.iter_mut().enumerate() {
+                                    // Shading with fine detail, so motion costs bits.
+                                    let detail = ((x as u32 * 7 + y as u32 * 13 + moving * 5) % 23) as u8;
+                                    *value = ((base + x as u32 / 8) % 180) as u8 + 16 + detail;
+                                }
+                                if y % 400 < 200 {
+                                    let left = (moving * 9 % width) as usize;
+                                    let right = (left + 200).min(width as usize);
+                                    row[left..right].fill(235);
+                                }
+                            }
+                            chroma.fill(128);
+                            Ok(())
+                        })
+                        .unwrap();
+                    let wait = encoder.in_flight() > 1;
+                    count(encoder.take(wait).unwrap());
+                }
+                while encoder.in_flight() > 0 {
+                    count(encoder.take(true).unwrap());
+                }
+                let bits: Vec<f64> = sizes.iter().map(|&size| size as f64 * 8.0).collect();
+                let window = |n: usize| bits.windows(n.min(bits.len())).map(|w| w.iter().sum::<f64>()).fold(0.0, f64::max);
+                let second = window(fps as usize) / 1e6;
+                let tenth = window((fps / 10) as usize) * 10.0 / 1e6;
+                let largest = sizes.iter().copied().max().unwrap_or(0);
+                // Frames arrive every 1/fps; the pacer sends 1.5x the bitrate.
+                let (mut backlog, mut longest) = (0.0f64, 0.0f64);
+                let drained = f64::from(bit_rate) * 1.5 / f64::from(fps);
+                for &frame in &bits {
+                    backlog = (backlog + frame - drained).max(0.0);
+                    longest = longest.max(backlog / (f64::from(bit_rate) * 1.5));
+                }
+                eprintln!(
+                    "{fps} fps, {label}: busiest second {second:.1} Mbit/s, busiest 100 ms {tenth:.1} Mbit/s, largest frame {} KB, longest wait {:.0} ms",
+                    largest / 1024,
+                    longest * 1000.0,
+                );
+            }
+        }
+    }
+
     #[test]
     fn larger_native_buffer_does_not_relax_encoded_sample_limit() {
         let _runtime = Runtime::open().unwrap();

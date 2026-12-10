@@ -38,6 +38,9 @@ mod convert;
 #[cfg(target_os = "windows")]
 #[path = "video_encode_windows.rs"]
 mod hardware;
+#[cfg(target_os = "windows")]
+#[path = "nvenc_windows.rs"]
+mod nvenc;
 
 pub(crate) const MAX_RAW_BYTES: usize = 3840 * 2160 * 4;
 pub(crate) const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
@@ -174,39 +177,10 @@ impl Settings {
             && crate::STREAM_FPS.contains(&self.fps)
     }
 
-    /// Discord-like targets. At 30 fps: 2.5 Mbit/s at 480p, 4 at 720p, 7 at 1080p, 10 at
-    /// 1440p and 14 at 4K, interpolated by pixel count in between. Closer frames predict
-    /// better, so 60 fps needs 1.5x (1080p60 10.5, 1440p60 15), not 2x; 15 fps 0.7x.
-    /// Never above 20 Mbit/s (4K60).
+    /// The most a stream sends, as Discord's client sets it (`setDesktopEncodingOptions`):
+    /// 9 Mbit/s above 720p or above 30 fps, 3.5 Mbit/s otherwise.
     pub fn bit_rate(self) -> u32 {
-        const POINTS: [(u64, u64); 5] = [
-            (854 * 480, 2_500_000),
-            (1280 * 720, 4_000_000),
-            (1920 * 1080, 7_000_000),
-            (2560 * 1440, 10_000_000),
-            (3840 * 2160, 14_000_000),
-        ];
-        let pixels = u64::from(self.width) * u64::from(self.height);
-        let (first_pixels, first_rate) = POINTS[0];
-        let base = if pixels <= first_pixels {
-            (first_rate * pixels / first_pixels).max(1_000_000)
-        } else {
-            POINTS.windows(2).find(|pair| pixels <= pair[1].0).map_or(
-                POINTS[POINTS.len() - 1].1,
-                |pair| {
-                    let ((low, low_rate), (high, high_rate)) = (pair[0], pair[1]);
-                    low_rate + (high_rate - low_rate) * (pixels - low) / (high - low)
-                },
-            )
-        };
-        let scaled = match self.fps {
-            0..=15 => base * 7 / 10,
-            16..=30 => base,
-            31..=60 => base * 3 / 2,
-            61..=90 => base * 2,
-            _ => base * 5 / 2,
-        };
-        u32::try_from(scaled.min(20_000_000)).unwrap_or(20_000_000)
+        if self.height > 720 || self.fps > 30 { 9_000_000 } else { 3_500_000 }
     }
 }
 
@@ -252,6 +226,25 @@ fn rtp_timestamp(captured: std::time::Instant) -> u32 {
 /// send that much less, and the rate control, which only grows while it's used, never climbs.
 /// `delivered` is the pictures a second lately; at most three times the target (a 360 fps
 /// share of a 144 Hz screen is 2.5).
+/// The pictures a second lately, from when the pictures over the last `DELIVERED_WINDOW`
+/// were encoded, oldest first: over the whole window, or over the last
+/// [`RECENT_PICTURES`] if they came faster. A screen speeding up (a 60 fps video in Chrome
+/// whose page redraws at 120 for a moment) is caught within those pictures, before each
+/// picture's larger share, meant for the slower rate, sends far more than the share and the
+/// pictures behind it are dropped; slowing down counts over the whole window.
+fn delivered_rate(encoded_at: &std::collections::VecDeque<std::time::Instant>) -> f64 {
+    let (Some(first), Some(last)) = (encoded_at.front(), encoded_at.back()) else { return 0.0 };
+    let long = encoded_at.len() as f64 / last.duration_since(*first).as_secs_f64().max(1e-3);
+    let Some(earlier) = encoded_at.len().checked_sub(RECENT_PICTURES).and_then(|at| encoded_at.get(at)) else {
+        return long;
+    };
+    let recent = (RECENT_PICTURES - 1) as f64 / last.duration_since(*earlier).as_secs_f64().max(1e-3);
+    long.max(recent)
+}
+
+/// How many of the latest pictures [`delivered_rate`] looks at for a screen speeding up.
+const RECENT_PICTURES: usize = 8;
+
 fn compensated_bitrate(target: u32, fps: u32, delivered: u32) -> u32 {
     let delivered = delivered.clamp(fps.div_ceil(3).max(1), fps.max(1));
     u32::try_from(u64::from(target) * u64::from(fps) / u64::from(delivered)).unwrap_or(u32::MAX)
@@ -357,9 +350,7 @@ impl Worker {
         let failure = Arc::new(std::sync::OnceLock::new());
         let stats = preview.stats.clone();
         stats.set_size(settings.width as usize, settings.height as usize);
-        // Slack for send jitter, and for a keyframe or scene change taking a few frame times
-        // to leave at a low bitrate: 50 ms of pictures, at least three.
-        let (send, frames) = tokio::sync::mpsc::channel((settings.fps as usize / 20).max(3));
+        let (send, frames) = tokio::sync::mpsc::channel(send_queue_pictures(settings.fps));
         let (audio_send, audio) = if settings.audio {
             let (send, receive) = tokio::sync::mpsc::channel(4);
             (Some(send), Some(receive))
@@ -520,6 +511,8 @@ fn encode_loop(
     // encoder was last given.
     let mut encoded_at: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
     let mut given = 0u32;
+    // And the rate-control buffer, for NVIDIA's encoder called directly.
+    let mut buffer_bits = 0u32;
     // When the last picture encoded was captured.
     let mut last_captured = Instant::now();
     // A game minimized while the share starts draws nothing until it's back in front.
@@ -660,6 +653,7 @@ fn encode_loop(
         if encoding.is_none() {
             encoding = Some(ScreenEncoder::new(settings, target)?);
             given = target;
+            buffer_bits = direct_buffer_bits(target);
         }
         let encoder = encoding.as_mut().expect("secure screen encoder");
         // What the GPU encoder is given makes up for pictures the screen doesn't deliver.
@@ -668,22 +662,19 @@ fn encode_loop(
         }
         encoded_at.push_back(now);
         let span = now.duration_since(*encoded_at.front().expect("just pushed"));
-        let wanted = if encoder.engine() == Engine::MediaFoundationHardware && span >= DELIVERED_WINDOW / 2 {
+        let wanted = if matches!(encoder.engine(), Engine::MediaFoundationHardware | Engine::Nvenc) && span >= DELIVERED_WINDOW / 2 {
             // Over the last second, or the last quarter if it's faster: a still screen that
             // starts moving gets its per-picture share back within a quarter second.
-            let long = encoded_at.len() as f64 / span.as_secs_f64().max(1e-3);
-            let quarter = DELIVERED_WINDOW / 4;
-            let recent = encoded_at.iter().rev().take_while(|at| now.duration_since(**at) <= quarter).count();
-            let delivered = long.max(recent as f64 / quarter.as_secs_f64()).round() as u32;
-            compensated_bitrate(target, settings.fps, delivered)
+            compensated_bitrate(target, settings.fps, delivered_rate(&encoded_at).round() as u32)
         } else {
             target
         };
         // Not for every small wobble: a tenth either way.
         if wanted.abs_diff(given) > given / 10 || (wanted == target && given != target) {
             given = wanted;
+            buffer_bits = direct_buffer_bits(target);
         }
-        if encoder.set_bitrate(given)? {
+        if encoder.set_bitrate(given, buffer_bits)? {
             keyframe.store(true, Ordering::Release);
         }
         // Retain one current source snapshot, never encoded media, for a viewer's keyframe
@@ -733,18 +724,70 @@ fn retain_screen_frame(
     Ok(ready && latest.is_some() && (fresh || keyframe))
 }
 
-/// Screen encoder preferring the Media Foundation hardware H.264 encoder and falling back
-/// to OpenH264 when it is unavailable or fails mid-stream.
+/// The GPU encoder a share runs on.
+#[cfg(target_os = "windows")]
+enum Gpu {
+    /// NVIDIA's, called directly with Discord's settings.
+    Nvenc(nvenc::Encoder),
+    /// Any graphics card's, through Media Foundation.
+    MediaFoundation(hardware::Encoder),
+}
+
+#[cfg(target_os = "windows")]
+impl Gpu {
+    fn submit(
+        &mut self,
+        length: usize,
+        force_keyframe: bool,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::Nvenc(encoder) => encoder.submit(length, force_keyframe, fill),
+            Self::MediaFoundation(encoder) => encoder.submit(length, force_keyframe, fill),
+        }
+    }
+
+    fn take(&mut self, wait: bool) -> Result<Option<hardware::Output>, &'static str> {
+        match self {
+            Self::Nvenc(encoder) => encoder.take(wait),
+            Self::MediaFoundation(encoder) => encoder.take(wait),
+        }
+    }
+
+    fn in_flight(&self) -> usize {
+        match self {
+            Self::Nvenc(encoder) => encoder.in_flight(),
+            Self::MediaFoundation(encoder) => encoder.in_flight(),
+        }
+    }
+
+    /// The bitrate, and the rate-control buffer where the encoder takes a new one (NVIDIA's
+    /// called directly; Media Foundation keeps its opening size).
+    fn set_rate(&mut self, bitrate: u32, buffer_bits: u32) -> Result<(), &'static str> {
+        match self {
+            Self::Nvenc(encoder) => encoder.set_rate(bitrate, buffer_bits),
+            Self::MediaFoundation(encoder) => encoder.set_bitrate(bitrate),
+        }
+    }
+}
+
+/// Screen encoder preferring NVIDIA's encoder called directly, then the Media Foundation
+/// hardware H.264 encoder, and falling back to OpenH264 when neither is available or the
+/// GPU fails mid-stream.
 #[cfg(target_os = "windows")]
 struct ScreenEncoder {
     software: Option<openh264::encoder::Encoder>,
     /// Reused I420 picture for OpenH264.
     i420: Vec<u8>,
-    hardware: Option<hardware::Encoder>,
+    hardware: Option<Gpu>,
     /// The GPU encoder refused the tuned setup (or failed with it), and runs the plain one.
     plain: bool,
+    /// NVIDIA's encoder may be tried (it wasn't refused, and didn't fail during this share).
+    direct: bool,
     settings: Settings,
     bitrate: u32,
+    /// The rate-control buffer given with `bitrate`.
+    buffer_bits: u32,
     /// The previous picture was dropped after encoding: the next one must be a keyframe.
     restart: bool,
     /// A picture was dropped after encoding: pictures up to the next keyframe are too.
@@ -776,28 +819,60 @@ fn hardware_config(settings: Settings, bitrate: u32, plain: bool) -> hardware::C
 /// comes out a little softer for a few frames instead of as one frame of half a megabyte,
 /// which the network loses. The encoder keeps its opening size as the bitrate moves, so it's
 /// sized for the top: four frames there, a few more while the rate control is lower.
+/// (`gpu_encoder_buffers` measures the alternatives on this PC's GPU.)
 #[cfg(target_os = "windows")]
 fn rate_buffer_bits(settings: Settings) -> u32 {
     let bits = u64::from(settings.bit_rate()) * 4 / u64::from(settings.fps.max(32));
     u32::try_from(bits).unwrap_or(u32::MAX)
 }
 
+/// The pictures the send queue holds: half a second's, at least eight. With NVIDIA's encoder
+/// called directly a busy picture can take a quarter second's bits (`direct_buffer_bits`);
+/// the pacer, sending at one and a half times the bitrate, catches up within half a second,
+/// and the pictures behind it wait instead of being skipped (each skip is a stutter).
+fn send_queue_pictures(fps: u32) -> usize {
+    (fps as usize / 2).max(8)
+}
+
+#[cfg(target_os = "windows")]
+/// NVIDIA's encoder's rate-control buffer for a share sending `target`: a quarter second, as
+/// Discord's client sets it ("vbv buffer size: 2250000" at 9 Mbit/s), so a busy picture takes
+/// the bits it needs. Called directly the encoder keeps to it (`nvenc_buffers` measures it),
+/// and takes a new one with each bitrate. In the encoder's own terms too: given more than
+/// `target` for a screen delivering fewer pictures than the share asks for, it gives each
+/// picture that much more, and the same bits are still a quarter second of the screen's.
+fn direct_buffer_bits(target: u32) -> u32 {
+    target / 4
+}
+
 #[cfg(target_os = "windows")]
 impl ScreenEncoder {
     fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
-        Self::with(settings, bitrate, false)
+        Self::with(settings, bitrate, false, true)
     }
 
-    /// The GPU encoder, tuned unless `plain`; a refusal of the tuned setup tries the plain
-    /// one (what every GPU encoder takes) before OpenH264, which can't keep up with a fast
-    /// 1080p share.
-    fn with(settings: Settings, bitrate: u32, mut plain: bool) -> Result<Self, &'static str> {
+    /// The GPU encoder: NVIDIA's called directly if `direct`, else (or if it's refused)
+    /// through Media Foundation, tuned unless `plain`; a refusal of the tuned setup tries the
+    /// plain one (what every GPU encoder takes) before OpenH264, which can't keep up with a
+    /// fast 1080p share.
+    fn with(settings: Settings, bitrate: u32, mut plain: bool, mut direct: bool) -> Result<Self, &'static str> {
         let mut hardware = None;
-        if crate::settings::video_hardware_acceleration() {
+        let buffer_bits = direct_buffer_bits(bitrate);
+        if crate::settings::video_hardware_acceleration() && direct && !plain {
+            let config = hardware::Config { buffer_bits, ..hardware_config(settings, bitrate, false) };
+            match nvenc::Encoder::new(config) {
+                Ok(encoder) => hardware = Some(Gpu::Nvenc(encoder)),
+                Err(reason) => {
+                    log::info!("Go Live: not encoding on NVIDIA's encoder directly ({reason})");
+                    direct = false;
+                }
+            }
+        }
+        if crate::settings::video_hardware_acceleration() && hardware.is_none() {
             loop {
                 match hardware::Encoder::new(hardware_config(settings, bitrate, plain)) {
                     Ok(encoder) => {
-                        hardware = Some(encoder);
+                        hardware = Some(Gpu::MediaFoundation(encoder));
                         break;
                     }
                     Err(reason) => {
@@ -812,7 +887,7 @@ impl ScreenEncoder {
                     }
                 }
             }
-        } else {
+        } else if hardware.is_none() {
             log::info!("Go Live: encoding on the CPU (video hardware acceleration is off)");
         }
         let software = if hardware.is_none() {
@@ -825,8 +900,10 @@ impl ScreenEncoder {
             i420: Vec::new(),
             hardware,
             plain,
+            direct,
             settings,
             bitrate,
+            buffer_bits,
             restart: false,
             skipping: false,
             forced: std::collections::VecDeque::with_capacity(2),
@@ -878,18 +955,22 @@ impl ScreenEncoder {
         }))
     }
 
-    /// The GPU encoder failed: the tuned one gets the plain setup on the GPU, the plain one
-    /// OpenH264, and the next picture is a keyframe either way.
+    /// The GPU encoder failed: NVIDIA's called directly gives way to Media Foundation's
+    /// tuned setup, the tuned one to the plain setup, the plain one to OpenH264, and the next
+    /// picture is a keyframe each time.
     fn hardware_failed(&mut self, reason: &'static str) -> Result<(), &'static str> {
+        let direct = matches!(self.hardware, Some(Gpu::Nvenc(_)));
         log::warn!(
             "Go Live: the GPU's H.264 encoder failed with the {} setup ({reason})",
-            if self.plain { "plain" } else { "tuned" }
+            if direct { "direct NVIDIA" } else if self.plain { "plain" } else { "tuned" }
         );
         self.hardware = None;
-        if self.plain {
+        if direct {
+            *self = Self::with(self.settings, self.bitrate, false, false)?;
+        } else if self.plain {
             self.software = Some(encoder(self.settings, self.bitrate)?);
         } else {
-            *self = Self::with(self.settings, self.bitrate, true)?;
+            *self = Self::with(self.settings, self.bitrate, true, false)?;
         }
         self.forced.clear();
         self.restart = true;
@@ -897,16 +978,18 @@ impl ScreenEncoder {
         Ok(())
     }
 
-    fn set_bitrate(&mut self, bitrate: u32) -> Result<bool, &'static str> {
-        if self.bitrate == bitrate {
+    /// The bitrate, and for NVIDIA's encoder called directly its rate-control buffer; `true`
+    /// when the encoder was opened again (the next picture is a keyframe).
+    fn set_bitrate(&mut self, bitrate: u32, buffer_bits: u32) -> Result<bool, &'static str> {
+        if (self.bitrate, self.buffer_bits) == (bitrate, buffer_bits) {
             return Ok(false);
         }
         if self
             .hardware
             .as_mut()
-            .is_some_and(|encoder| encoder.set_bitrate(bitrate).is_ok())
+            .is_some_and(|encoder| encoder.set_rate(bitrate, buffer_bits).is_ok())
         {
-            self.bitrate = bitrate;
+            (self.bitrate, self.buffer_bits) = (bitrate, buffer_bits);
             return Ok(false);
         }
         if self.hardware.is_none() {
@@ -921,16 +1004,16 @@ impl ScreenEncoder {
             // Reopen native encoders that refuse a live rate change at the target rate.
             // Release scarce hardware sessions before requesting their replacement.
             self.hardware = None;
-            *self = Self::with(self.settings, bitrate, self.plain)?;
+            *self = Self::with(self.settings, bitrate, self.plain, self.direct)?;
         }
         Ok(true)
     }
 
     fn engine(&self) -> Engine {
-        if self.hardware.is_some() {
-            Engine::MediaFoundationHardware
-        } else {
-            Engine::OpenH264
+        match self.hardware {
+            Some(Gpu::Nvenc(_)) => Engine::Nvenc,
+            Some(Gpu::MediaFoundation(_)) => Engine::MediaFoundationHardware,
+            None => Engine::OpenH264,
         }
     }
 
@@ -1245,44 +1328,30 @@ mod tests {
         assert_eq!(stream_fps(500), 360);
         assert_eq!(stream_fps(5), 15);
         let max = Settings::new(source, (2560, 1440), quality(1440, 360), false).unwrap();
-        assert_eq!(max.bit_rate(), 20_000_000, "the cap");
+        assert_eq!(max.bit_rate(), 9_000_000, "Discord's cap");
     }
 
     #[test]
-    fn quality_presets_keep_aspect_ratio_even_sizes_and_serein_bitrates() {
+    fn quality_presets_keep_aspect_ratio_even_sizes_and_discords_bitrates() {
         let source = SourceId::Display(7);
         let hd = Settings::new(source, (1920, 1080), quality(720, 30), false).unwrap();
         assert_eq!((hd.width, hd.height, hd.fps), (1280, 720, 30));
-        assert_eq!(hd.bit_rate(), 4_000_000);
+        assert_eq!(hd.bit_rate(), 3_500_000);
         let full = Settings::new(source, (2560, 1440), quality(1080, 60), true).unwrap();
         assert_eq!((full.width, full.height, full.fps), (1920, 1080, 60));
-        assert_eq!(full.bit_rate(), 10_500_000);
-        // Discord-like targets across the presets, 1440p included.
-        let qhd = Settings::new(source, (2560, 1440), quality(1440, 60), false).unwrap();
-        assert_eq!(
-            (qhd.width, qhd.height, qhd.bit_rate()),
-            (2560, 1440, 15_000_000)
-        );
+        assert_eq!(full.bit_rate(), 9_000_000);
         let qhd30 = Settings::new(source, (3840, 2160), quality(1440, 30), false).unwrap();
-        assert_eq!(
-            (qhd30.width, qhd30.height, qhd30.bit_rate()),
-            (2560, 1440, 10_000_000)
-        );
+        assert_eq!((qhd30.width, qhd30.height, qhd30.bit_rate()), (2560, 1440, 9_000_000));
+        // Discord's two ceilings: above 720p or 30 fps, and the rest.
         for (size, fps, expected) in [
-            ((1920, 1080), 30, 7_000_000),
-            ((1280, 720), 60, 6_000_000),
-            ((1280, 720), 15, 2_800_000),
-            ((3840, 2160), 30, 14_000_000),
-            ((3840, 2160), 60, 20_000_000),
-            ((640, 360), 30, 1_405_152),
-            ((320, 180), 30, 1_000_000),
+            ((1280, 720), 60, 9_000_000),
+            ((1280, 720), 15, 3_500_000),
+            ((3840, 2160), 60, 9_000_000),
+            ((640, 360), 30, 3_500_000),
         ] {
             let settings = Settings::new(source, size, quality(0, fps), false).unwrap();
             assert_eq!(settings.bit_rate(), expected, "{size:?}@{fps}");
         }
-        // Monotonic in size between the anchor points.
-        let mid = Settings::new(source, (2240, 1260), quality(0, 30), false).unwrap();
-        assert!((7_000_001..10_000_000).contains(&mid.bit_rate()));
         let ultrawide = Settings::new(source, (3440, 1440), quality(720, 15), false).unwrap();
         assert_eq!(
             (ultrawide.width, ultrawide.height, ultrawide.fps),
@@ -1311,6 +1380,47 @@ mod tests {
         // A still screen delivering a few pictures doesn't get more than three times.
         assert_eq!(compensated_bitrate(4_000_000, 240, 2), 12_000_000);
         assert_eq!(compensated_bitrate(u32::MAX, 240, 80), u32::MAX);
+    }
+
+    #[test]
+    fn a_screen_speeding_up_is_caught_within_a_few_pictures() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut encoded_at = std::collections::VecDeque::new();
+        // A second of a 60 fps video, then its page redrawing at 120.
+        let mut at = start;
+        for _ in 0..60 {
+            encoded_at.push_back(at);
+            at += Duration::from_micros(16_667);
+        }
+        assert!((delivered_rate(&encoded_at) - 60.0).abs() < 2.0);
+        for _ in 0..RECENT_PICTURES {
+            at += Duration::from_micros(8_333);
+            encoded_at.push_back(at);
+        }
+        assert!(delivered_rate(&encoded_at) > 115.0, "{}", delivered_rate(&encoded_at));
+        // Slowing down again counts over the whole window: still above 60 a few pictures on.
+        for _ in 0..RECENT_PICTURES {
+            at += Duration::from_micros(16_667);
+            encoded_at.push_back(at);
+        }
+        assert!(delivered_rate(&encoded_at) > 60.0);
+        assert_eq!(delivered_rate(&std::collections::VecDeque::new()), 0.0);
+    }
+
+    #[test]
+    fn the_send_queue_holds_half_a_second_of_pictures() {
+        assert_eq!(send_queue_pictures(144), 72);
+        assert_eq!(send_queue_pictures(360), 180);
+        assert_eq!(send_queue_pictures(15), 8);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn nvidias_buffer_is_a_quarter_second_as_discords() {
+        // Discord's client at 9 Mbit/s: "vbv buffer size: 2250000".
+        assert_eq!(direct_buffer_bits(9_000_000), 2_250_000);
+        assert_eq!(direct_buffer_bits(3_500_000), 875_000);
     }
 
     #[test]
@@ -1497,10 +1607,7 @@ mod tests {
         let settings =
             Settings::new(SourceId::Display(1), (1920, 1080), quality(720, 30), false).unwrap();
         let mut encoder = ScreenEncoder::new(settings, settings.bit_rate()).unwrap();
-        eprintln!(
-            "Media Foundation hardware encoder: {}",
-            encoder.hardware.is_some()
-        );
+        eprintln!("GPU encoder: {}", encoder.engine().name());
         let mut data = vec![0u8; 1920 * 4 * 1080];
         for (index, pixel) in data.chunks_exact_mut(4).enumerate() {
             pixel.copy_from_slice(&[(index % 251) as u8, (index / 1920 % 255) as u8, 90, 255]);
@@ -1541,7 +1648,7 @@ mod tests {
         }
         assert!(keyframes >= 1, "a requested keyframe never arrived");
         // A large bitrate change is applied (hardware live, software by restarting).
-        encoder.set_bitrate(1_000_000).unwrap();
+        encoder.set_bitrate(1_000_000, direct_buffer_bits(1_000_000)).unwrap();
         let encoded = encoder.encode(&frame, true, std::time::Instant::now()).unwrap();
         assert!(encoded.is_some_and(|encoded| !encoded.data.is_empty()) || encoder.hardware.is_some());
     }

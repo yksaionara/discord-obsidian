@@ -163,6 +163,10 @@ pub(crate) struct Rate {
     ceiling: Option<u32>,
     /// Seconds in a row with hardly any loss.
     clear: u32,
+    /// Still finding the path's capacity: no loss yet and below the cap. Grows 1.5x a
+    /// second meanwhile, as libwebrtc's probes (3x, then 6x the start) take Discord's
+    /// client to its cap within seconds rather than a minute.
+    starting: bool,
     /// The latest report's fraction lost, used until running totals span a second.
     reported: Option<u8>,
     /// The server's last running totals (packets lost, highest sequence number), and the
@@ -191,6 +195,7 @@ impl Rate {
             at: now,
             ceiling: None,
             clear: 0,
+            starting: true,
             reported: None,
             totals: None,
             expected: 0,
@@ -278,10 +283,12 @@ impl Rate {
             Some(loss) if loss > 0.10 => {
                 self.ceiling = Some(self.target);
                 self.clear = 0;
+                self.starting = false;
                 rate * (1.0 - 0.5 * loss.min(1.0))
             }
             Some(loss) if loss >= 0.02 => {
                 self.clear = 0;
+                self.starting = false;
                 rate
             }
             Some(_) => {
@@ -291,7 +298,13 @@ impl Rate {
                     self.ceiling = self.ceiling.map(|c| c + c / 10).filter(|&c| c < self.maximum);
                 }
                 let near = self.ceiling.is_some_and(|c| rate >= f64::from(c) * 0.85);
-                let mut next = if near { rate * 1.01 + 1000.0 } else { rate * 1.08 + 1000.0 };
+                let mut next = if self.starting {
+                    rate * 1.5
+                } else if near {
+                    rate * 1.01 + 1000.0
+                } else {
+                    rate * 1.08 + 1000.0
+                };
                 if let Some(c) = self.ceiling {
                     next = next.min((f64::from(c) * CEILING_HOLD).max(rate));
                 }
@@ -301,6 +314,9 @@ impl Rate {
             None => rate,
         };
         let target = (next.round() as u32).clamp(MIN_BITRATE.min(self.maximum), self.maximum);
+        if target == self.maximum {
+            self.starting = false;
+        }
         if target == self.target {
             return None;
         }
@@ -677,6 +693,26 @@ mod tests {
             second(&mut rate, &mut now, 2000, 0);
         }
         assert!(rate.target > 15_750_000, "{}", rate.target);
+    }
+
+    /// A busy picture on a clean line reaches Discord's 9 Mbit/s cap in seconds, as its
+    /// client's probing does; the first loss ends the quick start.
+    #[test]
+    fn a_new_stream_finds_its_cap_in_seconds() {
+        let mut now = Instant::now();
+        let mut rate = Rate::new(9_000_000, now);
+        let mut seconds = 0;
+        while rate.target < 9_000_000 {
+            let busy = rate.target / (1200 * 8) + 1;
+            second(&mut rate, &mut now, busy, 0);
+            seconds += 1;
+            assert!(seconds <= 3, "still at {} after {seconds} s", rate.target);
+        }
+        let mut rate = Rate::new(9_000_000, now);
+        second(&mut rate, &mut now, 1000, 50);
+        assert_eq!(rate.target, 4_000_000, "5% lost holds the start");
+        let busy = rate.target / (1200 * 8) + 1;
+        assert_eq!(second(&mut rate, &mut now, busy, 0), 4_321_000, "then 8% a second");
     }
 
     #[test]

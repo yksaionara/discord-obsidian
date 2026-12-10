@@ -684,6 +684,7 @@ impl RustCord {
                 open = !open;
             }
             if open {
+                let top = self.volume_max() / 100.0;
                 let pop = Rect::from_min_size(pos2(vol.center().x - 30.0, vol.top() - 168.0), vec2(60.0, 156.0));
                 let resp = egui::Area::new(egui::Id::new("call_stream_volume_pop")).order(Order::Foreground).fixed_pos(pop.min).show(ui.ctx(), |ui| {
                     let (r, _) = ui.allocate_exact_size(pop.size(), Sense::hover());
@@ -693,10 +694,10 @@ impl RustCord {
                     let tr = ui.interact(track.expand2(vec2(18.0, 8.0)), egui::Id::new("call_stream_volume_track"), Sense::click_and_drag());
                     let mut v = volume;
                     if let Some(pos) = tr.interact_pointer_pos().filter(|_| tr.dragged() || tr.clicked()) {
-                        v = ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0) * 2.0;
+                        v = ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0) * top;
                     }
                     ui.painter().rect_filled(track, 3.0, overlay(0.2));
-                    let fill_h = track.height() * v / 2.0;
+                    let fill_h = track.height() * (v / top).min(1.0);
                     ui.painter().rect_filled(Rect::from_min_max(pos2(track.left(), track.bottom() - fill_h), track.max), 3.0, super::voice_menu::BLURPLE);
                     ui.painter().circle_filled(pos2(track.center().x, track.bottom() - fill_h), 8.0, Color32::WHITE);
                     ui.painter().text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, format!("{:.0}%", v * 100.0), FontId::proportional(12.0), t.text_normal);

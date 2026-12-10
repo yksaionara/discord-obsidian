@@ -9,6 +9,7 @@ pub const SHOW_ME_YOUR_NAME_ID: &str = "ShowMeYourName";
 pub const TYPING_INDICATOR_ID: &str = "TypingIndicator";
 pub const CALL_TIMER_ID: &str = "CallTimer";
 pub const WHOS_WATCHING_ID: &str = "WhosWatching";
+pub const VOLUME_BOOSTER_ID: &str = "VolumeBooster";
 
 fn meta(id: &'static str, description: &'static str) -> PluginMeta {
     PluginMeta { id, name: id, description, authors: &["RustCord", "MidnightKingg"], vencord_equivalent: Some(id), default_enabled: false }
@@ -105,6 +106,30 @@ impl Plugin for WhosWatching {
     }
 }
 
+/// Equicord's VolumeBooster: the User Volume and Stream Volume sliders go past
+/// 200%, to 200% times `multiplier` (up to 1000%).
+pub struct VolumeBooster;
+
+impl Plugin for VolumeBooster {
+    fn meta(&self) -> PluginMeta {
+        PluginMeta {
+            authors: &["RustCord", "Nuckyz", "sadan"],
+            ..meta(VOLUME_BOOSTER_ID, "Allows you to set the user and stream volume above the default maximum.")
+        }
+    }
+
+    fn settings(&self) -> Vec<SettingDef> {
+        vec![SettingDef::number("multiplier", "Volume Multiplier", "The User Volume and Stream Volume sliders reach 200% times this.", 2.0, 1.0, 5.0)]
+    }
+}
+
+/// VolumeBooster's slider top in percent for `multiplier`, which sticks to
+/// Equicord's markers (1 to 5 in halves).
+pub fn boosted_volume_max(multiplier: f64) -> f32 {
+    let multiplier = if multiplier.is_finite() { (multiplier * 2.0).round() / 2.0 } else { 2.0 };
+    200.0 * multiplier.clamp(1.0, 5.0) as f32
+}
+
 /// The most faces WhosWatching's panel shows, as Equicord's (UserSummaryItem's max).
 pub const SPECTATOR_FACES: usize = 12;
 
@@ -150,6 +175,15 @@ mod tests {
         assert_eq!(call_time(3723, false), "1:02:03");
         assert_eq!(call_time(42, true), "42s");
         assert_eq!(call_time(3723, true), "1h 2m 3s");
+    }
+
+    #[test]
+    fn volume_booster_raises_the_top_in_equicords_steps() {
+        assert_eq!(boosted_volume_max(2.0), 400.0);
+        assert_eq!(boosted_volume_max(2.3), 500.0, "sticks to the half markers");
+        assert_eq!(boosted_volume_max(9.0), 1000.0);
+        assert_eq!(boosted_volume_max(0.0), 200.0);
+        assert_eq!(boosted_volume_max(f64::NAN), 400.0);
     }
 
     #[test]

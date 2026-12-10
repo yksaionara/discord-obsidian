@@ -52,7 +52,7 @@ impl Playout {
             return None;
         };
         self.started = true;
-        let gain = f32::from(volume.min(200)) / 100.0;
+        let gain = f32::from(volume.min(crate::MAX_PERCENT)) / 100.0;
         for sample in &mut frame.samples {
             *sample = if sample.is_finite() {
                 (*sample * gain).clamp(-1.0, 1.0)

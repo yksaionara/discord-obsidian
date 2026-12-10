@@ -170,7 +170,7 @@ fn explain_failure(reason: &str) -> String {
 }
 
 /// "c-lhr09-6118dde8.discord.media:443" → "c-lhr09-6118dde8" (the name Discord shows).
-fn endpoint_name(endpoint: &str) -> String {
+pub fn endpoint_name(endpoint: &str) -> String {
     let host = endpoint.trim().trim_start_matches("wss://");
     let host = host.split([':', '/']).next().unwrap_or(host);
     host.strip_suffix(".discord.media").unwrap_or(host).to_string()
@@ -470,12 +470,13 @@ impl VoiceUi {
         self.prefs.local_mutes.contains(&user.0)
     }
 
-    /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you.
-    pub fn playback_gain(&self, user: Id) -> f32 {
+    /// What the call plays them at: their volume up to `max` percent (see
+    /// [`RustCord::volume_max`]), or 0 while muted for you.
+    pub fn playback_gain(&self, user: Id, max: f32) -> f32 {
         if self.locally_muted(user) {
             0.0
         } else {
-            self.user_volume(user) / 100.0
+            self.user_volume(user).min(max) / 100.0
         }
     }
 }
@@ -732,13 +733,14 @@ impl RustCord {
 
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
     pub fn set_user_volume(&mut self, user: Id, percent: f32, save: bool) {
-        let percent = percent.clamp(0.0, 200.0);
+        let max = self.volume_max();
+        let percent = percent.clamp(0.0, max);
         if (percent - 100.0).abs() < 0.5 {
             self.voice_ui.prefs.user_volumes.remove(&user.0);
         } else {
             self.voice_ui.prefs.user_volumes.insert(user.0, percent);
         }
-        self.backend.send(Command::VoiceUserVolume { user, volume: self.voice_ui.playback_gain(user) });
+        self.backend.send(Command::VoiceUserVolume { user, volume: self.voice_ui.playback_gain(user, max) });
         if save {
             self.voice_ui.changed();
         }
@@ -749,7 +751,7 @@ impl RustCord {
         if !self.voice_ui.prefs.local_mutes.remove(&user.0) {
             self.voice_ui.prefs.local_mutes.insert(user.0);
         }
-        self.backend.send(Command::VoiceUserVolume { user, volume: self.voice_ui.playback_gain(user) });
+        self.backend.send(Command::VoiceUserVolume { user, volume: self.voice_ui.playback_gain(user, self.volume_max()) });
         self.voice_ui.changed();
     }
 
@@ -805,8 +807,9 @@ impl RustCord {
         }
         // Saved per-person volumes and local mutes ride along with every call.
         let people: HashSet<u64> = self.voice_ui.prefs.user_volumes.keys().chain(self.voice_ui.prefs.local_mutes.iter()).copied().collect();
+        let max = self.volume_max();
         for user in people {
-            self.backend.send(Command::VoiceUserVolume { user: Id(user), volume: self.voice_ui.playback_gain(Id(user)) });
+            self.backend.send(Command::VoiceUserVolume { user: Id(user), volume: self.voice_ui.playback_gain(Id(user), max) });
         }
         log::info!("voice: joining channel {channel} (mute {} deaf {})", self.self_mute, self.self_deaf);
         self.backend.send(Command::VoiceState { guild, channel: Some(channel), mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
@@ -852,6 +855,25 @@ impl RustCord {
 
     /// A moderator's Server Mute / Server Deafen on you in the call you're in:
     /// (muted, deafened). Discord shows them on your own buttons too.
+    /// The tray icon follows the call, as Discord's does: a circle while you're
+    /// in one, green while you talk, red while you're muted or deafened.
+    pub fn update_call_icon(&self) {
+        use crate::tray::CallIcon;
+        let icon = match &self.voice {
+            Some(v) if v.connected => {
+                if self.self_mute || self.self_deaf || self.server_muted_me().0 {
+                    CallIcon::Muted
+                } else if self.store.me_id().is_some_and(|me| v.speaking.contains(&me.0)) {
+                    CallIcon::Speaking
+                } else {
+                    CallIcon::Connected
+                }
+            }
+            _ => CallIcon::None,
+        };
+        crate::tray::set_call_icon(icon);
+    }
+
     pub fn server_muted_me(&self) -> (bool, bool) {
         let f = self.voice.as_ref().zip(self.store.me_id()).map(|(v, me)| self.store.voice_flags_in(v.channel, me)).unwrap_or_default();
         (f.server_mute || f.server_deaf, f.server_deaf)
@@ -1196,6 +1218,14 @@ impl RustCord {
     pub fn call_timer_since(&self) -> Option<Instant> {
         self.rencord.enabled(rencord::plugins::ui_plugins::CALL_TIMER_ID)?;
         self.voice.as_ref().filter(|v| v.connected)?.connected_at
+    }
+
+    /// The top of the User Volume and Stream Volume sliders, in percent:
+    /// Discord's 200, or past it with Rencord's VolumeBooster.
+    pub fn volume_max(&self) -> f32 {
+        self.rencord
+            .enabled(rencord::plugins::ui_plugins::VOLUME_BOOSTER_ID)
+            .map_or(200.0, |plugin| rencord::plugins::ui_plugins::boosted_volume_max(plugin.settings.number("multiplier")))
     }
 
     /// Your stream's viewers when Rencord's WhosWatching shows them under the

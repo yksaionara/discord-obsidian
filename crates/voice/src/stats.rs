@@ -18,6 +18,8 @@ pub(crate) enum Engine {
     MediaFoundationHardware = 1,
     MediaFoundation = 2,
     OpenH264 = 3,
+    /// NVIDIA's encoder, called directly.
+    Nvenc = 4,
 }
 impl Engine {
     pub fn name(self) -> &'static str {
@@ -26,6 +28,7 @@ impl Engine {
             Self::MediaFoundationHardware => "Media Foundation (hardware)",
             Self::MediaFoundation => "Media Foundation",
             Self::OpenH264 => "OpenH264",
+            Self::Nvenc => "NVENC (hardware)",
         }
     }
     fn from_u8(value: u8) -> Self {
@@ -33,6 +36,7 @@ impl Engine {
             1 => Self::MediaFoundationHardware,
             2 => Self::MediaFoundation,
             3 => Self::OpenH264,
+            4 => Self::Nvenc,
             _ => Self::Unknown,
         }
     }

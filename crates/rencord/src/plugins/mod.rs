@@ -38,7 +38,7 @@ pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
 pub use text_replace::TextReplace;
 pub use translate::Translate;
-pub use ui_plugins::{CallTimer, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, WhosWatching};
+pub use ui_plugins::{CallTimer, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, VolumeBooster, WhosWatching};
 pub use unindent::Unindent;
 
 use crate::Plugin;
@@ -64,6 +64,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(TypingIndicator),
         Box::new(CallTimer),
         Box::new(WhosWatching),
+        Box::new(VolumeBooster),
         Box::new(AlwaysTrust),
         Box::new(NoBlockedMessages),
         Box::new(BetterNsfwTag),

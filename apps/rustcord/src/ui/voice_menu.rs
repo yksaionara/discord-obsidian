@@ -414,6 +414,7 @@ impl RustCord {
             _ => None,
         };
         let fullscreen = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_is_fullscreen(s));
+        let volume_max = self.volume_max();
         let stream_muted = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_is_muted(s));
 
         let (pivot, pos) = match kind {
@@ -582,7 +583,7 @@ impl RustCord {
                         }
                         VoiceMenuKind::Stream(streamer) => {
                             let mut v = stream_volume.unwrap_or(100.0);
-                            let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, 200.0);
+                            let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, volume_max);
                             if changed || done {
                                 acts.push(Act::StreamVolume(streamer, v, done));
                             }
@@ -633,12 +634,12 @@ impl RustCord {
                                 }
                                 separator(ui, &t);
                                 let mut v = vol;
-                                let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_user_vol", uid.0)), "User Volume", &mut v, 200.0);
+                                let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_user_vol", uid.0)), "User Volume", &mut v, volume_max);
                                 if changed || done {
                                     acts.push(Act::UserVolume(uid, v, done));
                                 }
                                 if let Some(mut v) = stream_volume {
-                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", uid.0)), "Stream Volume", &mut v, 200.0);
+                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", uid.0)), "Stream Volume", &mut v, volume_max);
                                     if changed || done {
                                         acts.push(Act::StreamVolume(uid, v, done));
                                     }

@@ -97,7 +97,7 @@ impl Mixer {
                     .iter()
                     .take(64)
                     .find(|(user, _)| *user == speaker.user)
-                    .map_or(100, |(_, percent)| (*percent).min(200)),
+                    .map_or(100, |(_, percent)| (*percent).min(crate::MAX_PERCENT)),
             ) / 100.0;
             let mut energy = 0.0;
             let mut filled = 0;
@@ -217,7 +217,9 @@ mod tests {
                 (vec![(1, 200), (2, 0)], 0.2),
                 (vec![(1, 0), (2, 0)], 0.0),
                 (vec![(99, 0)], 0.3),
-                (vec![(1, u16::MAX)], 0.4),
+                // Past Discord's 200% (Rencord's VolumeBooster), up to 1000%.
+                (vec![(1, 500), (2, 0)], 0.5),
+                (vec![(1, u16::MAX), (2, 0)], 1.0),
             ] {
                 for speaker in &mut mixer.speakers {
                     speaker.pcm.fill(speaker.user as f32 * 0.1);

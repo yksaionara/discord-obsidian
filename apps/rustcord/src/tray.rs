@@ -31,7 +31,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, taskbar_restarted, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_call_icon, taskbar_restarted, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -57,6 +57,8 @@ pub fn take_keyboard_focus(_: isize) {}
 pub fn set_window_icons(_: isize) {}
 #[cfg(not(windows))]
 pub fn notify(_: &str, _: &str) {}
+#[cfg(not(windows))]
+pub fn set_call_icon(_: CallIcon) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
 /// (Elsewhere the badge has nothing to lose it.)
@@ -253,6 +255,77 @@ mod linux {
     }
 }
 
+/// The tray icon in a call, as Discord's: a dark circle whose ring is grey,
+/// green while you talk, red while you're muted or deafened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CallIcon {
+    /// Not in a call: the app's icon.
+    None = 0,
+    Connected = 1,
+    Speaking = 2,
+    Muted = 3,
+}
+
+impl CallIcon {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn from_u8(n: u8) -> Self {
+        match n {
+            1 => Self::Connected,
+            2 => Self::Speaking,
+            3 => Self::Muted,
+            _ => Self::None,
+        }
+    }
+}
+
+/// The in-call circle at `n`×`n`, premultiplied BGRA: a ring 7/8 of the icon
+/// round, the call's colour, around a dark disc with a soft highlight at its
+/// top left, like Discord's.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn call_pixels(icon: CallIcon, n: usize) -> Vec<u8> {
+    let ring: [u8; 3] = match icon {
+        CallIcon::Speaking => [0x23, 0xa5, 0x5a],
+        CallIcon::Muted => [0xf2, 0x3f, 0x43],
+        _ => [0x80, 0x84, 0x8e],
+    };
+    let fill = [0x1e, 0x1f, 0x22];
+    let outer = n as f32 * 0.4375;
+    let inner = outer - (n as f32 / 8.0).max(2.0);
+    let c = n as f32 / 2.0 - 0.5;
+    let mut px = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (dx, dy) = (x as f32 - c, y as f32 - c);
+            let d = (dx * dx + dy * dy).sqrt();
+            let cover = (outer + 0.5 - d).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                continue;
+            }
+            // Ring outside `inner`, the dark disc within, blended across the edge.
+            let t = (inner + 0.5 - d).clamp(0.0, 1.0);
+            let mut rgb = [0f32; 3];
+            for k in 0..3 {
+                rgb[k] = fill[k] as f32 * t + ring[k] as f32 * (1.0 - t);
+            }
+            // The highlight: a faint arc inside the disc, up and to the left.
+            let arc = 1.0 - ((d - inner * 0.62).abs() / (n as f32 / 24.0).max(0.6)).min(1.0);
+            if arc > 0.0 && dx < 0.0 && dy < 0.0 && dy < -dx * 0.25 {
+                let a = arc * 0.35 * t;
+                for v in &mut rgb {
+                    *v = *v * (1.0 - a) + 255.0 * a;
+                }
+            }
+            let i = (y * n + x) * 4;
+            for (k, v) in [rgb[2], rgb[1], rgb[0]].into_iter().enumerate() {
+                px[i + k] = (v * cover).round() as u8;
+            }
+            px[i + 3] = (cover * 255.0).round() as u8;
+        }
+    }
+    px
+}
+
 /// What the taskbar button's badge shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Badge {
@@ -275,6 +348,8 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_TRAY: u32 = WM_APP + 1;
+    /// [`set_call_icon`] changed what the icon shows.
+    const WM_CALL_ICON: u32 = WM_APP + 2;
     const ID_OPEN: usize = 1;
     const ID_ABOUT: usize = 2;
     const ID_RESET: usize = 3;
@@ -284,6 +359,8 @@ mod win {
     static TX: OnceLock<Mutex<Sender<TrayAction>>> = OnceLock::new();
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+    /// What the tray icon shows (`CallIcon` as a number).
+    static CALL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
     static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
     /// Explorer restarted since [`taskbar_restarted`] last asked (the badge went with it).
     static TASKBAR_RESTARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -510,7 +587,6 @@ mod win {
     /// with the count ("9+" past nine) or a dot in it, drawn at the size the
     /// taskbar shows it (16 px at 100 %), so it isn't shrunk and blurred.
     unsafe fn badge_icon(badge: super::Badge) -> HICON {
-        use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
         let n = GetSystemMetrics(SM_CXSMICON).clamp(16, 64) as usize;
         let mut px = vec![0u8; n * n * 4];
         let mut put = |x: usize, y: usize, [r, g, b]: [u8; 3], a: f32| {
@@ -549,6 +625,12 @@ mod win {
             }
             _ => disc(&mut put, n as f32 * 0.1875, [255, 255, 255]),
         }
+        icon_from(&px, n)
+    }
+
+    /// An `n`×`n` icon from premultiplied BGRA pixels.
+    unsafe fn icon_from(px: &[u8], n: usize) -> HICON {
+        use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
         let color = CreateBitmap(n as i32, n as i32, 1, 32, px.as_ptr() as *const core::ffi::c_void);
         // A 1-bit bitmap's rows are padded to 16 bits.
         let mask_bits = vec![0u8; n.div_ceil(16) * 2 * n];
@@ -558,6 +640,42 @@ mod win {
         DeleteObject(color as _);
         DeleteObject(mask as _);
         icon
+    }
+
+    /// The tray icon for what [`set_call_icon`] last said: the exe's icon, or
+    /// Discord's in-call circle. Each is made once, on the tray thread.
+    unsafe fn tray_icon() -> HICON {
+        thread_local! {
+            static ICONS: std::cell::RefCell<[HICON; 4]> = const { std::cell::RefCell::new([std::ptr::null_mut(); 4]) };
+        }
+        let state = CALL.load(Ordering::Acquire).min(3);
+        ICONS.with(|icons| {
+            let mut icons = icons.borrow_mut();
+            if icons[state as usize].is_null() {
+                let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+                icons[state as usize] = match super::CallIcon::from_u8(state) {
+                    // The exe's icon (rustcord.rc: resource 1), at the small-icon size.
+                    super::CallIcon::None => LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) as HICON,
+                    call => {
+                        let n = cx.clamp(16, 64) as usize;
+                        icon_from(&super::call_pixels(call, n), n)
+                    }
+                };
+            }
+            icons[state as usize]
+        })
+    }
+
+    /// Show Discord's in-call circle on the tray icon (or the app's icon for
+    /// `CallIcon::None`). Cheap when nothing changed; call it every frame.
+    pub fn set_call_icon(icon: super::CallIcon) {
+        if CALL.swap(icon as u8, Ordering::AcqRel) == icon as u8 {
+            return;
+        }
+        let h = TRAY_HWND.load(Ordering::Acquire);
+        if h != 0 {
+            unsafe { PostMessageW(h as HWND, WM_CALL_ICON, 0, 0) };
+        }
     }
 
     /// Does the window have a taskbar button now (shown, maybe minimized)?
@@ -698,13 +816,10 @@ mod win {
     }
 
     unsafe fn add_icon(hwnd: HWND) {
-        let hinst = GetModuleHandleW(std::ptr::null());
-        // The exe's icon (rustcord.rc: resource 1), at the small-icon size.
-        let icon = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
         let mut nid = icon_data(hwnd);
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = icon as HICON;
+        nid.hIcon = tray_icon();
         let tip = wide(crate::APP_NAME);
         for (i, c) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = *c;
@@ -742,6 +857,13 @@ mod win {
                     0x0405 => send(TrayAction::Notification),
                     _ => {}
                 }
+                0
+            }
+            WM_CALL_ICON => {
+                let mut nid = icon_data(hwnd);
+                nid.uFlags = NIF_ICON;
+                nid.hIcon = tray_icon();
+                Shell_NotifyIconW(NIM_MODIFY, &nid);
                 0
             }
             WM_COMMAND => {
@@ -837,6 +959,26 @@ mod win {
             DispatchMessageW(&msg);
         }
         TRAY_HWND.store(0, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    mod call_icon_tests {
+        use super::super::{call_pixels, CallIcon};
+
+        #[test]
+        fn the_ring_takes_the_calls_colour() {
+            let n = 16;
+            // A pixel on the ring's right edge, and the centre.
+            let at = |px: &[u8], x: usize, y: usize| { let i = (y * n + x) * 4; [px[i + 2], px[i + 1], px[i], px[i + 3]] };
+            let green = call_pixels(CallIcon::Speaking, n);
+            let red = call_pixels(CallIcon::Muted, n);
+            let grey = call_pixels(CallIcon::Connected, n);
+            assert_eq!(at(&green, 13, 8), [0x23, 0xa5, 0x5a, 255]);
+            assert_eq!(at(&red, 13, 8), [0xf2, 0x3f, 0x43, 255]);
+            assert_eq!(at(&grey, 13, 8), [0x80, 0x84, 0x8e, 255]);
+            assert_eq!(at(&green, 8, 8), [0x1e, 0x1f, 0x22, 255]);
+            // Corners stay clear.
+            assert_eq!(at(&green, 0, 0)[3], 0);        }
     }
 
     #[cfg(test)]

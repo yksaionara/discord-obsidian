@@ -1,0 +1,552 @@
+//! NVIDIA's encoder (NVENC), called directly the way Discord's client calls it for Go Live:
+//! H.264 at preset P4 with low-latency tuning, a constant bitrate, and a rate-control buffer
+//! of a quarter second of the bitrate, renewed with each bitrate change (Discord's log: "NVENC
+//! config, codec: H264, latency: Medium, preset: P4, rc_mode: 2, tuning: Some(2), multi_pass:
+//! 0, vbv buffer size: 2250000" at 9 Mbit/s). The buffer is what keeps motion sharp: a busy
+//! picture takes the bits it needs. Through Media Foundation the same encoder ignores a buffer
+//! that size and sends up to two and a half times its bitrate (`gpu_encoder_buffers`); called
+//! directly it keeps to it.
+//!
+//! Pictures come in as NV12 from the processor, like the Media Foundation encoder's, into one
+//! of two input buffers: one encodes while the next is converted. Asynchronous mode: each
+//! output buffer has an event the GPU sets when its picture is done, so an output is read
+//! without waiting when it's ready and left for later when it isn't.
+#![allow(unsafe_code)]
+
+#[path = "nvenc_sys.rs"]
+mod sys;
+
+use super::hardware::{Config, Output};
+use std::ffi::c_void;
+use windows::Win32::{
+    Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Graphics::{
+        Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
+        Direct3D11::{D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device},
+        Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1},
+    },
+    System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+    System::Threading::{CreateEventW, WaitForSingleObject},
+};
+use windows::core::{Interface, s, w};
+
+const UNAVAILABLE: &str = "NVIDIA's encoder is unavailable";
+const FAILED: &str = "NVIDIA's encoder failed";
+const NVIDIA: u32 = 0x10de;
+
+/// SDK 12.0, which drivers from 522 (October 2022) take.
+const API_VERSION: u32 = 12;
+const fn struct_version(version: u32) -> u32 {
+    API_VERSION | (version << 16) | (0x7 << 28)
+}
+const FUNCTION_LIST_VER: u32 = struct_version(2);
+const OPEN_SESSION_VER: u32 = struct_version(1);
+const CONFIG_VER: u32 = struct_version(8) | (1 << 31);
+const INITIALIZE_VER: u32 = struct_version(5) | (1 << 31);
+const RECONFIGURE_VER: u32 = struct_version(1) | (1 << 31);
+const PRESET_CONFIG_VER: u32 = struct_version(4) | (1 << 31);
+const PIC_PARAMS_VER: u32 = struct_version(6) | (1 << 31);
+const LOCK_BITSTREAM_VER: u32 = struct_version(2);
+const LOCK_INPUT_VER: u32 = struct_version(1);
+const CREATE_INPUT_VER: u32 = struct_version(1);
+const CREATE_BITSTREAM_VER: u32 = struct_version(1);
+const EVENT_PARAMS_VER: u32 = struct_version(1);
+/// The longest an output is waited for: a picture takes the GPU a few milliseconds.
+const WAIT_MS: u32 = 250;
+
+const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> sys::GUID {
+    sys::GUID { Data1: data1, Data2: data2, Data3: data3, Data4: data4 }
+}
+const H264: sys::GUID = guid(0x6bc8_2762, 0x4e63, 0x4ca4, [0xaa, 0x85, 0x1e, 0x50, 0xf3, 0x21, 0xf6, 0xbf]);
+const PRESET_P4: sys::GUID = guid(0x90a7_b826, 0xdf06, 0x4862, [0xb9, 0xd2, 0xcd, 0x6d, 0x73, 0xa0, 0x86, 0x81]);
+/// Main, as the Media Foundation encoder sends.
+const PROFILE_MAIN: sys::GUID = guid(0x60b5_c1d4, 0x67fe, 0x4790, [0x94, 0xd5, 0xc4, 0x72, 0x6d, 0x7b, 0x6e, 0x6d]);
+
+/// Input and output buffers: one picture encodes while the next is converted.
+const RING: usize = 2;
+
+type GetMaxVersion = unsafe extern "C" fn(*mut u32) -> sys::NVENCSTATUS;
+type CreateInstance = unsafe extern "C" fn(*mut sys::NV_ENCODE_API_FUNCTION_LIST) -> sys::NVENCSTATUS;
+
+fn check(status: sys::NVENCSTATUS) -> Result<(), &'static str> {
+    if status == sys::NV_ENC_SUCCESS { Ok(()) } else { Err(FAILED) }
+}
+
+/// `check` for setting the encoder up: a refusal is logged with NVIDIA's reason.
+fn refused(api: &sys::NV_ENCODE_API_FUNCTION_LIST, session: *mut c_void, what: &str, status: sys::NVENCSTATUS) -> Result<(), &'static str> {
+    if status == sys::NV_ENC_SUCCESS {
+        return Ok(());
+    }
+    // SAFETY: the session is open; the driver's text lives as long as it.
+    let reason = unsafe {
+        api.nvEncGetLastErrorString
+            .map(|text| text(session))
+            .filter(|text| !text.is_null())
+            .map(|text| std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    log::info!("Go Live: NVIDIA's encoder refused {what} (status {status}: {reason})");
+    #[cfg(test)]
+    eprintln!("NVIDIA's encoder refused {what} (status {status}: {reason})");
+    Err(FAILED)
+}
+
+pub(crate) struct Encoder {
+    api: Box<sys::NV_ENCODE_API_FUNCTION_LIST>,
+    session: *mut c_void,
+    inputs: Vec<sys::NV_ENC_INPUT_PTR>,
+    outputs: Vec<sys::NV_ENC_OUTPUT_PTR>,
+    /// Set by the GPU when the output buffer of the same index holds its picture.
+    done: Vec<HANDLE>,
+    /// What the encoder was opened with; `init.encodeConfig` points at `config`.
+    init: Box<sys::NV_ENC_INITIALIZE_PARAMS>,
+    config: Box<sys::NV_ENC_CONFIG>,
+    width: u32,
+    height: u32,
+    max_bytes: usize,
+    submitted: usize,
+    taken: usize,
+    /// The packed NV12 picture, when the driver's rows are wider than the picture's.
+    packed: Vec<u8>,
+    _device: ID3D11Device,
+    library: HMODULE,
+}
+
+impl Encoder {
+    /// NVIDIA's encoder for `config`, on the first NVIDIA graphics card. Unavailable without
+    /// one, or with a driver older than SDK 12.0's.
+    pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
+        // SAFETY: the library is NVIDIA's encoder API (from System32 only); its two exports
+        // have the types the SDK declares, and every structure handed to it has the version
+        // the SDK asks for and lives until the call returns.
+        unsafe {
+            let library = LoadLibraryExW(w!("nvEncodeAPI64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+                .map_err(|_| UNAVAILABLE)?;
+            let opened = Self::open(library, config);
+            if opened.is_err() {
+                let _ = FreeLibrary(library);
+            }
+            opened
+        }
+    }
+
+    unsafe fn open(library: HMODULE, config: Config) -> Result<Self, &'static str> {
+        // SAFETY: as `new` says.
+        unsafe {
+            let max_version: GetMaxVersion =
+                std::mem::transmute(GetProcAddress(library, s!("NvEncodeAPIGetMaxSupportedVersion")).ok_or(UNAVAILABLE)?);
+            let create: CreateInstance =
+                std::mem::transmute(GetProcAddress(library, s!("NvEncodeAPICreateInstance")).ok_or(UNAVAILABLE)?);
+            let mut supported = 0;
+            check(max_version(&mut supported)).map_err(|_| UNAVAILABLE)?;
+            if supported < API_VERSION << 4 {
+                log::info!("Go Live: NVIDIA's driver is too old for its encoder to be called directly");
+                return Err(UNAVAILABLE);
+            }
+            let mut api: Box<sys::NV_ENCODE_API_FUNCTION_LIST> = Box::new(std::mem::zeroed());
+            api.version = FUNCTION_LIST_VER;
+            check(create(&mut *api)).map_err(|_| UNAVAILABLE)?;
+            let device = nvidia_device().ok_or(UNAVAILABLE)?;
+            let mut open = sys::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS {
+                version: OPEN_SESSION_VER,
+                deviceType: sys::NV_ENC_DEVICE_TYPE_DIRECTX,
+                device: device.as_raw(),
+                apiVersion: API_VERSION,
+                ..std::mem::zeroed()
+            };
+            let mut session = std::ptr::null_mut();
+            check(api.nvEncOpenEncodeSessionEx.ok_or(UNAVAILABLE)?(&mut open, &mut session)).map_err(|_| UNAVAILABLE)?;
+            // From here the encoder's Drop closes what was opened.
+            let mut encoder = Self {
+                api,
+                session,
+                inputs: Vec::with_capacity(RING),
+                outputs: Vec::with_capacity(RING),
+                done: Vec::with_capacity(RING),
+                init: Box::new(std::mem::zeroed()),
+                config: Box::new(std::mem::zeroed()),
+                width: config.width,
+                height: config.height,
+                max_bytes: config.max_bytes,
+                submitted: 0,
+                taken: 0,
+                packed: Vec::new(),
+                _device: device,
+                library,
+            };
+            encoder.initialize(config)?;
+            Ok(encoder)
+        }
+    }
+
+    unsafe fn initialize(&mut self, config: Config) -> Result<(), &'static str> {
+        // SAFETY: as `new` says; the session is open.
+        unsafe {
+            let mut preset: sys::NV_ENC_PRESET_CONFIG = std::mem::zeroed();
+            preset.version = PRESET_CONFIG_VER;
+            preset.presetCfg.version = CONFIG_VER;
+            let status = self.api.nvEncGetEncodePresetConfigEx.ok_or(FAILED)?(
+                self.session,
+                H264,
+                PRESET_P4,
+                sys::NV_ENC_TUNING_INFO_LOW_LATENCY,
+                &mut preset,
+            );
+            refused(&self.api, self.session, "preset P4", status)?;
+            *self.config = preset.presetCfg;
+            let encode = &mut *self.config;
+            encode.version = CONFIG_VER;
+            encode.profileGUID = PROFILE_MAIN;
+            encode.gopLength = config.keyframe_interval.max(1);
+            // No B-frames: each picture goes out as soon as it's encoded.
+            encode.frameIntervalP = 1;
+            let rc = &mut encode.rcParams;
+            rc.rateControlMode = sys::NV_ENC_PARAMS_RC_CBR;
+            rc.averageBitRate = config.bit_rate;
+            rc.maxBitRate = config.bit_rate;
+            rc.vbvBufferSize = config.buffer_bits;
+            rc.vbvInitialDelay = config.buffer_bits;
+            rc.multiPass = sys::NV_ENC_MULTI_PASS_DISABLED;
+            let h264 = &mut encode.encodeCodecConfig.h264Config;
+            h264.idrPeriod = config.keyframe_interval.max(1);
+            // Every keyframe carries the stream's parameters, for viewers who join later.
+            h264.set_repeatSPSPPS(1);
+            *self.init = sys::NV_ENC_INITIALIZE_PARAMS {
+                version: INITIALIZE_VER,
+                encodeGUID: H264,
+                presetGUID: PRESET_P4,
+                encodeWidth: config.width,
+                encodeHeight: config.height,
+                darWidth: config.width,
+                darHeight: config.height,
+                frameRateNum: config.fps.max(1),
+                frameRateDen: 1,
+                enableEncodeAsync: 1,
+                enablePTD: 1,
+                encodeConfig: &mut *self.config,
+                maxEncodeWidth: config.width,
+                maxEncodeHeight: config.height,
+                tuningInfo: sys::NV_ENC_TUNING_INFO_LOW_LATENCY,
+                ..std::mem::zeroed()
+            };
+            let status = self.api.nvEncInitializeEncoder.ok_or(FAILED)?(self.session, &mut *self.init);
+            refused(&self.api, self.session, "the share's settings", status)?;
+            for _ in 0..RING {
+                let mut input = sys::NV_ENC_CREATE_INPUT_BUFFER {
+                    version: CREATE_INPUT_VER,
+                    width: config.width,
+                    height: config.height,
+                    bufferFmt: sys::NV_ENC_BUFFER_FORMAT_NV12,
+                    ..std::mem::zeroed()
+                };
+                let status = self.api.nvEncCreateInputBuffer.ok_or(FAILED)?(self.session, &mut input);
+                refused(&self.api, self.session, "an input buffer", status)?;
+                self.inputs.push(input.inputBuffer);
+                let mut output = sys::NV_ENC_CREATE_BITSTREAM_BUFFER {
+                    version: CREATE_BITSTREAM_VER,
+                    ..std::mem::zeroed()
+                };
+                let status = self.api.nvEncCreateBitstreamBuffer.ok_or(FAILED)?(self.session, &mut output);
+                refused(&self.api, self.session, "an output buffer", status)?;
+                self.outputs.push(output.bitstreamBuffer);
+                let event = CreateEventW(None, false, false, None).map_err(|_| FAILED)?;
+                let mut register = sys::NV_ENC_EVENT_PARAMS {
+                    version: EVENT_PARAMS_VER,
+                    completionEvent: event.0,
+                    ..std::mem::zeroed()
+                };
+                let status = self.api.nvEncRegisterAsyncEvent.ok_or(FAILED)?(self.session, &mut register);
+                if status != sys::NV_ENC_SUCCESS {
+                    let _ = CloseHandle(event);
+                }
+                refused(&self.api, self.session, "a completion event", status)?;
+                self.done.push(event);
+            }
+            log::info!(
+                "Go Live: encoding on NVIDIA's encoder directly: H.264 {}x{}@{}, preset P4, low-latency tuning, constant bitrate {} kbit/s, buffer {} kbit",
+                config.width,
+                config.height,
+                config.fps,
+                config.bit_rate / 1000,
+                config.buffer_bits / 1000,
+            );
+            Ok(())
+        }
+    }
+
+    /// The bitrate and rate-control buffer from the next picture on, without a keyframe.
+    pub(crate) fn set_rate(&mut self, bitrate: u32, buffer_bits: u32) -> Result<(), &'static str> {
+        let rc = &mut self.config.rcParams;
+        if (rc.averageBitRate, rc.vbvBufferSize) == (bitrate, buffer_bits) {
+            return Ok(());
+        }
+        rc.averageBitRate = bitrate;
+        rc.maxBitRate = bitrate;
+        rc.vbvBufferSize = buffer_bits;
+        rc.vbvInitialDelay = buffer_bits;
+        // SAFETY: the parameters the encoder was opened with, their configuration changed;
+        // `init.encodeConfig` still points at `config`.
+        unsafe {
+            let mut reconfigure: sys::NV_ENC_RECONFIGURE_PARAMS = std::mem::zeroed();
+            reconfigure.version = RECONFIGURE_VER;
+            // (A plain copy: the structure is bytes and pointers, none of them owned.)
+            reconfigure.reInitEncodeParams = std::ptr::read(&*self.init);
+            check(self.api.nvEncReconfigureEncoder.ok_or(FAILED)?(self.session, &mut reconfigure))
+        }
+    }
+
+    /// Hands in one `length`-byte NV12 picture that `fill` writes. Its output comes from
+    /// `take`: the GPU encodes it while the next picture is prepared.
+    pub(crate) fn submit(
+        &mut self,
+        length: usize,
+        force_keyframe: bool,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let (width, height) = (self.width as usize, self.height as usize);
+        if self.in_flight() >= RING || length != width * height * 3 / 2 {
+            return Err(FAILED);
+        }
+        let slot = self.submitted % RING;
+        // SAFETY: the input buffer is this session's; the driver's pointer holds `pitch`
+        // bytes for each of the picture's rows and half as many chroma rows after them, until
+        // the unlock below.
+        unsafe {
+            let mut lock: sys::NV_ENC_LOCK_INPUT_BUFFER = std::mem::zeroed();
+            lock.version = LOCK_INPUT_VER;
+            lock.inputBuffer = self.inputs[slot];
+            check(self.api.nvEncLockInputBuffer.ok_or(FAILED)?(self.session, &mut lock))?;
+            let pitch = lock.pitch as usize;
+            let filled = if pitch == width {
+                fill(std::slice::from_raw_parts_mut(lock.bufferDataPtr.cast::<u8>(), length))
+            } else if pitch > width {
+                self.packed.resize(length, 0);
+                fill(&mut self.packed).map(|()| {
+                    let destination = std::slice::from_raw_parts_mut(lock.bufferDataPtr.cast::<u8>(), pitch * height * 3 / 2);
+                    for (row, source) in self.packed.chunks_exact(width).enumerate() {
+                        destination[row * pitch..row * pitch + width].copy_from_slice(source);
+                    }
+                })
+            } else {
+                Err(FAILED)
+            };
+            let unlocked = check(self.api.nvEncUnlockInputBuffer.ok_or(FAILED)?(self.session, self.inputs[slot]));
+            filled.map_err(|_| FAILED)?;
+            unlocked?;
+            let flags = if force_keyframe {
+                (sys::NV_ENC_PIC_FLAG_FORCEIDR | sys::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS) as u32
+            } else {
+                0
+            };
+            let mut picture = sys::NV_ENC_PIC_PARAMS {
+                version: PIC_PARAMS_VER,
+                inputWidth: self.width,
+                inputHeight: self.height,
+                inputPitch: pitch as u32,
+                encodePicFlags: flags,
+                inputTimeStamp: self.submitted as u64,
+                inputBuffer: self.inputs[slot],
+                outputBitstream: self.outputs[slot],
+                completionEvent: self.done[slot].0,
+                bufferFmt: sys::NV_ENC_BUFFER_FORMAT_NV12,
+                pictureStruct: sys::NV_ENC_PIC_STRUCT_FRAME,
+                ..std::mem::zeroed()
+            };
+            check(self.api.nvEncEncodePicture.ok_or(FAILED)?(self.session, &mut picture))?;
+        }
+        self.submitted += 1;
+        Ok(())
+    }
+
+    /// The oldest picture's output: None while it's still being encoded, unless `wait`.
+    pub(crate) fn take(&mut self, wait: bool) -> Result<Option<Output>, &'static str> {
+        if self.in_flight() == 0 {
+            return Ok(None);
+        }
+        let slot = self.taken % RING;
+        let output = self.outputs[slot];
+        // SAFETY: the event and bitstream buffer are this session's, the buffer holding the
+        // oldest picture handed in; its bytes are read before the unlock.
+        let taken = unsafe {
+            match WaitForSingleObject(self.done[slot], if wait { WAIT_MS } else { 0 }) {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT if !wait => return Ok(None),
+                _ => return Err(FAILED),
+            }
+            let mut lock: sys::NV_ENC_LOCK_BITSTREAM = std::mem::zeroed();
+            lock.version = LOCK_BITSTREAM_VER;
+            lock.outputBitstream = output;
+            check(self.api.nvEncLockBitstream.ok_or(FAILED)?(self.session, &mut lock))?;
+            let size = lock.bitstreamSizeInBytes as usize;
+            let picture = if size > self.max_bytes {
+                Output::Oversized
+            } else {
+                let data = std::slice::from_raw_parts(lock.bitstreamBufferPtr.cast::<u8>(), size).to_vec();
+                let keyframe = matches!(lock.pictureType, sys::NV_ENC_PIC_TYPE_IDR | sys::NV_ENC_PIC_TYPE_I);
+                Output::Picture(data, keyframe)
+            };
+            check(self.api.nvEncUnlockBitstream.ok_or(FAILED)?(self.session, output))?;
+            picture
+        };
+        self.taken += 1;
+        if let Output::Picture(data, _) = &taken {
+            crate::video::validate_source(data).map_err(|_| FAILED)?;
+        }
+        Ok(Some(taken))
+    }
+
+    /// Pictures handed in whose output hasn't been taken yet.
+    pub(crate) fn in_flight(&self) -> usize {
+        self.submitted - self.taken
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: buffers and session are this encoder's, released once; the library stays
+        // loaded until they are.
+        unsafe {
+            if let Some(destroy) = self.api.nvEncDestroyInputBuffer {
+                for &input in &self.inputs {
+                    destroy(self.session, input);
+                }
+            }
+            if let Some(destroy) = self.api.nvEncDestroyBitstreamBuffer {
+                for &output in &self.outputs {
+                    destroy(self.session, output);
+                }
+            }
+            for &event in &self.done {
+                if let Some(unregister) = self.api.nvEncUnregisterAsyncEvent {
+                    let mut params = sys::NV_ENC_EVENT_PARAMS {
+                        version: EVENT_PARAMS_VER,
+                        completionEvent: event.0,
+                        ..std::mem::zeroed()
+                    };
+                    unregister(self.session, &mut params);
+                }
+                let _ = CloseHandle(event);
+            }
+            if let Some(destroy) = self.api.nvEncDestroyEncoder {
+                destroy(self.session);
+            }
+            let _ = FreeLibrary(self.library);
+        }
+    }
+}
+
+/// A Direct3D 11 device on the first NVIDIA graphics card, for the encoder's session.
+fn nvidia_device() -> Option<ID3D11Device> {
+    // SAFETY: DXGI and Direct3D calls with locals for what they return.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut index = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(index) {
+            index += 1;
+            let adapter: IDXGIAdapter1 = adapter;
+            if adapter.GetDesc1().ok()?.VendorId != NVIDIA {
+                continue;
+            }
+            let mut device = None;
+            D3D11CreateDevice(
+                &adapter.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter>().ok()?,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_FLAG(0),
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+            .ok()?;
+            return device;
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What NVIDIA's encoder, called directly, sends with each rate-control buffer, on the
+    /// picture `gpu_encoder_buffers` uses (calm for two seconds, then moving) at 9 Mbit/s:
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture nvenc_buffers`.
+    #[test]
+    #[ignore = "needs an NVIDIA graphics card"]
+    fn nvenc_buffers() {
+        let (width, height, bit_rate) = (1920u32, 1080u32, 9_000_000u32);
+        for fps in [60u32, 144, 240] {
+            for (label, buffer_bits) in [
+                ("four frames", bit_rate * 4 / fps),
+                ("an eighth of a second", bit_rate / 8),
+                ("a quarter second (Discord's)", bit_rate / 4),
+            ] {
+                let config = Config {
+                    width,
+                    height,
+                    fps,
+                    bit_rate,
+                    max_bytes: crate::screen::MAX_ENCODED_BYTES,
+                    keyframe_interval: fps * 60,
+                    buffer_bits,
+                    tuned: true,
+                };
+                let mut encoder = Encoder::new(config).unwrap();
+                let length = (width * height * 3 / 2) as usize;
+                let frames = fps * 6;
+                let mut sizes = Vec::with_capacity(frames as usize);
+                let mut count = |output: Option<Output>| {
+                    if let Some(Output::Picture(data, _)) = output {
+                        sizes.push(data.len());
+                    }
+                };
+                for frame in 0..frames {
+                    let moving = if frame < fps * 2 { 0 } else { frame };
+                    encoder
+                        .submit(length, frame == 0, |nv12| {
+                            let (luma, chroma) = nv12.split_at_mut((width * height) as usize);
+                            for (y, row) in luma.chunks_exact_mut(width as usize).enumerate() {
+                                let base = y as u32 / 6 + moving * 6 / 8;
+                                for (x, value) in row.iter_mut().enumerate() {
+                                    let detail = ((x as u32 * 7 + y as u32 * 13 + moving * 5) % 23) as u8;
+                                    *value = ((base + x as u32 / 8) % 180) as u8 + 16 + detail;
+                                }
+                                if y % 400 < 200 {
+                                    let left = (moving * 9 % width) as usize;
+                                    let right = (left + 200).min(width as usize);
+                                    row[left..right].fill(235);
+                                }
+                            }
+                            chroma.fill(128);
+                            Ok(())
+                        })
+                        .unwrap();
+                    let wait = encoder.in_flight() > 1;
+                    count(encoder.take(wait).unwrap());
+                }
+                while encoder.in_flight() > 0 {
+                    count(encoder.take(true).unwrap());
+                }
+                let bits: Vec<f64> = sizes.iter().map(|&size| size as f64 * 8.0).collect();
+                let window = |n: usize| bits.windows(n.min(bits.len())).map(|w| w.iter().sum::<f64>()).fold(0.0, f64::max);
+                let second = window(fps as usize) / 1e6;
+                let tenth = window((fps / 10) as usize) * 10.0 / 1e6;
+                let largest = sizes.iter().copied().max().unwrap_or(0);
+                let (mut backlog, mut longest) = (0.0f64, 0.0f64);
+                let drained = f64::from(bit_rate) * 1.5 / f64::from(fps);
+                for &frame in &bits {
+                    backlog = (backlog + frame - drained).max(0.0);
+                    longest = longest.max(backlog / (f64::from(bit_rate) * 1.5));
+                }
+                eprintln!(
+                    "{fps} fps, {label}: {} pictures, busiest second {second:.1} Mbit/s, busiest 100 ms {tenth:.1} Mbit/s, largest frame {} KB, longest wait {:.0} ms",
+                    sizes.len(),
+                    largest / 1024,
+                    longest * 1000.0,
+                );
+            }
+        }
+    }
+}

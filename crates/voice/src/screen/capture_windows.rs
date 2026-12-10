@@ -236,6 +236,12 @@ impl Flags {
         true
     }
 
+    /// Whether `due` would say yes now, without holding the encoder's slot.
+    fn ready(&self) -> bool {
+        Instant::now() + Duration::from_millis(2) >= self.next_frame
+            && !self.pending.load(Ordering::Acquire)
+    }
+
     /// Hands on a BGRA picture whose rows lie `stride` bytes apart, with the pointer drawn
     /// in. An error ends the capture.
     fn deliver(

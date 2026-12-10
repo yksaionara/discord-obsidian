@@ -200,7 +200,32 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 The copyright licence does not cover H.264 patents. Cisco pays the MPEG LA royalties only
 for its own prebuilt OpenH264 binaries; a build from source, as here, carries no such
 licence. Screen capture uses [windows-capture](https://github.com/NiiightmareXD/windows-capture)
-2.0.1 (MIT); the hardware encoder is Windows' own Media Foundation.
+2.0.1 (MIT); the hardware encoder is NVIDIA's (through its driver) or Windows' own Media
+Foundation.
+
+## NVIDIA Video Codec SDK header
+
+Go Live calls NVIDIA's encoder through types generated from `nvEncodeAPI.h` (Video Codec
+SDK 12.0, as packaged by FFmpeg's nv-codec-headers), in `crates/voice/src/nvenc_sys.rs`:
+
+```
+Copyright (c) 2010-2022 NVIDIA Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
 
 ## Simple Icons
 

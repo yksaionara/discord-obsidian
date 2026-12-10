@@ -44,7 +44,8 @@ Every adapted file keeps an attribution header naming its source.
 | `vendor/davey/` | `vendor/davey/` | Serein's patch of davey 0.1.4 (see `vendor/davey/SEREIN-PATCH.md`) |
 | `vendor/hpke-rs/` | `vendor/hpke-rs/` | Serein's security backport of hpke-rs 0.6.1 (see `vendor/hpke-rs/SEREIN-PATCH.md`); CI files dropped |
 
-RustCord's own, under the crate's MIT OR Apache-2.0 terms: `src/settings.rs` (audio
+RustCord's own, under the crate's MIT OR Apache-2.0 terms: `src/nvenc_windows.rs` (NVIDIA's
+encoder called directly), `src/settings.rs` (audio
 preferences, device list, mic test), `src/stream_mix.rs` (watched-stream audio in the call
 mix), `src/stats.rs` (Go Live statistics), `src/health.rs` (call health counters),
 `src/agc.rs` (microphone gain), `src/echo.rs` (echo cancellation), `src/mic.rs` (microphone resampling), `src/ogg_opus.rs`
@@ -94,6 +95,10 @@ Cargo applies `[patch.crates-io]` only from the workspace root. When RustCord de
 crate, its root `Cargo.toml` needs the same two entries
 (`davey = { path = "crates/voice/vendor/davey" }`, `hpke-rs = { path = "crates/voice/vendor/hpke-rs" }`)
 to get the identical graph; without them the unpatched crates.io releases are used.
+
+- **nvEncodeAPI.h** (NVIDIA Video Codec SDK 12.0, MIT, Copyright (c) 2010-2022 NVIDIA
+  Corporation, as packaged by FFmpeg's nv-codec-headers): `src/nvenc_sys.rs` is generated
+  from it by bindgen and carries its notice. Types only; NVIDIA's driver supplies the encoder.
 
 ## Third-party crates
 

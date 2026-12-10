@@ -497,12 +497,19 @@ const BRAND_500: Color32 = Color32::from_rgb(88, 101, 242);
 /// Discord's ChatCheckIcon (Mark As Read), in white.
 const CHAT_CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12.66 21.98c.4-.03.56-.51.28-.8l-.06-.06a3 3 0 1 1 4.24-4.24l.53.52c.2.2.5.2.7 0l2.53-2.52a3 3 0 0 1 .64-.5c.14-.07.24-.2.27-.34a10 10 0 1 0-18.24 3.32c.13.19.11.44-.04.61l-2.06 2.37A1 1 0 0 0 2.2 22H12c.22 0 .44 0 .66-.02Z"/><path fill="#fff" d="M23.7 17.7a1 1 0 0 0-1.4-1.4L18 20.58l-2.3-2.3a1 1 0 0 0-1.4 1.42l3 3a1 1 0 0 0 1.4 0l5-5Z"/></svg>"##;
 
-/// The red NEW line (no date on it) at `y`, across the message list.
-fn new_line(ui: &Ui, y: f32) {
+/// The red NEW line (no date on it) at `y`, across the message list. It's
+/// painted after the message under it, so a hover toolbar over it (`toolbar`)
+/// would be covered: the line stops short of the toolbar and the pill is left
+/// out, as the toolbar covers them in Discord.
+fn new_line(ui: &Ui, y: f32, toolbar: Option<Rect>) {
     let r = ui.max_rect();
     let right = r.right() - 14.0;
-    ui.painter().rect_filled(Rect::from_x_y_ranges((r.left() + 16.0)..=right, y..=y + 1.0), 0.0, NEW_RED);
-    new_pill(ui.painter(), right, y);
+    let covered = toolbar.filter(|bar| bar.y_range().intersects(egui::Rangef::new(y - 7.0, y + 6.0)));
+    let end = covered.map_or(right, |bar| bar.left().min(right));
+    ui.painter().rect_filled(Rect::from_x_y_ranges((r.left() + 16.0)..=end, y..=y + 1.0), 0.0, NEW_RED);
+    if covered.is_none() {
+        new_pill(ui.painter(), right, y);
+    }
 }
 
 /// Discord's red "NEW" tag at the right end of the line at `y`: a 13 px
@@ -1887,7 +1894,8 @@ impl RustCord {
                     self.message_row(ui, m, grouped, me, prev_toolbar, editing, actions);
                     if unread_here && !dated {
                         // Discord's NEW line sits in the gap above the group.
-                        new_line(ui, start + 8.0);
+                        let toolbar = self.hover_toolbar.get().filter(|(id, _)| *id == m.id).map(|(_, bar)| bar);
+                        new_line(ui, start + 8.0, toolbar);
                     }
                     pad_to_whole(ui, origin);
                     if jump_here {
