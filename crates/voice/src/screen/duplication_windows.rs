@@ -5,8 +5,12 @@
 //! earlier Discord Obsidian use. It keeps seeing a game in full screen, exclusive or
 //! borderless, anti-cheat-protected ones included, where Windows Graphics Capture of a
 //! screen gets no new pictures once the game takes the display over; it gives every frame
-//! the screen shows (360 fps on a 360 Hz screen), and draws no border. Where it can't be used
-//! (a screen turned to portrait, a refusal), Windows Graphics Capture shares the screen.
+//! the screen shows (360 fps on a 360 Hz screen), and draws no border. A screen turned to
+//! portrait comes out of it unturned, and is turned back here. Where it can't be used (a
+//! refusal), Windows Graphics Capture shares the screen.
+//!
+//! The screen is found by its name (`\\.\DISPLAY1`), as the earlier Discord Obsidian did:
+//! its monitor handle changes when a game in full screen changes its mode.
 //!
 //! While Windows keeps taking the screen away (a game in full screen that bypasses the
 //! desktop), the game's window itself is captured meanwhile (window_windows.rs), so the share
@@ -32,22 +36,26 @@ use windows::Win32::{
         },
         Dxgi::{
             Common::{
-                DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY,
-                DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC,
+                DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90,
+                DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_SAMPLE_DESC,
             },
             CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT,
             DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
             IDXGIResource,
         },
-        Gdi::HMONITOR,
+        Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW},
     },
 };
 use windows::core::Interface;
 
 /// How long one wait for a new picture lasts, so that a stop is noticed soon.
 const WAIT_MS: u32 = 100;
-/// The pause before opening the screen again after Windows took it away.
-const REOPEN_DELAY: Duration = Duration::from_millis(250);
+/// The pause before opening the screen again after Windows took it away, and the longest
+/// while it stays away (the earlier Discord Obsidian's).
+const REOPEN_FIRST: Duration = Duration::from_millis(50);
+const REOPEN_MOST: Duration = Duration::from_secs(1);
+/// How long a look at the screen lasts while the game's window stands in for it.
+const STAND_IN_GLANCE_MS: u32 = 2;
 /// Losses in a row before the window filling the screen is captured meanwhile.
 const STAND_IN_AFTER: u32 = 3;
 /// How often the screen is tried again while the game's window stands in for it.
@@ -55,8 +63,6 @@ const STAND_IN_RETRY: Duration = Duration::from_secs(2);
 /// How long a screen with a game in front may give no picture before the game's window is
 /// captured instead (a game renders continuously; a still desktop doesn't count).
 const QUIET_GAME: Duration = Duration::from_secs(1);
-/// As long for a screen opened again while the game's window stands in.
-const QUIET_RETRY: Duration = Duration::from_millis(200);
 /// How many times, [`OPEN_RETRY`] apart, a share's start asks a screen that refuses: a screen
 /// between modes refuses for a moment, as one does while a game in full screen takes it.
 const OPEN_TRIES: u32 = 20;
@@ -68,7 +74,7 @@ enum Error {
     /// screen or handing it back), the secure desktop (a UAC prompt, Ctrl+Alt+Del) is up,
     /// the graphics driver reset. The last picture stays while it's opened again.
     Lost,
-    /// For good: the screen is turned, its pictures can't be read, or Windows refuses.
+    /// For good: its pictures can't be read, or Windows refuses.
     Failed(&'static str),
 }
 
@@ -105,9 +111,10 @@ pub(super) fn start(monitor: HMONITOR, flags: Flags) -> Result<Duplication, Box<
         .name("rustcord-screen-duplication".into())
         .spawn(move || {
             let monitor = HMONITOR(screen_id as *mut _);
+            let target = Target { monitor, name: screen_name(monitor) };
             let mut tries = 1;
             let screen = loop {
-                match Screen::open(monitor) {
+                match Screen::open(&target) {
                     Ok(screen) => break screen,
                     Err(error) if tries < OPEN_TRIES && !thread_quit.load(Ordering::Acquire) => {
                         tries += 1;
@@ -122,7 +129,7 @@ pub(super) fn start(monitor: HMONITOR, flags: Flags) -> Result<Duplication, Box<
             };
             let _ = opened.send(Ok(()));
             if let Ok(mut flags) = handed.recv() {
-                run(screen, monitor, &mut flags, &thread_quit);
+                run(screen, target, &mut flags, &thread_quit);
             }
         });
     let Ok(thread) = spawned else {
@@ -154,32 +161,40 @@ impl Error {
     }
 }
 
-/// Hands on pictures until stopped, opening the screen again whenever Windows takes it away
-/// (as the earlier Discord Obsidian did: the last picture stays meanwhile, however long it
-/// takes). Only a failure of the picture itself ends the share.
+/// Hands on pictures until stopped, opening the screen again whenever Windows takes it away,
+/// as the earlier Discord Obsidian did: soon at first ([`REOPEN_FIRST`]), less often while it
+/// stays away (up to [`REOPEN_MOST`]), the last picture staying meanwhile. Only a failure of
+/// the picture itself ends the share.
 ///
-/// A game in full screen can keep taking the screen away the moment it's opened again, three
-/// or four times a second; after [`STAND_IN_AFTER`] such losses without a picture between,
-/// the window filling the screen in front is captured instead, and the screen is only tried
-/// again every [`STAND_IN_RETRY`].
-fn run(screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBool) {
+/// A game in full screen can keep taking the screen away the moment it's opened again, or
+/// leave it without new pictures without Windows saying so. After [`STAND_IN_AFTER`] losses
+/// without a picture between, or a second without one while a game fills the screen in front,
+/// the game's window is captured meanwhile. The screen is still tried in the background (every
+/// [`STAND_IN_RETRY`]) while the window goes on being shared, and takes over again with its
+/// first picture: the share never stops to look.
+fn run(screen: Screen, mut target: Target, flags: &mut Flags, quit: &AtomicBool) {
     let stopped =
         |flags: &Flags| quit.load(Ordering::Acquire) || flags.stop.load(Ordering::Acquire);
     let mut screen = Some(screen);
     // Times in a row the screen was lost or refused, without a picture between.
     let mut losses = 0u32;
+    let mut backoff = REOPEN_FIRST;
     let mut stand_in: Option<super::window::Window> = None;
     let mut retry_at = Instant::now();
     // When the screen last gave a picture, or was opened.
     let mut last_picture = Instant::now();
     while !stopped(flags) {
         if let Some(current) = &mut screen {
-            match current.next(flags) {
+            // With the game's window standing in, only a glance at the screen between its
+            // pictures.
+            let wait = if stand_in.is_some() { STAND_IN_GLANCE_MS } else { WAIT_MS };
+            match current.next(flags, wait, stand_in.is_some()) {
                 Ok(true) => {
-                    if losses > 0 {
+                    if losses > 0 || stand_in.is_some() {
                         log::info!("Go Live: the screen is back");
                     }
                     losses = 0;
+                    backoff = REOPEN_FIRST;
                     stand_in = None;
                     last_picture = Instant::now();
                     if flags.once {
@@ -187,21 +202,17 @@ fn run(screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBool) 
                     }
                 }
                 // No picture for a while: a game that bypasses the desktop shows nothing on
-                // it, without Windows saying so. Its window is captured instead.
+                // it, without Windows saying so. Its window is captured meanwhile, the screen
+                // staying open for its next picture.
                 Ok(false) => {
-                    // With the game's window standing in, a screen opened again to see whether
-                    // it's back gets a moment, not a second of the share stalling.
-                    let quiet = if stand_in.is_some() { QUIET_RETRY } else { QUIET_GAME };
-                    if last_picture.elapsed() >= quiet
-                        && (stand_in.is_some()
-                            || super::front_window_filling(monitor.0 as usize).is_some())
+                    if stand_in.is_none()
+                        && last_picture.elapsed() >= QUIET_GAME
+                        && let Some(hwnd) = super::front_window_filling(target.monitor.0 as usize)
                     {
-                        if stand_in.is_none() {
-                            log::info!("Go Live: the screen shows nothing new while a game is in front");
-                        }
-                        screen = None;
-                        losses = losses.max(STAND_IN_AFTER);
-                        retry_at = Instant::now() + STAND_IN_RETRY;
+                        log::info!("Go Live: the screen shows nothing new while a game is in front");
+                        stand_in = open_stand_in(hwnd);
+                        // Not again for a while if the window can't be captured either.
+                        last_picture = Instant::now();
                     }
                 }
                 Err(Error::Failed(reason)) => {
@@ -217,44 +228,46 @@ fn run(screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBool) 
                     if losses == 1 {
                         log::info!("Go Live: Windows took the screen away; opening it again");
                     }
-                    retry_at = Instant::now() + retry_delay(stand_in.is_some());
+                    retry_at = Instant::now() + retry_delay(stand_in.is_some(), &mut backoff);
                 }
             }
-            continue;
         }
-        if stand_in.is_none() && losses >= STAND_IN_AFTER {
-            if let Some(hwnd) = super::front_window_filling(monitor.0 as usize) {
-                match super::window::Window::open(hwnd) {
-                    Ok(window) => {
-                        log::info!(
-                            "Go Live: Windows keeps taking the screen away; capturing the game in front instead"
-                        );
-                        stand_in = Some(window);
-                        retry_at = Instant::now() + STAND_IN_RETRY;
-                    }
-                    Err(reason) => {
-                        if losses == STAND_IN_AFTER {
-                            log::info!("Go Live: the game in front can't be captured either ({reason})");
-                        }
-                    }
-                }
+        if screen.is_none()
+            && stand_in.is_none()
+            && losses >= STAND_IN_AFTER
+            && let Some(hwnd) = super::front_window_filling(target.monitor.0 as usize)
+        {
+            log::info!("Go Live: Windows keeps taking the screen away; capturing the game in front meanwhile");
+            stand_in = open_stand_in(hwnd);
+            retry_at = Instant::now() + STAND_IN_RETRY;
+        }
+        if let Some(window) = &mut stand_in {
+            // Waits for the window's next picture: briefly while the screen is open too, else
+            // until the screen is tried again.
+            let wait = if screen.is_some() {
+                Duration::from_millis(u64::from(STAND_IN_GLANCE_MS))
+            } else {
+                retry_at.saturating_duration_since(Instant::now()).min(Duration::from_millis(u64::from(WAIT_MS)))
+            };
+            if window.next(flags, wait).is_err() {
+                flags.pending.store(false, Ordering::Release);
+                stand_in = None;
             }
+        }
+        if screen.is_some() {
+            continue;
         }
         let left = retry_at.saturating_duration_since(Instant::now());
         if !left.is_zero() {
-            match &mut stand_in {
-                Some(window) => {
-                    if window.next(flags, left.min(Duration::from_millis(u64::from(WAIT_MS)))).is_err() {
-                        flags.pending.store(false, Ordering::Release);
-                        stand_in = None;
-                    }
-                }
-                None => std::thread::sleep(left.min(Duration::from_millis(u64::from(WAIT_MS)))),
+            if stand_in.is_none() {
+                std::thread::sleep(left.min(Duration::from_millis(u64::from(WAIT_MS))));
             }
             continue;
         }
-        match Screen::open(monitor) {
+        match Screen::open(&target) {
             Ok(reopened) => {
+                // The handle it has now, for finding the game in front of it.
+                target.monitor = reopened.monitor;
                 screen = Some(reopened);
                 last_picture = Instant::now();
             }
@@ -263,19 +276,58 @@ fn run(screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBool) 
                 if losses == 2 {
                     log::info!("Go Live: the screen isn't back yet ({})", error.reason());
                 }
-                retry_at = Instant::now() + retry_delay(stand_in.is_some());
+                retry_at = Instant::now() + retry_delay(stand_in.is_some(), &mut backoff);
             }
         }
     }
 }
 
-/// How long until the screen is opened again: soon, unless a stand-in is showing the game.
-fn retry_delay(standing_in: bool) -> Duration {
-    if standing_in { STAND_IN_RETRY } else { REOPEN_DELAY }
+/// The game window `hwnd` captured while the screen can't be, if Windows lets it be.
+fn open_stand_in(hwnd: usize) -> Option<super::window::Window> {
+    super::window::Window::open(hwnd)
+        .inspect_err(|reason| log::info!("Go Live: the game in front can't be captured either ({reason})"))
+        .ok()
+}
+
+/// How long until the screen is tried again: every [`STAND_IN_RETRY`] while the game's window
+/// stands in, else soon, then less often while it stays away.
+fn retry_delay(standing_in: bool, backoff: &mut Duration) -> Duration {
+    if standing_in {
+        return STAND_IN_RETRY;
+    }
+    let delay = *backoff;
+    *backoff = (*backoff * 2).min(REOPEN_MOST);
+    delay
+}
+
+/// The screen being shared: by name, or by its handle while it has no name.
+struct Target {
+    monitor: HMONITOR,
+    name: Option<[u16; 32]>,
+}
+
+/// A screen's name (`\\.\DISPLAY1`), which stays while its handle changes.
+fn screen_name(monitor: HMONITOR) -> Option<[u16; 32]> {
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO { cbSize: size_of::<MONITORINFOEXW>() as u32, ..Default::default() },
+        ..Default::default()
+    };
+    // SAFETY: `info` is a MONITORINFOEXW whose size says so; a stale handle only fails.
+    unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) }
+        .as_bool()
+        .then_some(info.szDevice)
 }
 
 /// One screen's duplication and the Direct3D device it copies pictures with.
 struct Screen {
+    /// The screen's handle as of opening.
+    monitor: HMONITOR,
+    /// How Windows turns the duplicated picture to show it, and the desktop's size of the
+    /// screen: a picture with width and height swapped against it is turned back.
+    rotation: DXGI_MODE_ROTATION,
+    desktop: (u32, u32),
+    /// The turned picture, reused.
+    turned: Vec<u8>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
@@ -286,7 +338,7 @@ struct Screen {
 }
 
 impl Screen {
-    fn open(monitor: HMONITOR) -> Result<Self, Error> {
+    fn open(target: &Target) -> Result<Self, Error> {
         // SAFETY: DXGI and Direct3D 11 calls on interfaces this function holds; every out
         // pointer is a local of the type the call writes.
         unsafe {
@@ -300,15 +352,18 @@ impl Screen {
                 while let Ok(output) = adapter.EnumOutputs(output_index) {
                     output_index += 1;
                     let Ok(desc) = output.GetDesc() else { continue };
-                    if desc.Monitor != monitor {
+                    let same = match &target.name {
+                        Some(name) => desc.DeviceName == *name,
+                        None => desc.Monitor == target.monitor,
+                    };
+                    if !same {
                         continue;
                     }
-                    // A turned screen's picture comes out unturned.
-                    if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY
-                        && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED
-                    {
-                        return Err(Error::Failed("the screen is turned"));
-                    }
+                    let area = desc.DesktopCoordinates;
+                    let desktop = (
+                        u32::try_from(area.right - area.left).unwrap_or(0),
+                        u32::try_from(area.bottom - area.top).unwrap_or(0),
+                    );
                     // On the adapter that drives the screen: Windows refuses any other.
                     let mut device = None;
                     let mut context = None;
@@ -350,6 +405,10 @@ impl Screen {
                         }
                     })?;
                     return Ok(Self {
+                        monitor: desc.Monitor,
+                        rotation: desc.Rotation,
+                        desktop,
+                        turned: Vec::new(),
                         device,
                         context,
                         duplication,
@@ -362,27 +421,35 @@ impl Screen {
         }
     }
 
-    /// Waits a moment for a new picture and hands on the latest one when a frame is due.
+    /// Waits up to `longest` ms for a new picture and hands on the latest one when a frame is due.
     /// Each new picture is copied (on the GPU) as it comes, so one that came just before a
     /// frame was due still goes out then, not only once the screen changes again. `true`
     /// once a frame went out.
-    fn next(&mut self, flags: &mut Flags) -> Result<bool, Error> {
+    /// With `pictures_only`, a moved pointer over an unchanged picture doesn't count.
+    fn next(&mut self, flags: &mut Flags, longest: u32, pictures_only: bool) -> Result<bool, Error> {
         // With a picture waiting, only until it's due.
         let wait = if self.dirty {
             let until = flags.next_frame.saturating_duration_since(std::time::Instant::now());
-            (until.as_millis() as u32).clamp(2, WAIT_MS)
+            (until.as_millis() as u32).clamp(2, longest.max(2))
         } else {
-            WAIT_MS
+            longest
         };
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: both out pointers are locals of the types the call writes.
         match unsafe { self.duplication.AcquireNextFrame(wait, &mut info, &mut resource) } {
             Ok(()) => {
-                let copied = self.copy(resource);
+                // (No present: only the pointer moved, over the picture the screen had.)
+                let copied = if pictures_only && info.LastPresentTime == 0 {
+                    Ok(None)
+                } else {
+                    self.copy(resource).map(Some)
+                };
                 // SAFETY: a picture was acquired above; it goes back as soon as it is copied.
                 let released = unsafe { self.duplication.ReleaseFrame() };
-                copied?;
+                if copied?.is_none() {
+                    return if released.is_err() { Err(Error::Lost) } else { Ok(false) };
+                }
                 if released.is_err() {
                     return Err(Error::Lost);
                 }
@@ -422,7 +489,14 @@ impl Screen {
         let picture = unsafe {
             std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * height as usize)
         };
-        let delivered = flags.deliver(picture, stride, width, height);
+        let quarters = quarter_turns(self.rotation, (width, height), self.desktop);
+        let delivered = if quarters == 0 {
+            flags.deliver(picture, stride, width, height)
+        } else {
+            let (turned_width, turned_height) =
+                turn(picture, stride, width, height, quarters, &mut self.turned);
+            flags.deliver(&self.turned, turned_width as usize * 4, turned_width, turned_height)
+        };
         // SAFETY: mapped above.
         unsafe { self.context.Unmap(&staging, 0) };
         delivered.map(|()| true).map_err(Error::Failed)
@@ -478,5 +552,80 @@ impl Screen {
         // SAFETY: two textures of the same size and format on this device.
         unsafe { self.context.CopyResource(&staging, &picture) };
         Ok((staging, width, height))
+    }
+}
+
+/// Quarter turns clockwise that bring a duplicated picture of `size` to how the screen shows
+/// it. Desktop Duplication gives a turned screen's picture as the panel scans it; a turn of a
+/// quarter shows as width and height swapped against the desktop's, so a picture that already
+/// has the desktop's shape (Windows doesn't always say true) stays as it is.
+fn quarter_turns(rotation: DXGI_MODE_ROTATION, size: (u32, u32), desktop: (u32, u32)) -> u8 {
+    let swapped = size == (desktop.1, desktop.0) && size.0 != size.1;
+    match rotation {
+        DXGI_MODE_ROTATION_ROTATE90 if swapped => 1,
+        DXGI_MODE_ROTATION_ROTATE180 => 2,
+        DXGI_MODE_ROTATION_ROTATE270 if swapped => 3,
+        _ => 0,
+    }
+}
+
+/// Turns a BGRA picture whose rows lie `stride` bytes apart by `quarters` clockwise quarter
+/// turns into `out` (tightly packed), and gives its new size.
+fn turn(source: &[u8], stride: usize, width: u32, height: u32, quarters: u8, out: &mut Vec<u8>) -> (u32, u32) {
+    let (w, h) = (width as usize, height as usize);
+    let (turned_width, turned_height) = if quarters % 2 == 1 { (h, w) } else { (w, h) };
+    out.clear();
+    out.resize(w * h * 4, 0);
+    for (y, row) in out.chunks_exact_mut(turned_width * 4).enumerate() {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (sx, sy) = match quarters {
+                1 => (y, h - 1 - x),
+                2 => (w - 1 - x, h - 1 - y),
+                _ => (w - 1 - y, x),
+            };
+            let at = sy * stride + sx * 4;
+            pixel.copy_from_slice(&source[at..at + 4]);
+        }
+    }
+    (turned_width as u32, turned_height as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lost screen is opened again soon, then less often while it stays away, as the
+    /// earlier Discord Obsidian did; with the game's window standing in, every 2 s.
+    #[test]
+    fn a_lost_screen_is_tried_soon_then_less_often() {
+        let mut backoff = REOPEN_FIRST;
+        let delays: Vec<u64> = (0..7).map(|_| retry_delay(false, &mut backoff).as_millis() as u64).collect();
+        assert_eq!(delays, [50, 100, 200, 400, 800, 1000, 1000]);
+        assert_eq!(retry_delay(true, &mut backoff), STAND_IN_RETRY);
+    }
+
+    /// A 3x2 picture whose pixels are numbered, turned each way.
+    #[test]
+    fn turned_screens_come_out_upright() {
+        let source: Vec<u8> = (0..6u8).flat_map(|n| [n, 0, 0, 255]).collect();
+        let numbers = |out: &[u8]| out.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        // 0 1 2      a quarter turn clockwise of the panel's picture:  3 0
+        // 3 4 5                                                        4 1
+        //                                                              5 2
+        assert_eq!(turn(&source, 12, 3, 2, 1, &mut out), (2, 3));
+        assert_eq!(numbers(&out), [3, 0, 4, 1, 5, 2]);
+        assert_eq!(turn(&source, 12, 3, 2, 2, &mut out), (3, 2));
+        assert_eq!(numbers(&out), [5, 4, 3, 2, 1, 0]);
+        assert_eq!(turn(&source, 12, 3, 2, 3, &mut out), (2, 3));
+        assert_eq!(numbers(&out), [2, 5, 1, 4, 0, 3]);
+
+        // Only a picture whose shape is the desktop's turned is turned a quarter.
+        let portrait = (1080, 1920);
+        assert_eq!(quarter_turns(DXGI_MODE_ROTATION_ROTATE90, (1920, 1080), portrait), 1);
+        assert_eq!(quarter_turns(DXGI_MODE_ROTATION_ROTATE270, (1920, 1080), portrait), 3);
+        assert_eq!(quarter_turns(DXGI_MODE_ROTATION_ROTATE90, (1080, 1920), portrait), 0);
+        assert_eq!(quarter_turns(DXGI_MODE_ROTATION_ROTATE180, (2560, 1440), (2560, 1440)), 2);
+        assert_eq!(quarter_turns(DXGI_MODE_ROTATION(1), (2560, 1440), (2560, 1440)), 0);
     }
 }

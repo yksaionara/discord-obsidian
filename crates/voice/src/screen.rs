@@ -217,6 +217,15 @@ pub(crate) struct RawFrame {
     pub data: Vec<u8>,
 }
 
+/// What the screen encoder gave for one picture.
+struct Encoded {
+    /// H.264 access unit; empty when the picture was dropped.
+    data: Vec<u8>,
+    keyframe: bool,
+    /// A keyframe was asked for with this picture.
+    forced: bool,
+}
+
 pub(crate) struct EncodedFrame {
     pub data: Vec<u8>,
     pub timestamp: u32,
@@ -339,7 +348,7 @@ impl Worker {
         std::thread::Builder::new()
             .name("rustcord-screen".into())
             .spawn(move || {
-                // The MFT event poll and capture pacing sleep 1 ms at a time.
+                // The MFT event poll naps a tenth of a millisecond, capture pacing about one.
                 let _resolution = crate::timer::Resolution::acquire();
                 // Ahead of a game that keeps every core busy (#43).
                 let _priority = crate::timer::Realtime::capture("screen encoding");
@@ -473,6 +482,29 @@ fn encode_loop(
     let mut latest_frame: Option<RawFrame> = None;
     let mut publisher = Publisher::new(preview.clone());
     let mut last_preview: Option<Instant> = None;
+    let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
+    // Sends what the encoder gave for one picture.
+    let deliver = |encoded: Encoded| {
+        if encoded.forced && (encoded.data.is_empty() || !encoded.keyframe) {
+            keyframe.store(true, Ordering::Release);
+        }
+        if encoded.data.is_empty() {
+            preview.stats.dropped(1);
+            return;
+        }
+        if !ready.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+            return;
+        }
+        let frame = EncodedFrame {
+            data: encoded.data,
+            timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
+            keyframe: encoded.keyframe,
+        };
+        if send.try_send(frame).is_err() {
+            preview.stats.dropped(1);
+            keyframe.store(true, Ordering::Release);
+        }
+    };
 
     while !stop.load(Ordering::Acquire) && !send.is_closed() {
         if capture_stop.load(Ordering::Acquire) {
@@ -482,7 +514,11 @@ fn encode_loop(
                 "The selected screen or window stopped sharing"
             });
         }
-        let frame = match raw.recv_timeout(Duration::from_millis(100)) {
+        // With a picture still in the encoder, no longer than a frame: on a still screen no
+        // next picture comes to push it out.
+        let encoding_now = encoding.as_ref().is_some_and(ScreenEncoder::pending);
+        let wait = if encoding_now { interval } else { Duration::from_millis(100) };
+        let frame = match raw.recv_timeout(wait) {
             Ok(frame) => {
                 raw_pending.store(false, Ordering::Release);
                 Some(frame)
@@ -501,6 +537,12 @@ fn encode_loop(
         };
         if stop.load(Ordering::Acquire) || send.is_closed() {
             break;
+        }
+        if frame.is_none()
+            && let Some(encoder) = encoding.as_mut().filter(|encoder| encoder.pending())
+            && let Some(encoded) = encoder.finish()?
+        {
+            deliver(encoded);
         }
         let now = Instant::now();
         if let Some(frame) = &frame {
@@ -538,7 +580,6 @@ fn encode_loop(
         }
         // Pace on an accumulating schedule with a little tolerance: capture timing jitter must
         // not skip every other frame, and a stalled encoder resumes from now instead of bursting.
-        let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
         if now + Duration::from_millis(2) < next_frame {
             continue;
         }
@@ -562,29 +603,13 @@ fn encode_loop(
         // Retain one current source snapshot, never encoded media, for a viewer's keyframe
         // request on an unchanged desktop.
         let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
-        let (data, is_keyframe) = encoder.encode(
+        let encoded = encoder.encode(
             latest_frame.as_ref().expect("latest screen frame"),
             force_keyframe,
         )?;
         preview.stats.set_engine(encoder.engine());
-        if force_keyframe && (data.is_empty() || !is_keyframe) {
-            keyframe.store(true, Ordering::Release);
-        }
-        if data.is_empty() {
-            preview.stats.dropped(1);
-            continue;
-        }
-        if !ready.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-            continue;
-        }
-        let frame = EncodedFrame {
-            data,
-            timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
-            keyframe: is_keyframe,
-        };
-        if send.try_send(frame).is_err() {
-            preview.stats.dropped(1);
-            keyframe.store(true, Ordering::Release);
+        if let Some(encoded) = encoded {
+            deliver(encoded);
         }
     }
     capture_stop.store(true, Ordering::Release);
@@ -632,6 +657,8 @@ struct ScreenEncoder {
     bitrate: u32,
     /// The previous picture was dropped after encoding: the next one must be a keyframe.
     restart: bool,
+    /// Whether a keyframe was asked for with each picture in the GPU encoder, oldest first.
+    forced: std::collections::VecDeque<bool>,
 }
 
 /// The GPU encoder's setup for a share, at a constant bitrate: tuned (quality by frame rate,
@@ -695,7 +722,62 @@ impl ScreenEncoder {
             settings,
             bitrate,
             restart: false,
+            forced: std::collections::VecDeque::with_capacity(2),
         })
+    }
+
+    /// A picture is still in the GPU encoder.
+    fn pending(&self) -> bool {
+        self.hardware.as_ref().is_some_and(|encoder| encoder.in_flight() > 0)
+    }
+
+    /// Waits for the picture still in the GPU encoder.
+    fn finish(&mut self) -> Result<Option<Encoded>, &'static str> {
+        match self.take(true) {
+            Ok(encoded) => Ok(encoded),
+            Err(reason) => {
+                // The next picture restarts the stream on whatever encoder takes over.
+                self.hardware_failed(reason)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The oldest picture's output from the GPU encoder, unless it's still encoding and
+    /// `wait` isn't asked.
+    fn take(&mut self, wait: bool) -> Result<Option<Encoded>, &'static str> {
+        let Some(hardware) = self.hardware.as_mut() else { return Ok(None) };
+        let output = hardware.take(wait)?;
+        Ok(output.map(|output| {
+            let forced = self.forced.pop_front().unwrap_or(false);
+            match output {
+                hardware::Output::Picture(data, keyframe) => Encoded { data, keyframe, forced },
+                // One picture over the transport limit is dropped, not a broken encoder.
+                // Later pictures would reference it, so the next one is a keyframe.
+                hardware::Output::Oversized => {
+                    self.restart = true;
+                    Encoded { data: Vec::new(), keyframe: false, forced }
+                }
+            }
+        }))
+    }
+
+    /// The GPU encoder failed: the tuned one gets the plain setup on the GPU, the plain one
+    /// OpenH264, and the next picture is a keyframe either way.
+    fn hardware_failed(&mut self, reason: &'static str) -> Result<(), &'static str> {
+        log::warn!(
+            "Go Live: the GPU's H.264 encoder failed with the {} setup ({reason})",
+            if self.plain { "plain" } else { "tuned" }
+        );
+        self.hardware = None;
+        if self.plain {
+            self.software = Some(encoder(self.settings, self.bitrate)?);
+        } else {
+            *self = Self::with(self.settings, self.bitrate, true)?;
+        }
+        self.forced.clear();
+        self.restart = true;
+        Ok(())
     }
 
     fn set_bitrate(&mut self, bitrate: u32) -> Result<bool, &'static str> {
@@ -735,52 +817,43 @@ impl ScreenEncoder {
         }
     }
 
+    /// Encodes `frame`. On the GPU, a picture encodes while the next is prepared, so what
+    /// comes back is the one before (None while it isn't done).
     fn encode(
         &mut self,
         frame: &RawFrame,
         force_keyframe: bool,
-    ) -> Result<(Vec<u8>, bool), &'static str> {
+    ) -> Result<Option<Encoded>, &'static str> {
         let (width, height) = (self.settings.width as usize, self.settings.height as usize);
         let force_keyframe = force_keyframe || self.restart;
-        let mut software_force = force_keyframe;
         if let Some(hardware) = self.hardware.as_mut() {
-            let encoded = hardware.encode_with(width * height * 3 / 2, force_keyframe, |picture| {
+            let submitted = hardware.submit(width * height * 3 / 2, force_keyframe, |picture| {
                 convert::bgra_to_yuv420(frame, width, height, convert::Chroma::Interleaved, picture)
             });
-            match encoded {
-                Ok(encoded) => {
-                    self.restart = false;
-                    return Ok(encoded);
-                }
-                // One picture over the transport limit is dropped, not a broken encoder.
-                // Later pictures would reference it, so the next one is a keyframe.
-                Err(hardware::OVERSIZED) => {
-                    self.restart = true;
-                    return Ok((Vec::new(), false));
-                }
-                Err(reason) => log::warn!(
-                    "Go Live: the GPU's H.264 encoder failed with the {} setup ({reason})",
-                    if self.plain { "plain" } else { "tuned" }
-                ),
+            let taken = submitted.and_then(|()| {
+                self.restart = false;
+                self.forced.push_back(force_keyframe);
+                // One picture stays in the encoder; any older one is waited for.
+                let wait = self.hardware.as_ref().is_some_and(|encoder| encoder.in_flight() > 1);
+                self.take(wait)
+            });
+            match taken {
+                Ok(encoded) => return Ok(encoded),
+                Err(reason) => self.hardware_failed(reason)?,
             }
-            self.hardware = None;
-            // A tuned encoder that fails gets the plain setup on the GPU; the viewer restarts
-            // from a keyframe either way.
-            if !self.plain {
-                *self = Self::with(self.settings, self.bitrate, true)?;
-                self.restart = true;
+            if self.hardware.is_some() {
                 return self.encode(frame, true);
             }
-            self.software = Some(encoder(self.settings, self.bitrate)?);
-            software_force = true;
         }
-        encode_bgra(
+        let (data, keyframe) = encode_bgra(
             self.software.as_mut().expect("software screen encoder"),
             &mut self.i420,
             frame,
             (width, height),
-            software_force,
-        )
+            force_keyframe,
+        )?;
+        self.restart = false;
+        Ok(Some(Encoded { data, keyframe, forced: force_keyframe }))
     }
 }
 
@@ -824,15 +897,19 @@ impl ScreenEncoder {
         &mut self,
         frame: &RawFrame,
         force_keyframe: bool,
-    ) -> Result<(Vec<u8>, bool), &'static str> {
+    ) -> Result<Option<Encoded>, &'static str> {
         let size = (self.settings.width as usize, self.settings.height as usize);
-        encode_bgra(
-            &mut self.software,
-            &mut self.i420,
-            frame,
-            size,
-            force_keyframe,
-        )
+        let (data, keyframe) =
+            encode_bgra(&mut self.software, &mut self.i420, frame, size, force_keyframe)?;
+        Ok(Some(Encoded { data, keyframe, forced: force_keyframe }))
+    }
+
+    fn pending(&self) -> bool {
+        false
+    }
+
+    fn finish(&mut self) -> Result<Option<Encoded>, &'static str> {
+        Ok(None)
     }
 }
 
@@ -1285,8 +1362,16 @@ mod tests {
             data,
         };
         let mut keyframes = 0;
+        let mut outputs = Vec::new();
         for index in 0..6 {
-            let (encoded, keyframe) = encoder.encode(&frame, index == 0 || index == 4).unwrap();
+            outputs.extend(encoder.encode(&frame, index == 0 || index == 4).unwrap());
+        }
+        // The GPU encoder still holds the last picture.
+        while encoder.pending() {
+            outputs.extend(encoder.finish().unwrap());
+        }
+        assert_eq!(outputs.len(), 6, "a picture went missing in the encoder");
+        for Encoded { data: encoded, keyframe, .. } in outputs {
             if encoded.is_empty() {
                 continue;
             }
@@ -1307,7 +1392,8 @@ mod tests {
         assert!(keyframes >= 1, "a requested keyframe never arrived");
         // A large bitrate change is applied (hardware live, software by restarting).
         encoder.set_bitrate(1_000_000).unwrap();
-        assert!(!encoder.encode(&frame, true).unwrap().0.is_empty() || encoder.hardware.is_some());
+        let encoded = encoder.encode(&frame, true).unwrap();
+        assert!(encoded.is_some_and(|encoded| !encoded.data.is_empty()) || encoder.hardware.is_some());
     }
 
     /// OpenH264 from a BGRA picture (the fallback on Windows, the only encoder on macOS):
@@ -1483,11 +1569,13 @@ mod tests {
             downscale_bgra(&frame, preview_width, preview_height, &mut preview).unwrap();
             preview_time += started.elapsed();
             let started = Instant::now();
-            let (data, keyframe) = encoder.encode(&frame, index == 0).unwrap();
+            let encoded = encoder.encode(&frame, index == 0).unwrap();
             encode_time += started.elapsed();
-            if !data.is_empty() {
-                stream.push((data, keyframe));
-            }
+            stream.extend(encoded.filter(|e| !e.data.is_empty()).map(|e| (e.data, e.keyframe)));
+        }
+        while encoder.pending() {
+            let encoded = encoder.finish().unwrap();
+            stream.extend(encoded.filter(|e| !e.data.is_empty()).map(|e| (e.data, e.keyframe)));
         }
         let bytes: usize = stream.iter().map(|(data, _)| data.len()).sum();
         eprintln!(
@@ -1629,6 +1717,59 @@ mod tests {
     }
 
     /// Enumeration only (no capture): names are bounded and IDs round-trip.
+    /// A real share of this PC's main screen at 1080p and 240 fps, through Desktop
+    /// Duplication and the GPU encoder, with nothing but the transport left out. Run by hand,
+    /// in release, while something moves on the screen (a game, a video):
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture share_keeps_its_frame_rate`
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore]
+    fn share_keeps_its_frame_rate() {
+        use std::time::{Duration, Instant};
+        let id = sources()
+            .unwrap()
+            .into_iter()
+            .map(|source| source.id)
+            .find(|id| matches!(id, SourceId::Display(_)))
+            .unwrap();
+        let settings = Settings::new(id, source_size(id).unwrap(), quality(1080, 240), false).unwrap();
+        let preview = crate::video_receive::Output::new(|| {});
+        let (worker, mut video) =
+            Worker::start(settings, preview, Arc::new(AtomicBool::new(false))).unwrap();
+        video.ready.store(true, Ordering::Release);
+        let until = Instant::now() + Duration::from_secs(6);
+        let (mut frames, mut bytes, mut keyframes) = (0u32, 0usize, 0u32);
+        let mut first = None;
+        while Instant::now() < until {
+            match video.frames.try_recv() {
+                Ok(frame) => {
+                    first.get_or_insert_with(Instant::now);
+                    frames += 1;
+                    bytes += frame.data.len();
+                    keyframes += u32::from(frame.keyframe);
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+                Err(_) => break,
+            }
+        }
+        let seconds = first.map_or(1.0, |first| first.elapsed().as_secs_f64());
+        eprintln!(
+            "{}x{}@{}: {:.0} fps, {:.1} Mbit/s, {keyframes} keyframes, {} dropped, on {}",
+            settings.width,
+            settings.height,
+            settings.fps,
+            f64::from(frames) / seconds,
+            bytes as f64 * 8.0 / seconds / 1e6,
+            video.stats.snapshot().dropped,
+            video.stats.engine().name(),
+        );
+        drop(worker);
+        assert!(video.failure.get().is_none(), "{:?}", video.failure.get());
+        assert!(frames > 0);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn source_enumeration_lists_parseable_ids() {

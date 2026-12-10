@@ -1002,9 +1002,60 @@ mod tests {
     #[test]
     #[ignore]
     fn desktop_duplication_matches_graphics_capture() {
+        // Every screen, a turned one included, comes out as Windows Graphics Capture sees it.
+        for monitor in Monitor::enumerate().unwrap() {
+            duplication_matches(monitor);
+        }
         let monitor = Monitor::primary().unwrap();
         let screen = windows::Win32::Graphics::Gdi::HMONITOR(monitor.as_raw_hmonitor());
 
+        // A thumbnail: one picture, then the thread ends by itself.
+        let (flags, received, _) = test_flags(true, 30);
+        let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
+        assert!(received.recv_timeout(Duration::from_millis(500)).is_ok());
+        let ending = Instant::now();
+        drop(duplication);
+        assert!(ending.elapsed() < Duration::from_millis(200));
+
+        // A screen that can't be duplicated hands the flags back, and Windows Graphics
+        // Capture shares with them instead.
+        let (flags, received, _) = test_flags(true, 30);
+        let gone = windows::Win32::Graphics::Gdi::HMONITOR(std::ptr::dangling_mut());
+        let Err(refused) = duplication::start(gone, flags) else {
+            panic!("a screen that doesn't exist was duplicated");
+        };
+        let (reason, flags) = *refused;
+        assert_eq!(reason, "the screen is gone");
+        let control = start_item(monitor, false, flags, &AtomicBool::new(false)).unwrap();
+        assert!(received.recv_timeout(Duration::from_secs(1)).is_ok());
+        let _ = control.stop();
+
+        // A running share: pictures keep coming at the frame rate while the screen changes,
+        // the pointer is drawn in, and stopping is quick.
+        let (mut flags, received, stop) = test_flags(false, 30);
+        flags.pointer = Some(cursor::Pointer::new(monitor.pointer_target()));
+        let pending = flags.pending.clone();
+        let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
+        let mut count = 0;
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            if received.recv_timeout(Duration::from_millis(50)).is_ok() {
+                count += 1;
+                pending.store(false, Ordering::Release);
+            }
+        }
+        let stopping = Instant::now();
+        drop(duplication);
+        println!("{count} pictures in 2 s; stopped in {:?}", stopping.elapsed());
+        assert!(count >= 1);
+        assert!(stopping.elapsed() < Duration::from_millis(500));
+        assert!(!stop.load(Ordering::Acquire), "the share ended by itself");
+    }
+
+    /// Desktop Duplication and Windows Graphics Capture of `monitor` at once give the same
+    /// picture.
+    fn duplication_matches(monitor: Monitor) {
+        let screen = windows::Win32::Graphics::Gdi::HMONITOR(monitor.as_raw_hmonitor());
         // Both ways at once, compared frame by frame: whatever moves on the screen (a video, a
         // clock) differs between two pictures taken apart, so the closest pair counts.
         let differing = |a: &RawFrame, b: &RawFrame| {
@@ -1060,47 +1111,6 @@ mod tests {
         );
         assert!(closest < 0.02, "the pictures differ in {:.1}% of pixels", closest * 100.0);
 
-        // A thumbnail: one picture, then the thread ends by itself.
-        let (flags, received, _) = test_flags(true, 30);
-        let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
-        assert!(received.recv_timeout(Duration::from_millis(500)).is_ok());
-        let ending = Instant::now();
-        drop(duplication);
-        assert!(ending.elapsed() < Duration::from_millis(200));
-
-        // A screen that can't be duplicated hands the flags back, and Windows Graphics
-        // Capture shares with them instead.
-        let (flags, received, _) = test_flags(true, 30);
-        let gone = windows::Win32::Graphics::Gdi::HMONITOR(std::ptr::dangling_mut());
-        let Err(refused) = duplication::start(gone, flags) else {
-            panic!("a screen that doesn't exist was duplicated");
-        };
-        let (reason, flags) = *refused;
-        assert_eq!(reason, "the screen is gone");
-        let control = start_item(monitor, false, flags, &AtomicBool::new(false)).unwrap();
-        assert!(received.recv_timeout(Duration::from_secs(1)).is_ok());
-        let _ = control.stop();
-
-        // A running share: pictures keep coming at the frame rate while the screen changes,
-        // the pointer is drawn in, and stopping is quick.
-        let (mut flags, received, stop) = test_flags(false, 30);
-        flags.pointer = Some(cursor::Pointer::new(monitor.pointer_target()));
-        let pending = flags.pending.clone();
-        let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
-        let mut count = 0;
-        let until = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < until {
-            if received.recv_timeout(Duration::from_millis(50)).is_ok() {
-                count += 1;
-                pending.store(false, Ordering::Release);
-            }
-        }
-        let stopping = Instant::now();
-        drop(duplication);
-        println!("{count} pictures in 2 s; stopped in {:?}", stopping.elapsed());
-        assert!(count >= 1);
-        assert!(stopping.elapsed() < Duration::from_millis(500));
-        assert!(!stop.load(Ordering::Acquire), "the share ended by itself");
     }
 
     #[test]

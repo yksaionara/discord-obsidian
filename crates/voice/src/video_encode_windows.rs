@@ -6,7 +6,10 @@
 // RustCord changes: screen sharing only (the camera's Baseline profile and I420 entry
 // point removed); `Config` moved here from `video_encode.rs`; the keyframe interval comes
 // from the caller; a half-second rate-control buffer bounds keyframe size; a picture over
-// the transport limit is reported as `OVERSIZED` (dropped) instead of a failed encoder.
+// the transport limit is reported as `OVERSIZED` (dropped) instead of a failed encoder;
+// every hardware encoder Windows lists is tried, the screen's graphics card's first; a
+// picture is handed in (`submit`) and its output taken (`take`) separately, so the next
+// picture is converted while the GPU encodes the last.
 //! Bounded Media Foundation hardware H.264 encoder for Windows screen sharing.
 // Media Foundation is a COM API: every call below goes through the `windows` crate's
 // unsafe bindings. Each block states the invariant it relies on.
@@ -87,10 +90,21 @@ pub(crate) struct Encoder {
     frame: i64,
     duration: i64,
     need_input: usize,
-    have_output: usize,
+    /// Pictures handed in whose output hasn't been taken by `take` yet.
+    in_flight: usize,
+    /// Outputs the encoder gave, oldest first, for `take`.
+    ready: std::collections::VecDeque<Output>,
     provides_samples: bool,
     max_bytes: usize,
     max_buffer_bytes: usize,
+}
+
+/// What the encoder made of one picture.
+pub(crate) enum Output {
+    /// An H.264 access unit, and whether it's a keyframe.
+    Picture(Vec<u8>, bool),
+    /// Over `Config::max_bytes`, dropped; the encoder itself is fine.
+    Oversized,
 }
 
 struct Activated(IMFActivate);
@@ -105,13 +119,70 @@ impl Drop for Activated {
 }
 
 impl Encoder {
+    /// The first of the GPU encoders Windows lists that takes `config`, those of the graphics
+    /// card driving a screen first. A PC can list encoders that don't start: an AMD one left
+    /// registered by a processor's switched-off graphics came first on an NVIDIA PC, and
+    /// taking only the first sent every share to OpenH264.
     pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
-        let runtime = Runtime::open()?;
-        // SAFETY: Media Foundation owns returned COM objects; the activation array is cleared
-        // before its CoTaskMem allocation is released.
+        let mut runtime = Some(Runtime::open()?);
+        let mut refused = UNAVAILABLE;
+        // SAFETY: each candidate is a COM object Media Foundation handed out; it is set up or
+        // shut down (Activated's Drop) before the next is tried.
+        for (activate, name) in unsafe { hardware_encoders()? } {
+            let Some(held) = runtime.take() else { break };
+            match unsafe { Self::open(Activated(activate), config, held) } {
+                Ok(encoder) => {
+                    log::info!("Go Live: encoding on {name}");
+                    return Ok(encoder);
+                }
+                Err((error, held)) => {
+                    log::info!("Go Live: {name} refused the share ({error})");
+                    refused = error;
+                    runtime = Some(held);
+                }
+            }
+        }
+        Err(refused)
+    }
+
+    /// Sets one encoder up for `config`; a refusal hands the runtime back for the next.
+    unsafe fn open(
+        activate: Activated,
+        config: Config,
+        runtime: Runtime,
+    ) -> Result<Self, (&'static str, Runtime)> {
+        // SAFETY: as `new` says.
+        match unsafe { Self::setup(&activate, config) } {
+            Ok((transform, codec, events, provides_samples, max_buffer_bytes)) => Ok(Self {
+                transform,
+                events,
+                codec,
+                _activate: activate,
+                _runtime: runtime,
+                frame: 0,
+                duration: 10_000_000 / i64::from(config.fps),
+                max_bytes: config.max_bytes,
+                max_buffer_bytes,
+                need_input: 0,
+                in_flight: 0,
+                ready: std::collections::VecDeque::with_capacity(2),
+                provides_samples,
+            }),
+            Err(error) => {
+                drop(activate);
+                Err((error, runtime))
+            }
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    unsafe fn setup(
+        activate: &Activated,
+        config: Config,
+    ) -> Result<(IMFTransform, ICodecAPI, IMFMediaEventGenerator, bool, usize), &'static str> {
+        // SAFETY: Media Foundation owns returned COM objects, used on this thread only.
         unsafe {
-            let activate = Activated(hardware_encoder()?);
-            let transform: IMFTransform = activate.0.ActivateObject().map_err(|_| UNAVAILABLE)?;
+            let transform: IMFTransform = activate.0.ActivateObject().map_err(|_| NOT_STARTED)?;
             let attributes = transform.GetAttributes().map_err(|_| UNAVAILABLE)?;
             if attributes.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 0 {
                 return Err(UNAVAILABLE);
@@ -202,20 +273,7 @@ impl Encoder {
             transform
                 .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
                 .map_err(|_| NOT_STARTED)?;
-            Ok(Self {
-                transform,
-                events,
-                codec,
-                _activate: activate,
-                _runtime: runtime,
-                frame: 0,
-                duration: 10_000_000 / i64::from(config.fps),
-                max_bytes: config.max_bytes,
-                max_buffer_bytes,
-                need_input: 0,
-                have_output: 0,
-                provides_samples,
-            })
+            Ok((transform, codec, events, provides_samples, max_buffer_bytes))
         }
     }
 
@@ -228,26 +286,16 @@ impl Encoder {
         }
     }
 
-    /// Encode one `length`-byte NV12 picture that `fill` writes into the native buffer.
-    pub(crate) fn encode_with(
+    /// Hands in one `length`-byte NV12 picture that `fill` writes into the native buffer. Its
+    /// output comes from `take`: the GPU encodes it while the next picture is prepared.
+    pub(crate) fn submit(
         &mut self,
         length: usize,
         force_keyframe: bool,
         fill: impl FnOnce(&mut [u8]) -> Result<(), &'static str>,
-    ) -> Result<(Vec<u8>, bool), &'static str> {
-        self.wait_for_input()?;
-        if force_keyframe {
-            // SAFETY: Codec control is called on the owning worker before this input sample.
-            unsafe {
-                self.codec
-                    // Microsoft specifies ULONG (VT_UI4), not VARIANT_BOOL. A rejected
-                    // command otherwise silently sends camera and screen share to software.
-                    .SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force_keyframe_value())
-                    .map_err(|_| FAILED)?;
-            }
-        }
+    ) -> Result<(), &'static str> {
         // SAFETY: The allocation is exactly the validated NV12 size; Lock is balanced by Unlock.
-        unsafe {
+        let sample = unsafe {
             let native_length = u32::try_from(length).map_err(|_| FAILED)?;
             let buffer = MFCreateMemoryBuffer(native_length).map_err(|_| FAILED)?;
             let mut data = std::ptr::null_mut();
@@ -259,6 +307,8 @@ impl Encoder {
                 let _ = buffer.Unlock();
                 return Err(FAILED);
             }
+            // Filled (the conversion of the captured picture) while the GPU still encodes
+            // the one before: the encoder asks for the next picture only once it's done.
             let destination = std::slice::from_raw_parts_mut(data, length);
             if fill(destination).is_err() {
                 let _ = buffer.Unlock();
@@ -274,30 +324,53 @@ impl Encoder {
             sample
                 .SetSampleDuration(self.duration)
                 .map_err(|_| FAILED)?;
+            sample
+        };
+        self.pump(|encoder| encoder.need_input != 0, true)?;
+        self.need_input -= 1;
+        // SAFETY: Codec control and input stay on the owning worker; the keyframe command
+        // goes just before the sample it's for.
+        unsafe {
+            if force_keyframe {
+                self.codec
+                    // Microsoft specifies ULONG (VT_UI4), not VARIANT_BOOL. A rejected
+                    // command otherwise silently sends camera and screen share to software.
+                    .SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force_keyframe_value())
+                    .map_err(|_| FAILED)?;
+            }
             self.frame += 1;
             self.transform
                 .ProcessInput(0, &sample, 0)
                 .map_err(|_| FAILED)?;
         }
-        self.wait_for_output()?;
-        self.take_output()
-    }
-
-    fn wait_for_input(&mut self) -> Result<(), &'static str> {
-        self.wait_until(|encoder| encoder.need_input != 0)?;
-        self.need_input -= 1;
+        self.in_flight += 1;
         Ok(())
     }
 
-    fn wait_for_output(&mut self) -> Result<(), &'static str> {
-        self.wait_until(|encoder| encoder.have_output != 0)?;
-        self.have_output -= 1;
-        Ok(())
+    /// The oldest picture's output: None while it's still being encoded, unless `wait`.
+    pub(crate) fn take(&mut self, wait: bool) -> Result<Option<Output>, &'static str> {
+        if self.in_flight == 0 {
+            return Ok(None);
+        }
+        self.pump(|encoder| !encoder.ready.is_empty(), wait)?;
+        let output = self.ready.pop_front();
+        if output.is_some() {
+            self.in_flight -= 1;
+        }
+        Ok(output)
     }
 
-    fn wait_until(&mut self, ready: impl Fn(&Self) -> bool) -> Result<(), &'static str> {
+    /// Pictures handed in whose output hasn't been taken yet.
+    pub(crate) fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+
+    /// Answers the encoder's events (an output is taken as soon as it's there) until `done`;
+    /// without `wait`, only those already in. A quarter second without the event awaited is
+    /// a stuck encoder.
+    fn pump(&mut self, done: impl Fn(&Self) -> bool, wait: bool) -> Result<(), &'static str> {
         let deadline = Instant::now() + Duration::from_millis(250);
-        while !ready(self) {
+        while !done(self) {
             // SAFETY: Event polling stays on the worker that owns this MFT.
             let event = unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) };
             match event {
@@ -307,16 +380,28 @@ impl Encoder {
                     }
                     match event.GetType().map_err(|_| FAILED)? as i32 {
                         kind if kind == METransformNeedInput.0 => self.need_input += 1,
-                        kind if kind == METransformHaveOutput.0 => self.have_output += 1,
+                        kind if kind == METransformHaveOutput.0 => {
+                            let output = match self.take_output() {
+                                Ok((data, keyframe)) => Output::Picture(data, keyframe),
+                                Err(OVERSIZED) => Output::Oversized,
+                                Err(error) => return Err(error),
+                            };
+                            self.ready.push_back(output);
+                        }
                         kind if kind == MEError.0 => return Err(FAILED),
                         _ => {}
                     }
                 },
                 Err(error) if error.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                    if !wait {
+                        return Ok(());
+                    }
                     if Instant::now() >= deadline {
                         return Err(FAILED);
                     }
-                    std::thread::sleep(Duration::from_millis(1));
+                    // A frame takes the GPU a couple of milliseconds: a short nap answers
+                    // within a tenth of one, where a millisecond's added most of one a frame.
+                    std::thread::sleep(Duration::from_micros(100));
                 }
                 Err(_) => return Err(FAILED),
             }
@@ -383,7 +468,10 @@ impl Drop for Encoder {
     }
 }
 
-unsafe fn hardware_encoder() -> Result<IMFActivate, &'static str> {
+/// Every hardware H.264 encoder Windows lists, with its name: those whose vendor makes a
+/// graphics card driving a screen first, in Windows' order otherwise.
+unsafe fn hardware_encoders() -> Result<Vec<(IMFActivate, String)>, &'static str> {
+    let screens = display_vendors();
     unsafe {
         let input = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
@@ -407,18 +495,63 @@ unsafe fn hardware_encoder() -> Result<IMFActivate, &'static str> {
         if entries.is_null() {
             return Err(UNAVAILABLE);
         }
-        if count == 0 {
-            CoTaskMemFree(Some(entries.cast()));
-            return Err(UNAVAILABLE);
-        }
-        let entries_slice = std::slice::from_raw_parts_mut(entries, count as usize);
-        let selected = entries_slice.first_mut().and_then(Option::take);
-        for entry in entries_slice {
-            *entry = None;
-        }
+        let listed = std::slice::from_raw_parts_mut(entries, count as usize);
+        let mut found: Vec<(IMFActivate, String)> = listed
+            .iter_mut()
+            .filter_map(Option::take)
+            .map(|activate| {
+                let name = attribute_text(&activate, &MFT_FRIENDLY_NAME_Attribute)
+                    .unwrap_or_else(|| "the GPU's H.264 encoder".to_owned());
+                (activate, name)
+            })
+            .collect();
         CoTaskMemFree(Some(entries.cast()));
-        selected.ok_or(UNAVAILABLE)
+        // A stable sort: Windows' order stays within each group.
+        found.sort_by_key(|(activate, _)| {
+            let vendor = attribute_text(activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+            !vendor.is_some_and(|vendor| screens.iter().any(|id| vendor_matches(&vendor, *id)))
+        });
+        if found.is_empty() { Err(UNAVAILABLE) } else { Ok(found) }
     }
+}
+
+/// An encoder's vendor attribute ("VEN_10DE") names the PCI vendor `id`.
+fn vendor_matches(vendor: &str, id: u32) -> bool {
+    vendor
+        .trim()
+        .to_ascii_uppercase()
+        .strip_prefix("VEN_")
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        == Some(id)
+}
+
+/// The PCI vendors of the graphics cards with a screen attached.
+fn display_vendors() -> Vec<u32> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut vendors = Vec::new();
+    // SAFETY: DXGI calls on a factory this function holds; descriptions are plain values.
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return vendors };
+        let mut index = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(index) {
+            index += 1;
+            if adapter.EnumOutputs(0).is_ok()
+                && let Ok(desc) = adapter.GetDesc1()
+            {
+                vendors.push(desc.VendorId);
+            }
+        }
+    }
+    vendors
+}
+
+/// A string attribute of an encoder's listing.
+fn attribute_text(activate: &IMFActivate, key: &windows::core::GUID) -> Option<String> {
+    let mut text = [0u16; 128];
+    let mut length = 0;
+    // SAFETY: the buffer and its length are this function's; the call writes within them.
+    unsafe { activate.GetString(key, &mut text, Some(&mut length)) }.ok()?;
+    Some(String::from_utf16_lossy(text.get(..length as usize)?))
 }
 
 unsafe fn video_type(
@@ -478,6 +611,100 @@ fn sample_bytes(sample: &IMFSample, max_bytes: usize) -> Result<Vec<u8>, &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_vendors_match_graphics_cards() {
+        assert!(vendor_matches("VEN_10DE", 0x10de));
+        assert!(vendor_matches("ven_1002", 0x1002));
+        assert!(!vendor_matches("VEN_1002", 0x10de));
+        assert!(!vendor_matches("", 0x10de));
+    }
+
+    /// The share's encoder opens on this PC's GPU, whichever encoders Windows lists first:
+    /// `cargo test -p voice --lib -- --ignored --nocapture gpu_encoder_opens`.
+    #[test]
+    #[ignore = "needs a GPU with an H.264 encoder"]
+    fn gpu_encoder_opens() {
+        for (activate, name) in unsafe { hardware_encoders().unwrap() } {
+            let vendor = attribute_text(&activate, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
+            eprintln!("listed: {name} ({vendor:?})");
+        }
+        let config = Config {
+            width: 1920,
+            height: 1080,
+            fps: 240,
+            bit_rate: 17_500_000,
+            max_bytes: crate::screen::MAX_ENCODED_BYTES,
+            keyframe_interval: 240 * 60,
+            tuned: true,
+        };
+        Encoder::new(config).unwrap();
+    }
+
+
+    /// How fast the GPU encoder takes a share's frames:
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture gpu_encoder_speed`.
+    #[test]
+    #[ignore = "needs a GPU with an H.264 encoder"]
+    fn gpu_encoder_speed() {
+        for (width, height) in [(1920u32, 1080u32), (2560, 1440)] {
+            let config = Config {
+                width,
+                height,
+                fps: 240,
+                bit_rate: 17_500_000,
+                max_bytes: crate::screen::MAX_ENCODED_BYTES,
+                keyframe_interval: 240 * 60,
+                tuned: true,
+            };
+            let mut encoder = Encoder::new(config).unwrap();
+            let length = (width * height * 3 / 2) as usize;
+            let frames = 480u32;
+            let (mut bytes, mut pictures) = (0usize, 0u32);
+            let started = Instant::now();
+            let mut count = |output: Option<Output>| {
+                if let Some(Output::Picture(data, _)) = output {
+                    pictures += 1;
+                    bytes += data.len();
+                }
+            };
+            // As a share runs: one picture encodes while the next is prepared.
+            for frame in 0..frames {
+                encoder
+                    .submit(length, frame == 0, |nv12| {
+                        // A game-like picture: smooth shading that pans, with a sharp-edged
+                        // box moving across it (filled a row at a time, as a conversion is).
+                        let (luma, chroma) = nv12.split_at_mut((width * height) as usize);
+                        for (y, row) in luma.chunks_exact_mut(width as usize).enumerate() {
+                            let base = y as u32 / 6 + frame * 6 / 8;
+                            for (x, value) in row.iter_mut().enumerate() {
+                                *value = ((base + x as u32 / 8) % 200) as u8 + 16;
+                            }
+                            if y % 400 < 200 {
+                                let left = (frame * 9 % width) as usize;
+                                let right = (left + 200).min(width as usize);
+                                row[left..right].fill(235);
+                            }
+                        }
+                        chroma.fill(128);
+                        Ok(())
+                    })
+                    .unwrap();
+                let wait = encoder.in_flight() > 1;
+                count(encoder.take(wait).unwrap());
+            }
+            while encoder.in_flight() > 0 {
+                count(encoder.take(true).unwrap());
+            }
+            let each = started.elapsed() / frames;
+            eprintln!(
+                "{width}x{height}: {each:?} a frame ({:.0} fps), {pictures} pictures, {:.1} Mbit/s at 240 fps",
+                1.0 / each.as_secs_f64(),
+                bytes as f64 * 8.0 * 240.0 / f64::from(pictures.max(1)) / 1e6
+            );
+        }
+    }
+
     #[test]
     fn larger_native_buffer_does_not_relax_encoded_sample_limit() {
         let _runtime = Runtime::open().unwrap();
