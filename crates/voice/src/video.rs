@@ -549,6 +549,66 @@ mod tests {
         rate.target
     }
 
+    /// A minute of a 1080p stream as Discord's server sees it, second by second: `viewers`
+    /// each ask for every lost packet again in every report (20 a second) until it comes,
+    /// and the server's receiver reports carry its running totals. Returns the target each
+    /// second. Lost packets are spread evenly (`lost_per_mille` of those sent).
+    fn stream(viewers: u32, lost_per_mille: u32, seconds: u32) -> Vec<u32> {
+        let mut now = Instant::now();
+        let mut rate = Rate::new(17_500_000, now);
+        let (mut sequence, mut lost_total) = (0u32, 0u32);
+        let mut targets = Vec::new();
+        // The last five slices' losses, still being asked for.
+        let mut asked: VecDeque<Vec<u16>> = VecDeque::new();
+        for _ in 0..seconds {
+            // The encoder at a constant bitrate sends its target, in 1200-byte packets, in
+            // 20 slices of 50 ms.
+            let packets = rate.target / (1200 * 8);
+            for slice in 0..20 {
+                let mut lost = Vec::new();
+                for _ in 0..packets / 20 {
+                    rate.sent(1200);
+                    sequence += 1;
+                    if sequence % 1000 < lost_per_mille {
+                        lost.push(sequence as u16);
+                        lost_total += 1;
+                    }
+                }
+                // Each viewer asks for this slice's losses and the last four slices' again
+                // (resends take a while to arrive), one NACK per viewer per report.
+                asked.push_back(lost);
+                if asked.len() > 5 {
+                    asked.pop_front();
+                }
+                for _ in 0..viewers {
+                    for lost in &asked {
+                        rate.observe(None, None, lost);
+                    }
+                }
+                if slice % 5 == 0 {
+                    rate.observe(Some(0), Some((lost_total, sequence)), &[]);
+                }
+            }
+            now += Duration::from_secs(1);
+            rate.tick(now);
+            targets.push(rate.target);
+        }
+        targets
+    }
+
+    /// A clean line (0.5% lost) watched by four viewers climbs to the cap in about 20 s and
+    /// stays; 20% real loss takes it down. (Counting each viewer's request for a packet
+    /// held such a stream at its 0.5 Mbit/s floor.)
+    #[test]
+    fn a_watched_stream_on_a_clean_line_reaches_its_cap() {
+        let clean = stream(4, 5, 60);
+        let first_cap = clean.iter().position(|&t| t == 17_500_000).expect("never reached the cap");
+        assert!(first_cap <= 25, "reached the cap after {first_cap} s");
+        assert!(clean[first_cap..].iter().all(|&t| t == 17_500_000), "fell from the cap");
+        let lossy = stream(4, 200, 20);
+        assert!(*lossy.last().unwrap() < 4_000_000, "20% lost kept {}", lossy.last().unwrap());
+    }
+
     /// The same lost packets asked for by several viewers, again and again, count once; and
     /// the server's running totals give its loss.
     #[test]

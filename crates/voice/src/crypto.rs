@@ -1021,6 +1021,8 @@ mod tests {
         report[4] = 32;
         let mut compound = rtcp(201, 1, &[&9u32.to_be_bytes()[..], &report].concat());
         report[4] = 64;
+        report[5..8].copy_from_slice(&[0, 1, 7]); // 263 lost so far
+        report[8..12].copy_from_slice(&70_000u32.to_be_bytes()); // highest, extended
         compound.extend(rtcp(200, 1, &[&[0; 24][..], &report].concat()));
         compound.extend(rtcp(
             206,
@@ -1041,6 +1043,7 @@ mod tests {
         assert!(feedback.keyframe);
         assert_eq!(feedback.nacks, [65535, 0, 1]);
         assert_eq!(feedback.loss, Some(64));
+        assert_eq!(feedback.totals, Some((263, 70_000)));
         assert_eq!(feedback.bitrate, Some(500));
         let unrelated = crypto.feedback(&packet, 43).unwrap();
         assert!(!unrelated.keyframe && unrelated.nacks.is_empty());
