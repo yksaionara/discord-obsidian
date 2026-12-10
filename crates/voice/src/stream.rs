@@ -881,7 +881,7 @@ pub(crate) async fn run_stream(
                 if let Some(video) = &video && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc) {
                     if announced && dave.ready && !dave.transitioning() && video.ready.load(Ordering::Acquire) {
                         let now = Instant::now();
-                        rate.observe(feedback.loss, feedback.nacks.len());
+                        rate.observe(feedback.loss, feedback.totals, &feedback.nacks);
                         let missing = if rtx_ssrc != 0 {
                             history.request(&feedback.nacks, now)
                         } else {

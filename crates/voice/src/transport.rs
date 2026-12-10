@@ -357,7 +357,7 @@ fn camera_feedback(
     next_keyframe: &mut Instant,
 ) {
     let now = Instant::now();
-    rate.observe(feedback.loss, feedback.nacks.len());
+    rate.observe(feedback.loss, feedback.totals, &feedback.nacks);
     let missing = if rtx_ssrc != 0 { history.request(&feedback.nacks, now) } else { !feedback.nacks.is_empty() };
     if feedback.keyframe || missing {
         video.stats.keyframe_request();

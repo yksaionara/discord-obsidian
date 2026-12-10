@@ -139,8 +139,9 @@ const CEILING_HOLD: f64 = 0.9;
 /// How a stream's bitrate follows the packets lost on the way, as libwebrtc's loss-based
 /// estimate does in Discord's client: from [`START_BITRATE`] it grows 8% a second while
 /// under 2% of packets are lost, up to the cap for the stream's quality, holds between 2%
-/// and 10%, and above that drops by half the fraction lost. Loss is the larger of the
-/// server's receiver reports and the share of packets viewers asked for again.
+/// and 10%, and above that drops by half the fraction lost. Loss is the larger of what the
+/// server's receiver reports count (from their running totals) and the share of packets
+/// viewers asked for again, each packet once however many viewers asked or how often.
 ///
 /// It grows only while the encoder uses what it has (at most one and a half times what
 /// was sent in the last second), so a calm screen doesn't run its target up and then
@@ -157,8 +158,15 @@ pub(crate) struct Rate {
     ceiling: Option<u32>,
     /// Seconds in a row with hardly any loss.
     clear: u32,
+    /// The latest report's fraction lost, used until running totals span a second.
     reported: Option<u8>,
-    nacked: u32,
+    /// The server's last running totals (packets lost, highest sequence number), and the
+    /// packets expected and lost by them since the last tick.
+    totals: Option<(u32, u32)>,
+    expected: u64,
+    lost: u64,
+    /// The packets viewers asked for again since the last tick, each once.
+    nacked: std::collections::HashSet<u16>,
     sent_packets: u32,
     sent_bytes: u64,
     /// Seconds since the rate was last logged, and the most lost (as a fraction) and sent
@@ -178,7 +186,10 @@ impl Rate {
             ceiling: None,
             clear: 0,
             reported: None,
-            nacked: 0,
+            totals: None,
+            expected: 0,
+            lost: 0,
+            nacked: std::collections::HashSet::new(),
             sent_packets: 0,
             sent_bytes: 0,
             logged: 0,
@@ -186,12 +197,24 @@ impl Rate {
             most_sent: 0.0,
         }
     }
-    /// A receiver report's fraction lost (/256), and resend requests for `nacks` packets.
-    pub fn observe(&mut self, loss: Option<u8>, nacks: usize) {
+    /// A receiver report's fraction lost (/256) and running totals, and the packets
+    /// `nacks` asked for again.
+    pub fn observe(&mut self, loss: Option<u8>, totals: Option<(u32, u32)>, nacks: &[u16]) {
         if let Some(loss) = loss {
             self.reported = Some(self.reported.map_or(loss, |old| old.max(loss)));
         }
-        self.nacked = self.nacked.saturating_add(nacks as u32);
+        if let Some((lost, highest)) = totals {
+            if let Some((before_lost, before_highest)) = self.totals {
+                let expected = highest.wrapping_sub(before_highest);
+                // Out of order, or the server started counting again.
+                if expected < 1 << 20 {
+                    self.expected += u64::from(expected);
+                    self.lost += u64::from(lost.saturating_sub(before_lost).min(expected));
+                }
+            }
+            self.totals = Some((lost, highest));
+        }
+        self.nacked.extend(nacks);
     }
     /// A media packet of `bytes` went out.
     pub fn sent(&mut self, bytes: usize) {
@@ -204,11 +227,18 @@ impl Rate {
             return None;
         }
         self.at = now;
-        let reported = self.reported.take().map(|l| f64::from(l) / 256.0);
+        let fraction = self.reported.take().map(|l| f64::from(l) / 256.0);
+        let reported = if self.expected >= u64::from(LOSS_SAMPLE) {
+            Some(self.lost as f64 / self.expected as f64)
+        } else {
+            fraction
+        };
+        self.expected = 0;
+        self.lost = 0;
         let nacked = (self.sent_packets >= LOSS_SAMPLE)
-            .then(|| (f64::from(self.nacked) / f64::from(self.sent_packets)).min(1.0));
+            .then(|| (self.nacked.len() as f64 / f64::from(self.sent_packets)).min(1.0));
         let sent_bps = self.sent_bytes as f64 * 8.0 / elapsed.as_secs_f64();
-        self.nacked = 0;
+        self.nacked.clear();
         self.sent_packets = 0;
         self.sent_bytes = 0;
         let loss = match (reported, nacked) {
@@ -512,10 +542,40 @@ mod tests {
         for _ in 0..packets {
             rate.sent(1200);
         }
-        rate.observe(None, nacks);
+        let asked: Vec<u16> = (0..nacks as u16).collect();
+        rate.observe(None, None, &asked);
         *now += Duration::from_secs(1);
         rate.tick(*now);
         rate.target
+    }
+
+    /// The same lost packets asked for by several viewers, again and again, count once; and
+    /// the server's running totals give its loss.
+    #[test]
+    fn a_packet_asked_for_again_counts_once() {
+        let mut now = Instant::now();
+        let mut rate = Rate::new(17_500_000, now);
+        for _ in 0..1000 {
+            rate.sent(1200);
+        }
+        // Five viewers, ten times each, ask for the same 20 packets: 2% lost, not 100%.
+        let asked: Vec<u16> = (0..20).collect();
+        for _ in 0..50 {
+            rate.observe(None, None, &asked);
+        }
+        now += Duration::from_secs(1);
+        rate.tick(now);
+        assert_eq!(rate.target, 4_000_000, "2% holds the rate");
+
+        // Totals: 3 of 1000 lost, though one report's fraction said 50%.
+        rate.observe(Some(128), Some((10, 5000)), &[]);
+        rate.observe(None, Some((13, 6000)), &[]);
+        for _ in 0..1000 {
+            rate.sent(1200);
+        }
+        now += Duration::from_secs(1);
+        rate.tick(now);
+        assert!(rate.target > 4_000_000, "0.3% lost lets it grow");
     }
 
     #[test]

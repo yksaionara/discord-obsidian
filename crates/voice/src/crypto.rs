@@ -73,6 +73,9 @@ pub(crate) struct Feedback {
     pub keyframe: bool,
     pub nacks: Vec<u16>,
     pub loss: Option<u8>,
+    /// The server's running totals: packets lost (24 bits) and the highest sequence number
+    /// received, extended.
+    pub totals: Option<(u32, u32)>,
     pub bitrate: Option<u32>,
 }
 impl Encryption {
@@ -184,6 +187,10 @@ impl Encryption {
                         if report[..4] == video_ssrc.to_be_bytes() {
                             feedback.loss =
                                 Some(feedback.loss.map_or(report[4], |loss| loss.max(report[4])));
+                            let lost = u32::from_be_bytes([0, report[5], report[6], report[7]]);
+                            let highest =
+                                u32::from_be_bytes([report[8], report[9], report[10], report[11]]);
+                            feedback.totals = Some((lost, highest));
                         }
                     }
                 }
