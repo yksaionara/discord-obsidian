@@ -672,8 +672,21 @@ fn hardware_config(settings: Settings, bitrate: u32, plain: bool) -> hardware::C
         bit_rate: bitrate,
         max_bytes: MAX_ENCODED_BYTES,
         keyframe_interval: settings.fps * if plain { 5 } else { KEYFRAME_SECONDS },
+        buffer_bits: rate_buffer_bits(settings),
         tuned: !plain,
     }
+}
+
+/// The GPU encoder's rate-control buffer: four frames at the quality's top bitrate, at most
+/// an eighth of a second. What it sends then stays within about a tenth of its target in any
+/// tenth of a second, and a scene change after a calm picture (a game's menu, then a round)
+/// comes out a little softer for a few frames instead of as one frame of half a megabyte,
+/// which the network loses. The encoder keeps its opening size as the bitrate moves, so it's
+/// sized for the top: four frames there, a few more while the rate control is lower.
+#[cfg(target_os = "windows")]
+fn rate_buffer_bits(settings: Settings) -> u32 {
+    let bits = u64::from(settings.bit_rate()) * 4 / u64::from(settings.fps.max(32));
+    u32::try_from(bits).unwrap_or(u32::MAX)
 }
 
 #[cfg(target_os = "windows")]
@@ -1180,6 +1193,16 @@ mod tests {
         assert_eq!((super_wide.width, super_wide.height), (3840, 1080));
         assert!(Settings::new(source, (1, 1), quality(720, 30), false).is_err());
         assert!(Settings::new(SourceId::Window(0), (1280, 720), quality(720, 30), false).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_encoders_buffer_holds_four_frames_at_the_top_bitrate() {
+        let source = SourceId::Display(7);
+        let fast = Settings::new(source, (1920, 1080), quality(1080, 240), false).unwrap();
+        assert_eq!(rate_buffer_bits(fast), fast.bit_rate() / 60, "four frames at 240 fps");
+        let slow = Settings::new(source, (1920, 1080), quality(720, 30), false).unwrap();
+        assert_eq!(rate_buffer_bits(slow), slow.bit_rate() / 8, "an eighth of a second at 30 fps");
     }
 
     #[test]

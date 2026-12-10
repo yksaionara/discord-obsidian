@@ -22,9 +22,13 @@ pub(crate) struct Packet {
     pub payload: Vec<u8>,
 }
 
-/// libwebrtc's default: the pacer drains at 2.5x the encoder target, so an average frame
-/// leaves in well under its frame interval while keyframes still avoid a line-rate burst.
-const PACING_FACTOR: f64 = 2.5;
+/// The pacer drains at one and a half times the encoder target: an average frame leaves well
+/// within its frame interval and a keyframe over a few tens of milliseconds, with room for
+/// resends (which share the budget), but nothing goes out in a burst a home uplink drops.
+/// Discord's client was measured pacing at about 1.25x. At libwebrtc's 2.5x, a 1080p240
+/// stream at 15 Mbit/s went out at up to 37 Mbit/s and lost close to half its packets in a
+/// second, after which the rate control held it a third lower for minutes.
+const PACING_FACTOR: f64 = 1.5;
 /// Longest sleep the pacer accounts for. A coarse OS timer (Windows' 15.6 ms default tick)
 /// or a delayed task sends proportionally more on its next wake instead of losing frames.
 const MAX_CATCH_UP: Duration = Duration::from_millis(100);
@@ -131,8 +135,9 @@ const START_BITRATE: u32 = 4_000_000;
 const MIN_BITRATE: u32 = 500_000;
 /// Packets a second needs before resend requests say how much was lost.
 const LOSS_SAMPLE: u32 = 50;
-/// Seconds without loss after which the ceiling heavy loss left rises a tenth.
-const RAISE_CEILING: u32 = 90;
+/// Seconds without loss after which the ceiling heavy loss left rises a tenth, so one burst
+/// of loss holds a stream back for half a minute rather than minutes.
+const RAISE_CEILING: u32 = 30;
 /// The share of that ceiling the bitrate stays under.
 const CEILING_HOLD: f64 = 0.9;
 
@@ -169,10 +174,11 @@ pub(crate) struct Rate {
     nacked: std::collections::HashSet<u16>,
     sent_packets: u32,
     sent_bytes: u64,
-    /// Seconds since the rate was last logged, and the most lost (as a fraction) and sent
-    /// (bit/s) meanwhile.
+    /// Seconds since the rate was last logged, and the most lost (as a fraction: by the
+    /// server's reports, and by viewers' resend requests) and sent (bit/s) meanwhile.
     logged: u32,
-    worst_loss: f64,
+    worst_reported: f64,
+    worst_requested: f64,
     most_sent: f64,
 }
 /// Seconds between log lines of where the rate stands.
@@ -193,7 +199,8 @@ impl Rate {
             sent_packets: 0,
             sent_bytes: 0,
             logged: 0,
-            worst_loss: 0.0,
+            worst_reported: 0.0,
+            worst_requested: 0.0,
             most_sent: 0.0,
         }
     }
@@ -245,19 +252,25 @@ impl Rate {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        self.worst_loss = self.worst_loss.max(loss.unwrap_or(0.0));
+        self.worst_reported = self.worst_reported.max(reported.unwrap_or(0.0));
+        self.worst_requested = self.worst_requested.max(nacked.unwrap_or(0.0));
         self.most_sent = self.most_sent.max(sent_bps);
         self.logged += 1;
         if self.logged >= LOG_EVERY {
+            // The server's reports count what got lost on the way from here; resend requests
+            // also what got lost on the way to a viewer.
             log::info!(
-                "video rate: target {} kbit/s, at most {:.0} kbit/s sent and {:.1}% lost a second over the last {} s",
+                "video rate: target {} kbit/s, at most {:.0} kbit/s sent and {:.1}% lost a second over the last {} s (server {:.1}%, viewers' resend requests {:.1}%)",
                 self.target / 1000,
                 self.most_sent / 1000.0,
-                self.worst_loss * 100.0,
-                self.logged
+                self.worst_reported.max(self.worst_requested) * 100.0,
+                self.logged,
+                self.worst_reported * 100.0,
+                self.worst_requested * 100.0,
             );
             self.logged = 0;
-            self.worst_loss = 0.0;
+            self.worst_reported = 0.0;
+            self.worst_requested = 0.0;
             self.most_sent = 0.0;
         }
         let rate = f64::from(self.target);
@@ -655,10 +668,15 @@ mod tests {
         // 20% lost: down by a tenth, and the ceiling stays below where loss came.
         let lost = second(&mut rate, &mut now, 1000, 200);
         assert_eq!(lost, 15_750_000);
-        for _ in 0..30 {
+        for _ in 0..RAISE_CEILING - 1 {
             second(&mut rate, &mut now, 2000, 0);
         }
         assert_eq!(rate.target, 15_750_000, "held under 90% of where loss came");
+        // Half a minute without loss: the ceiling rises and the rate finds the path again.
+        for _ in 0..3 {
+            second(&mut rate, &mut now, 2000, 0);
+        }
+        assert!(rate.target > 15_750_000, "{}", rate.target);
     }
 
     #[test]

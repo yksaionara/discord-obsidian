@@ -76,6 +76,9 @@ pub(crate) struct Config {
     pub max_bytes: usize,
     /// Pictures between periodic keyframes (GOP length).
     pub keyframe_interval: u32,
+    /// The rate control's buffer, in bits. The encoder keeps the size it opened with when
+    /// the bitrate changes later.
+    pub buffer_bits: u32,
     /// Quality-for-speed by frame rate; without, the encoder's own quality, which every
     /// hardware encoder takes.
     pub tuned: bool,
@@ -216,11 +219,9 @@ impl Encoder {
                 };
                 let _ = codec.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(quality));
             }
-            // Half a second of rate-control buffer (in bits): low latency, and a keyframe
-            // stays well under the transport's frame limit even at 20 Mbit/s.
             let _ = codec.SetValue(
                 &CODECAPI_AVEncCommonBufferSize,
-                &VARIANT::from(config.bit_rate / 2),
+                &VARIANT::from(config.buffer_bits.max(1)),
             );
             let _ = codec.SetValue(
                 &CODECAPI_AVEncMPVDefaultBPictureCount,
@@ -636,6 +637,7 @@ mod tests {
             bit_rate: 17_500_000,
             max_bytes: crate::screen::MAX_ENCODED_BYTES,
             keyframe_interval: 240 * 60,
+            buffer_bits: 17_500_000 * 4 / 240,
             tuned: true,
         };
         Encoder::new(config).unwrap();
@@ -655,6 +657,7 @@ mod tests {
                 bit_rate: 17_500_000,
                 max_bytes: crate::screen::MAX_ENCODED_BYTES,
                 keyframe_interval: 240 * 60,
+                buffer_bits: 17_500_000 * 4 / 240,
                 tuned: true,
             };
             let mut encoder = Encoder::new(config).unwrap();
