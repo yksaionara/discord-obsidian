@@ -134,11 +134,53 @@ impl StreamCard {
 /// How long the "Streaming Now" card stays once the pointer is off both its row and the card.
 const CARD_GRACE: f64 = 0.3;
 
+/// Where the stream popout sits: the window corner it's docked in, and how wide it is.
+#[derive(Clone, Copy)]
+pub struct PopoutPlace {
+    pub right: bool,
+    pub bottom: bool,
+    pub width: f32,
+    /// While it's being dragged: its top-left corner.
+    pub dragged: Option<egui::Pos2>,
+}
+
+impl Default for PopoutPlace {
+    /// Bottom right, Discord's starting place and size.
+    fn default() -> Self {
+        Self { right: true, bottom: true, width: POPOUT_WIDTH, dragged: None }
+    }
+}
+
+/// The popout's starting width, the narrowest it gets, and its gap to the window's edges.
+const POPOUT_WIDTH: f32 = 320.0;
+const POPOUT_MIN_WIDTH: f32 = 224.0;
+const POPOUT_MARGIN: f32 = 16.0;
+
+impl PopoutPlace {
+    /// Its size in `screen` for a stream `aspect` (height over width): its width, at most
+    /// most of the window's and never taller than the window.
+    fn size(&self, screen: Rect, aspect: f32) -> (f32, f32) {
+        let room = (screen.width() - 2.0 * POPOUT_MARGIN) * 0.75;
+        let tall = (screen.height() - 2.0 * POPOUT_MARGIN) * 0.75 / aspect;
+        let width = self.width.min(room).min(tall).max(POPOUT_MIN_WIDTH.min(room));
+        (width, width * aspect)
+    }
+
+    /// Its top-left corner, docked in its corner of `screen`.
+    fn docked(&self, screen: Rect, size: egui::Vec2) -> egui::Pos2 {
+        let x = if self.right { screen.right() - POPOUT_MARGIN - size.x } else { screen.left() + POPOUT_MARGIN };
+        let y = if self.bottom { screen.bottom() - POPOUT_MARGIN - size.y } else { screen.top() + POPOUT_MARGIN };
+        pos2(x, y)
+    }
+}
+
 /// Go Live bits of the UI that aren't a stream themselves.
 #[derive(Default)]
 pub struct GoLiveUi {
     /// The channel list's "Streaming Now" card.
     pub card: Option<StreamCard>,
+    /// Where the stream popout sits.
+    pub popout: PopoutPlace,
     /// Stream preview pictures by stream key: (asked at, picture URL).
     pub previews: HashMap<String, (Instant, Option<String>)>,
     /// Watch this person once the call you're joining is up.
@@ -1133,42 +1175,87 @@ impl RustCord {
     }
 
     /// Discord's stream popout: while you watch a stream and look at something other than
-    /// its call, the stream keeps playing in a small window over the bottom right of the
-    /// app. A click goes back to the call, dragging moves it, and on hover it has the
-    /// stream's controls and Stop Watching. It shows the picture the call view would, so it
-    /// costs no more memory.
+    /// its call, the stream keeps playing in a small window in a corner of the app. Dragged,
+    /// it follows the pointer and, let go, glides to the nearest corner; its inner edges and
+    /// corner resize it, keeping the stream's shape. A click goes back to the call, and on
+    /// hover it has the stream's controls and Stop Watching. It shows the picture the call
+    /// view would, so it costs no more memory.
     pub fn stream_popout_ui(&mut self, ctx: &egui::Context) {
         let Some(w) = self.focused_watch() else { return };
         let (streamer, channel) = (w.streamer, w.channel);
         let on_call = self.showing_call_view() && self.current_channel == Some(channel);
         if on_call || w.fullscreen || self.settings_open {
+            self.golive_ui.popout.dragged = None;
             return;
         }
         self.refresh_frames(ctx);
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return };
         let Some(tex) = w.frame.clone() else { return };
         let (size, muted) = (w.size, w.muted);
-        let width = 320.0_f32;
-        let height = (width * size.1.max(1) as f32 / size.0.max(1) as f32).clamp(120.0, 240.0);
         let screen = ctx.screen_rect();
+        let mut place = self.golive_ui.popout;
+        let aspect = (size.1.max(1) as f32 / size.0.max(1) as f32).clamp(0.25, 2.5);
+        let (width, height) = place.size(screen, aspect);
+        let docked = place.docked(screen, vec2(width, height));
+        let id = egui::Id::new("stream_popout");
+        // Glides to its corner once let go; follows the pointer exactly while dragged.
+        let glide = if place.dragged.is_some() { 0.0 } else { 0.2 };
+        let target = place.dragged.unwrap_or(docked);
+        let at = pos2(
+            ctx.animate_value_with_time(id.with("x"), target.x, glide),
+            ctx.animate_value_with_time(id.with("y"), target.y, glide),
+        );
         let mut back = false;
         let mut stop = false;
         let mut mute = false;
         let mut full = false;
         let mut menu_at = None;
-        egui::Area::new(egui::Id::new("stream_popout"))
+        egui::Area::new(id)
             .order(Order::Foreground)
-            .movable(true)
-            .constrain(true)
-            .default_pos(pos2(screen.right() - width - 24.0, screen.bottom() - height - 96.0))
+            .fixed_pos(at)
+            .constrain(false)
             .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
                 let p = ui.painter();
                 p.rect_filled(rect.expand(1.0), 9.0, Color32::from_black_alpha(120));
                 p.rect_filled(rect, 8.0, Color32::BLACK);
                 let video = fit(rect, size.0 as f32, size.1 as f32);
                 egui::Image::new((tex.id(), video.size())).rounding(8.0).paint_at(ui, video);
-                if ui.rect_contains_pointer(rect) {
+                if resp.drag_started() {
+                    place.dragged = Some(rect.min);
+                }
+                if resp.dragged() {
+                    if let Some(d) = place.dragged.as_mut() {
+                        *d += resp.drag_delta();
+                    }
+                }
+                if resp.drag_stopped() {
+                    if let Some(d) = place.dragged.take() {
+                        let center = d + vec2(width, height) / 2.0;
+                        place.right = center.x > screen.center().x;
+                        place.bottom = center.y > screen.center().y;
+                    }
+                }
+                // The edges and the corner facing the middle of the window resize it; the
+                // corner it's docked in stays put.
+                let (sx, sy) = (if place.right { -1.0 } else { 1.0 }, if place.bottom { -1.0 } else { 1.0 });
+                let inner_x = if place.right { rect.left() } else { rect.right() };
+                let inner_y = if place.bottom { rect.top() } else { rect.bottom() };
+                let grip = 8.0;
+                let handles = [
+                    (Rect::from_center_size(pos2(inner_x, inner_y), vec2(2.0 * grip, 2.0 * grip)), sx, sy, if sx * sy > 0.0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw }),
+                    (Rect::from_x_y_ranges(inner_x - grip / 2.0..=inner_x + grip / 2.0, rect.y_range()), sx, 0.0, CursorIcon::ResizeHorizontal),
+                    (Rect::from_x_y_ranges(rect.x_range(), inner_y - grip / 2.0..=inner_y + grip / 2.0), 0.0, sy, CursorIcon::ResizeVertical),
+                ];
+                for (index, (handle, hx, hy, cursor)) in handles.into_iter().enumerate() {
+                    let r = ui.interact(handle, id.with(("resize", index)), Sense::drag()).on_hover_cursor(cursor);
+                    if r.dragged() {
+                        let delta = r.drag_delta();
+                        let (by_x, by_y) = (hx * delta.x, hy * delta.y / aspect);
+                        place.width = width + if by_x.abs() >= by_y.abs() { by_x } else { by_y };
+                    }
+                }
+                if ui.rect_contains_pointer(rect) && place.dragged.is_none() {
                     let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
                     let name = self.store.nick_in(gid, Some(channel), streamer).or_else(|| self.store.users.get(&streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
                     let bold = FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into()));
@@ -1185,12 +1272,17 @@ impl RustCord {
                     mute = controls.mute;
                     full = controls.fullscreen;
                 }
-                let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Return to Call"));
+                let resp = if place.dragged.is_some() {
+                    resp.on_hover_cursor(CursorIcon::Grabbing)
+                } else {
+                    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Return to Call"))
+                };
                 back = resp.clicked() && !stop && !mute && !full;
                 if resp.secondary_clicked() {
                     menu_at = resp.interact_pointer_pos();
                 }
             });
+        self.golive_ui.popout = place;
         if stop {
             self.stop_watch(streamer);
         } else if full {
@@ -1618,5 +1710,28 @@ mod tests {
         let stats = voice::StreamStats { codec: "H264", width: 2560, height: 1440, fps: 58.7, ..Default::default() };
         assert_eq!(RustCord::quality_label(&stats).as_deref(), Some("1440p 60FPS"));
         assert!(RustCord::quality_label(&voice::StreamStats::default()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod popout_tests {
+    use super::*;
+
+    #[test]
+    fn the_popout_docks_in_corners_and_keeps_its_size_within_the_window() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 900.0));
+        let mut place = PopoutPlace::default();
+        let (w, h) = place.size(screen, 9.0 / 16.0);
+        assert_eq!((w, h), (320.0, 180.0));
+        assert_eq!(place.docked(screen, vec2(w, h)), pos2(1600.0 - 16.0 - 320.0, 900.0 - 16.0 - 180.0));
+        place.right = false;
+        place.bottom = false;
+        assert_eq!(place.docked(screen, vec2(w, h)), pos2(16.0, 16.0));
+        // Too small or too large a width is held within bounds.
+        place.width = 10.0;
+        assert_eq!(place.size(screen, 9.0 / 16.0).0, POPOUT_MIN_WIDTH);
+        place.width = 5000.0;
+        let (w, h) = place.size(screen, 9.0 / 16.0);
+        assert!(w <= (1600.0 - 32.0) * 0.75 && h <= (900.0 - 32.0) * 0.75 + 0.01, "{w}x{h}");
     }
 }

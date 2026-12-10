@@ -1838,7 +1838,9 @@ impl RustCord {
         if let Some((uid, channel, at)) = voice_menu {
             self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
-        if let Some((uid, channel, at, row)) = stream_hover {
+        // Your own stream has no "Streaming Now" card: there's nothing for you to watch in it.
+        let me = self.store.me_id();
+        if let Some((uid, channel, at, row)) = stream_hover.filter(|(uid, ..)| Some(*uid) != me) {
             let seen = self.ctx.input(|i| i.time);
             // A newly hovered streamer moves the card; the same one just keeps it.
             match self.golive_ui.card.as_mut() {

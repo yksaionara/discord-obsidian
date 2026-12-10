@@ -106,7 +106,16 @@ pub struct VoiceSession {
     pub gateway_session: Option<String>,
     /// The outgoing bitrate last handed to the call (`voice_bitrate`).
     pub bitrate_sent: Option<u32>,
+    /// The voice server closed the call on purpose (4014), and when: it does that both when
+    /// you're disconnected and when you're dragged to another channel or the voice server
+    /// changes, so for [`DISCORD_END_GRACE`] a new voice state or voice server takes the
+    /// call there instead of ending it.
+    pub ended_by_discord: Option<(Instant, String)>,
 }
+
+/// How long a call the voice server closed on purpose waits for the move or new voice server
+/// that usually comes with the close (the two arrive on different connections, either first).
+const DISCORD_END_GRACE: Duration = Duration::from_secs(3);
 
 /// The most a voice channel's bitrate counts for at each server boost level, in bit/s
 /// (Discord: 96 kbit/s unboosted, 128 / 256 / 384 at levels 1-3; VIP servers 384).
@@ -610,6 +619,7 @@ impl RustCord {
                 phase: "",
                 gateway_session: None,
                 bitrate_sent: None,
+                ended_by_discord: None,
             });
         }
         if let (Ok(kind), Some(channel), Some(me)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL"), self.current_channel.filter(|_| self.current_guild.is_none()), self.store.me_id()) {
@@ -783,6 +793,7 @@ impl RustCord {
             phase: "",
             gateway_session: self.store.session_id.clone(),
             bitrate_sent: None,
+            ended_by_discord: None,
         });
         // The call's server sends its voice changes one by one from here on,
         // whichever server is open.
@@ -901,8 +912,15 @@ impl RustCord {
                         return;
                     }
                     Some(c) => {
-                        // Moved to another channel by someone: Discord's "moved" sound.
-                        moved = v.connected && v.channel != c;
+                        // Moved to another channel by someone: Discord's "moved" sound, and
+                        // the call follows (the voice server ends the one in the old channel).
+                        let changed = v.channel != c;
+                        moved = changed && (v.connected || v.ended_by_discord.is_some());
+                        if changed && (v.started || v.ended_by_discord.is_some()) && v.rejoin.is_none() {
+                            log::info!("voice: moved to another channel; connecting there");
+                            v.started = false;
+                            v.ended_by_discord = None;
+                        }
                         v.channel = c;
                         if let Some(s) = d["session_id"].as_str() {
                             if v.session_id.is_none() {
@@ -923,6 +941,7 @@ impl RustCord {
                     log::info!("voice: voice server {} after {} ms", endpoint_name(endpoint), v.joined_at.elapsed().as_millis());
                     v.server = Some((token.to_string(), endpoint.to_string()));
                     v.started = false;
+                    v.ended_by_discord = None;
                 } else {
                     log::info!("voice: voice server update without an endpoint (waiting for the next one)");
                 }
@@ -1027,7 +1046,18 @@ impl RustCord {
         }
         let mut wake: Option<Duration> = None;
         let mut timed_out = false;
-        if let Some(v) = self.voice.as_mut() {
+        // The voice server closed the call and neither a move nor a new voice server came:
+        // Discord really disconnected this device.
+        if let Some((at, why)) = self.voice.as_ref().and_then(|v| v.ended_by_discord.clone()) {
+            if now >= at + DISCORD_END_GRACE {
+                log::info!("voice: no move or new voice server followed the close; leaving");
+                let gen = self.voice.as_ref().map_or(0, |v| v.gen);
+                self.on_voice_event(gen, voice::VoiceEvent::Disconnected { reason: Some(why) });
+                return;
+            }
+            wake = Some(at + DISCORD_END_GRACE - now);
+        }
+        if let Some(v) = self.voice.as_mut().filter(|v| v.ended_by_discord.is_none()) {
             if let Some(r) = v.rejoin.as_mut() {
                 match r.left_at {
                     None if now >= r.due => {
@@ -1125,6 +1155,12 @@ impl RustCord {
                     None => {}
                     // Discord ended this device's call on purpose (moved to another device,
                     // disconnected by a moderator, channel deleted): don't fight it.
+                    Some(r) if r.contains("disconnected this device") && v.ended_by_discord.is_none() => {
+                        // Wait a moment for a move or a new voice server (voice_tick).
+                        v.connected = false;
+                        v.ended_by_discord = Some((Instant::now(), r));
+                        self.ctx.request_repaint_after(DISCORD_END_GRACE);
+                    }
                     Some(r) if r.contains("disconnected this device") => {
                         let channel = v.channel;
                         self.voice = None;
