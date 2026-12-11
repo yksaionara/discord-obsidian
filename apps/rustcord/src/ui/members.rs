@@ -2,9 +2,10 @@
 
 use super::{format_timestamp, paint_avatar, paint_status_dot};
 use crate::app::RustCord;
+use crate::features::{OlderThreads, OLDER_THREADS_TAG};
 use crate::store::{ListItem, Store};
 use crate::style::{bold, icon, icon_font};
-use discord::model::{Id, Message, User};
+use discord::model::{Channel, Id, Message, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
 };
@@ -19,7 +20,7 @@ fn rgb(c: u32) -> Color32 {
 impl RustCord {
     pub fn member_list_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
-        let Some(ch) = self.current_channel else { return };
+        let Some(ch) = self.current_channel.map(|c| self.store.member_list_channel(c)) else { return };
         let Some((gid, list_id)) = self.store.list_id_for(ch) else { return };
         // Borrowed, not cloned: this runs every frame.
         let roles: &[discord::model::Role] = self.store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
@@ -58,10 +59,8 @@ impl RustCord {
             // Discord: rows exactly 44 px apart, each group heading 20 px below.
             ui.spacing_mut().item_spacing.y = 0.0;
             let Some(list) = list else {
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| {
-                    ui.spinner();
-                });
+                // Discord's stand-in rows until the list arrives.
+                super::chat_placeholder::user_rows(ui, gid.0, t.text_normal, 32.0, true);
                 return;
             };
             if show_member_count {
@@ -224,21 +223,81 @@ impl RustCord {
         }
     }
 
-    /// The header's Threads popout: the channel's active threads (click one to
-    /// open it) and a Create button, like Discord's.
+    /// Opens the header's Threads popout. Like Discord web's thread browser,
+    /// it asks once per channel (and session) for the channel's older
+    /// threads if you may read its history: the newest 25 by latest activity.
+    pub fn open_threads_popout(&mut self, ch: Id, at: egui::Pos2) {
+        const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+        self.threads_popout = Some((ch, at, self.ctx.cumulative_pass_nr()));
+        let readable = self
+            .store
+            .channels
+            .get(&ch)
+            .and_then(|c| Some((c.guild_id?, self.store.channel_perms(c))))
+            .is_some_and(|(g, p)| p.unwrap_or_else(|| self.store.guild_perms(g)) & READ_MESSAGE_HISTORY != 0);
+        if !readable || self.older_threads.contains_key(&ch) {
+            return;
+        }
+        self.older_threads.insert(ch, OlderThreads::Loading);
+        let path = format!("/channels/{ch}/threads/search?archived=true&sort_by=last_message_time&sort_order=desc&limit=25&tag_setting=match_some&offset=0");
+        self.api(&format!("{OLDER_THREADS_TAG}{ch}"), reqwest::Method::GET, path, None);
+    }
+
+    /// Discord's answer with a channel's older threads: they're kept like
+    /// any thread. One that failed is asked for again the next time the
+    /// popout opens, not before.
+    pub(crate) fn older_threads_loaded(&mut self, tag: &str, result: Result<serde_json::Value, String>) {
+        let Some(ch) = tag.strip_prefix(OLDER_THREADS_TAG).and_then(|id| id.parse().ok()).map(Id) else { return };
+        let v = match result {
+            Ok(v) if v["threads"].is_array() => v,
+            Ok(_) => return self.older_threads_failed(ch, "no threads in the answer"),
+            Err(e) => return self.older_threads_failed(ch, &e),
+        };
+        let threads = v["threads"].as_array().map_or(&[][..], Vec::as_slice);
+        for th in threads {
+            self.store.upsert_channel(th);
+        }
+        // Where the list stops while Discord has more: the last one loaded.
+        let last = threads.last().and_then(|t| Id::from_value(&t["id"])).and_then(|id| self.store.channels.get(&id));
+        let until = last.filter(|_| v["has_more"].as_bool() == Some(true)).map(|c| c.last_message_id.unwrap_or(c.id));
+        self.older_threads.insert(ch, OlderThreads::Loaded { until });
+    }
+
+    fn older_threads_failed(&mut self, ch: Id, why: &str) {
+        log::warn!("threads: couldn't load the older threads of {ch}: {why}");
+        self.older_threads.remove(&ch);
+    }
+
+    /// The header's Threads popout, as Discord web's thread browser lists
+    /// them: the threads you've joined, the other active ones, then older
+    /// (archived) ones, each by latest activity. Click one to open it.
     pub fn threads_popout_ui(&mut self, ctx: &egui::Context) {
         let Some((ch, anchor, opened)) = self.threads_popout else { return };
         let t = self.theme.clone();
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape)) || self.current_channel != Some(ch);
-        // Newest first (thread ids are their creation time).
-        let mut threads: Vec<(Id, String)> = self
-            .store
-            .channels
-            .values()
-            .filter(|c| c.parent_id == Some(ch) && discord::model::channel_kind::is_thread(c.kind))
-            .map(|c| (c.id, Store::channel_label(c)))
-            .collect();
-        threads.sort_by(|a, b| b.0.cmp(&a.0));
+        let activity = |c: &Channel| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id));
+        let older_state = self.older_threads.get(&ch).copied();
+        let until = match older_state {
+            Some(OlderThreads::Loaded { until }) => until,
+            _ => None,
+        };
+        let mut active: Vec<&Channel> = Vec::new();
+        let mut older: Vec<&Channel> = Vec::new();
+        for c in self.store.channels.values().filter(|c| c.parent_id == Some(ch) && discord::model::channel_kind::is_thread(c.kind)) {
+            if !c.archived() {
+                active.push(c);
+            } else if until.is_none_or(|u| c.last_message_id.unwrap_or(c.id) >= u) {
+                older.push(c);
+            }
+        }
+        active.sort_by_key(|c| activity(c));
+        older.sort_by_key(|c| activity(c));
+        let label = |c: &&Channel| (c.id, Store::channel_label(c));
+        let (joined, others): (Vec<&Channel>, Vec<&Channel>) = active.into_iter().partition(|c| self.store.joined_threads.contains(&c.id));
+        let joined: Vec<(Id, String)> = joined.iter().map(label).collect();
+        let others: Vec<(Id, String)> = others.iter().map(label).collect();
+        let older: Vec<(Id, String)> = older.iter().map(label).collect();
+        let loading = older_state == Some(OlderThreads::Loading);
         let (mut open, mut create) = (None, false);
         let area = egui::Area::new(egui::Id::new("threads_popout"))
             .order(Order::Foreground)
@@ -267,41 +326,64 @@ impl RustCord {
                         ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                             Frame::none().inner_margin(12.0).show(ui, |ui| {
                                 ui.set_width(416.0);
-                                if threads.is_empty() {
+                                if joined.is_empty() && others.is_empty() && older.is_empty() {
                                     ui.add_space(24.0);
                                     ui.vertical_centered(|ui| {
-                                        ui.label(bold(crate::i18n::tr("There are no active threads.")).size(16.0).color(t.header_primary));
+                                        if loading {
+                                            ui.add(egui::Spinner::new().size(32.0).color(t.text_muted));
+                                            return;
+                                        }
+                                        ui.label(bold(crate::i18n::tr("There are no threads.")).size(16.0).color(t.header_primary));
                                         ui.add_space(4.0);
                                         ui.label(RichText::new(crate::i18n::tr("Stay focused on a conversation with a thread: a temporary text channel.")).size(14.0).color(t.text_muted));
                                     });
                                     ui.add_space(24.0);
                                     return;
                                 }
-                                let n = threads.len();
-                                ui.label(bold(format!("{n} Active Thread{}", if n == 1 { "" } else { "s" })).size(12.0).color(t.text_muted));
-                                ui.add_space(6.0);
-                                for (id, name) in &threads {
-                                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
-                                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    ui.painter().rect(r, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_primary }, Stroke::new(1.0_f32, t.border_subtle));
-                                    super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(20.0, 20.0)), icon::THREAD, t.channel_default);
-                                    let clip = ui.painter().with_clip_rect(r.shrink2(vec2(12.0, 0.0)));
-                                    clip.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, name, crate::style::medium(16.0), t.header_primary);
-                                    if resp.clicked() {
-                                        open = Some(*id);
+                                // Discord's section headings: 14 px medium, as written
+                                // (lower case), only over a section with threads.
+                                let mut first = true;
+                                let mut list = |ui: &mut Ui, title: &str, rows: &[(Id, String)]| {
+                                    if rows.is_empty() {
+                                        return;
                                     }
+                                    if !first {
+                                        ui.add_space(16.0);
+                                    }
+                                    first = false;
+                                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, crate::style::medium(14.0), t.text_normal);
                                     ui.add_space(8.0);
+                                    for (id, name) in rows {
+                                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
+                                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        ui.painter().rect(r, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_primary }, Stroke::new(1.0_f32, t.border_subtle));
+                                        super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(20.0, 20.0)), icon::THREAD, t.channel_default);
+                                        let clip = ui.painter().with_clip_rect(r.shrink2(vec2(12.0, 0.0)));
+                                        clip.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, name, crate::style::medium(16.0), t.header_primary);
+                                        if resp.clicked() {
+                                            open = Some(*id);
+                                        }
+                                        ui.add_space(8.0);
+                                    }
+                                };
+                                if !joined.is_empty() {
+                                    list(ui, &crate::i18n::trf("{count} joined threads", &[("count", &joined.len())]), &joined);
                                 }
+                                if !others.is_empty() {
+                                    list(ui, &crate::i18n::trf("{count} other active threads", &[("count", &others.len())]), &others);
+                                }
+                                list(ui, crate::i18n::tr("older threads"), &older);
                             });
                         });
                     });
             });
         if let Some(id) = open {
-            self.select_channel(Some(id));
+            self.open_thread(id);
             close = true;
         }
         if create {
-            self.compose.new_thread = Some(crate::features::ThreadDraft { channel: ch, name: String::new(), message: String::new(), private: false });
+            self.compose.new_thread = Some(crate::features::ThreadDraft { channel: ch, name: String::new(), message: String::new(), private: false, from: None, location: "Thread Browser Toolbar" });
             close = true;
         }
         // (The click on the header button that opened it is "elsewhere" too.)
@@ -376,9 +458,10 @@ impl RustCord {
                         });
                         match &result {
                             None => {
-                                ui.add_space(40.0);
-                                ui.vertical_centered(|ui| ui.spinner());
-                                ui.add_space(40.0);
+                                // Stand-in messages until the pins arrive.
+                                Frame::none().inner_margin(Margin { left: 8.0, right: 8.0, top: 0.0, bottom: 8.0 }).show(ui, |ui| {
+                                    super::chat_placeholder::message_block(ui, ch.0, 320.0_f32.min(max_h), t.text_normal);
+                                });
                             }
                             Some(Err(e)) => {
                                 Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 0.0, bottom: 16.0 }).show(ui, |ui| {
@@ -483,7 +566,7 @@ impl RustCord {
                             }
                             super::bot_badge(ui, t, &m.author);
                             ui.add_space(2.0);
-                            ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+                            ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                         });
                         // The chat's 22 px header line.
                         ui.add_space(-2.0);
@@ -529,7 +612,7 @@ impl RustCord {
             }
             plain(ui, ".");
             ui.add_space(4.0);
-            ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
+            ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
         });
     }
 
@@ -551,7 +634,7 @@ impl RustCord {
                 crate::i18n::tr("Pin It. Pin It Good."),
                 crate::i18n::trf("Hey, just double-checking that you want to pin this message to {place} for posterity and greatness?", &[("place", &place)]),
                 crate::i18n::tr("Oh yeah. Pin it"),
-                Color32::from_rgb(0x58, 0x65, 0xf2),
+                t.accent,
             )
         } else {
             (crate::i18n::tr("Unpin Message"), crate::i18n::tr("You sure you want to remove this pinned message?").to_string(), crate::i18n::tr("Remove it please!"), Color32::from_rgb(210, 45, 57))
@@ -666,7 +749,7 @@ impl RustCord {
         let mut actions = Vec::new();
         // (channel, the mention to jump to)
         let mut goto: Option<(Id, Id)> = None;
-        let brand = Color32::from_rgb(0x94, 0x9c, 0xf7);
+        let brand = t.accent_text();
         let area = egui::Area::new(egui::Id::new("inbox_popout"))
             .order(Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
@@ -698,9 +781,8 @@ impl RustCord {
                                 ui.set_width(528.0);
                                 match &result {
                                     None => {
-                                        ui.add_space(20.0);
-                                        ui.vertical_centered(|ui| ui.spinner());
-                                        ui.add_space(36.0);
+                                        // Stand-in messages until the mentions arrive.
+                                        super::chat_placeholder::message_block(ui, 0x1b0c5, 440.0, t.text_normal);
                                     }
                                     Some(Err(e)) => {
                                         ui.colored_label(t.danger, e);
@@ -824,7 +906,8 @@ impl RustCord {
                     self.render_markdown_sized(ui, m, &m.content, 16.0, t.text_normal, actions);
                 }
                 if !m.attachments.is_empty() {
-                    ui.label(RichText::new(crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())])).size(14.0).color(t.text_muted));
+                    let label = if m.is_voice_message() { crate::i18n::tr("Voice Message").to_string() } else { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) };
+                    ui.label(RichText::new(label).size(14.0).color(t.text_muted));
                 }
             });
         });
@@ -856,13 +939,14 @@ impl RustCord {
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(bold(self.author_name(m)).size(15.0).color(t.header_primary));
-                    ui.label(RichText::new(format_timestamp(&m.timestamp)).size(11.5).color(t.text_muted));
+                    ui.label(RichText::new(&*format_timestamp(&m.timestamp)).size(11.5).color(t.text_muted));
                 });
                 if !m.content.is_empty() {
                     self.render_markdown_sized(ui, m, &m.content, 14.0, t.text_normal, actions);
                 }
                 if !m.attachments.is_empty() {
-                    ui.label(RichText::new(crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())])).size(12.0).color(t.text_muted));
+                    let label = if m.is_voice_message() { crate::i18n::tr("Voice Message").to_string() } else { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) };
+                    ui.label(RichText::new(label).size(12.0).color(t.text_muted));
                 }
             });
         });
@@ -898,8 +982,9 @@ impl RustCord {
                 ui.set_width(ui.available_width());
                 match &result {
                     None => {
-                        ui.add_space(30.0);
-                        ui.vertical_centered(|ui| ui.spinner());
+                        // Stand-in messages until the results arrive.
+                        let h = ui.available_height().max(240.0);
+                        super::chat_placeholder::message_block(ui, egui::Id::new(&query).value(), h, t.text_normal);
                     }
                     Some(Err(e)) => {
                         ui.colored_label(t.danger, e);

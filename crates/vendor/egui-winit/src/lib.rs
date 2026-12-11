@@ -521,10 +521,18 @@ impl State {
     }
 
     pub fn on_mouse_motion(&mut self, delta: (f64, f64)) {
-        self.egui_input.events.push(egui::Event::MouseMoved(Vec2 {
+        let delta = Vec2 {
             x: delta.0 as f32,
             y: delta.1 as f32,
-        }));
+        };
+        // RustCord: raw motion wakes no frame (see eframe's `device_event`), so
+        // between frames it is added up rather than queued move by move (egui
+        // adds the deltas up within a frame anyway).
+        if let Some(egui::Event::MouseMoved(last)) = self.egui_input.events.last_mut() {
+            *last += delta;
+        } else {
+            self.egui_input.events.push(egui::Event::MouseMoved(delta));
+        }
     }
 
     /// Call this when there is a new [`accesskit::ActionRequest`].

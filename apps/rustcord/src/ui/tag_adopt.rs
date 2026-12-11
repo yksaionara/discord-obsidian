@@ -16,9 +16,6 @@ fn bold_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(crate::style::BOLD.into()))
 }
 
-/// Discord's --brand-500 and --brand-400.
-const BRAND: Color32 = Color32::from_rgb(88, 101, 242);
-const BRAND_400: Color32 = Color32::from_rgb(116, 135, 248);
 /// Left column: 24 px in, 320 px wide. Right: 24 px in, the 312 px sample.
 const LEFT_W: f32 = 368.0;
 const RIGHT_W: f32 = 344.0;
@@ -39,10 +36,10 @@ pub fn chat_preview(ui: &Ui, p: &Painter, t: &Theme, card: Rect, chip: impl FnOn
     p.rect_filled(card, 4.0, t.bg_tertiary);
     let lily = Color32::from_rgb(241, 165, 121);
     let people: [(&str, &[u8], &str, Color32, &str); 5] = [
-        ("roka", include_bytes!("../../assets/server-tag/roka.png"), "Roka", BRAND_400, "anyone down for aram"),
+        ("roka", include_bytes!("../../assets/server-tag/roka.png"), "Roka", t.accent_light(), "anyone down for aram"),
         ("hongo", include_bytes!("../../assets/server-tag/hongo.png"), "hongo", Color32::from_rgb(146, 219, 166), "count me in"),
         ("lily", include_bytes!("../../assets/server-tag/lily.png"), "Lily", lily, "check out my tag!"),
-        ("sharon", include_bytes!("../../assets/server-tag/sharon.png"), "sharon", BRAND_400, "woah how did you get that"),
+        ("sharon", include_bytes!("../../assets/server-tag/sharon.png"), "sharon", t.accent_light(), "woah how did you get that"),
         ("lily", include_bytes!("../../assets/server-tag/lily.png"), "Lily", lily, "anyone here can get it!"),
     ];
     let mut chip = Some(chip);
@@ -178,7 +175,7 @@ impl RustCord {
             let b1 = Rect::from_min_size(pos2(x, y), vec2(w, 40.0));
             let can = !wearing && !st.adopting;
             let r1 = ui.interact(b1, egui::Id::new("tag_adopt_btn"), if can { Sense::click() } else { Sense::hover() });
-            let fill = if can && r1.hovered() { Color32::from_rgb(71, 82, 196) } else { BRAND };
+            let fill = if can && r1.hovered() { t.accent_hover() } else { t.accent };
             let mut bp = p.clone();
             if wearing {
                 bp.set_opacity(0.5);

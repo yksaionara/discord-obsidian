@@ -224,8 +224,8 @@ impl RustCord {
                 Vec::new()
             }
             _ => {
-                ui.add_space(32.0);
-                ui.spinner();
+                ui.add_space(8.0);
+                super::chat_placeholder::text_rows(ui, 1, t.text_normal, 3);
                 Vec::new()
             }
         };
@@ -552,7 +552,7 @@ impl RustCord {
                                     switch_way = true;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if primary(ui, "Verify", !d.busy, d.busy).clicked() {
+                                    if primary(ui, t, "Verify", !d.busy, d.busy).clicked() {
                                         next = true;
                                     }
                                 });
@@ -635,7 +635,7 @@ fn copy_field(ui: &mut Ui, t: &Theme, label: &str, value: &str) {
             let copied_id = egui::Id::new(("conn_copied", label));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let copied = ui.data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|at| ui.input(|i| i.time) - at < 2.0);
-                let fill = if copied { Color32::from_rgb(0x24, 0x80, 0x46) } else { crate::style::rgba(0x58, 0x65, 0xf2, 255) };
+                let fill = if copied { Color32::from_rgb(0x24, 0x80, 0x46) } else { t.accent };
                 let b = ui.add(egui::Button::new(egui::RichText::new(if copied { crate::i18n::tr("Copied") } else { crate::i18n::tr("Copy") }).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(64.0, 32.0)));
                 if b.clicked() {
                     ui.ctx().copy_text(value.to_string());
@@ -652,24 +652,23 @@ fn copy_field(ui: &mut Ui, t: &Theme, label: &str, value: &str) {
 
 /// Discord's inline notice (info, or critical in red).
 fn notice(ui: &mut Ui, t: &Theme, text: &str, critical: bool) {
-    let (fill, line) = if critical { (crate::style::rgba(218, 62, 68, 26), t.danger) } else { (crate::style::rgba(88, 101, 242, 26), crate::style::rgba(0x58, 0x65, 0xf2, 255)) };
+    let (fill, line) = if critical { (crate::style::rgba(218, 62, 68, 26), t.danger) } else { (t.accent_alpha(26), t.accent) };
     egui::Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, line)).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(text)).size(14.0).color(t.text_normal)).wrap());
     });
 }
 
-fn primary(ui: &mut Ui, label: &str, enabled: bool, busy: bool) -> egui::Response {
-    let brand = crate::style::rgba(0x58, 0x65, 0xf2, 255);
+fn primary(ui: &mut Ui, t: &Theme, label: &str, enabled: bool, busy: bool) -> egui::Response {
     let text = if busy { "…" } else { crate::i18n::tr(label) };
-    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(brand).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
+    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Cancel (secondary) and the action, on the right. (cancelled, confirmed)
 fn dialog_buttons(ui: &mut Ui, t: &Theme, cancel: &str, action: &str, enabled: bool, busy: bool) -> (bool, bool) {
     let (mut c, mut a) = (false, false);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        a = primary(ui, action, enabled, busy).clicked();
+        a = primary(ui, t, action, enabled, busy).clicked();
         ui.add_space(8.0);
         c = ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr(cancel)).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
     });

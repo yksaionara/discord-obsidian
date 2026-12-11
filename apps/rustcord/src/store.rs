@@ -48,6 +48,52 @@ pub struct GuildState {
     pub channels: Vec<Id>,
 }
 
+/// A server's scheduled event, kept up to date from the gateway the way
+/// Discord web keeps it (READY / GUILD_CREATE, then GUILD_SCHEDULED_EVENT_*).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScheduledEvent {
+    pub id: Id,
+    pub channel_id: Option<Id>,
+    pub creator_id: Option<Id>,
+    pub name: String,
+    pub description: String,
+    pub start: Option<chrono::DateTime<chrono::Utc>>,
+    pub end: Option<chrono::DateTime<chrono::Utc>>,
+    /// 1 scheduled, 2 happening now (ended and canceled ones aren't kept).
+    pub status: u8,
+    /// 1 stage, 2 voice, 3 somewhere else.
+    pub entity_type: u8,
+    /// Where an event somewhere else is.
+    pub location: String,
+    /// The cover's hash.
+    pub image: Option<String>,
+}
+
+impl ScheduledEvent {
+    /// The event and its server, from Discord's object.
+    fn parse(v: &Value) -> Option<(Id, ScheduledEvent)> {
+        let time = |k: &str| v[k].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.to_utc());
+        let event = ScheduledEvent {
+            id: Id::from_value(&v["id"])?,
+            channel_id: Id::from_value(&v["channel_id"]),
+            creator_id: Id::from_value(&v["creator_id"]),
+            name: v["name"].as_str().unwrap_or_default().to_string(),
+            description: v["description"].as_str().unwrap_or_default().to_string(),
+            start: time("scheduled_start_time"),
+            end: time("scheduled_end_time"),
+            status: v["status"].as_u64().unwrap_or(1) as u8,
+            entity_type: v["entity_type"].as_u64().unwrap_or(0) as u8,
+            location: v["entity_metadata"]["location"].as_str().unwrap_or_default().to_string(),
+            image: v["image"].as_str().map(String::from),
+        };
+        Some((Id::from_value(&v["guild_id"])?, event))
+    }
+
+    pub fn live(&self) -> bool {
+        self.status == 2
+    }
+}
+
 pub enum ChannelRow {
     Category { id: Id, name: String },
     Channel { id: Id, name: String, kind: u8, parent: Option<Id> },
@@ -191,6 +237,19 @@ pub struct GuildNotify {
     pub mute_until: Option<String>,
 }
 
+/// One server's notification settings as RustCord shows them, kept while a
+/// change is on its way so it can be put back if Discord refuses it.
+#[derive(Clone, Debug)]
+pub struct NotifySnapshot {
+    guild: Id,
+    muted: bool,
+    hide_muted: bool,
+    level: Option<u8>,
+    notify: Option<GuildNotify>,
+    /// Each of its channels: (channel, flags, muted, mute end, level).
+    channels: Vec<(Id, Option<u64>, bool, Option<String>, Option<u8>)>,
+}
+
 impl Default for GuildNotify {
     /// Discord's defaults for a server you never changed anything in.
     fn default() -> Self {
@@ -216,6 +275,12 @@ pub struct Store {
     pub messages: HashMap<Id, ChannelMessages>,
     /// Your own role ids per guild, for permission checks.
     pub my_roles: HashMap<Id, Vec<Id>>,
+    /// "View Server As Role": (server, role) while previewing. Permissions
+    /// there are worked out as for someone holding only that role.
+    pub view_as: Option<(Id, Id)>,
+    /// Servers you're in only as a lurker (Discover's preview mode). As in
+    /// Discord's client, there you may only see channels and read history.
+    pub lurking: HashSet<Id>,
     pub users: HashMap<Id, User>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
@@ -269,11 +334,31 @@ pub struct Store {
     /// Discord keeps one voice state per server, so a bot can be in several
     /// servers' calls at once.
     voice_at: HashMap<(Option<Id>, Id), Id>,
+    /// Voice channels' statuses ("Set a channel status"), by server then
+    /// channel, from CHANNEL_INFO and VOICE_CHANNEL_STATUS_UPDATE (Discord's
+    /// ChannelStatusStore): as Discord sent it, and as shown (custom emoji
+    /// as `:name:`).
+    pub voice_status: HashMap<Id, HashMap<Id, (String, String)>>,
+    /// Voice channels with a call going on (a start time), by server, from
+    /// CHANNEL_INFO and VOICE_CHANNEL_START_TIME_UPDATE: their speaker icon
+    /// turns green, as in Discord.
+    pub voice_live: HashMap<Id, HashSet<Id>>,
+    /// Servers whose statuses and start times were asked for (gateway op 43)
+    /// on this connection; READY, RESUMED and the server's GUILD_CREATE or
+    /// GUILD_DELETE clear it, as in Discord.
+    pub channel_info_asked: HashSet<Id>,
     /// When the shown presence was processed (`processed_at_timestamp`).
     presence_ts: HashMap<Id, u64>,
     /// Mute / deafen / stream flags of everyone in voice, by (channel, user):
     /// see [`Self::voice_flags_in`].
     pub voice_flags: HashMap<(Id, Id), VoiceFlags>,
+    /// Each server's scheduled events that haven't ended: live ones first,
+    /// then by start (Discord web's order).
+    pub events: HashMap<Id, Vec<ScheduledEvent>>,
+    /// How many are interested in an event, once Discord has said.
+    pub event_counts: HashMap<Id, u64>,
+    /// Bumped on every change to `events` or `event_counts`.
+    pub events_version: u64,
 }
 
 /// See [`Store::guild_voice_users`].
@@ -371,8 +456,43 @@ fn ids(v: &Value) -> Vec<Id> {
         .unwrap_or_default()
 }
 
+/// Discord web's order of a server's events: live ones first, then by start.
+fn sort_events(list: &mut [ScheduledEvent]) {
+    list.sort_by_key(|e| (!e.live(), e.start, e.id));
+}
+
 /// Discord's channel-override flag FAVORITED: on a DM, "pinned".
 pub const DM_PINNED: u64 = 2048;
+
+/// A voice channel status as text: custom emoji (`<:name:id>`, `<a:name:id>`)
+/// become `:name:`.
+fn plain_voice_status(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let emoji = tail.find('>').and_then(|end| {
+            let inner = tail[1..end].strip_prefix('a').unwrap_or(&tail[1..end]);
+            let (name, id) = inner.strip_prefix(':')?.split_once(':')?;
+            (!name.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some((name, end))
+        });
+        match emoji {
+            Some((name, end)) => {
+                out.push(':');
+                out.push_str(name);
+                out.push(':');
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('<');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 /// A timed mute whose end time (RFC 3339, from Discord) has passed.
 fn mute_ran_out(end: Option<&String>) -> bool {
@@ -388,6 +508,7 @@ impl Store {
 
     pub fn load_ready(&mut self, d: &Value) {
         let reconnect = self.me.is_some();
+        self.channel_info_asked.clear();
         self.me = User::deserialize(&d["user"]).ok();
         if let Some(locale) = d["user"]["locale"].as_str() {
             discord::http::set_account_locale(locale);
@@ -408,6 +529,11 @@ impl Store {
         self.guilds.clear();
         self.channels.clear();
         self.my_roles.clear();
+        self.events.clear();
+        self.event_counts.clear();
+        self.events_version += 1;
+        self.view_as = None;
+        self.lurking.clear();
         // Before the servers: their threads carry your membership (`member`).
         self.joined_threads.clear();
 
@@ -670,6 +796,7 @@ impl Store {
             }
         }
         self.guilds.insert(id, GuildState { guild, channels: channel_ids });
+        self.set_guild_events(id, &g["guild_scheduled_events"]);
         // A server not seen before goes in front of the others, as in
         // Discord's client (so of those in no folder, the last listed is first).
         if !self.guild_order.contains(&id) {
@@ -686,6 +813,104 @@ impl Store {
         }
         self.guild_order.retain(|g| *g != id);
         self.my_roles.remove(&id);
+        self.voice_status.remove(&id);
+        self.voice_live.remove(&id);
+        self.lurking.remove(&id);
+        if self.events.remove(&id).is_some() {
+            self.events_version += 1;
+        }
+    }
+
+    // ---- Scheduled events ----------------------------------------------
+
+    /// A server's events as READY / GUILD_CREATE list them, in place of
+    /// those known.
+    fn set_guild_events(&mut self, guild: Id, list: &Value) {
+        let mut events: Vec<ScheduledEvent> = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                self.event_creator(v);
+                ScheduledEvent::parse(v).map(|(_, e)| e)
+            })
+            .filter(|e| matches!(e.status, 1 | 2))
+            .collect();
+        let had = self.events.contains_key(&guild);
+        if events.is_empty() {
+            self.events.remove(&guild);
+        } else {
+            sort_events(&mut events);
+            self.events.insert(guild, events);
+        }
+        if had || self.events.contains_key(&guild) {
+            self.events_version += 1;
+        }
+    }
+
+    /// The event's creator, when the event comes with them.
+    fn event_creator(&mut self, v: &Value) {
+        if v["creator"].is_object() {
+            if let Ok(u) = User::deserialize(&v["creator"]) {
+                self.users.entry(u.id).or_insert(u);
+            }
+        }
+    }
+
+    /// GUILD_SCHEDULED_EVENT_CREATE / _UPDATE (and Create Event's answer):
+    /// the event as it is now. One that ended or was canceled goes.
+    pub fn scheduled_event_upsert(&mut self, v: &Value) {
+        let Some((guild, event)) = ScheduledEvent::parse(v) else { return };
+        self.event_creator(v);
+        let list = self.events.entry(guild).or_default();
+        list.retain(|e| e.id != event.id);
+        if matches!(event.status, 1 | 2) {
+            list.push(event);
+            sort_events(list);
+        } else if list.is_empty() {
+            self.events.remove(&guild);
+        }
+        self.events_version += 1;
+    }
+
+    /// GUILD_SCHEDULED_EVENT_DELETE.
+    pub fn scheduled_event_delete(&mut self, v: &Value) {
+        let (Some(guild), Some(id)) = (Id::from_value(&v["guild_id"]), Id::from_value(&v["id"])) else { return };
+        if let Some(list) = self.events.get_mut(&guild) {
+            list.retain(|e| e.id != id);
+            if list.is_empty() {
+                self.events.remove(&guild);
+            }
+        }
+        self.event_counts.remove(&id);
+        self.events_version += 1;
+    }
+
+    /// GUILD_SCHEDULED_EVENT_USER_ADD / _REMOVE: someone said they're
+    /// interested, or took it back. As in Discord web, the count moves by one
+    /// (from 0 if not known yet); a recurrence's own answers leave it be.
+    pub fn scheduled_event_user(&mut self, v: &Value, add: bool) {
+        let Some(event) = Id::from_value(&v["guild_scheduled_event_id"]) else { return };
+        if !v["guild_scheduled_event_exception_id"].is_null() {
+            return;
+        }
+        let interested = v["response"].as_u64() == Some(1);
+        let n = self.event_counts.get(&event).copied().unwrap_or(0);
+        let n = if add == interested { n + 1 } else { n.saturating_sub(1) };
+        self.event_counts.insert(event, n);
+        self.events_version += 1;
+    }
+
+    /// How many are interested, from GET …/users/counts.
+    pub fn set_event_count(&mut self, event: Id, n: u64) {
+        if self.event_counts.insert(event, n) != Some(n) {
+            self.events_version += 1;
+        }
+    }
+
+    /// A server's events that haven't ended (live first, then soonest).
+    pub fn guild_events(&self, guild: Id) -> &[ScheduledEvent] {
+        self.events.get(&guild).map_or(&[], Vec::as_slice)
     }
 
     pub fn upsert_channel(&mut self, v: &Value) {
@@ -813,24 +1038,53 @@ impl Store {
 
     // ---- permissions ----------------------------------------------------
 
+    /// The role being previewed in this server, if any.
+    fn viewed_role(&self, gid: Id) -> Option<&Id> {
+        self.view_as.as_ref().filter(|(g, _)| *g == gid).map(|(_, r)| r)
+    }
+
+    /// The roles permissions are worked out from: yours, or the previewed one.
+    fn perm_roles(&self, gid: Id) -> Option<&[Id]> {
+        match self.viewed_role(gid) {
+            Some(r) => Some(std::slice::from_ref(r)),
+            // (A lurker has no member, so no roles: @everyone's alone.)
+            None => self.my_roles.get(&gid).map(Vec::as_slice).or_else(|| self.lurking.contains(&gid).then_some(&[][..])),
+        }
+    }
+
+    /// Whether `channel` (or thread) is in a server you only preview. Discord's
+    /// client sends nothing from there: no reactions, poll votes or app
+    /// buttons until you join.
+    pub fn lurking_in(&self, channel: Id) -> bool {
+        self.channels.get(&channel).and_then(|c| c.guild_id).is_some_and(|g| self.lurking.contains(&g))
+    }
+
+    /// What a lurker keeps of any permissions (Discord's client masks them
+    /// to View Channel and Read Message History in a server you preview).
+    fn lurker_mask(&self, gid: Id, perms: u64) -> u64 {
+        const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+        if self.lurking.contains(&gid) {
+            perms & (permissions::VIEW_CHANNEL | READ_MESSAGE_HISTORY)
+        } else {
+            perms
+        }
+    }
+
     /// Your server-wide permissions (all of them for the owner / admins).
     pub fn guild_perms(&self, gid: Id) -> u64 {
         let (Some(g), Some(me)) = (self.guilds.get(&gid), self.me_id()) else { return 0 };
-        if g.guild.owner_id == Some(me) {
+        if g.guild.owner_id == Some(me) && self.viewed_role(gid).is_none() {
             return u64::MAX;
         }
-        let mine = self.my_roles.get(&gid);
+        let mine = self.perm_roles(gid);
         let perms = g
             .guild
             .roles
             .iter()
             .filter(|r| r.id == gid || mine.is_some_and(|m| m.contains(&r.id)))
             .fold(0, |p, r| p | r.permission_bits());
-        if perms & permissions::ADMINISTRATOR != 0 {
-            u64::MAX
-        } else {
-            perms
-        }
+        let perms = if perms & permissions::ADMINISTRATOR != 0 { u64::MAX } else { perms };
+        self.lurker_mask(gid, perms)
     }
 
     pub fn has_perm(&self, gid: Id, perm: u64) -> bool {
@@ -906,16 +1160,22 @@ impl Store {
         self.channel_perms_from(ch, base)
     }
 
+    /// [`channel_perms`] with the server-wide part ([`base_perms`]) given.
+    pub fn channel_perms_from(&self, ch: &Channel, base: u64) -> Option<u64> {
+        let perms = self.overwritten_perms(ch, base)?;
+        Some(self.lurker_mask(ch.guild_id?, perms))
+    }
+
     /// Your server-wide permissions before any channel overwrite (@everyone
     /// plus your roles), `u64::MAX` for the owner and administrators. None
     /// when RustCord doesn't know enough yet. The same for every channel of a
     /// server, so callers scanning many channels compute it once.
     pub fn base_perms(&self, gid: Id) -> Option<u64> {
         let (g, me) = (self.guilds.get(&gid)?, self.me_id()?);
-        if g.guild.owner_id == Some(me) {
+        if g.guild.owner_id == Some(me) && self.viewed_role(gid).is_none() {
             return Some(u64::MAX);
         }
-        let my_roles = self.my_roles.get(&gid)?;
+        let my_roles = self.perm_roles(gid)?;
         let mut perms = 0;
         for r in &g.guild.roles {
             if r.id == gid || my_roles.contains(&r.id) {
@@ -923,19 +1183,19 @@ impl Store {
             }
         }
         if perms & permissions::ADMINISTRATOR != 0 {
-            return Some(u64::MAX);
+            return Some(self.lurker_mask(gid, u64::MAX));
         }
-        Some(perms)
+        Some(self.lurker_mask(gid, perms))
     }
 
-    /// [`channel_perms`] with the server-wide part ([`base_perms`]) given.
-    pub fn channel_perms_from(&self, ch: &Channel, base: u64) -> Option<u64> {
+    /// `base` with the channel's (or a thread's parent's) overwrites applied.
+    fn overwritten_perms(&self, ch: &Channel, base: u64) -> Option<u64> {
         if base == u64::MAX {
             return Some(u64::MAX);
         }
         let gid = ch.guild_id?;
         let me = self.me_id()?;
-        let my_roles = self.my_roles.get(&gid)?;
+        let my_roles = self.perm_roles(gid)?;
         // Threads follow their parent channel's overwrites.
         let ch = match ch.parent_id.filter(|_| channel_kind::is_thread(ch.kind)).and_then(|p| self.channels.get(&p)) {
             Some(parent) => parent,
@@ -958,7 +1218,9 @@ impl Store {
         }
         perms &= !deny;
         perms |= allow;
-        if let Some(o) = ows.iter().find(|o| o.is_member() && o.id == me) {
+        // (A previewed role isn't you: your own overwrite doesn't count.)
+        let own = self.viewed_role(gid).is_none();
+        if let Some(o) = ows.iter().find(|o| own && o.is_member() && o.id == me) {
             perms &= !o.deny_bits();
             perms |= o.allow_bits();
         }
@@ -1187,6 +1449,11 @@ impl Store {
         self.guilds.get(&gid).into_iter().flat_map(|g| g.channels.iter().copied())
     }
 
+    /// The folder a server is in, if any.
+    pub fn folder_of(&self, guild: Id) -> Option<u64> {
+        self.folders.iter().find(|f| f.guild_ids.contains(&guild)).and_then(|f| f.id)
+    }
+
     /// Drawn for every server every frame: the role scan happens once per
     /// server here, not once per channel.
     pub fn guild_unread(&self, gid: Id) -> bool {
@@ -1198,6 +1465,13 @@ impl Store {
     pub fn guild_has_unread(&self, gid: Id) -> bool {
         let base = self.base_perms(gid);
         self.guild_channel_ids(gid).any(|c| self.channels.get(&c).is_some_and(|c| self.is_unread_with(c, base)))
+    }
+
+    /// The servers Rencord's Read All marks as read: every one with something
+    /// unread or a mention, muted or not, as Vencord's ReadAllNotificationsButton
+    /// does (it acks every server's unread channels).
+    pub fn guilds_to_read(&self) -> Vec<Id> {
+        self.guilds.keys().copied().filter(|&g| self.guild_has_unread(g) || self.guild_mentions(g) > 0).collect()
     }
 
     /// The server's red number, counted as Discord counts it
@@ -1247,6 +1521,88 @@ impl Store {
         }
     }
 
+    /// Each server's red number for the rail (drawn every frame), counted as
+    /// [`Self::guild_mentions`] counts it, but from the few channels that have
+    /// mentions rather than by looking up each of every server's channels
+    /// (thousands of lookups a frame on a big account). Counts what a server
+    /// lists among its channels, like `guild_channel_ids`.
+    pub fn mentions_by_guild(&self) -> HashMap<Id, u32> {
+        let mut out = HashMap::new();
+        let mut bases: HashMap<Id, Option<u64>> = HashMap::new();
+        for (ch, _) in self.read_states.iter().filter(|(_, rs)| rs.mentions > 0) {
+            let Some(c) = self.channels.get(ch) else { continue };
+            let Some(gid) = c.guild_id else { continue };
+            if !self.guilds.get(&gid).is_some_and(|g| g.channels.contains(ch)) {
+                continue;
+            }
+            let base = *bases.entry(gid).or_insert_with(|| self.base_perms(gid));
+            let n = self.countable_mentions(c, base);
+            if n > 0 {
+                *out.entry(gid).or_default() += n;
+            }
+        }
+        out
+    }
+
+    /// CHANNEL_INFO (the answer to op 43): every voice channel's status and
+    /// call start time in one server, replacing what was known there.
+    pub fn channel_info(&mut self, d: &Value) {
+        let Some(g) = Id::from_value(&d["guild_id"]) else { return };
+        let (mut status, mut live) = (HashMap::new(), HashSet::new());
+        for c in d["channels"].as_array().into_iter().flatten() {
+            let Some(id) = Id::from_value(&c["id"]) else { continue };
+            if let Some(text) = c["status"].as_str().filter(|s| !s.is_empty()) {
+                status.insert(id, (text.to_string(), plain_voice_status(text)));
+            }
+            if !c["voice_start_time"].is_null() {
+                live.insert(id);
+            }
+        }
+        self.voice_status.insert(g, status);
+        self.voice_live.insert(g, live);
+    }
+
+    /// VOICE_CHANNEL_STATUS_UPDATE: a voice channel's status set or cleared.
+    pub fn voice_status_update(&mut self, d: &Value) {
+        let (Some(g), Some(id)) = (Id::from_value(&d["guild_id"]), Id::from_value(&d["id"])) else { return };
+        let statuses = self.voice_status.entry(g).or_default();
+        match d["status"].as_str().filter(|s| !s.is_empty()) {
+            Some(text) => statuses.insert(id, (text.to_string(), plain_voice_status(text))),
+            None => statuses.remove(&id),
+        };
+    }
+
+    /// VOICE_CHANNEL_START_TIME_UPDATE: a call in a voice channel began or ended.
+    pub fn voice_start_time_update(&mut self, d: &Value) {
+        let (Some(g), Some(id)) = (Id::from_value(&d["guild_id"]), Id::from_value(&d["id"])) else { return };
+        let live = self.voice_live.entry(g).or_default();
+        if d["voice_start_time"].is_null() {
+            live.remove(&id);
+        } else {
+            live.insert(id);
+        }
+    }
+
+    /// A voice channel's status as shown, if it has one.
+    pub fn voice_status_of(&self, c: &Channel) -> Option<&str> {
+        self.voice_status_entry(c).map(|(_, shown)| shown.as_str())
+    }
+
+    /// A voice channel's status as Discord sent it (what its editor starts from).
+    pub fn voice_status_raw(&self, c: &Channel) -> Option<&str> {
+        self.voice_status_entry(c).map(|(raw, _)| raw.as_str())
+    }
+
+    fn voice_status_entry(&self, c: &Channel) -> Option<&(String, String)> {
+        let g = c.guild_id.filter(|_| c.kind == channel_kind::GUILD_VOICE)?;
+        self.voice_status.get(&g)?.get(&c.id)
+    }
+
+    /// A voice channel has a call going on.
+    pub fn voice_is_live(&self, c: &Channel) -> bool {
+        c.kind == channel_kind::GUILD_VOICE && c.guild_id.and_then(|g| self.voice_live.get(&g)).is_some_and(|l| l.contains(&c.id))
+    }
+
     /// Mark a channel read locally. Returns the message to ack, if it changed.
     pub fn mark_read(&mut self, ch: Id) -> Option<Id> {
         let last = self.channels.get(&ch)?.last_message_id?;
@@ -1266,16 +1622,20 @@ impl Store {
     }
 
     /// Does `m` ping you, as Discord counts it (the red badge, "Only
-    /// @mentions"): every DM message, a direct @mention, and @everyone / @here
-    /// or one of your roles unless the server's "Suppress …" setting is on.
+    /// @mentions"): every message in a DM you haven't muted, a direct @mention,
+    /// and @everyone / @here or one of your roles unless the server's
+    /// "Suppress …" setting is on.
     pub fn pings_me(&self, m: &Message) -> bool {
         let Some(me) = self.me_id() else { return false };
         if m.author.id == me {
             return false;
         }
-        let Some(g) = m.guild_id else { return true };
+        let direct = m.mentions.iter().any(|u| u.id == me);
+        // A DM or group DM: every message, unless it's muted (then only real
+        // mentions), as in Discord's read states.
+        let Some(g) = m.guild_id else { return direct || m.mention_everyone || !self.channel_muted(m.channel_id) };
         let n = self.guild_notify.get(&g);
-        m.mentions.iter().any(|u| u.id == me)
+        direct
             || (m.mention_everyone && !n.is_some_and(|n| n.suppress_everyone))
             || (!n.is_some_and(|n| n.suppress_roles) && self.my_roles.get(&g).is_some_and(|r| m.mention_roles.iter().any(|id| r.contains(id))))
     }
@@ -1428,14 +1788,102 @@ impl Store {
         }
     }
 
+    /// A copy of `guild`'s notification settings, to put back with
+    /// [`Self::restore_notify`].
+    pub fn notify_snapshot(&self, guild: Id) -> NotifySnapshot {
+        let channels = self.guilds.get(&guild).map(|g| g.channels.as_slice()).unwrap_or_default();
+        NotifySnapshot {
+            guild,
+            muted: self.muted_guilds.contains(&guild),
+            hide_muted: self.hide_muted.contains(&guild),
+            level: self.notify_level.get(&guild).copied(),
+            notify: self.guild_notify.get(&guild).cloned(),
+            channels: channels
+                .iter()
+                .map(|c| (*c, self.channel_flags.get(c).copied(), self.muted_channels.contains(c), self.channel_mute_until.get(c).cloned(), self.channel_notify.get(c).copied()))
+                .collect(),
+        }
+    }
+
+    /// Put a server's notification settings back as they were.
+    pub fn restore_notify(&mut self, s: NotifySnapshot) {
+        fn put<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, k: K, v: Option<V>) {
+            match v {
+                Some(v) => map.insert(k, v),
+                None => map.remove(&k),
+            };
+        }
+        fn mark(set: &mut HashSet<Id>, id: Id, on: bool) {
+            if on {
+                set.insert(id);
+            } else {
+                set.remove(&id);
+            }
+        }
+        let g = s.guild;
+        mark(&mut self.muted_guilds, g, s.muted);
+        mark(&mut self.hide_muted, g, s.hide_muted);
+        put(&mut self.notify_level, g, s.level);
+        put(&mut self.guild_notify, g, s.notify);
+        for (c, flags, muted, until, level) in s.channels {
+            put(&mut self.channel_flags, c, flags);
+            mark(&mut self.muted_channels, c, muted);
+            put(&mut self.channel_mute_until, c, until);
+            put(&mut self.channel_notify, c, level);
+        }
+    }
+
+    /// Show a friend-list change before Discord makes it: accepting a
+    /// request makes a friend, adding someone sends a request, and removing
+    /// drops whatever there was. Gives back what was there, for
+    /// [`Self::restore_relationship`].
+    pub fn my_relationship(&mut self, user: Id, add: bool) -> Option<Relationship> {
+        let before = self.relationships.get(&user).cloned();
+        if !add {
+            self.relationships.remove(&user);
+            return before;
+        }
+        match before.as_ref().map(|r| r.kind) {
+            // Their request, accepted.
+            Some(3) => {
+                if let Some(r) = self.relationships.get_mut(&user) {
+                    r.kind = 1;
+                    r.since = Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                }
+            }
+            // A new request from you.
+            None => {
+                let rel = Relationship { id: user, kind: 4, user_ignored: false, nickname: None, user: self.users.get(&user).cloned(), since: None };
+                self.relationships.insert(user, rel);
+            }
+            _ => {}
+        }
+        before
+    }
+
+    /// Put a friend-list entry back as it was before [`Self::my_relationship`].
+    pub fn restore_relationship(&mut self, user: Id, before: Option<Relationship>) {
+        match before {
+            Some(r) => self.relationships.insert(user, r),
+            None => self.relationships.remove(&user),
+        };
+    }
+
     // ---- member list & voice ----------------------------------------------
 
     /// The member list id for a guild channel.
     pub fn list_id_for(&self, channel: Id) -> Option<(Id, String)> {
-        let c = self.channels.get(&channel)?;
+        let c = self.channels.get(&self.member_list_channel(channel))?;
         let gid = c.guild_id?;
         let everyone = self.guilds.get(&gid)?.guild.roles.iter().find(|r| r.id == gid).map(Role::permission_bits).unwrap_or(0);
         Some((gid, member_list_id(everyone, &c.permission_overwrites)))
+    }
+
+    /// The channel whose member list `channel` shows: a thread (a forum post
+    /// too) shows its parent's, the channel its permissions come from (#264:
+    /// the thread's own came up empty).
+    pub fn member_list_channel(&self, channel: Id) -> Id {
+        self.channels.get(&channel).filter(|c| channel_kind::is_thread(c.kind)).and_then(|c| c.parent_id).unwrap_or(channel)
     }
 
     /// GUILD_MEMBER_LIST_UPDATE: SYNC / INSERT / UPDATE / DELETE / INVALIDATE.
@@ -1927,35 +2375,20 @@ impl Store {
         let mine = self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id();
         let emoji = ReactionEmoji::deserialize(&v["emoji"]).unwrap_or_default();
         let Some(m) = self.message_mut(ch, mid) else { return };
-        let pos = m.reactions.iter().position(|r| r.emoji.same(&emoji));
-        match (event, pos) {
-            ("MESSAGE_REACTION_ADD", Some(i)) => {
-                let r = &mut m.reactions[i];
-                if mine && r.me {
-                    return;
-                }
-                r.count += 1;
-                r.me |= mine;
-            }
-            ("MESSAGE_REACTION_ADD", None) => m.reactions.push(Reaction { count: 1, me: mine, emoji }),
-            ("MESSAGE_REACTION_REMOVE", Some(i)) => {
-                let r = &mut m.reactions[i];
-                if mine {
-                    if !r.me {
-                        return;
-                    }
-                    r.me = false;
-                }
-                r.count = r.count.saturating_sub(1);
-                if r.count == 0 {
-                    m.reactions.remove(i);
-                }
-            }
-            ("MESSAGE_REACTION_REMOVE_ALL", _) => m.reactions.clear(),
-            ("MESSAGE_REACTION_REMOVE_EMOJI", Some(i)) => {
-                m.reactions.remove(i);
-            }
+        match event {
+            "MESSAGE_REACTION_ADD" => count_reaction(m, emoji, true, mine),
+            "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine),
+            "MESSAGE_REACTION_REMOVE_ALL" => m.reactions.clear(),
+            "MESSAGE_REACTION_REMOVE_EMOJI" => m.reactions.retain(|r| !r.emoji.same(&emoji)),
             _ => {}
+        }
+    }
+
+    /// Your reaction added or taken away at once, before Discord answers
+    /// (its echo then changes nothing, since yours count once).
+    pub fn my_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji, add: bool) {
+        if let Some(m) = self.message_mut(channel, msg) {
+            count_reaction(m, emoji, add, true);
         }
     }
 
@@ -1996,6 +2429,34 @@ impl Store {
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+/// One reaction added to or taken from `m` (`mine`: yours, which counts
+/// once however often it's reported).
+fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool) {
+    let pos = m.reactions.iter().position(|r| r.emoji.same(&emoji));
+    match (add, pos) {
+        (true, Some(i)) => {
+            let r = &mut m.reactions[i];
+            if !(mine && r.me) {
+                r.count += 1;
+                r.me |= mine;
+            }
+        }
+        (true, None) => m.reactions.push(Reaction { count: 1, me: mine, emoji }),
+        (false, Some(i)) => {
+            let r = &mut m.reactions[i];
+            if mine && !r.me {
+                return;
+            }
+            r.me &= !mine;
+            r.count = r.count.saturating_sub(1);
+            if r.count == 0 {
+                m.reactions.remove(i);
+            }
+        }
+        (false, None) => {}
     }
 }
 
@@ -2244,6 +2705,58 @@ mod tests {
         assert!(store.activities_of(Id(2)).is_empty());
     }
 
+    #[test]
+    fn viewing_as_a_role_swaps_your_permissions_for_that_roles() {
+        let gid = Id(500);
+        let view = permissions::VIEW_CHANNEL;
+        let mut store = Store { me: Some(serde_json::from_value(json!({ "id": "7", "username": "me" })).unwrap()), ..Store::default() };
+        let guild = json!({ "id": "500", "name": "g", "owner_id": "7", "roles": [
+            { "id": "500", "name": "@everyone", "permissions": "0", "position": 0 },
+            { "id": "600", "name": "mods", "permissions": view.to_string(), "position": 1 },
+        ] });
+        store.guilds.insert(gid, GuildState { guild: serde_json::from_value(guild).unwrap(), channels: vec![] });
+        store.my_roles.insert(gid, vec![]);
+        // Your own member overwrite must not leak into the preview.
+        let ch: Channel = serde_json::from_value(json!({ "id": "20", "guild_id": "500", "type": 0, "permission_overwrites": [
+            { "id": "7", "type": 1, "allow": view.to_string(), "deny": "0" },
+        ] }))
+        .unwrap();
+
+        store.view_as = Some((gid, Id(500)));
+        assert_eq!(store.base_perms(gid), Some(0));
+        assert_eq!(store.guild_perms(gid), 0);
+        assert!(!store.can_view(&ch));
+
+        store.view_as = Some((gid, Id(600)));
+        assert!(store.can_view(&ch));
+
+        store.view_as = None;
+        assert_eq!(store.guild_perms(gid), u64::MAX);
+    }
+
+    #[test]
+    fn a_lurker_may_only_see_and_read() {
+        let gid = Id(500);
+        let (view, send) = (permissions::VIEW_CHANNEL, permissions::SEND_MESSAGES);
+        let mut store = Store { me: Some(serde_json::from_value(json!({ "id": "7", "username": "me" })).unwrap()), ..Store::default() };
+        let everyone = (view | send | 1 << 6).to_string();
+        let guild = json!({ "id": "500", "name": "g", "owner_id": "1", "roles": [{ "id": "500", "name": "@everyone", "permissions": everyone, "position": 0 }] });
+        store.guilds.insert(gid, GuildState { guild: serde_json::from_value(guild).unwrap(), channels: vec![] });
+        let open: Channel = serde_json::from_value(json!({ "id": "20", "guild_id": "500", "type": 0 })).unwrap();
+        let hidden: Channel = serde_json::from_value(json!({ "id": "21", "guild_id": "500", "type": 0, "permission_overwrites": [
+            { "id": "500", "type": 0, "allow": "0", "deny": view.to_string() },
+        ] }))
+        .unwrap();
+        // Previewing (no member, so no roles of your own): @everyone's, masked.
+        store.lurking.insert(gid);
+        assert!(store.can_view(&open) && !store.can_view(&hidden));
+        assert!(!store.can_send(&open) && !store.can_add_reactions(&open));
+        // Joined: your roles count again, and nothing is masked.
+        store.lurking.remove(&gid);
+        store.my_roles.insert(gid, vec![]);
+        assert!(store.can_send(&open));
+    }
+
     /// Discord's crown rule: the owner has it unless a role with
     /// Administrator is displayed separately, even one nobody has.
     #[test]
@@ -2416,9 +2929,39 @@ mod tests {
         assert!(store.channel_muted(Id(10)) && !store.should_alert(&msg("10", false, true)));
         store.apply_guild_settings(&json!({ "guild_id": "500", "channel_overrides": [{ "channel_id": "30", "muted": true, "mute_config": { "end_time": "2000-01-01T00:00:00+00:00" } }] }));
         assert!(!store.channel_muted(Id(10)));
-        // A DM muted in Discord's private settings doesn't alert.
+        // A DM pings you with every message until it is muted in Discord's
+        // private settings; then only a real mention counts, and nothing alerts.
+        assert!(store.pings_me(&msg("40", false, false)));
         store.apply_guild_settings(&json!({ "guild_id": null, "channel_overrides": [{ "channel_id": "40", "muted": true }] }));
         assert!(!store.should_alert(&msg("40", false, false)));
+        assert!(!store.pings_me(&msg("40", false, false)) && store.pings_me(&msg("40", false, true)));
+    }
+
+    /// Voice channel statuses and calls, as Discord's stores keep them.
+    #[test]
+    fn voice_channel_statuses_and_calls() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [
+            { "id": "11", "type": 2, "name": "Voice" },
+            { "id": "12", "type": 2, "name": "Other" },
+        ] }));
+        let voice = |store: &Store, id: u64| store.channels[&Id(id)].clone();
+        store.channel_info(&json!({ "guild_id": "500", "channels": [
+            { "id": "11", "status": "gaming <:pog:123> <3", "voice_start_time": 1_764_900_000 },
+            { "id": "12", "status": null, "voice_start_time": null },
+        ] }));
+        assert_eq!(store.voice_status_of(&voice(&store, 11)), Some("gaming :pog: <3"));
+        assert_eq!(store.voice_status_raw(&voice(&store, 11)), Some("gaming <:pog:123> <3"));
+        assert!(store.voice_is_live(&voice(&store, 11)) && !store.voice_is_live(&voice(&store, 12)));
+        store.voice_status_update(&json!({ "id": "11", "guild_id": "500", "status": "" }));
+        store.voice_status_update(&json!({ "id": "12", "guild_id": "500", "status": "<a:dance:9>" }));
+        assert_eq!(store.voice_status_of(&voice(&store, 11)), None);
+        assert_eq!(store.voice_status_of(&voice(&store, 12)), Some(":dance:"));
+        store.voice_start_time_update(&json!({ "id": "11", "guild_id": "500", "voice_start_time": null }));
+        assert!(!store.voice_is_live(&voice(&store, 11)));
+        // A new CHANNEL_INFO replaces that server's.
+        store.channel_info(&json!({ "guild_id": "500", "channels": [] }));
+        assert_eq!(store.voice_status_of(&voice(&store, 12)), None);
     }
 
     /// A muted server shows no unread dot, yet its unread channels can be marked read.
@@ -2432,6 +2975,10 @@ mod tests {
         store.apply_guild_settings(&json!({ "guild_id": "500", "muted": true, "channel_overrides": [] }));
         assert!(!store.guild_unread(Id(500)));
         assert!(store.guild_has_unread(Id(500)));
+        // Read All takes it too: Vencord's marks muted servers as well.
+        assert_eq!(store.guilds_to_read(), vec![Id(500)]);
+        store.mark_read(Id(10));
+        assert!(store.guilds_to_read().is_empty());
     }
 
     /// A burst of reactions sent as one event counts each person once.
@@ -2541,5 +3088,108 @@ mod tests {
         }));
         assert_eq!(store.guild_mentions(Id(500)), 4, "general 1, voice 1, the muted channel's 2");
         assert_eq!(store.badge_mentions(), 6, "the server's 4 and the DM's 2");
+    }
+
+    #[test]
+    fn your_reaction_shows_before_discord_answers() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        let msg = Message { id: Id(50), channel_id: Id(9), ..Default::default() };
+        store.add_history(Id(9), None, vec![msg]);
+        let crab = ReactionEmoji { name: Some("🦀".into()), ..Default::default() };
+        let from = |user: &str| json!({ "channel_id": "9", "message_id": "50", "user_id": user, "emoji": { "name": "🦀" } });
+        let shown = |store: &Store| store.message(Id(9), Id(50)).map(|m| m.reactions.iter().map(|r| (r.count, r.me)).collect::<Vec<_>>());
+
+        store.my_reaction(Id(9), Id(50), crab.clone(), true);
+        assert_eq!(shown(&store), Some(vec![(1, true)]), "shown at once");
+        store.reaction_event("MESSAGE_REACTION_ADD", &from("1"));
+        assert_eq!(shown(&store), Some(vec![(1, true)]), "the echo changes nothing");
+        // Someone else reacts too, then Discord refuses yours: theirs stays.
+        store.reaction_event("MESSAGE_REACTION_ADD", &from("2"));
+        store.my_reaction(Id(9), Id(50), crab.clone(), false);
+        assert_eq!(shown(&store), Some(vec![(1, false)]));
+        store.reaction_event("MESSAGE_REACTION_REMOVE", &from("1"));
+        assert_eq!(shown(&store), Some(vec![(1, false)]), "a second removal of yours changes nothing");
+    }
+
+    #[test]
+    fn friend_changes_show_before_discord_answers() {
+        let mut store = Store::default();
+        store.relationship_add(&json!({ "id": "7", "type": 3, "user": { "id": "7", "username": "corro" } }));
+        store.users.insert(Id(8), User { id: Id(8), ..Default::default() });
+        let kind = |store: &Store, id: u64| store.relationships.get(&Id(id)).map(|r| r.kind);
+
+        // Accepting their request makes a friend at once; refused, it's a request again.
+        let before = store.my_relationship(Id(7), true);
+        assert_eq!(kind(&store, 7), Some(1));
+        store.restore_relationship(Id(7), before);
+        assert_eq!(kind(&store, 7), Some(3));
+        // Adding someone shows your request (with who it's to); refused, nothing.
+        let before = store.my_relationship(Id(8), true);
+        assert_eq!(kind(&store, 8), Some(4));
+        assert!(store.relationships[&Id(8)].user.is_some());
+        store.restore_relationship(Id(8), before);
+        assert_eq!(kind(&store, 8), None);
+        // Declining goes at once, and comes back if refused.
+        let before = store.my_relationship(Id(7), false);
+        assert_eq!(kind(&store, 7), None);
+        store.restore_relationship(Id(7), before);
+        assert_eq!(kind(&store, 7), Some(3));
+    }
+
+    #[test]
+    fn a_refused_notification_change_goes_back() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "Server", "channels": [{ "id": "10", "type": 0, "name": "general", "position": 0 }] }));
+        store.apply_guild_settings(&json!({ "guild_id": "500", "message_notifications": 1, "channel_overrides": [{ "channel_id": "10", "message_notifications": 2 }] }));
+        let before = store.notify_snapshot(Id(500));
+
+        // What a mute and a channel change do to the store, shown at once.
+        store.muted_guilds.insert(Id(500));
+        store.notify_level.insert(Id(500), 2);
+        store.muted_channels.insert(Id(10));
+        store.channel_notify.remove(&Id(10));
+        store.restore_notify(before);
+
+        assert!(!store.muted_guilds.contains(&Id(500)));
+        assert_eq!(store.notify_level.get(&Id(500)), Some(&1));
+        assert!(!store.muted_channels.contains(&Id(10)));
+        assert_eq!(store.channel_notify.get(&Id(10)), Some(&2));
+    }
+
+    #[test]
+    fn scheduled_events_follow_the_gateway() {
+        let mut store = Store::default();
+        let event = |id: &str, status: u8, start: &str| {
+            json!({ "id": id, "guild_id": "500", "name": format!("Event {id}"), "status": status, "entity_type": 3,
+                    "entity_metadata": { "location": "Park" }, "scheduled_start_time": start, "creator": { "id": "7", "username": "host" } })
+        };
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "guild_scheduled_events": [
+            event("1", 1, "2030-01-02T10:00:00+00:00"), event("2", 2, "2030-01-03T10:00:00+00:00"), event("3", 3, "2030-01-01T10:00:00+00:00"),
+        ] }));
+        // Live first, then by start; ended ones aren't kept.
+        let ids: Vec<u64> = store.guild_events(Id(500)).iter().map(|e| e.id.0).collect();
+        assert_eq!(ids, [2, 1]);
+        assert_eq!(store.guild_events(Id(500))[1].location, "Park");
+        assert!(store.users.contains_key(&Id(7)));
+
+        // Interested: +1 from nothing known, then back; a recurrence's answer leaves it.
+        let user = |response: u8| json!({ "guild_id": "500", "guild_scheduled_event_id": "1", "user_id": "8", "response": response });
+        store.scheduled_event_user(&user(1), true);
+        assert_eq!(store.event_counts.get(&Id(1)), Some(&1));
+        let mut exception = user(1);
+        exception["guild_scheduled_event_exception_id"] = json!("99");
+        store.scheduled_event_user(&exception, true);
+        assert_eq!(store.event_counts.get(&Id(1)), Some(&1));
+        store.scheduled_event_user(&user(1), false);
+        assert_eq!(store.event_counts.get(&Id(1)), Some(&0));
+
+        // Started, then ended: it moves to the front, then goes.
+        store.scheduled_event_upsert(&event("1", 2, "2030-01-02T10:00:00+00:00"));
+        assert_eq!(store.guild_events(Id(500))[0].id, Id(1));
+        store.scheduled_event_upsert(&event("1", 3, "2030-01-02T10:00:00+00:00"));
+        store.scheduled_event_delete(&json!({ "id": "2", "guild_id": "500" }));
+        assert!(store.guild_events(Id(500)).is_empty());
+        assert!(!store.events.contains_key(&Id(500)));
     }
 }

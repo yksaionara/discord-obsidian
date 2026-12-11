@@ -35,6 +35,21 @@ pub(crate) fn texture(seq: &str) -> Option<TextureId> {
     SOURCE.get().and_then(|s| s(seq))
 }
 
+/// Bumped by [`pictures_changed`].
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Tell the painter that the source now gives a picture it didn't before (or
+/// another one). The pictures are looked up while tessellating, not stored in
+/// the shapes, so frames whose shapes are unchanged must be drawn again.
+pub fn pictures_changed() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes whenever [`pictures_changed`] is called.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Emoji narrower than this (points) are left to the font (hidden helper
 /// text, mostly).
 pub(crate) const MIN_FONT_SIZE: f32 = 6.0;

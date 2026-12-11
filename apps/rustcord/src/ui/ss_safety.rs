@@ -596,10 +596,7 @@ impl RustCord {
 
         // A new first page on its way: don't show the old list meanwhile.
         if self.api_busy(&tag_audit_page(g)) && !st.appending {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new(tr("Loading…")).color(t.text_muted));
-            });
+            crate::ui::chat_placeholder::text_rows(ui, 1, t.text_normal, 6);
             return;
         }
         let log = match self.api_result(&tag_audit(g)) {
@@ -625,7 +622,7 @@ impl RustCord {
         if st.more {
             ui.add_space(8.0);
             if st.appending {
-                ui.spinner();
+                crate::ui::chat_placeholder::text_rows(ui, 2, t.text_normal, 2);
             } else if btn(ui, t, Btn::Secondary, tr("Load More"), true).clicked() {
                 let last = entries.last().and_then(|e| vid(e, "id"));
                 st.appending = true;
@@ -1005,18 +1002,17 @@ fn span_words(secs: i64) -> String {
     plural(n.round() as u64, unit)
 }
 
-/// "Today at 19:50", "Yesterday at …", "Last Friday at …", else "09/11/2026",
+/// "Today at 7:50 PM", "Yesterday at …", "Last Friday at …", else "11/9/26",
 /// like Discord's audit log.
 fn when_label(ms: u64) -> String {
-    let Some(at) = chrono::DateTime::from_timestamp((ms / 1000) as i64, 0) else { return String::new() };
-    let local = at.with_timezone(&chrono::Local);
-    let days = (chrono::Local::now().date_naive() - local.date_naive()).num_days();
-    let time = local.format(super::super::time_fmt());
-    match days {
-        0 => trf("Today at {time}", &[("time", &time)]),
-        1 => trf("Yesterday at {time}", &[("time", &time)]),
-        2..=6 => trf("Last {day} at {time}", &[("day", &local.format("%A")), ("time", &time)]),
-        _ => local.format("%d/%m/%Y").to_string(),
+    use crate::dates::Format;
+    let Some(local) = crate::dates::local((ms / 1000) as i64) else { return String::new() };
+    if let Some(words) = crate::dates::day_words(&local) {
+        return words;
+    }
+    match (chrono::Local::now().date_naive() - local.date_naive()).num_days() {
+        2..=6 => trf("Last {day} at {time}", &[("day", &crate::dates::weekday(&local)), ("time", &crate::dates::format(&local, Format::Time))]),
+        _ => crate::dates::format(&local, Format::Date),
     }
 }
 

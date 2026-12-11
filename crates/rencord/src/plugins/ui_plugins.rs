@@ -10,6 +10,7 @@ pub const TYPING_INDICATOR_ID: &str = "TypingIndicator";
 pub const CALL_TIMER_ID: &str = "CallTimer";
 pub const WHOS_WATCHING_ID: &str = "WhosWatching";
 pub const VOLUME_BOOSTER_ID: &str = "VolumeBooster";
+pub const DOCK_ID: &str = "Dock";
 
 fn meta(id: &'static str, description: &'static str) -> PluginMeta {
     PluginMeta { id, name: id, description, authors: &["RustCord", "MidnightKingg"], vencord_equivalent: Some(id), default_enabled: false }
@@ -142,6 +143,23 @@ pub fn spectator_faces(viewers: usize, fit: usize) -> (usize, usize) {
     } else {
         let shown = fit.saturating_sub(1);
         (shown, viewers - shown)
+    }
+}
+
+/// The macOS UI theme's Dock on its own: the server list magnifies under
+/// the pointer whatever the UI theme. RustCord's own, no Vencord plugin.
+pub struct Dock;
+
+impl Plugin for Dock {
+    fn meta(&self) -> PluginMeta {
+        PluginMeta {
+            id: DOCK_ID,
+            name: DOCK_ID,
+            description: "Magnifies the server list under the pointer like macOS's Dock, in any UI theme. The macOS UI theme has it on already.",
+            authors: &["RustCord"],
+            vencord_equivalent: None,
+            default_enabled: false,
+        }
     }
 }
 

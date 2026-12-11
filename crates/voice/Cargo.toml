@@ -98,6 +98,11 @@ windows-core = "=0.61.2"
 windows-future = "=0.2.1"
 # Windows Graphics Capture (monitors and windows), as in Serein.
 windows-capture = "=2.0.1"
+# The Direct3D 11 types windows-capture's frames come in (its own `windows`, a later
+# version than the one above), for the staging texture kept between frames
+# (src/screen/capture_windows.rs). Already built for windows-capture, with these
+# features among its own.
+windows-capture-d3d = { package = "windows", version = "=0.62.2", default-features = false, features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Experimental cameras on macOS (AVFoundation). objc2, objc2-foundation, block2 and

@@ -197,6 +197,45 @@ pub struct GoLiveUi {
     /// Stream, Stream Quality, Share Stream Audio): what it becomes, once the
     /// new capture has started.
     changing: Option<std::sync::mpsc::Receiver<Result<(voice::ScreenSource, voice::StreamQuality, bool), &'static str>>>,
+    /// The call's "Show New Message Previews".
+    pub message_previews: MessagePreviews,
+}
+
+/// Discord's "Show New Message Previews" (its call chat toasts): the newest
+/// messages to arrive in the chat of the voice channel you're in, up to three,
+/// over the call until 10 s after the last one (and while the pointer is on
+/// them). Only what arrives live: nothing is fetched for them (`ui/call.rs`).
+#[derive(Default)]
+pub struct MessagePreviews {
+    pub(crate) channel: Option<Id>,
+    /// Oldest first: (message, author's avatar, its first line or what it holds).
+    pub(crate) shown: Vec<(Id, String, String)>,
+    pub(crate) until: Option<Instant>,
+    /// Where they were drawn last (the pointer there keeps them).
+    pub(crate) drawn: Option<Rect>,
+}
+
+impl MessagePreviews {
+    const MAX: usize = 3;
+    const LINGER: Duration = Duration::from_secs(10);
+
+    pub fn push(&mut self, m: &discord::model::Message, text: String) {
+        if self.channel != Some(m.channel_id) {
+            self.shown.clear();
+            self.channel = Some(m.channel_id);
+        }
+        if self.shown.len() == Self::MAX {
+            self.shown.remove(0);
+        }
+        self.shown.push((m.id, m.author.avatar_or_default(64), text));
+        self.until = Some(Instant::now() + Self::LINGER);
+    }
+
+    pub fn clear(&mut self) {
+        self.shown.clear();
+        self.until = None;
+        self.drawn = None;
+    }
 }
 
 /// What happened to one stream on the stage this frame.
@@ -393,6 +432,37 @@ impl RustCord {
     /// The call you're in can be shared from (connected, not already live).
     pub fn can_go_live(&self) -> bool {
         self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none()
+    }
+
+    /// Your stream is up, so what it shows can be changed (one change at a time).
+    pub fn can_change_stream(&self) -> bool {
+        self.go_live.as_ref().is_some_and(|g| g.connected && g.handle.is_some()) && self.golive_ui.changing.is_none()
+    }
+
+    /// Whether the user panel's Share Your Screen lists the streams you watch
+    /// (Discord's "Stop Watching — name"): any, unless the only one is on the stage.
+    pub fn offers_stop_watching(&self) -> bool {
+        let staged = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
+        match self.watching.as_slice() {
+            [] => false,
+            [only] => staged != Some(only.streamer),
+            _ => true,
+        }
+    }
+
+    /// Those rows: each stream you watch, with whose it is.
+    pub fn stop_watching_rows(&self) -> Vec<(Id, String)> {
+        if !self.offers_stop_watching() {
+            return Vec::new();
+        }
+        self.watching
+            .iter()
+            .map(|w| {
+                let gid = self.store.channels.get(&w.channel).and_then(|c| c.guild_id);
+                let name = self.store.nick_in(gid, Some(w.channel), w.streamer).or_else(|| self.store.users.get(&w.streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
+                (w.streamer, name)
+            })
+            .collect()
     }
 
     pub fn open_share_picker(&mut self) {

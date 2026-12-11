@@ -29,6 +29,8 @@ const LATEST: &str = "https://api.github.com/repos/yksaionara/discord-obsidian/r
 /// Where installers are downloaded from (nothing else is run).
 const DOWNLOADS: &str = "https://github.com/yksaionara/discord-obsidian/releases/download/";
 pub const RELEASES_PAGE: &str = "https://github.com/yksaionara/discord-obsidian/releases";
+/// The project's GitHub page (Settings → About → GitHub).
+pub const REPO_PAGE: &str = "https://github.com/yksaionara/discord-obsidian";
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(60);
 /// The installed program, and Inno Setup's uninstaller beside it.
@@ -77,17 +79,11 @@ impl Updater {
         // install, in %LOCALAPPDATA%\Programs\Discord Obsidian).
         let pretend = crate::diagnostics::dev_var("RUSTCORD_DEV_UPDATE_FROM").ok();
         let dir = if pretend.is_some() {
-            PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("Discord Obsidian")
+            let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("Discord Obsidian");
+            dir.join(UNINSTALLER).exists().then_some(dir)?
         } else {
-            let exe = std::env::current_exe().ok()?;
-            if !exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(EXE)) {
-                return None;
-            }
-            exe.parent()?.to_path_buf()
+            installed_exe()?.parent()?.to_path_buf()
         };
-        if !dir.join(UNINSTALLER).exists() {
-            return None;
-        }
         let first = if pretend.is_some() { Duration::from_secs(5) } else { FIRST_CHECK };
         let version = pretend.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
         let status = Arc::new(Mutex::new(Status::Idle));
@@ -155,6 +151,19 @@ impl Updater {
     }
 }
 
+/// This program, when Discord-Setup.exe installed it (the uninstaller sits
+/// beside it); None for a copy run from anywhere else.
+pub fn installed_exe() -> Option<&'static Path> {
+    static INSTALLED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    INSTALLED
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let named = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(EXE));
+            (cfg!(windows) && named && exe.parent()?.join(UNINSTALLER).exists()).then_some(exe)
+        })
+        .as_deref()
+}
+
 /// Where downloaded installers wait to be run.
 fn folder() -> Option<PathBuf> {
     crate::paths::cache_dir().map(|dir| dir.join("update"))
@@ -190,7 +199,7 @@ fn installer_version(path: &Path) -> Option<String> {
 fn run_installer(installer: &Path, version: &str) -> bool {
     let mut setup = std::process::Command::new(installer);
     setup.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]);
-    if crate::START_IN_TRAY.load(std::sync::atomic::Ordering::Relaxed) || std::env::args().any(|a| a == "--background") {
+    if crate::autostart::started_minimized() {
         setup.arg("/LAUNCH=--background");
     }
     match setup.spawn() {

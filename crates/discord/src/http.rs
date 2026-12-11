@@ -1,9 +1,13 @@
 //! Discord REST client with 429 handling.
+//!
+//! Discord's API is reached over a connection shaped like the browser RustCord
+//! names (see `fingerprint::browser_emulation`); everything else goes through
+//! an ordinary client.
 
 use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile};
 use crate::{guard, ratelimit, reqlog};
 use anyhow::{anyhow, Result};
-use reqwest::{Client, Method, StatusCode};
+use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -44,10 +48,11 @@ impl ApiError {
 
 #[derive(Clone)]
 pub struct Http {
-    /// Talks to discord.com with the web client's headers.
-    client: Client,
+    /// Talks to discord.com with the web client's headers, over the
+    /// browser's TLS handshake and HTTP/2 settings.
+    client: wreq::Client,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
-    plain: Client,
+    plain: reqwest::Client,
     /// The login token, shared by every copy of this client: when Discord
     /// replaces it (READY's `auth_token`), the copies that tasks already hold
     /// send the new one too, never the one Discord has just retired.
@@ -179,6 +184,11 @@ fn net_error(e: reqwest::Error) -> String {
     error_chain(&e.without_url())
 }
 
+/// [`net_error`] for a request to Discord's API.
+fn api_error(e: wreq::Error) -> String {
+    error_chain(&e.without_uri())
+}
+
 fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
     let mut out = e.to_string();
     let mut source = e.source();
@@ -274,7 +284,7 @@ pub fn rate_limit_count() -> u64 {
 /// A 429: count it, and hold its route (or, for Discord's global limit, every
 /// request) for as long as Discord asks; the caller then tries again. Says
 /// what Discord asked for.
-async fn rate_limited(route: &str, resp: reqwest::Response) -> String {
+async fn rate_limited(route: &str, resp: wreq::Response) -> String {
     let header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<f64>().ok());
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     // A 429 without Discord's JSON comes from the network in front of it
@@ -292,11 +302,11 @@ async fn rate_limited(route: &str, resp: reqwest::Response) -> String {
 
 /// Send `req` and read its answer, noting both in the Request Log. A 429
 /// holds the route and gives `None`: send it again.
-async fn answer(req: reqwest::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
+async fn answer(req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            let e = net_error(e);
+            let e = api_error(e);
             Sent::done(trace, None, 0, Some(e.clone()));
             return Err(anyhow!("couldn't reach Discord ({e})"));
         }
@@ -314,7 +324,7 @@ async fn answer(req: reqwest::RequestBuilder, route: &str, trace: &mut Option<Se
             Ok(Some((status, text)))
         }
         Err(e) => {
-            let e = net_error(e);
+            let e = api_error(e);
             Sent::done(trace, Some(status.as_u16()), 0, Some(e.clone()));
             Err(anyhow!("couldn't read Discord's answer ({e})"))
         }
@@ -395,7 +405,10 @@ fn discord_headers() -> reqwest::header::HeaderMap {
         put("x-discord-timezone", zone);
     }
     put("x-debug-options", crate::fingerprint::DEBUG_OPTIONS.into());
+    put("accept", "*/*".into());
     put("accept-language", crate::fingerprint::accept_language());
+    // What the browser asks for (and the client unpacks).
+    put("accept-encoding", crate::fingerprint::accept_encoding().into());
     put("referer", "https://discord.com/channels/@me".into());
     // What the browser adds to a page's own API calls (the web client's are
     // XMLHttpRequests from discord.com to discord.com).
@@ -428,13 +441,15 @@ fn sends_origin(method: &Method) -> bool {
 
 impl Http {
     pub fn new(token: Option<String>) -> Self {
-        let client = Client::builder()
-            .user_agent(crate::fingerprint::user_agent())
+        // (The emulation first: it sets the default headers, which RustCord's own replace.)
+        let client = wreq::Client::builder()
+            .emulation(crate::fingerprint::browser_emulation())
             .default_headers(discord_headers())
+            .user_agent(crate::fingerprint::user_agent())
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build HTTP client");
-        let plain = Client::builder()
+        let plain = reqwest::Client::builder()
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .redirect(https_only_redirects())
@@ -501,12 +516,12 @@ impl Http {
     /// Client for non-Discord requests (themes, CDN files). Sends no token
     /// and none of the Discord headers: the only client that may be pointed
     /// at an address that came from someone else.
-    pub fn plain_client(&self) -> &Client {
+    pub fn plain_client(&self) -> &reqwest::Client {
         &self.plain
     }
 
     /// A request to Discord's API, with the headers a browser adds for it.
-    fn discord_request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+    fn discord_request(&self, method: Method, url: &str) -> wreq::RequestBuilder {
         let origin = sends_origin(&method);
         let req = self.client.request(method, url);
         if origin {
@@ -518,6 +533,11 @@ impl Http {
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         self.request_with(method, path, body, &[]).await
+    }
+
+    /// A request Discord challenged, sent again with the solved captcha.
+    pub async fn request_solved(&self, method: Method, path: &str, body: Value, captcha: &crate::model::CaptchaAnswer) -> Result<Value> {
+        self.request_with(method, path, Some(body), &captcha_headers(Some(captcha))).await
     }
 
     /// `request` with extra headers (a solved captcha's answer).
@@ -558,14 +578,14 @@ impl Http {
                 Ok(r) => r,
                 // Connection hiccup: retry reads once or twice, report writes.
                 Err(e) if method == Method::GET && attempt < 2 => {
-                    let e = net_error(e);
+                    let e = api_error(e);
                     Sent::done(&mut trace, None, 0, Some(e.clone()));
                     log::warn!("GET {} failed ({e}), retrying", log_path(path));
                     tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
                     continue;
                 }
                 Err(e) => {
-                    let e = net_error(e);
+                    let e = api_error(e);
                     Sent::done(&mut trace, None, 0, Some(e.clone()));
                     return Err(anyhow!("couldn't reach Discord ({e})"));
                 }
@@ -587,7 +607,7 @@ impl Http {
             let text = match resp.text().await {
                 Ok(t) => t,
                 Err(e) => {
-                    let e = net_error(e);
+                    let e = api_error(e);
                     Sent::done(&mut trace, Some(status.as_u16()), 0, Some(e.clone()));
                     return Err(anyhow!("couldn't read Discord's answer ({e})"));
                 }
@@ -625,7 +645,7 @@ impl Http {
     /// A multipart form POST (sticker and soundboard uploads): text `fields`
     /// plus one file part named `file`.
     pub async fn upload_form(&self, path: &str, fields: &[(String, String)], file: (String, Vec<u8>, String)) -> Result<Value> {
-        use reqwest::multipart::{Form, Part};
+        use wreq::multipart::{Form, Part};
         let url = format!("{API_BASE}{path}");
         let route = ratelimit::route_key(&Method::POST, path);
         guard::note(&Method::POST, path, None);

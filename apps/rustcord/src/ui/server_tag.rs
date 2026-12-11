@@ -10,9 +10,6 @@ use crate::ui::tag_badges::{self, DEFAULT_BADGES, PACKS, PRESETS};
 use crate::ui::SizedOffScreen;
 use eframe::egui::{text::LayoutJob, Galley, Painter, Pos2};
 
-/// Discord's --brand-500 (buttons, the switch) and --brand-400 (selection).
-const BRAND: Color32 = Color32::from_rgb(88, 101, 242);
-const BRAND_400: Color32 = Color32::from_rgb(116, 135, 248);
 /// The info box's blue.
 const INFO: Color32 = Color32::from_rgb(136, 184, 247);
 const TILE: f32 = 64.0;
@@ -192,7 +189,7 @@ fn tile(ui: &Ui, p: &Painter, t: &Theme, rect: Rect, id: egui::Id, selected: boo
     p.rect_filled(rect, 4.0, modc(0.08));
     let border = if selected {
         if form_on {
-            BRAND_400
+            t.accent_light()
         } else {
             border_strong()
         }
@@ -416,7 +413,7 @@ impl RustCord {
             }
         }
         let how_on = ui.ctx().animate_bool(sw_resp.id, d.enabled);
-        let track = if d.enabled { BRAND } else { t.interactive_muted };
+        let track = if d.enabled { t.accent } else { t.interactive_muted };
         p.rect_filled(sw, 12.0, track);
         p.rect_stroke(sw.shrink(0.5), 12.0, Stroke::new(1.0_f32, modc(0.12)));
         let knob = pos2(egui::lerp((sw.left() + 12.0)..=(sw.right() - 12.0), how_on), sw.center().y);
@@ -460,7 +457,7 @@ impl RustCord {
         }
         let box_hover = on && ui.rect_contains_pointer(name_box);
         let box_border = if on && name_resp.has_focus() {
-            BRAND_400
+            t.accent_light()
         } else if box_hover {
             border_strong()
         } else {
@@ -663,7 +660,7 @@ impl RustCord {
             let b = Rect::from_min_size(pos2(own.left() + 16.0, at.y + 52.0), vec2(SIDE_W - 32.0, 40.0));
             let can = !wearing && !adopting;
             let b_resp = ui.interact(b, egui::Id::new("ss_tag_adopt"), if can { Sense::click() } else { Sense::hover() });
-            let fill = if can && b_resp.hovered() { darken(BRAND, 0.85) } else { BRAND };
+            let fill = if can && b_resp.hovered() { darken(t.accent, 0.85) } else { t.accent };
             let ba = if can { 1.0 } else { 0.5 };
             p.rect_filled(b, 8.0, fade(fill, ba));
             p.rect_stroke(b.shrink(0.5), 8.0, Stroke::new(1.0_f32, fade(crate::style::rgba(255, 255, 255, 20), ba)));

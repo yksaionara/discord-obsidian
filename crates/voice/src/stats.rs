@@ -18,8 +18,10 @@ pub(crate) enum Engine {
     MediaFoundationHardware = 1,
     MediaFoundation = 2,
     OpenH264 = 3,
-    /// NVIDIA's encoder, called directly.
+    /// NVIDIA's encoder: called directly on Windows, GStreamer's `nvh264enc` on Linux.
     Nvenc = 4,
+    /// Linux Go Live on an Intel or AMD GPU (GStreamer's VA-API encoders).
+    VaApi = 5,
 }
 impl Engine {
     pub fn name(self) -> &'static str {
@@ -29,6 +31,7 @@ impl Engine {
             Self::MediaFoundation => "Media Foundation",
             Self::OpenH264 => "OpenH264",
             Self::Nvenc => "NVENC (hardware)",
+            Self::VaApi => "VA-API (hardware)",
         }
     }
     fn from_u8(value: u8) -> Self {
@@ -37,6 +40,7 @@ impl Engine {
             2 => Self::MediaFoundation,
             3 => Self::OpenH264,
             4 => Self::Nvenc,
+            5 => Self::VaApi,
             _ => Self::Unknown,
         }
     }

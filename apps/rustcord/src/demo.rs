@@ -560,6 +560,67 @@ fn member_list(guild: u64) -> Value {
     })
 }
 
+/// Dev aid (`RUSTCORD_DEMO_BLANK=1`): an account with nothing in it but
+/// three servers, empty channels and you. Settings → Appearance → UI Themes
+/// shows RustCord like this (see `ui_theme.rs`).
+fn blank() -> bool {
+    static BLANK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BLANK.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEMO_BLANK").is_some())
+}
+
+/// You, without the demo's tag, name style or status.
+fn blank_me() -> Value {
+    json!({ "id": ME.to_string(), "username": "you", "global_name": "You", "avatar": null, "discriminator": "0001" })
+}
+
+/// The blank account's READY: Discord's "Friends", "Gaming" and "Study
+/// Group" server templates, the first one open (it takes the ids of the
+/// demo's first server and its #general, which a test window opens).
+fn blank_ready() -> Value {
+    let quiet = |id: u64, kind: u8, name: &str, parent: Option<u64>, position: i32| {
+        json!({ "id": id.to_string(), "type": kind, "name": name, "position": position, "parent_id": parent.map(|p| p.to_string()), "permission_overwrites": [] })
+    };
+    let server = |id: u64, name: &str, channels: Value| {
+        json!({ "id": id.to_string(), "name": name, "icon": null, "owner_id": ME.to_string(),
+            "roles": [{ "id": id.to_string(), "name": "@everyone", "permissions": "3072", "position": 0 }], "channels": channels })
+    };
+    let (gaming, study) = (61, 62);
+    json!({
+        "v": 9,
+        "user": blank_me(),
+        "session_id": "demo",
+        "guilds": [
+            server(G_RUST, "Friends", json!([
+                quiet(63, 4, "Text Channels", None, 0),
+                quiet(C_GENERAL, 0, "general", Some(63), 0),
+                quiet(64, 0, "games", Some(63), 1),
+                quiet(65, 0, "music", Some(63), 2),
+                quiet(66, 4, "Voice Channels", None, 1),
+                quiet(67, 2, "Lounge", Some(66), 0),
+                quiet(68, 2, "Stream Room", Some(66), 1),
+            ])),
+            server(gaming, "Gaming", json!([quiet(69, 4, "Text Channels", None, 0), quiet(70, 0, "general", Some(69), 0)])),
+            server(study, "Study Group", json!([quiet(71, 4, "Text Channels", None, 0), quiet(72, 0, "general", Some(71), 0)])),
+        ],
+        "private_channels": [],
+        "merged_members": [[{ "user_id": ME.to_string(), "roles": [] }], [{ "user_id": ME.to_string(), "roles": [] }], [{ "user_id": ME.to_string(), "roles": [] }]],
+        "user_settings": {},
+        "read_state": [],
+        "presences": [],
+        "relationships": [],
+        "sessions": [{ "session_id": "all", "status": "online" }],
+    })
+}
+
+/// The blank account's member list: you, online.
+fn blank_member_list(guild: u64) -> Value {
+    let me = json!({ "member": { "user": blank_me(), "roles": [], "presence": { "user": { "id": ME.to_string() }, "status": "online", "activities": [] } } });
+    json!({
+        "guild_id": guild.to_string(), "id": "everyone", "member_count": 1, "online_count": 1,
+        "ops": [{ "op": "SYNC", "range": [0, 99], "items": [{ "group": { "id": "online", "count": 1 } }, me] }],
+    })
+}
+
 fn demo_settings() -> discord::settings_proto::UserSettings {
     use discord::settings_proto::{CustomStatus, Favorite, Folder, UserSettings};
     let mut s = UserSettings::new(
@@ -850,6 +911,13 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::Login { .. } => {
                 em.emit(Event::Gateway(GatewayEvent::Connecting));
                 sleep(Duration::from_millis(300)).await;
+                if blank() {
+                    let rail = [G_RUST, 61, 62].map(|id| discord::settings_proto::Folder { id: None, name: None, color: None, guild_ids: vec![Id(id)] });
+                    em.emit(Event::Settings(discord::settings_proto::UserSettings::new(rail.to_vec(), "online", None)));
+                    em.emit(Event::Gateway(GatewayEvent::Connected));
+                    dispatch(&em, "READY", blank_ready());
+                    continue;
+                }
                 em.emit(Event::Settings(demo_settings()));
                 em.emit(Event::Gateway(GatewayEvent::Connected));
                 dispatch(&em, "READY", ready());
@@ -865,7 +933,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let wait = if before.is_some() { crate::diagnostics::dev_var("RUSTCORD_DEMO_HISTORY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(150) } else { 150 };
                 tokio::spawn(async move {
                     sleep(Duration::from_millis(wait)).await;
-                    let page = history(channel.0, before.map(|b| b.0));
+                    let page = if blank() { Vec::new() } else { history(channel.0, before.map(|b| b.0)) };
                     page.iter().for_each(|v| state.remember(v));
                     let msgs: Vec<Message> = page.iter().filter_map(|v| Message::deserialize(v).ok()).collect();
                     em.emit(Event::Messages { channel, before, result: Ok(msgs) });
@@ -955,14 +1023,18 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     }
                 });
             }
-            Command::Edit { channel, id, content } => dispatch(&em, "MESSAGE_UPDATE", json!({
-                "id": id.to_string(), "channel_id": channel.to_string(),
-                "guild_id": guild_of(channel.0).map(|g| g.to_string()),
-                "content": content, "edited_timestamp": iso(now_ms()),
-            })),
-            Command::Delete { channel, id } => dispatch(&em, "MESSAGE_DELETE", json!({
-                "id": id.to_string(), "channel_id": channel.to_string(),
-            })),
+            Command::Edit { channel, id, content } => {
+                dispatch(&em, "MESSAGE_UPDATE", json!({
+                    "id": id.to_string(), "channel_id": channel.to_string(),
+                    "guild_id": guild_of(channel.0).map(|g| g.to_string()),
+                    "content": content, "edited_timestamp": iso(now_ms()),
+                }));
+                em.emit(Event::MessageChanged { channel, msg: id, deleted: false, error: None });
+            }
+            Command::Delete { channel, id } => {
+                dispatch(&em, "MESSAGE_DELETE", json!({ "id": id.to_string(), "channel_id": channel.to_string() }));
+                em.emit(Event::MessageChanged { channel, msg: id, deleted: true, error: None });
+            }
             Command::React { channel, msg, emoji, add } => {
                 let event = if add { "MESSAGE_REACTION_ADD" } else { "MESSAGE_REACTION_REMOVE" };
                 let (name, mut data) = reaction_event(event, channel, msg, ME, "");
@@ -991,7 +1063,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::FetchTheme(url) => spawn_theme_fetch(client.clone(), url, em.clone()),
             Command::SubscribeMembers { guild, .. } => {
-                dispatch(&em, "GUILD_MEMBER_LIST_UPDATE", member_list(guild.0));
+                dispatch(&em, "GUILD_MEMBER_LIST_UPDATE", if blank() { blank_member_list(guild.0) } else { member_list(guild.0) });
             }
             Command::FetchPins(channel) => {
                 let pinned: Vec<Message> = state.pins(channel, None).iter().filter_map(|v| Message::deserialize(v).ok()).collect();
@@ -1020,14 +1092,21 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             | Command::EditChannel { .. }
             | Command::DeleteChannel(_)
             | Command::CreateChannel { .. }
-            | Command::GuildSettings(_)
+            | Command::GuildSettings { notify: None, .. }
             | Command::LeaveGuild(_) => {
                 em.emit(Event::Info("Demo mode: nothing is changed on Discord.".into()));
+            }
+            // The demo has no account: a notification change stays as shown.
+            Command::GuildSettings { notify: Some(guild), .. } => {
+                em.emit(Event::Info("Demo mode: nothing is changed on Discord.".into()));
+                em.emit(Event::GuildSettingsSaved { guild, error: None });
             }
             Command::LeaveGroup { channel, .. } => {
                 dispatch(&em, "CHANNEL_DELETE", json!({ "id": channel.to_string(), "type": 3 }));
             }
             // A made-up player, so the controller can be tried without Spotify.
+            // (Nothing playing in the blank account.)
+            Command::Spotify(_) if blank() => em.emit(Event::SpotifyPlayer(Ok((None, Vec::new())))),
             Command::Spotify(request) => {
                 use crate::backend::SpotifyRequest;
                 use discord::spotify::{Command as Sp, Player, Playlist};
@@ -1086,7 +1165,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::FetchShop => em.emit(Event::Shop(Err("The Shop comes from Discord, so it needs a real account (this is the demo).".into()))),
             Command::FetchNitro => em.emit(Event::Nitro(Ok(Vec::new()))),
-            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceSelfState { .. } | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::PresenceSettings(_) => {}
+            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
             // Someone moved to another voice channel (dragged there): moved, as
             // Discord's gateway then tells everyone.
@@ -1128,7 +1207,12 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::Api { tag, path, .. } if path.starts_with("/stickers/") || path == "/sticker-packs" => {
                 em.emit(Event::Api { tag, result: sticker_api(&path) });
             }
-            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiUpload { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
+            Command::ApiGetsPaced(gets) => {
+                for (tag, _) in gets {
+                    em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) });
+                }
+            }
+            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiContext { tag, .. } | Command::ApiSolved { tag, .. } | Command::ApiUpload { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
             Command::SpotifyPlaylists => em.emit(Event::Api {
                 tag: "spotify:playlists".into(),
                 result: Ok(json!([
@@ -1187,6 +1271,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::SetStatus { status, .. } => {
                 dispatch(&em, "SESSIONS_REPLACE", json!([{ "session_id": "all", "status": status }]));
+                em.emit(Event::StatusSaved { error: None });
             }
             Command::AddFriendSolved { .. } => {}
             Command::AcceptStranger { user: who } => {
@@ -1198,7 +1283,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 } else {
                     dispatch(&em, "RELATIONSHIP_REMOVE", json!({ "id": who.to_string(), "type": 1 }));
                 }
-                em.emit(Event::RelationshipDone { user: who });
+                em.emit(Event::RelationshipDone { user: who, ok: true });
             }
             Command::Typing(_)
             | Command::Token(_)

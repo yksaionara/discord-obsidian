@@ -10,8 +10,6 @@ use crate::style::{icon, overlay, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Frame, Margin, Order, Pos2, Rect, Sense, Stroke, Ui};
 
-/// Discord's --brand-500 (the active account's check).
-const BRAND: Color32 = Color32::from_rgb(88, 101, 242);
 /// --text-feedback-positive ("Active account").
 const POSITIVE_TEXT: Color32 = Color32::from_rgb(94, 180, 121);
 /// Width of the "Manage Accounts" window and of the flyout.
@@ -36,8 +34,8 @@ fn semibold(size: f32) -> FontId {
 }
 
 /// Discord's "active" check: a white tick in a brand circle, 18 px.
-fn paint_active_check(painter: &egui::Painter, center: Pos2) {
-    painter.circle_filled(center, 8.25, BRAND);
+fn paint_active_check(painter: &egui::Painter, t: &Theme, center: Pos2) {
+    painter.circle_filled(center, 8.25, t.accent);
     // The middle of the 24 px icon's tick (2 px thick), scaled to 18 px.
     let points = [vec2(-5.0, 1.0), vec2(-2.35, 3.65), vec2(5.0, -3.0)].map(|v| center + v * 0.75);
     painter.add(egui::Shape::line(points.to_vec(), Stroke::new(1.5_f32, Color32::WHITE)));
@@ -67,7 +65,7 @@ pub fn flyout_rows(ui: &mut Ui, t: &Theme, accounts: &[Account], active: Option<
         paint_avatar(ui, av, Some(user.avatar_or_default(64)), user.display_name());
         let name = ui.painter().text(pos2(av.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &a.username, FontId::proportional(14.0), t.header_primary);
         if active == Some(a.id) {
-            paint_active_check(ui.painter(), pos2(name.right() + 8.0 + 9.0, r.center().y));
+            paint_active_check(ui.painter(), t, pos2(name.right() + 8.0 + 9.0, r.center().y));
         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             pick = Some(FlyoutPick::Switch(a.id));
         }

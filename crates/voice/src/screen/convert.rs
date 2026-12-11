@@ -99,10 +99,15 @@ pub(crate) fn bgra_to_yuv420(
         )
     };
 
-    let (luma, chroma_planes) = output.split_at_mut(width * height);
-    let bands = std::thread::available_parallelism()
-        .map_or(1, |count| count.get())
-        .clamp(1, 8)
+    let (mut luma, chroma_planes) = output.split_at_mut(width * height);
+    // The bands run on the threads that turn received video into pictures
+    // (`video_rgba::pool`), not on threads started for each frame: Go Live
+    // converts up to 60 frames a second, and starting and ending 7 threads a
+    // frame (420 a second) costs time and can leave memory behind in each
+    // DLL's thread hooks (#276).
+    let pool = crate::video_rgba::pool();
+    let bands = pool
+        .map_or(1, |pool| pool.current_num_threads())
         .min(height / 64)
         .max(1);
     // Even row counts keep every chroma row inside one band.
@@ -111,46 +116,52 @@ pub(crate) fn bgra_to_yuv420(
         Chroma::Interleaved => (chroma_planes, &mut []),
         Chroma::Planar => chroma_planes.split_at_mut(width * height / 4),
     };
-    std::thread::scope(|scope| {
-        let mut luma = luma;
-        let mut first = 0;
-        while first < height {
-            let count = band_rows.min(height - first);
-            let (band_luma, rest) = luma.split_at_mut(count * width);
-            luma = rest;
-            let chroma_bytes = count / 2 * width / 2;
-            let band_chroma = match chroma {
-                Chroma::Interleaved => {
-                    let (band, rest) = std::mem::take(&mut u).split_at_mut(chroma_bytes * 2);
-                    u = rest;
-                    Out::Interleaved(band)
-                }
-                Chroma::Planar => {
-                    let (band_u, rest_u) = std::mem::take(&mut u).split_at_mut(chroma_bytes);
-                    let (band_v, rest_v) = std::mem::take(&mut v).split_at_mut(chroma_bytes);
-                    (u, v) = (rest_u, rest_v);
-                    Out::Planar(band_u, band_v)
-                }
-            };
-            let job = Band {
-                source: &frame.data,
-                stride: frame.stride,
-                identity,
-                columns: &columns,
-                rows: &rows,
-                width,
-                first,
-                luma: band_luma,
-                chroma: band_chroma,
-            };
-            if first + count >= height {
-                job.run();
-            } else {
-                scope.spawn(move || job.run());
+    let mut jobs = Vec::with_capacity(bands);
+    let mut first = 0;
+    while first < height {
+        let count = band_rows.min(height - first);
+        let (band_luma, rest) = luma.split_at_mut(count * width);
+        luma = rest;
+        let chroma_bytes = count / 2 * width / 2;
+        let band_chroma = match chroma {
+            Chroma::Interleaved => {
+                let (band, rest) = std::mem::take(&mut u).split_at_mut(chroma_bytes * 2);
+                u = rest;
+                Out::Interleaved(band)
             }
-            first += count;
-        }
-    });
+            Chroma::Planar => {
+                let (band_u, rest_u) = std::mem::take(&mut u).split_at_mut(chroma_bytes);
+                let (band_v, rest_v) = std::mem::take(&mut v).split_at_mut(chroma_bytes);
+                (u, v) = (rest_u, rest_v);
+                Out::Planar(band_u, band_v)
+            }
+        };
+        jobs.push(Band {
+            source: &frame.data,
+            stride: frame.stride,
+            identity,
+            columns: &columns,
+            rows: &rows,
+            width,
+            first,
+            luma: band_luma,
+            chroma: band_chroma,
+        });
+        first += count;
+    }
+    match pool {
+        Some(pool) if jobs.len() > 1 => pool.in_place_scope(|scope| {
+            // The last band on this thread, the others on the pool's.
+            let last = jobs.pop();
+            for job in jobs {
+                scope.spawn(move |_| job.run());
+            }
+            if let Some(job) = last {
+                job.run();
+            }
+        }),
+        _ => jobs.into_iter().for_each(Band::run),
+    }
     Ok(())
 }
 

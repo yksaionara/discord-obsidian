@@ -5,14 +5,18 @@ import { handle } from "./registry.mjs";
 
 function d1Store(db) {
   return {
-    async hello(key, now) {
-      await db
-        .prepare("INSERT INTO users (k, joined, seen, hidden) VALUES (?1, ?2, ?2, 0) ON CONFLICT(k) DO UPDATE SET seen = ?2, hidden = 0")
-        .bind(key, now)
-        .run();
+    async get(key) {
+      const row = await db.prepare("SELECT joined, seen, hidden, owner FROM users WHERE k = ?1").bind(key).first();
+      return row && { joined: row.joined, seen: row.seen, hidden: row.hidden !== 0, owner: row.owner ?? null };
     },
-    async hide(key) {
-      await db.prepare("UPDATE users SET hidden = 1 WHERE k = ?1").bind(key).run();
+    async put(key, row) {
+      await db
+        .prepare(
+          "INSERT INTO users (k, joined, seen, hidden, owner) VALUES (?1, ?2, ?3, ?4, ?5) " +
+            "ON CONFLICT(k) DO UPDATE SET joined = ?2, seen = ?3, hidden = ?4, owner = ?5",
+        )
+        .bind(key, row.joined, row.seen, row.hidden ? 1 : 0, row.owner)
+        .run();
     },
     async lookup(keys) {
       const marks = keys.map((_, i) => `?${i + 1}`).join(", ");

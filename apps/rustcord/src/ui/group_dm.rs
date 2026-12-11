@@ -13,8 +13,6 @@ use serde_json::json;
 pub(super) const MAX_MEMBERS: usize = 10;
 /// The owner's crown (`--icon-feedback-warning`, read from the page).
 pub(super) const CROWN: Color32 = Color32::from_rgb(206, 129, 0);
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
 const CRITICAL: Color32 = Color32::from_rgb(0xd2, 0x2d, 0x39);
 const CRITICAL_HOVER: Color32 = Color32::from_rgb(0xa9, 0x23, 0x2e);
 /// The dialog's width and the API tag of a new group.
@@ -354,7 +352,7 @@ impl RustCord {
             // The main button: beside the search box, or the new message's Create Message at the bottom.
             let main_button = |ui: &mut Ui, button: Rect, label: &str| -> bool {
                 let br = ui.interact(button, egui::Id::new("group_invite_add"), if enabled { Sense::click() } else { Sense::hover() });
-                let fill = if enabled && br.hovered() { BRAND_HOVER } else { BRAND };
+                let fill = if enabled && br.hovered() { t.accent_hover() } else { t.accent };
                 ui.painter().rect(button, 8.0, if enabled { fill } else { fill.gamma_multiply(0.5) }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
                 ui.painter().text(button.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), medium(16.0), if enabled { Color32::WHITE } else { Color32::from_white_alpha(128) });
                 enabled && br.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -398,7 +396,7 @@ impl RustCord {
                     painter.text(pos2(av.right() + 8.0, r.top() + 34.0), Align2::LEFT_CENTER, &user.username, FontId::proportional(12.0), rgba(129, 130, 138, 255));
                     let b = Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(20.0, 20.0));
                     if on {
-                        ui.painter().rect_filled(b, 6.0, BRAND);
+                        ui.painter().rect_filled(b, 6.0, t.accent);
                         ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), Color32::WHITE);
                     } else {
                         let edge = if can { if resp.hovered() { t.interactive_hover } else { t.interactive_normal } } else { t.interactive_muted };
@@ -552,7 +550,7 @@ impl RustCord {
             let cr = ui.interact(check_row, egui::Id::new("leave_group_silent"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let b = Rect::from_min_size(check_row.min + vec2(2.0, 2.0), vec2(20.0, 20.0));
             if dialog.silent {
-                ui.painter().rect_filled(b, 4.0, BRAND);
+                ui.painter().rect_filled(b, 4.0, t.accent);
                 let p = |px: f32, py: f32| b.min + vec2(px, py);
                 ui.painter().line_segment([p(5.0, 10.5), p(8.5, 14.0)], Stroke::new(2.0_f32, Color32::WHITE));
                 ui.painter().line_segment([p(8.5, 14.0), p(15.0, 6.5)], Stroke::new(2.0_f32, Color32::WHITE));

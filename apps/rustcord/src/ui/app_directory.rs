@@ -134,7 +134,7 @@ impl RustCord {
                                     ui.label(RichText::new(crate::i18n::trf("Couldn't load the App Directory: {e}", &[("e", &e)])).color(t.danger));
                                 }
                                 None => {
-                                    ui.spinner();
+                                    super::chat_placeholder::tiles(ui, t.text_normal, vec2(ui.available_width(), 64.0), 8.0, 5, 8.0);
                                 }
                             }
                         } else {
@@ -154,7 +154,7 @@ impl RustCord {
                                     ui.label(RichText::new(crate::i18n::trf("Couldn't search: {e}", &[("e", &e)])).color(t.danger));
                                 }
                                 None => {
-                                    ui.spinner();
+                                    super::chat_placeholder::tiles(ui, t.text_normal, vec2(ui.available_width(), 64.0), 8.0, 5, 8.0);
                                 }
                             }
                         }
@@ -271,7 +271,10 @@ fn app_page(ui: &mut Ui, t: &Theme, app: &Value, can_add: bool, busy: bool) -> b
         ui.add_space(14.0);
         for (key, label) in [("terms_of_service_url", "Terms of Service"), ("privacy_policy_url", "Privacy Policy")] {
             if let Some(url) = app[key].as_str() {
-                ui.hyperlink_to(RichText::new(crate::i18n::tr(label)).color(t.text_link), url);
+                let r = ui.link(RichText::new(crate::i18n::tr(label)).color(t.text_link));
+                if super::leaving::link_clicked(&r, url) {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
             }
         }
     });

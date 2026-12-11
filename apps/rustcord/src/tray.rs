@@ -1,7 +1,10 @@
-//! The notification-area (tray) icon, like Discord's and Vesktop's: click it
-//! to bring RustCord up; right-click for Open, About, Reset RustCord,
-//! Restart and Quit (in a dark menu). Also: closing the window to it on
-//! Windows, and Windows 11's rounded corners for the frameless window.
+//! The notification-area (tray) icon, like Discord's: click it to bring
+//! RustCord up; right-click for its menu (dark, laid out like Discord's: the
+//! name, Open RustCord, the call's Mute / Deafen / voice settings while in
+//! one, Check For Updates..., then RustCord's own About, Reset RustCord and
+//! Restart, and Quit RustCord). On Windows the icon also shows how you are,
+//! as Discord's does. Also: closing the window to it on Windows, and
+//! Windows 11's rounded corners for the frameless window.
 //!
 //! The icon lives on its own thread with a hidden window for its messages
 //! (plain Win32: Shell_NotifyIcon, TrackPopupMenu); picks reach the app over a
@@ -15,6 +18,15 @@ use std::sync::mpsc::Receiver;
 pub enum TrayAction {
     Open,
     About,
+    /// "Check For Updates...": Settings → About, checking right away.
+    CheckForUpdates,
+    /// The call's items (Windows, while in a call).
+    #[cfg(windows)]
+    ToggleMute,
+    #[cfg(windows)]
+    ToggleDeafen,
+    #[cfg(windows)]
+    VoiceSettings,
     /// Confirmed: log out, clear RustCord's settings and cache, restart.
     Reset,
     Restart,
@@ -31,7 +43,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_call_icon, taskbar_restarted, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -48,6 +60,10 @@ pub fn to_tray(_: isize) {}
 #[cfg(not(windows))]
 pub fn from_tray(_: isize) {}
 #[cfg(not(windows))]
+pub fn cloak(_: isize, _: bool) {}
+#[cfg(not(windows))]
+pub fn start_minimized(_: isize, _: bool, _: bool) {}
+#[cfg(not(windows))]
 pub fn is_foreground(_: isize) -> Option<bool> {
     None
 }
@@ -58,7 +74,9 @@ pub fn set_window_icons(_: isize) {}
 #[cfg(not(windows))]
 pub fn notify(_: &str, _: &str) {}
 #[cfg(not(windows))]
-pub fn set_call_icon(_: CallIcon) {}
+pub fn flash_taskbar(_: isize) {}
+#[cfg(not(windows))]
+pub fn set_tray_state(_: TrayState) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
 /// (Elsewhere the badge has nothing to lose it.)
@@ -178,14 +196,19 @@ mod linux {
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             use ksni::menu::{MenuItem, StandardItem};
-            // (Windows also offers Reset; its native message box asks first.
-            // There's no confirmation dialog here yet, so it's left out.)
+            // Laid out like Discord's, the name on top and greyed. (Windows
+            // also offers Reset; its native message box asks first. There's
+            // no confirmation dialog here yet, so it's left out.)
             vec![
-                StandardItem { label: crate::i18n::tr("Open").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
+                StandardItem { label: crate::APP_NAME.into(), enabled: false, ..Default::default() }.into(),
+                MenuItem::Separator,
+                StandardItem { label: crate::i18n::tr("Open Discord Obsidian").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
+                MenuItem::Separator,
+                StandardItem { label: crate::i18n::tr("Check For Updates...").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::CheckForUpdates)), ..Default::default() }.into(),
                 StandardItem { label: crate::i18n::tr("About").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
                 StandardItem { label: crate::i18n::tr("Restart").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
                 MenuItem::Separator,
-                StandardItem { label: crate::i18n::tr("Quit").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("Quit Discord Obsidian").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
             ]
         }
         /// A panel restart takes the watcher away for a moment: keep the
@@ -255,77 +278,6 @@ mod linux {
     }
 }
 
-/// The tray icon in a call, as Discord's: a dark circle whose ring is grey,
-/// green while you talk, red while you're muted or deafened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum CallIcon {
-    /// Not in a call: the app's icon.
-    None = 0,
-    Connected = 1,
-    Speaking = 2,
-    Muted = 3,
-}
-
-impl CallIcon {
-    #[cfg_attr(not(windows), allow(dead_code))]
-    fn from_u8(n: u8) -> Self {
-        match n {
-            1 => Self::Connected,
-            2 => Self::Speaking,
-            3 => Self::Muted,
-            _ => Self::None,
-        }
-    }
-}
-
-/// The in-call circle at `n`×`n`, premultiplied BGRA: a ring 7/8 of the icon
-/// round, the call's colour, around a dark disc with a soft highlight at its
-/// top left, like Discord's.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn call_pixels(icon: CallIcon, n: usize) -> Vec<u8> {
-    let ring: [u8; 3] = match icon {
-        CallIcon::Speaking => [0x23, 0xa5, 0x5a],
-        CallIcon::Muted => [0xf2, 0x3f, 0x43],
-        _ => [0x80, 0x84, 0x8e],
-    };
-    let fill = [0x1e, 0x1f, 0x22];
-    let outer = n as f32 * 0.4375;
-    let inner = outer - (n as f32 / 8.0).max(2.0);
-    let c = n as f32 / 2.0 - 0.5;
-    let mut px = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let (dx, dy) = (x as f32 - c, y as f32 - c);
-            let d = (dx * dx + dy * dy).sqrt();
-            let cover = (outer + 0.5 - d).clamp(0.0, 1.0);
-            if cover <= 0.0 {
-                continue;
-            }
-            // Ring outside `inner`, the dark disc within, blended across the edge.
-            let t = (inner + 0.5 - d).clamp(0.0, 1.0);
-            let mut rgb = [0f32; 3];
-            for k in 0..3 {
-                rgb[k] = fill[k] as f32 * t + ring[k] as f32 * (1.0 - t);
-            }
-            // The highlight: a faint arc inside the disc, up and to the left.
-            let arc = 1.0 - ((d - inner * 0.62).abs() / (n as f32 / 24.0).max(0.6)).min(1.0);
-            if arc > 0.0 && dx < 0.0 && dy < 0.0 && dy < -dx * 0.25 {
-                let a = arc * 0.35 * t;
-                for v in &mut rgb {
-                    *v = *v * (1.0 - a) + 255.0 * a;
-                }
-            }
-            let i = (y * n + x) * 4;
-            for (k, v) in [rgb[2], rgb[1], rgb[0]].into_iter().enumerate() {
-                px[i + k] = (v * cover).round() as u8;
-            }
-            px[i + 3] = (cover * 255.0).round() as u8;
-        }
-    }
-    px
-}
-
 /// What the taskbar button's badge shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Badge {
@@ -334,6 +286,59 @@ pub enum Badge {
     Dot,
     /// This many mentions and DMs.
     Count(u32),
+}
+
+/// What the tray shows, as Discord's SystemTrayManager hands it to its tray:
+/// how you are in the call you're in, and whether anything is unread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrayState {
+    /// None out of a call.
+    pub call: Option<CallState>,
+    /// The call hears you right now.
+    pub speaking: bool,
+    /// Something is unread (Discord's: only while the unread badge is on).
+    pub unread: bool,
+}
+
+/// You in the call you're in: the tray menu's Mute and Deafen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct CallState {
+    /// Muted, by yourself or by deafening.
+    pub muted: bool,
+    pub deafened: bool,
+    /// A moderator's mute or deafen: the item is greyed, as in Discord.
+    pub server_muted: bool,
+    pub server_deafened: bool,
+}
+
+/// The tray icon's picture, Discord's six (Windows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum TrayIcon {
+    Normal,
+    Unread,
+    Connected,
+    Speaking,
+    Muted,
+    Deafened,
+}
+
+impl TrayState {
+    /// Discord's choice: in a call deafened, else muted, else speaking, else
+    /// just there (a moderator's mute or deafen counts too); out of one,
+    /// unread or not.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn icon(&self) -> TrayIcon {
+        match self.call {
+            Some(c) if c.deafened || c.server_deafened => TrayIcon::Deafened,
+            Some(c) if c.muted || c.server_muted => TrayIcon::Muted,
+            Some(_) if self.speaking => TrayIcon::Speaking,
+            Some(_) => TrayIcon::Connected,
+            None if self.unread => TrayIcon::Unread,
+            None => TrayIcon::Normal,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -348,19 +353,19 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_TRAY: u32 = WM_APP + 1;
-    /// [`set_call_icon`] changed what the icon shows.
-    const WM_CALL_ICON: u32 = WM_APP + 2;
     const ID_OPEN: usize = 1;
     const ID_ABOUT: usize = 2;
     const ID_RESET: usize = 3;
     const ID_RESTART: usize = 4;
     const ID_QUIT: usize = 5;
+    const ID_UPDATES: usize = 6;
+    const ID_MUTE: usize = 7;
+    const ID_DEAFEN: usize = 8;
+    const ID_VOICE_SETTINGS: usize = 9;
 
     static TX: OnceLock<Mutex<Sender<TrayAction>>> = OnceLock::new();
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
-    /// What the tray icon shows (`CallIcon` as a number).
-    static CALL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
     static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
     /// Explorer restarted since [`taskbar_restarted`] last asked (the badge went with it).
     static TASKBAR_RESTARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -587,94 +592,251 @@ mod win {
     /// with the count ("9+" past nine) or a dot in it, drawn at the size the
     /// taskbar shows it (16 px at 100 %), so it isn't shrunk and blurred.
     unsafe fn badge_icon(badge: super::Badge) -> HICON {
-        let n = GetSystemMetrics(SM_CXSMICON).clamp(16, 64) as usize;
-        let mut px = vec![0u8; n * n * 4];
-        let mut put = |x: usize, y: usize, [r, g, b]: [u8; 3], a: f32| {
-            let i = (y * n + x) * 4;
+        let n = small_icon_size();
+        let mut cv = Canvas::new(n);
+        let c = n as f32 / 2.0 - 0.5;
+        cv.shape(Some([0xf3, 0x5a, 0x5a]), 1.0, circle(c, c, n as f32 * 0.4375));
+        match badge {
+            super::Badge::Count(k) => {
+                let text = if k > 9 { "9+".to_string() } else { k.max(1).to_string() };
+                cv.ink(&text_coverage(&text, n), [255, 255, 255]);
+            }
+            _ => cv.shape(Some([255, 255, 255]), 1.0, circle(c, c, n as f32 * 0.1875)),
+        }
+        cv.icon()
+    }
+
+    /// The notification area's (and the badge's) icon size: 16 px at 100 %.
+    fn small_icon_size() -> usize {
+        // SAFETY: a plain system metric.
+        unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as usize
+    }
+
+    /// How far (x, y) is outside a circle; negative inside.
+    fn circle(cx: f32, cy: f32, r: f32) -> impl Fn(f32, f32) -> f32 {
+        move |x, y| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() - r
+    }
+
+    /// A small icon being drawn, in premultiplied BGRA.
+    struct Canvas {
+        n: usize,
+        px: Vec<u8>,
+    }
+
+    impl Canvas {
+        fn new(n: usize) -> Self {
+            Canvas { n, px: vec![0; n * n * 4] }
+        }
+
+        /// Lay `color` over pixel (x, y) at opacity `a`.
+        fn put(&mut self, x: usize, y: usize, [r, g, b]: [u8; 3], a: f32) {
+            let i = (y * self.n + x) * 4;
             let a = a.clamp(0.0, 1.0);
-            let old = px[i + 3] as f32 / 255.0;
+            let old = self.px[i + 3] as f32 / 255.0;
             let out = a + old * (1.0 - a);
             if out <= 0.0 {
                 return;
             }
-            // Premultiplied BGRA, which is what a 32-bit icon wants.
             for (k, c) in [b, g, r].into_iter().enumerate() {
-                let prev = px[i + k] as f32;
-                px[i + k] = (c as f32 * a + prev * (1.0 - a)).round() as u8;
+                let prev = self.px[i + k] as f32;
+                self.px[i + k] = (c as f32 * a + prev * (1.0 - a)).round() as u8;
             }
-            px[i + 3] = (out * 255.0).round() as u8;
-        };
-        let c = n as f32 / 2.0 - 0.5;
-        let disc = |put: &mut dyn FnMut(usize, usize, [u8; 3], f32), radius: f32, color: [u8; 3]| {
-            for y in 0..n {
-                for x in 0..n {
-                    let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-                    put(x, y, color, radius + 0.5 - d);
-                }
-            }
-        };
-        disc(&mut put, n as f32 * 0.4375, [0xf3, 0x5a, 0x5a]);
-        match badge {
-            super::Badge::Count(k) => {
-                let text = if k > 9 { "9+".to_string() } else { k.max(1).to_string() };
-                for (i, cov) in text_coverage(&text, n).into_iter().enumerate() {
-                    if cov > 0 {
-                        put(i % n, i / n, [255, 255, 255], cov as f32 / 255.0);
+            self.px[i + 3] = (out * 255.0).round() as u8;
+        }
+
+        /// Paint `color` at `alpha` (or, with None, cut the icon away)
+        /// wherever `outside(x, y)`, a shape's distance (negative inside), is
+        /// under half a pixel: smooth edges.
+        fn shape(&mut self, color: Option<[u8; 3]>, alpha: f32, outside: impl Fn(f32, f32) -> f32) {
+            for y in 0..self.n {
+                for x in 0..self.n {
+                    let a = (0.5 - outside(x as f32, y as f32)).clamp(0.0, 1.0) * alpha;
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    match color {
+                        Some(c) => self.put(x, y, c, a),
+                        None => {
+                            let i = (y * self.n + x) * 4;
+                            for v in &mut self.px[i..i + 4] {
+                                *v = (*v as f32 * (1.0 - a)).round() as u8;
+                            }
+                        }
                     }
                 }
             }
-            _ => disc(&mut put, n as f32 * 0.1875, [255, 255, 255]),
         }
-        icon_from(&px, n)
+
+        /// Coverage (0–255 a pixel, row by row) inked in `color`.
+        fn ink(&mut self, coverage: &[u8], color: [u8; 3]) {
+            for (i, &v) in coverage.iter().enumerate() {
+                if v > 0 {
+                    self.put(i % self.n, i / self.n, color, v as f32 / 255.0);
+                }
+            }
+        }
+
+        /// The drawing as an icon (the caller destroys it, or keeps it for good).
+        unsafe fn icon(&self) -> HICON {
+            use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+            let n = self.n as i32;
+            let color = CreateBitmap(n, n, 1, 32, self.px.as_ptr() as *const core::ffi::c_void);
+            // A 1-bit bitmap's rows are padded to 16 bits.
+            let mask_bits = vec![0u8; self.n.div_ceil(16) * 2 * self.n];
+            let mask = CreateBitmap(n, n, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
+            let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+            let icon = CreateIconIndirect(&info);
+            DeleteObject(color as _);
+            DeleteObject(mask as _);
+            icon
+        }
     }
 
-    /// An `n`×`n` icon from premultiplied BGRA pixels.
-    unsafe fn icon_from(px: &[u8], n: usize) -> HICON {
-        use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
-        let color = CreateBitmap(n as i32, n as i32, 1, 32, px.as_ptr() as *const core::ffi::c_void);
-        // A 1-bit bitmap's rows are padded to 16 bits.
-        let mask_bits = vec![0u8; n.div_ceil(16) * 2 * n];
-        let mask = CreateBitmap(n as i32, n as i32, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
-        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-        let icon = CreateIconIndirect(&info);
-        DeleteObject(color as _);
-        DeleteObject(mask as _);
-        icon
+    /// One of Discord's icons from RustCord's icon font (which fills its em
+    /// box) at `n` px: coverage 0–255, row by row. Drawn with ab_glyph, as
+    /// egui draws that font: Windows' own font loader won't take it.
+    fn icon_coverage(glyph: char, n: usize) -> Vec<u8> {
+        use ab_glyph::{point, Font, FontRef, PxScale};
+        let mut out = vec![0u8; n * n];
+        let Ok(font) = FontRef::try_from_slice(crate::style::DISCORD_ICONS) else { return out };
+        // Its ascent is the em and its descent 0: the baseline is the bottom.
+        let g = font.glyph_id(glyph).with_scale_and_position(PxScale::from(n as f32), point(0.0, n as f32));
+        if let Some(outline) = font.outline_glyph(g) {
+            let b = outline.px_bounds();
+            outline.draw(|x, y, c| {
+                let (x, y) = (b.min.x as i64 + x as i64, b.min.y as i64 + y as i64);
+                if (0..n as i64).contains(&x) && (0..n as i64).contains(&y) {
+                    out[y as usize * n + x as usize] = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            });
+        }
+        out
     }
 
-    /// The tray icon for what [`set_call_icon`] last said: the exe's icon, or
-    /// Discord's in-call circle. Each is made once, on the tray thread.
-    unsafe fn tray_icon() -> HICON {
-        thread_local! {
-            static ICONS: std::cell::RefCell<[HICON; 4]> = const { std::cell::RefCell::new([std::ptr::null_mut(); 4]) };
+    /// The exe's icon (rustcord.rc: resource 1) at `n` px.
+    unsafe fn exe_icon(n: usize) -> HICON {
+        LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, n as i32, n as i32, LR_DEFAULTCOLOR) as HICON
+    }
+
+    /// The exe's icon as `n`×`n` straight BGRA, None if it can't be read.
+    unsafe fn exe_icon_pixels(n: usize) -> Option<Vec<u8>> {
+        use windows_sys::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
+        let icon = exe_icon(n);
+        if icon.is_null() {
+            return None;
         }
-        let state = CALL.load(Ordering::Acquire).min(3);
-        ICONS.with(|icons| {
-            let mut icons = icons.borrow_mut();
-            if icons[state as usize].is_null() {
-                let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-                icons[state as usize] = match super::CallIcon::from_u8(state) {
-                    // The exe's icon (rustcord.rc: resource 1), at the small-icon size.
-                    super::CallIcon::None => LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR) as HICON,
-                    call => {
-                        let n = cx.clamp(16, 64) as usize;
-                        icon_from(&super::call_pixels(call, n), n)
+        let mut ii: ICONINFO = std::mem::zeroed();
+        let ok = GetIconInfo(icon, &mut ii) != 0;
+        DestroyIcon(icon);
+        if !ok {
+            return None;
+        }
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = n as i32;
+        info.bmiHeader.biHeight = -(n as i32);
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        let mut px = vec![0u8; n * n * 4];
+        let dc = GetDC(std::ptr::null_mut());
+        let rows = GetDIBits(dc, ii.hbmColor, 0, n as u32, px.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        ReleaseDC(std::ptr::null_mut(), dc);
+        DeleteObject(ii.hbmColor as _);
+        DeleteObject(ii.hbmMask as _);
+        (rows == n as i32).then_some(px)
+    }
+
+    /// Discord's red, of its tray's unread dot and slashes.
+    const TRAY_RED: [u8; 3] = [0xf0, 0x47, 0x47];
+
+    /// RustCord's tray icon in Discord's other states, drawn at `n` px: its
+    /// red dot on RustCord's icon for unread messages, its green circle in a
+    /// call (solid while you speak), and its slashed mic and headphones.
+    unsafe fn tray_canvas(icon: super::TrayIcon, n: usize) -> Canvas {
+        use super::TrayIcon::*;
+        let mut cv = Canvas::new(n);
+        let f = n as f32;
+        let c = f / 2.0 - 0.5;
+        match icon {
+            Normal | Unread => {
+                if let Some(logo) = exe_icon_pixels(n) {
+                    for (i, p) in logo.chunks_exact(4).enumerate() {
+                        cv.put(i % n, i / n, [p[2], p[1], p[0]], p[3] as f32 / 255.0);
                     }
+                }
+                if icon == Unread {
+                    // Top right, cut out of the icon.
+                    let (x, y, r) = (f * 0.78, f * 0.19, f * 0.17);
+                    cv.shape(None, 1.0, circle(x, y, r + f * 0.07));
+                    cv.shape(Some(TRAY_RED), 1.0, circle(x, y, r));
+                }
+            }
+            Connected | Speaking => {
+                let r = f * 0.4375;
+                let shine = if icon == Speaking {
+                    cv.shape(Some([0x43, 0xb5, 0x81]), 1.0, circle(c, c, r));
+                    ([0xb3, 0xe1, 0xcc], 1.0)
+                } else {
+                    // A dark green ring round a see-through green.
+                    let inner = r - f * 0.06;
+                    cv.shape(Some([0x2e, 0x7c, 0x58]), 0.95, circle(c, c, r));
+                    cv.shape(None, 1.0, circle(c, c, inner));
+                    cv.shape(Some([0x44, 0xb4, 0x82]), 0.4, circle(c, c, inner));
+                    ([0xca, 0xea, 0xdb], 0.7)
                 };
+                // The shine: a thin quarter ring, up and to the left.
+                let (ring, half) = (f * 0.2, f * 0.025);
+                cv.shape(Some(shine.0), shine.1, move |x, y| if x > c + 0.5 || y > c + 0.5 { f32::MAX } else { (((x - c).powi(2) + (y - c).powi(2)).sqrt() - ring).abs() - half });
             }
-            icons[state as usize]
-        })
+            Muted | Deafened => {
+                // Discord's mic and headphones (RustCord's icon font: icon::MIC, icon::HEADPHONES).
+                cv.ink(&icon_coverage(if icon == Muted { '\u{E720}' } else { '\u{E7F6}' }, n), [255, 255, 255]);
+                // The slash, top left to bottom right, cut into the icon.
+                let (a, b) = (f * 0.1, f * 0.88);
+                let along = move |x: f32, y: f32| {
+                    let t = (((x - a) + (y - a)) / (2.0 * (b - a))).clamp(0.0, 1.0);
+                    let p = a + t * (b - a);
+                    ((x - p).powi(2) + (y - p).powi(2)).sqrt()
+                };
+                let half = f * 0.045;
+                cv.shape(None, 1.0, move |x, y| along(x, y) - half - f * 0.06);
+                cv.shape(Some(TRAY_RED), 1.0, move |x, y| along(x, y) - half);
+            }
+        }
+        cv
     }
 
-    /// Show Discord's in-call circle on the tray icon (or the app's icon for
-    /// `CallIcon::None`). Cheap when nothing changed; call it every frame.
-    pub fn set_call_icon(icon: super::CallIcon) {
-        if CALL.swap(icon as u8, Ordering::AcqRel) == icon as u8 {
+    /// The tray icon for `icon`, made the first time it is shown and kept
+    /// (six at most), so a state that flips often costs no drawing.
+    fn tray_icon(icon: super::TrayIcon) -> HICON {
+        static MADE: [OnceLock<isize>; 6] = [const { OnceLock::new() }; 6];
+        *MADE[icon as usize].get_or_init(|| {
+            let n = small_icon_size();
+            // SAFETY: GDI and resource calls on objects made here; the icon is kept for good.
+            unsafe { (if icon == super::TrayIcon::Normal { exe_icon(n) } else { tray_canvas(icon, n).icon() }) as isize }
+        }) as HICON
+    }
+
+    /// What the tray shows now (the menu reads it when it opens).
+    static STATE: Mutex<super::TrayState> = Mutex::new(super::TrayState { call: None, speaking: false, unread: false });
+
+    /// Show `state`: the icon changes only when its picture does.
+    pub fn set_tray_state(state: super::TrayState) {
+        let Ok(mut current) = STATE.lock() else { return };
+        let before = current.icon();
+        *current = state;
+        drop(current);
+        let h = TRAY_HWND.load(Ordering::Acquire);
+        if state.icon() == before || h == 0 {
             return;
         }
-        let h = TRAY_HWND.load(Ordering::Acquire);
-        if h != 0 {
-            unsafe { PostMessageW(h as HWND, WM_CALL_ICON, 0, 0) };
+        // SAFETY: the tray window's own icon, changed in place.
+        unsafe {
+            let mut nid = icon_data(h as HWND);
+            nid.uFlags = NIF_ICON;
+            nid.hIcon = tray_icon(state.icon());
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
 
@@ -690,6 +852,18 @@ mod win {
     /// Whether Explorer restarted since this was last asked.
     pub fn taskbar_restarted() -> bool {
         TASKBAR_RESTARTED.swap(false, Ordering::AcqRel)
+    }
+
+    /// Flash RustCord's taskbar button, as Discord's window does for a
+    /// notification (Chromium's `FlashFrame`): four flashes, then the button
+    /// stays highlighted until the window is brought up, when Windows clears it.
+    pub fn flash_taskbar(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        let info = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: hwnd as HWND, dwFlags: FLASHW_TRAY, uCount: 4, dwTimeout: 0 };
+        // SAFETY: a filled-in FLASHWINFO naming RustCord's own window.
+        unsafe { FlashWindowEx(&info) };
     }
 
     /// Put the badge on RustCord's taskbar button (call from the UI thread).
@@ -750,9 +924,17 @@ mod win {
     /// tray's own menu) until it came back. The taskbar only looks at the
     /// style when a window is shown, hence hiding it for that moment.
     pub fn to_tray(hwnd: isize) {
+        // SAFETY: a question about RustCord's own window.
+        let maximized = unsafe { IsZoomed(hwnd as HWND) } != 0;
+        park(hwnd, maximized);
+    }
+
+    /// `to_tray`, for a window that comes back maximized or not.
+    fn park(hwnd: isize, maximized: bool) {
+        // SAFETY: RustCord's own window; its extended style is put back by
+        // `from_tray`.
         unsafe {
             let h = hwnd as HWND;
-            let maximized = IsZoomed(h) != 0;
             let ex = GetWindowLongW(h, GWL_EXSTYLE);
             EX_STYLE.store(ex as isize, Ordering::Relaxed);
             ShowWindow(h, SW_HIDE);
@@ -760,17 +942,55 @@ mod win {
             // Minimized off the screen, where Windows keeps minimized windows
             // that are on the taskbar: one that isn't would otherwise sit as
             // a small bar above the taskbar.
-            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
-            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-            if GetWindowPlacement(h, &mut wp) == 0 {
-                ShowWindow(h, SW_SHOWMINNOACTIVE);
-                return;
-            }
-            wp.showCmd = SW_SHOWMINNOACTIVE as u32;
-            wp.flags = WPF_SETMINPOSITION | if maximized { WPF_RESTORETOMAXIMIZED } else { 0 };
-            wp.ptMinPosition = POINT { x: -32000, y: -32000 };
-            SetWindowPlacement(h, &wp);
+            minimize(h, maximized, true);
         }
+    }
+
+    /// Minimize the window without activating anything, coming back
+    /// maximized or not; `off_screen`: kept at -32000 while minimized.
+    unsafe fn minimize(h: HWND, maximized: bool, off_screen: bool) {
+        let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(h, &mut wp) == 0 {
+            ShowWindow(h, SW_SHOWMINNOACTIVE);
+            return;
+        }
+        wp.showCmd = SW_SHOWMINNOACTIVE as u32;
+        wp.flags = if maximized { WPF_RESTORETOMAXIMIZED } else { 0 };
+        if off_screen {
+            wp.flags |= WPF_SETMINPOSITION;
+            wp.ptMinPosition = POINT { x: -32000, y: -32000 };
+        }
+        SetWindowPlacement(h, &wp);
+    }
+
+    /// Take the window off the screen, or put it back, while Windows still
+    /// counts it as shown (DWM cloaking): it keeps getting paint messages.
+    pub fn cloak(hwnd: isize, on: bool) {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+        if hwnd == 0 {
+            return;
+        }
+        let on = i32::from(on);
+        // SAFETY: a BOOL and its size, for RustCord's own window.
+        unsafe { DwmSetWindowAttribute(hwnd as HWND, DWMWA_CLOAK as u32, (&on as *const i32).cast(), 4) };
+    }
+
+    /// "Start RustCord minimized", once eframe has shown the window (cloaked,
+    /// see `RustCord::update`): to the tray, as `to_tray` does, or with no
+    /// tray minimized on the taskbar, without activating anything; then
+    /// uncloaked where it went. `maximized`: it comes back maximized.
+    pub fn start_minimized(hwnd: isize, to_tray: bool, maximized: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        if to_tray {
+            park(hwnd, maximized);
+        } else {
+            // SAFETY: RustCord's own window.
+            unsafe { minimize(hwnd as HWND, maximized, false) };
+        }
+        cloak(hwnd, false);
     }
 
     /// Back from the tray: on the taskbar again, as it was (maximized or not).
@@ -816,10 +1036,12 @@ mod win {
     }
 
     unsafe fn add_icon(hwnd: HWND) {
+        // (Also after Explorer restarts: the state shown before comes back.)
+        let icon = STATE.lock().map(|s| s.icon()).unwrap_or(super::TrayIcon::Normal);
         let mut nid = icon_data(hwnd);
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = tray_icon();
+        nid.hIcon = tray_icon(icon);
         let tip = wide(crate::APP_NAME);
         for (i, c) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = *c;
@@ -827,16 +1049,45 @@ mod win {
         Shell_NotifyIconW(NIM_ADD, &nid);
     }
 
+    /// The menu, laid out like Discord's: its name greyed on top, Open, the
+    /// call's Mute, Deafen and voice settings while you're in one (greyed and
+    /// ticked while a moderator has you muted or deafened), Check For
+    /// Updates..., then RustCord's own About, Reset and Restart, and Quit.
     unsafe fn show_menu(hwnd: HWND) {
+        use crate::i18n::tr;
+        let call = STATE.lock().ok().and_then(|s| s.call);
         let menu = CreatePopupMenu();
-        let items: [(usize, &str); 5] = [(ID_OPEN, "Open"), (ID_ABOUT, "About"), (ID_RESET, "Reset Discord Obsidian"), (ID_RESTART, "Restart"), (ID_QUIT, "Quit")];
-        for (id, label) in items {
-            if id == ID_RESTART {
-                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        let add = |flags: MENU_ITEM_FLAGS, id: usize, label: &str| {
+            // A lone "&" would underline the next letter ("Voice & Video").
+            let w = wide(&label.replace('&', "&&"));
+            AppendMenuW(menu, flags, id, w.as_ptr());
+        };
+        let separator = || AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add(MF_STRING | MF_GRAYED, 0, crate::APP_NAME);
+        separator();
+        add(MF_STRING, ID_OPEN, tr("Open Discord Obsidian"));
+        if let Some(call) = call {
+            separator();
+            let ticked = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+            if call.server_muted {
+                add(MF_STRING | MF_GRAYED | MF_CHECKED, ID_MUTE, tr("Server Muted"));
+            } else {
+                add(MF_STRING | ticked(call.muted), ID_MUTE, tr("Mute"));
             }
-            let w = wide(crate::i18n::tr(label));
-            AppendMenuW(menu, MF_STRING, id, w.as_ptr());
+            if call.server_deafened {
+                add(MF_STRING | MF_GRAYED | MF_CHECKED, ID_DEAFEN, tr("Server Deafened"));
+            } else {
+                add(MF_STRING | ticked(call.deafened), ID_DEAFEN, tr("Deafen"));
+            }
+            add(MF_STRING, ID_VOICE_SETTINGS, tr("Open Voice & Video Settings"));
         }
+        separator();
+        add(MF_STRING, ID_UPDATES, tr("Check For Updates..."));
+        add(MF_STRING, ID_ABOUT, tr("About"));
+        add(MF_STRING, ID_RESET, tr("Reset Discord Obsidian"));
+        separator();
+        add(MF_STRING, ID_RESTART, tr("Restart"));
+        add(MF_STRING, ID_QUIT, tr("Quit Discord Obsidian"));
         SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -859,17 +1110,14 @@ mod win {
                 }
                 0
             }
-            WM_CALL_ICON => {
-                let mut nid = icon_data(hwnd);
-                nid.uFlags = NIF_ICON;
-                nid.hIcon = tray_icon();
-                Shell_NotifyIconW(NIM_MODIFY, &nid);
-                0
-            }
             WM_COMMAND => {
                 match wparam & 0xffff {
                     ID_OPEN => send(TrayAction::Open),
                     ID_ABOUT => send(TrayAction::About),
+                    ID_UPDATES => send(TrayAction::CheckForUpdates),
+                    ID_MUTE => send(TrayAction::ToggleMute),
+                    ID_DEAFEN => send(TrayAction::ToggleDeafen),
+                    ID_VOICE_SETTINGS => send(TrayAction::VoiceSettings),
                     ID_RESET => {
                         let text = wide(crate::i18n::tr("Reset Discord Obsidian?\n\nThis logs you out, clears Discord Obsidian's cache and resets all of its settings. Discord Obsidian restarts afterwards."));
                         let title = wide(crate::i18n::tr("Reset Discord Obsidian"));
@@ -962,27 +1210,28 @@ mod win {
     }
 
     #[cfg(test)]
-    mod call_icon_tests {
-        use super::super::{call_pixels, CallIcon};
-
-        #[test]
-        fn the_ring_takes_the_calls_colour() {
-            let n = 16;
-            // A pixel on the ring's right edge, and the centre.
-            let at = |px: &[u8], x: usize, y: usize| { let i = (y * n + x) * 4; [px[i + 2], px[i + 1], px[i], px[i + 3]] };
-            let green = call_pixels(CallIcon::Speaking, n);
-            let red = call_pixels(CallIcon::Muted, n);
-            let grey = call_pixels(CallIcon::Connected, n);
-            assert_eq!(at(&green, 13, 8), [0x23, 0xa5, 0x5a, 255]);
-            assert_eq!(at(&red, 13, 8), [0xf2, 0x3f, 0x43, 255]);
-            assert_eq!(at(&grey, 13, 8), [0x80, 0x84, 0x8e, 255]);
-            assert_eq!(at(&green, 8, 8), [0x1e, 0x1f, 0x22, 255]);
-            // Corners stay clear.
-            assert_eq!(at(&green, 0, 0)[3], 0);        }
-    }
-
-    #[cfg(test)]
     mod badge_tests {
+        #[test]
+        fn tray_icons_are_drawn() {
+            use crate::tray::TrayIcon::*;
+            for n in [16usize, 24] {
+                for glyph in ['\u{E720}', '\u{E7F6}'] {
+                    let cov = super::icon_coverage(glyph, n);
+                    assert!(cov.iter().filter(|&&v| v > 160).count() > n, "{glyph:?} at {n} px is barely inked");
+                }
+                for icon in [Unread, Connected, Speaking, Muted, Deafened] {
+                    // SAFETY: GDI calls on objects made here; the icon is destroyed again.
+                    unsafe {
+                        let cv = super::tray_canvas(icon, n);
+                        assert!(cv.px.chunks_exact(4).filter(|p| p[3] > 200).count() > n, "{icon:?} at {n} px is nearly empty");
+                        let made = cv.icon();
+                        assert!(!made.is_null(), "{icon:?} at {n} px");
+                        super::DestroyIcon(made);
+                    }
+                }
+            }
+        }
+
         #[test]
         fn badge_numbers_are_inked_inside_the_circle() {
             for n in [16usize, 24, 32] {
@@ -998,5 +1247,25 @@ mod win {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CallState, TrayIcon, TrayState};
+
+    #[test]
+    fn the_tray_icon_follows_discords_order() {
+        let call = |muted, deafened, server_muted, server_deafened| Some(CallState { muted, deafened, server_muted, server_deafened });
+        let icon = |call, speaking, unread| TrayState { call, speaking, unread }.icon();
+        assert_eq!(icon(call(true, true, false, false), true, true), TrayIcon::Deafened);
+        assert_eq!(icon(call(false, false, true, true), true, true), TrayIcon::Deafened);
+        assert_eq!(icon(call(true, false, false, false), true, true), TrayIcon::Muted);
+        assert_eq!(icon(call(false, false, true, false), true, true), TrayIcon::Muted);
+        assert_eq!(icon(call(false, false, false, false), true, true), TrayIcon::Speaking);
+        assert_eq!(icon(call(false, false, false, false), false, true), TrayIcon::Connected);
+        // Out of a call only unread shows.
+        assert_eq!(icon(None, false, true), TrayIcon::Unread);
+        assert_eq!(icon(None, false, false), TrayIcon::Normal);
     }
 }

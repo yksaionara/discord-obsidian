@@ -15,7 +15,7 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 <a href="#architecture">🏗️ Architecture</a> •
 <a href="#faq">❓ FAQ</a>
 
-![Rust](https://img.shields.io/badge/rust-1.92%2B-dea584?logo=rust)
+![Rust](https://img.shields.io/badge/rust-1.98%2B-dea584?logo=rust)
 ![UI](https://img.shields.io/badge/ui-egui%20%2F%20OpenGL-e67e22)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-ed4245)](LICENSE)
 
@@ -138,7 +138,7 @@ shows what Discord Obsidian uses, live.
 <a id="quick-start"></a>
 ## 🛠️ Quick Start (build from source)
 
-Discord Obsidian builds on Windows with Rust 1.92 or newer and the MSVC toolchain (Rust's default there).
+Discord Obsidian builds on Windows with Rust 1.98 or newer and the MSVC toolchain (Rust's default there).
 
 **1. Install the tools** (once), in PowerShell:
 
@@ -146,28 +146,32 @@ Discord Obsidian builds on Windows with Rust 1.92 or newer and the MSVC toolchai
 winget install -e --id Rustlang.Rustup
 winget install -e --id Git.Git
 winget install -e --id Kitware.CMake
+winget install -e --id LLVM.LLVM
+winget install -e --id NASM.NASM
 winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
 - [Rust](https://rustup.rs). Already have it? Run `rustup update`.
 - [Git](https://git-scm.com), to get the code.
-- [CMake](https://cmake.org), which builds Opus, the voice codec. The copy that comes with the
-  Build Tools isn't enough: the build only finds the one in a full Visual Studio.
+- [CMake](https://cmake.org), which builds Opus, the voice codec, and BoringSSL. The copy that
+  comes with the Build Tools isn't enough: the build only finds the one in a full Visual Studio.
+- [LLVM](https://llvm.org) and [NASM](https://nasm.us), for BoringSSL: the TLS library that
+  RustCord's connection to Discord is made with, so that it looks like the browser it names. LLVM
+  gives its Rust bindings (libclang), NASM its assembly.
 - The [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
   with the "Desktop development with C++" workload: Rust links with them, and they compile Opus
   and OpenH264. Visual Studio with that workload works too.
 
-Then open a new terminal, so it finds them. `cargo --version` and `cmake --version` should both
-answer.
-
-Optional: NASM gives OpenH264, the software video codec for Go Live and cameras, its fast
-assembly; without it OpenH264 is built from plain C. NASM's installer doesn't add it to PATH, so
-the second line does:
+NASM's installer doesn't add it to PATH, so add it (it installs for your user, in
+`%LOCALAPPDATA%\bin\NASM`; older versions in `%ProgramFiles%\NASM`):
 
 ```powershell
-winget install -e --id NASM.NASM
-[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:ProgramFiles\NASM", "User")
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:LOCALAPPDATA\bin\NASM", "User")
 ```
+
+Then open a new terminal, so it finds them. `cargo --version`, `cmake --version` and
+`nasm -v` should all answer. NASM also gives OpenH264, the software video codec for Go Live and
+cameras, its fast assembly.
 
 **2. Get the code and run it:**
 
@@ -191,17 +195,17 @@ machines on every push, and keeps the installer as the run's artifact.
 <summary><b>Building on Linux</b></summary>
 
 Install Rust with [rustup](https://rustup.rs) (distributions' own Rust packages are often older
-than 1.92), Git and the development libraries:
+than 1.98), Git and the development libraries:
 
 ```sh
 # Ubuntu 22.04+ / Debian 12+
-sudo apt install build-essential pkg-config cmake nasm libwebkit2gtk-4.1-dev libgtk-3-dev \
-  libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+sudo apt install build-essential pkg-config cmake nasm clang libclang-dev libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libasound2-dev libdbus-1-dev libxdo-dev
 # Fedora
-sudo dnf install gcc gcc-c++ pkgconf-pkg-config cmake nasm webkit2gtk4.1-devel gtk3-devel \
-  alsa-lib-devel dbus-devel openssl-devel libxdo-devel
+sudo dnf install gcc gcc-c++ pkgconf-pkg-config cmake nasm clang-devel webkit2gtk4.1-devel gtk3-devel \
+  alsa-lib-devel dbus-devel libxdo-devel
 # Arch
-sudo pacman -S --needed base-devel cmake nasm webkit2gtk-4.1 gtk3 alsa-lib dbus openssl xdotool
+sudo pacman -S --needed base-devel cmake nasm clang webkit2gtk-4.1 gtk3 alsa-lib dbus xdotool
 ```
 
 Then build it, and pack it if you like:
@@ -256,7 +260,11 @@ GitHub uses for the releases, and starts the app on a Mac to check it.
   installed. Install it (step 1) and open a new terminal.
 - **"linker `link.exe` not found"**: the Build Tools are missing the "Desktop development with
   C++" workload. Add it in the Visual Studio Installer (**Modify**).
-- **A package "requires rustc 1.92"** (or newer): your Rust is older. Run `rustup update`.
+- **A package "requires rustc 1.98"** (or newer): your Rust is older. Run `rustup update`.
+- **btls-sys: "Unable to find libclang"** or **"No CMAKE_ASM_NASM_COMPILER could be found"**:
+  LLVM or NASM is missing (step 1), or the terminal was open before they were installed. On
+  Windows, NASM must be on PATH (step 1's last line); `LIBCLANG_PATH` can point at LLVM's `bin`
+  folder if it lives somewhere else.
 - **Windows, with a `-gnu` toolchain** (`rustup show` lists `x86_64-pc-windows-gnu`): Discord Obsidian is
   built with MSVC. `rustup default stable-msvc` switches to it.
 - **Linux, "The system library `…` required by crate `…` was not found"**: one of the development
@@ -390,12 +398,15 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |
 | TypingIndicator | TypingIndicator | Dots after a channel's name while someone types in it; who, in the tooltip. |
 | CallTimer | CallTimer | "Connected for 1:02:03" in the Voice Connected panel. |
+| Dock | (none) | The server list magnifies under the pointer like macOS's Dock, in any UI theme (the macOS UI theme has it on already). |
 | WhosWatching | WhosWatching (Equicord) | Who's watching your stream: hover your own row in the voice channel, or see their faces under the Voice Connected panel. |
 | VolumeBooster | VolumeBooster (Equicord) | User Volume and Stream Volume go past 200%, to 200% times its multiplier (1 to 5, so up to 1000%). |
 | AlwaysTrust | AlwaysTrust | Links to other sites open without the "Leaving Discord Obsidian" prompt. Off unless you switch it on. |
 | NoBlockedMessages | NoBlockedMessages | Messages from people you've blocked (and, if you like, ignored) aren't shown, and don't count as missed. |
 | BetterNsfwTag | (none) | An NSFW badge after the name of age-restricted channels. |
 | GameActivityToggle | GameActivityToggle | A button beside Mute and Deafen that turns "Share my activity" on and off. |
+| BetterFolders | BetterFolders | An open folder's servers get a column of their own beside the server list, plus rules for when folders open and close. |
+| NoPendingCount | NoPendingCount | No count badges for incoming friend requests and message requests (each can be kept). |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
 turned off instead of taking Discord Obsidian down.
@@ -518,7 +529,7 @@ login stay. For scripts: `Discord-Setup.exe /VERYSILENT` installs silently.
 | `crates/discord` | Discord's data models, REST client with rate-limit pacing, gateway |
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
-| `crates/vendor` | egui's renderer and text engine, patched so text looks as it does in Chrome |
+| `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn |
 | `server` | The optional registry behind the Discord Obsidian badge (a Cloudflare Worker) |
 
 <a id="faq"></a>
@@ -547,8 +558,8 @@ ever sees it.
 <summary><b>Does it run on macOS or Linux?</b></summary>
 
 Both, as experimental builds (see [Downloads](#downloads)), macOS on Apple Silicon and Intel.
-Everything but Go Live screen sharing and the camera; on macOS also no video attachments,
-desktop notifications or spell checking yet. On macOS the camera can be tried as an
+Everything but the camera, and on macOS Go Live screen sharing; on macOS also no video
+attachments, desktop notifications or spell checking yet. On macOS the camera can be tried as an
 experiment (Settings → Experimental → Cameras on macOS).
 
 </details>

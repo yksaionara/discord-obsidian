@@ -42,6 +42,9 @@ pub struct AudioSettings {
     /// "Automatically determine input sensitivity" (Discord's default): a speech detector
     /// (RNNoise's) decides when you're talking, instead of `input_sensitivity_db`.
     pub auto_sensitivity: bool,
+    /// Discord's "Stream Attenuation": how much (`0.0..=1.0`) watched Go Live audio is
+    /// lowered while someone else in the call talks; `0.0` leaves it alone.
+    pub stream_attenuation: f32,
 }
 impl Default for AudioSettings {
     fn default() -> Self {
@@ -56,6 +59,7 @@ impl Default for AudioSettings {
             listen_to_mic: false,
             input_sensitivity_db: f32::from(crate::audio::SEND_THRESHOLD_DB),
             auto_sensitivity: true,
+            stream_attenuation: 0.0,
         }
     }
 }
@@ -72,6 +76,7 @@ static ISOLATION: AtomicBool = AtomicBool::new(false);
 static ECHO_CANCELLATION: AtomicBool = AtomicBool::new(false);
 static GAIN_CONTROL: AtomicBool = AtomicBool::new(false);
 static AUTO_SENSITIVITY: AtomicBool = AtomicBool::new(true);
+static STREAM_ATTENUATION: AtomicU32 = AtomicU32::new(0);
 
 fn devices() -> std::sync::MutexGuard<'static, (Option<String>, Option<String>)> {
     DEVICES
@@ -102,6 +107,12 @@ pub fn set_audio_settings(settings: &AudioSettings) {
         crate::audio::SEND_THRESHOLD_DB
     };
     SENSITIVITY.store(sensitivity, Ordering::Release);
+    let attenuation = if settings.stream_attenuation.is_finite() {
+        settings.stream_attenuation.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    STREAM_ATTENUATION.store(attenuation.to_bits(), Ordering::Release);
     let mut chosen = devices();
     let wanted = (settings.input_device.clone(), settings.output_device.clone());
     if *chosen != wanted {
@@ -124,7 +135,13 @@ pub fn audio_settings() -> AudioSettings {
         listen_to_mic: listen_to_mic(),
         input_sensitivity_db: f32::from(send_threshold_db()),
         auto_sensitivity: auto_sensitivity(),
+        stream_attenuation: stream_attenuation(),
     }
+}
+
+/// How much watched streams are lowered while others talk (`0.0..=1.0`).
+pub(crate) fn stream_attenuation() -> f32 {
+    f32::from_bits(STREAM_ATTENUATION.load(Ordering::Acquire))
 }
 
 /// "Video Hardware Acceleration" (on unless turned off).
@@ -436,15 +453,20 @@ impl MicTest {
     }
 }
 
+/// The preferences are process-wide: tests that change them take turns.
+#[cfg(test)]
+pub(crate) fn test_serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The preferences are process-wide; these tests change them one at a time.
-    static SERIAL: Mutex<()> = Mutex::new(());
 
     #[test]
     fn preferences_round_trip_and_clamp() {
-        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = test_serial();
         let before = device_revision();
         set_audio_settings(&AudioSettings {
             input_device: Some("wasapi:mic".into()),
@@ -457,13 +479,15 @@ mod tests {
             listen_to_mic: true,
             input_sensitivity_db: -200.0,
             auto_sensitivity: true,
+            stream_attenuation: 7.0,
         });
         let now = audio_settings();
         assert!(now.listen_to_mic && now.echo_cancellation);
         assert_eq!(now.input_sensitivity_db, -80.0);
         assert_eq!(now.input_device.as_deref(), Some("wasapi:mic"));
         assert_eq!((now.input_volume, now.output_volume), (1.0, 1.0));
-        assert!(now.voice_isolation && now.automatic_gain_control);
+        assert!(now.voice_isolation && now.automatic_gain_control && now.auto_sensitivity);
+        assert_eq!(now.stream_attenuation, 1.0);
         assert!(device_revision() > before);
         // Changing only volumes keeps the device revision (no device reopen).
         let revision = device_revision();
@@ -478,7 +502,7 @@ mod tests {
 
     #[test]
     fn processing_scales_and_denoises_finitely() {
-        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = test_serial();
         let mut processing = Processing::default();
         INPUT_GAIN.store(0.5f32.to_bits(), Ordering::Release);
         let mut frame = [0.4f32; 960];
@@ -499,7 +523,7 @@ mod tests {
 
     #[test]
     fn echo_is_cancelled_first_and_freed_when_off() {
-        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = test_serial();
         let (far, echo) = crate::echo::test_call(3, 60);
         let frame = |samples: &[f32], k: usize| -> Frame { samples[k * 960..(k + 1) * 960].try_into().unwrap() };
         let mut processing = Processing::default();
@@ -532,7 +556,7 @@ mod tests {
 
     #[test]
     fn automatic_sensitivity_judges_frames_and_keeps_silence_out() {
-        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = test_serial();
         let mut processing = Processing::default();
         AUTO_SENSITIVITY.store(true, Ordering::Release);
         for _ in 0..20 {
@@ -571,7 +595,7 @@ mod tests {
     #[test]
     #[ignore]
     fn rnnoise_cost() {
-        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = test_serial();
         ISOLATION.store(true, Ordering::Release);
         let mut processing = Processing::default();
         // A tone over noise, fresh each frame (silence would take RNNoise's shortcut).
@@ -592,7 +616,7 @@ mod tests {
     #[test]
     #[ignore]
     fn echo_cancellation_cost() {
-        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _serial = test_serial();
         ECHO_CANCELLATION.store(true, Ordering::Release);
         let mut processing = Processing::default();
         let (far, echo) = crate::echo::test_call(10, 80);

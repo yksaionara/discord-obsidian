@@ -460,9 +460,11 @@ pub struct Nameplate {
     pub asset: String,
     pub palette: Option<String>,
     pub label: Option<String>,
+    /// The shop item it is.
+    pub sku_id: Option<Id>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct DisplayNameStyle {
     pub font_id: u32,
@@ -534,6 +536,18 @@ pub struct ProfileMeta {
     pub accent_color: Option<u32>,
     pub theme_colors: Option<Vec<u32>>,
     pub profile_effect: Option<ProfileEffectRef>,
+    /// The collectibles the profile wears (its effect and frame).
+    pub collectibles: Option<Vec<ProfileCollectible>>,
+}
+
+/// One of a profile's collectibles: the shop item and its kind (1 an effect,
+/// 3 a frame).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ProfileCollectible {
+    pub sku_id: Id,
+    #[serde(rename = "type")]
+    pub kind: u32,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -552,6 +566,9 @@ pub struct ProfileMember {
     pub joined_at: Option<String>,
     /// The display name style they set for this server (replaces their own there).
     pub display_name_styles: Option<DisplayNameStyle>,
+    /// Their picture and decoration for this server.
+    pub avatar: Option<String>,
+    pub avatar_decoration_data: Option<AvatarDecoration>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1197,6 +1214,10 @@ pub struct Attachment {
     /// The picture's description (alt text), when its sender wrote one.
     #[serde(default)]
     pub description: Option<String>,
+    /// A voice message's length.
+    pub duration_secs: Option<f32>,
+    /// A voice message's loudness over time: up to 256 bytes, base64.
+    pub waveform: Option<String>,
 }
 
 impl Attachment {
@@ -1284,6 +1305,9 @@ pub struct Component {
     pub min_values: Option<u32>,
     pub max_values: Option<u32>,
     pub component: Option<Box<Component>>,
+    /// Channel menus: the kinds of channel they offer (empty: any).
+    #[serde(deserialize_with = "null_default")]
+    pub channel_types: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1643,6 +1667,11 @@ impl Message {
             .unwrap_or_else(|| self.author.display_name())
     }
 
+    /// Discord's IS_VOICE_MESSAGE flag: one audio attachment with a waveform, and no text.
+    pub fn is_voice_message(&self) -> bool {
+        self.flags & (1 << 13) != 0
+    }
+
     pub fn nonce_string(&self) -> Option<String> {
         match self.nonce.as_ref()? {
             Value::String(s) => Some(s.clone()),
@@ -1790,6 +1819,19 @@ mod poll_tests {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn a_voice_message_carries_its_length_and_waveform() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "flags": 8192,
+            "attachments": [{ "id": "1", "filename": "voice-message.ogg", "content_type": "audio/ogg", "duration_secs": 4.5, "waveform": "AP8=" }]
+        }))
+        .unwrap();
+        assert!(m.is_voice_message());
+        assert_eq!(m.attachments[0].duration_secs, Some(4.5));
+        assert_eq!(m.attachments[0].waveform.as_deref(), Some("AP8="));
+        assert!(!Message::default().is_voice_message());
+    }
 
     #[test]
     fn activity_pictures_only_come_through_known_places() {

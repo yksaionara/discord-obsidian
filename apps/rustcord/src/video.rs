@@ -662,19 +662,21 @@ pub fn install(ctx: &egui::Context) {
             let job = rx.lock().ok().and_then(|r| r.recv().ok());
             let Some((key, bytes)) = job else { return };
             let file = key.clone();
-            let result = if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
-                // Lottie (Discord's own stickers): JSON drawn frame by frame.
-                decode_lottie(&bytes, &key)
-            } else if bytes.starts_with(b"GIF8") {
-                decode_gif(&bytes, decode_limits(&key))
-            } else if bytes.starts_with(b"\x89PNG") {
-                // Avatar decorations and profile effects: animated PNG (APNG).
-                decode_apng(&bytes, decode_limits_within(&key, EFFECT_MAX))
-            } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-                decode_webp(&bytes, decode_limits_within(&key, EFFECT_MAX))
-            } else {
-                decode_mp4(&bytes, decode_limits(&key))
-            };
+            let result = crate::net_images::survive_panic("animation", || {
+                if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+                    // Lottie (Discord's own stickers): JSON drawn frame by frame.
+                    decode_lottie(&bytes, &key)
+                } else if bytes.starts_with(b"GIF8") {
+                    decode_gif(&bytes, decode_limits(&key))
+                } else if bytes.starts_with(b"\x89PNG") {
+                    // Avatar decorations and profile effects: animated PNG (APNG).
+                    decode_apng(&bytes, decode_limits_within(&key, EFFECT_MAX))
+                } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+                    decode_webp(&bytes, decode_limits_within(&key, EFFECT_MAX))
+                } else {
+                    decode_mp4(&bytes, decode_limits(&key))
+                }
+            });
             let state = match result {
                 Ok(clip) => {
                     let size = clip.frames.first().map(|f| f.size).or_else(|| clip.packed.size()).unwrap_or_default();
@@ -1843,7 +1845,7 @@ fn decode_mp4(_bytes: &[u8], _limits: (usize, usize, usize)) -> Result<Clip, Str
 /// their timing.
 fn decode_gif(bytes: &[u8], (max_w, max_h, max_frames): (usize, usize, usize)) -> Result<Clip, String> {
     use image::AnimationDecoder;
-    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let decoder = limited(image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?)?;
     let mut out = Collected::expecting(gif_frame_count(bytes), max_frames * 3, max_frames);
     for f in decoder.into_frames().take(max_frames * 3) {
         let f = f.map_err(|e| e.to_string())?;
@@ -1860,6 +1862,26 @@ fn decode_gif(bytes: &[u8], (max_w, max_h, max_frames): (usize, usize, usize)) -
         out.push(scale_within(w, h, buf.into_raw(), max_w, max_h), ms);
     }
     out.into_clip(max_frames)
+}
+
+/// The most pixels an animation's canvas may have (16.7 million, e.g.
+/// 4096 × 4096). A file's header says how big its canvas is, and the decoder
+/// allocates it before the first frame: a GIF of a few bytes can claim
+/// 65535 × 65535, 17 GB. A bigger animation shows as its first frame only
+/// (the still loader has its own limits).
+const MAX_CANVAS_PIXELS: u64 = 4096 * 4096;
+
+/// `decoder`, or an error if its header claims a canvas over
+/// [`MAX_CANVAS_PIXELS`] or past what a still may take
+/// ([`crate::net_images::picture_limits`], which it then also keeps to while
+/// decoding frames).
+fn limited<D: image::ImageDecoder>(mut decoder: D) -> Result<D, String> {
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MAX_CANVAS_PIXELS {
+        return Err(format!("the animation is too big to play ({w}x{h})"));
+    }
+    decoder.set_limits(crate::net_images::picture_limits()).map_err(|e| e.to_string())?;
+    Ok(decoder)
 }
 
 /// Frames from an `AnimationDecoder` (APNG, animated WebP), at full size up to
@@ -1918,18 +1940,19 @@ fn decode_lottie(bytes: &[u8], key: &str) -> Result<Clip, String> {
 /// Animated PNG. A plain PNG comes out as a one-frame clip.
 fn decode_apng(bytes: &[u8], limits: (usize, usize, usize)) -> Result<Clip, String> {
     use image::AnimationDecoder;
-    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let decoder = image::codecs::png::PngDecoder::with_limits(std::io::Cursor::new(bytes), crate::net_images::picture_limits()).map_err(|e| e.to_string())?;
     if !decoder.is_apng().map_err(|e| e.to_string())? {
         let img = crate::net_images::decode_limited(bytes).map_err(|e| e.to_string())?.into_rgba8();
         let (w, h) = (img.width() as usize, img.height() as usize);
         return Ok(Clip { frames: vec![Arc::new(scale_within(w, h, img.into_raw(), limits.0, limits.1))], packed: Frames::default(), ends_ms: vec![1000] });
     }
+    let decoder = limited(decoder)?;
     decode_frames(decoder.apng().map_err(|e| e.to_string())?.into_frames(), apng_frame_count(bytes), limits)
 }
 
 fn decode_webp(bytes: &[u8], limits: (usize, usize, usize)) -> Result<Clip, String> {
     use image::AnimationDecoder;
-    let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let decoder = limited(image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?)?;
     decode_frames(decoder.into_frames(), webp_frame_count(bytes), limits)
 }
 

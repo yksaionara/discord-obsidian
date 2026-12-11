@@ -305,7 +305,7 @@ fn decode_cameras(
             receivers.require_keyframe(user);
         }
         let allow_prediction = same_source && decoder.queue.counters.pictures.load(std::sync::atomic::Ordering::Relaxed) != 0;
-        let Some(frame) = crate::stream::decrypt_video(receivers, dave, user, &received.data, allow_prediction) else { continue };
+        let Some(frame) = crate::stream::decrypt_video(receivers, dave, &received, allow_prediction) else { continue };
         let keyframe = frame.keyframe;
         if matches!(crate::video_receive::offer(&decoder.queue, frame), Ok(true)) {
             if keyframe {
@@ -334,6 +334,7 @@ fn receive_camera(
         return;
     }
     reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, std::time::Instant::now());
+    receivers.orient(rtp.ssrc, rtp.sequence, rtp.rotation);
     let first = receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload);
     decode_cameras(receivers, dave, decoders, first);
 }
@@ -1144,8 +1145,10 @@ pub(crate) async fn run(
                 };
                 local_activity = if (enabled || waiting) && !control.muted && !control.deafened && !stalled {
                     let energy = latest.as_ref().map_or(0.0, |frame| frame.iter().filter(|s| s.is_finite()).map(|s| s * s).sum());
-                    // The speaking indicator follows the send gate's sensitivity.
-                    crate::activity::hold_at(energy, local_activity, crate::settings::call_threshold_db())
+                    // The speaking indicator follows the send gate's sensitivity; with the
+                    // automatic one, whatever the gate let through (speech) counts.
+                    let threshold = crate::settings::gate_threshold_db(false, crate::settings::auto_sensitivity().then_some(true));
+                    crate::activity::hold_at(energy, local_activity, threshold)
                 } else {
                     0
                 };
@@ -1203,8 +1206,10 @@ pub(crate) async fn run(
                         mixer.clear();
                     }
                     let (frame, remote_audio) = mixer.pop_with_volumes(&control.user_volumes);
-                    // Watched Go Live audio joins the participants' voices.
-                    if let Some(frame) = streams.mix(frame, true, stalled) {
+                    // Watched Go Live audio joins the participants' voices, lower while
+                    // one of them is heard talking ("Stream Attenuation").
+                    let talking = mixer.heard_speaking(&control.user_volumes);
+                    if let Some(frame) = streams.mix(frame, true, stalled, talking) {
                         // A full playback queue drops this frame rather than stalling the clock.
                         let _ = playback.try_send(frame);
                     }
@@ -1214,7 +1219,7 @@ pub(crate) async fn run(
                     }
                 } else {
                     mixer.clear();
-                    streams.mix(None, false, false);
+                    streams.mix(None, false, false, false);
                 }
                 // Activity holds for 200 ms, so per-tick evaluation cannot flicker.
                 current_speakers.clear();

@@ -8,8 +8,14 @@
 //!
 //! RustCord adds a soft shine sweeping across the blobs while they show
 //! (Discord web's are still; off with Reduced Motion).
+//!
+//! The same stand-ins fill the other lists that wait on Discord (pins, the
+//! inbox, search results), and lists of people and forum posts get their own
+//! (Discord's member placeholder: 44 px rows of a round avatar and a 14 px
+//! name bar under a 12 px heading bar 40 % wide), so nothing shows a spinner
+//! where a skeleton fits.
 
-use eframe::egui::{self, epaint, pos2, vec2, Color32, Pos2, Rect, Shape, Ui};
+use eframe::egui::{self, epaint, pos2, vec2, Color32, Pos2, Rect, Shape, Stroke, Ui};
 
 /// Discord's default chat text size, which its placeholder sizes are for.
 const FONT_DEFAULT: f32 = 16.0;
@@ -160,6 +166,140 @@ impl Group {
     fn with_lines(n: usize) -> Self {
         Self { lines: vec![0.0; n], name_w: 0.0, name_alpha: 0.0, attachment: None }
     }
+}
+
+/// The shine's clock for skeletons painted now: `None` with Reduced Motion.
+pub fn shine_clock(ui: &Ui) -> Option<f64> {
+    (!super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)).then(|| ui.input(|i| i.time))
+}
+
+/// Paints skeleton `shapes` spanning `left..left + width`, shining when
+/// `shine` is set, and asks for the next frame (30 a second) while the
+/// shine moves and RustCord is in front.
+fn paint_blobs(ui: &Ui, shapes: Vec<Shape>, left: f32, width: f32, shine: Option<f64>) {
+    if shapes.is_empty() {
+        return;
+    }
+    match shine {
+        None => ui.painter().extend(shapes),
+        Some(time) => {
+            ui.painter().add(shine_mesh(ui, shapes, left, width, time));
+            if super::animating() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
+    }
+}
+
+/// Stand-in messages filling `height` of `ui` (a popout's list while it
+/// loads: pins, the inbox, search results), seeded by `seed`.
+pub fn message_block(ui: &mut Ui, seed: u64, height: f32, ink: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let block = Placeholder::generate(seed, ui.ctx().screen_rect().height(), FONT_DEFAULT, 16.0);
+    let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    clipped.set_clip_rect(ui.clip_rect().intersect(r));
+    let shine = shine_clock(ui);
+    if block.paint(&clipped, pos2(r.left(), r.top() - 16.0), r.width(), ink, shine) && shine.is_some() && super::animating() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
+}
+
+/// Stand-in people filling `ui` while a list of them loads: 44 px rows of
+/// an `avatar`-wide circle 16 px in and a name bar 12 px after it, lined up
+/// with the real rows; under a heading bar for the member list.
+pub fn user_rows(ui: &mut Ui, seed: u64, ink: Color32, avatar: f32, heading: bool) {
+    let most = ui.ctx().screen_rect().height().max(44.0 * 4.0);
+    let height = ui.available_height().clamp(44.0 * 4.0, most);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    let mut rng = Rng(seed);
+    let tint = |alpha: f32| ink.gamma_multiply(alpha);
+    let mut shapes = Vec::new();
+    let mut y = r.top();
+    if heading {
+        // (The member list's "Role — 3": 20 px above, 18 tall, 4 below.)
+        shapes.push(Shape::rect_filled(Rect::from_min_size(pos2(r.left() + 16.0, y + 23.0), vec2((r.width() - 32.0) * 0.4, 12.0)), 8.0, tint(0.1)));
+        y += 20.0 + 18.0 + 4.0;
+    }
+    let name_x = r.left() + 16.0 + avatar + 12.0;
+    while y < r.bottom() {
+        let mid = y + 22.0;
+        shapes.push(Shape::circle_filled(pos2(r.left() + 16.0 + avatar / 2.0, mid), avatar / 2.0, tint(0.08)));
+        let w = rng.float(0.35, 0.75) * (r.right() - 16.0 - name_x);
+        shapes.push(Shape::rect_filled(Rect::from_min_size(pos2(name_x, mid - 7.0), vec2(w, 14.0)), 8.0, tint(rng.float(0.08, 0.14))));
+        y += 44.0;
+    }
+    paint_blobs(ui, shapes, r.left(), r.width(), shine_clock(ui));
+}
+
+/// `rows` stand-in lines of text, 28 px apart (a settings page, a dialog or
+/// a profile tab whose data is on its way).
+pub fn text_rows(ui: &mut Ui, seed: u64, ink: Color32, rows: usize) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(vec2(w, rows as f32 * 28.0), egui::Sense::hover());
+    let mut rng = Rng(seed);
+    let shapes = (0..rows)
+        .map(|i| {
+            let bar = Rect::from_min_size(pos2(r.left(), r.top() + 7.0 + i as f32 * 28.0), vec2(w * rng.float(0.35, 0.9), 14.0));
+            Shape::rect_filled(bar, 7.0, ink.gamma_multiply(rng.float(0.06, 0.12)))
+        })
+        .collect();
+    paint_blobs(ui, shapes, r.left(), r.width(), shine_clock(ui));
+}
+
+/// `count` stand-in tiles of `tile`, `gap` apart, wrapping to the width
+/// (soundboard sounds, apps, shop items on their way).
+pub fn tiles(ui: &mut Ui, ink: Color32, tile: egui::Vec2, gap: f32, count: usize, rounding: f32) {
+    let w = ui.available_width();
+    let per_row = (((w + gap) / (tile.x + gap) + 1e-3).floor() as usize).max(1);
+    let rows = count.div_ceil(per_row);
+    let (r, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (tile.y + gap) - gap), egui::Sense::hover());
+    let shapes = (0..count)
+        .map(|i| {
+            let at = r.min + vec2((i % per_row) as f32 * (tile.x + gap), (i / per_row) as f32 * (tile.y + gap));
+            Shape::rect_filled(Rect::from_min_size(at, tile), rounding, ink.gamma_multiply(0.06))
+        })
+        .collect();
+    paint_blobs(ui, shapes, r.left(), r.width(), shine_clock(ui));
+}
+
+/// One stand-in box of `size` (a picture or a card on its way).
+pub fn block(ui: &mut Ui, size: egui::Vec2, ink: Color32, rounding: f32) {
+    let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    paint_blobs(ui, vec![Shape::rect_filled(r, rounding, ink.gamma_multiply(0.06))], r.left(), r.width(), shine_clock(ui));
+}
+
+/// A stand-in name, `width` wide, centred on `left_mid` (a voice user whose
+/// name hasn't arrived).
+pub fn name_bar(ui: &Ui, left_mid: Pos2, width: f32, ink: Color32) {
+    let bar = Rect::from_min_size(pos2(left_mid.x, left_mid.y - 6.0), vec2(width, 12.0));
+    paint_blobs(ui, vec![Shape::rect_filled(bar, 6.0, ink.gamma_multiply(0.12))], bar.left(), bar.width(), shine_clock(ui));
+}
+
+/// `count` stand-in forum post cards (the list layout's 102 px card: a
+/// title bar, a line of the first message, and the footer), 16 px apart.
+pub fn post_cards(ui: &mut Ui, seed: u64, count: usize, ink: Color32, border: Color32) {
+    let mut rng = Rng(seed);
+    let tint = |alpha: f32| ink.gamma_multiply(alpha);
+    let mut shapes = Vec::new();
+    let (mut left, mut width) = (0.0f32, 0.0f32);
+    for i in 0..count {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 102.0), egui::Sense::hover());
+        (left, width) = (rect.left(), rect.width());
+        ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0_f32, border));
+        let inner = rect.width() - 22.0;
+        let x = rect.left() + 11.0;
+        let blob = |y: f32, w: f32, h: f32, alpha: f32| Shape::rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), h / 2.0, tint(alpha));
+        shapes.push(blob(rect.top() + 15.0, inner * rng.float(0.35, 0.6), 18.0, 0.12));
+        shapes.push(blob(rect.top() + 47.0, inner * rng.float(0.5, 0.85), 14.0, 0.07));
+        shapes.push(blob(rect.top() + 73.0, 72.0, 14.0, 0.06));
+        if i + 1 < count {
+            ui.add_space(16.0);
+        }
+    }
+    paint_blobs(ui, shapes, left, width, shine_clock(ui));
 }
 
 /// How long one sweep of the shine takes, and how wide its bright part is.

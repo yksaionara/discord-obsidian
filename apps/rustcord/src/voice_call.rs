@@ -35,6 +35,11 @@ const VOICE_RED: Color32 = Color32::from_rgb(0xf2, 0x3f, 0x43);
 pub const SIGNAL: &str = "\u{EC3B}";
 pub const HANG_UP: &str = "\u{E778}";
 pub const WAVEFORM: &str = "\u{F61F}";
+/// Where the Noise Suppression popout keeps whether it's open.
+const NOISE_POPOUT: &str = "noise_suppression_popout";
+/// Discord's Noise Suppression popout text, without its Krisp.
+const NOISE_TEXT: &str =
+    "Enable noise suppression! Make some noise—like clapping your hands—while speaking. Your friends will hear nothing but your beautiful voice.";
 pub const LOCK: &str = "\u{E72E}";
 
 /// Joining: how long Discord gets to give you a working call.
@@ -44,6 +49,8 @@ const REJOIN_BACKOFF: [Duration; 5] =
     [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(15)];
 /// How long a rejoin waits for Discord to confirm you left before joining anyway.
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
+/// How long a call Discord dropped (close 4014) waits to hear where you went.
+const MOVE_WAIT: Duration = Duration::from_secs(5);
 /// A call that stayed up this long starts its next drop from the first attempt again.
 const STABLE_AFTER: Duration = Duration::from_secs(30);
 
@@ -64,6 +71,37 @@ pub struct Rejoin {
     pub left_at: Option<Instant>,
     pub departed: bool,
     pub why: String,
+}
+
+/// What a VOICE_STATE_UPDATE about yourself says to the call.
+#[derive(Debug, PartialEq)]
+enum OwnState {
+    /// About another server's call, or the channel you just switched away from.
+    Ignore,
+    /// Another of your devices; `joined`: it is in a voice channel.
+    OtherDevice { joined: bool },
+    /// You're in no channel.
+    Gone,
+    /// You're in this channel (not the call's: somebody moved you).
+    In(Id),
+}
+
+/// `answered`: Discord has confirmed the join of `channel`.
+fn own_voice_state(guild: Option<Id>, channel: Id, answered: bool, my_session: Option<&str>, d: &Value) -> OwnState {
+    // Another of your devices (the official app on your phone…) has its own
+    // voice state: only this session's is about this call.
+    let at = Id::from_value(&d["channel_id"]);
+    if matches!((d["session_id"].as_str(), my_session), (Some(s), Some(mine)) if s != mine) {
+        return OwnState::OtherDevice { joined: at.is_some() };
+    }
+    if Id::from_value(&d["guild_id"]) != guild {
+        return OwnState::Ignore;
+    }
+    match at {
+        None => OwnState::Gone,
+        Some(c) if c != channel && !answered => OwnState::Ignore,
+        Some(c) => OwnState::In(c),
+    }
 }
 
 /// A DM / group DM call as Discord announced it (CALL_CREATE / CALL_UPDATE).
@@ -92,6 +130,9 @@ pub struct VoiceSession {
     /// The call is running on the voice server.
     pub started: bool,
     pub connected: bool,
+    /// Discord closed the call's socket (moved or disconnected by a moderator): the
+    /// gateway says which.
+    pub dropped: bool,
     pub ping: Option<u32>,
     /// Who is talking right now (user ids).
     pub speaking: HashSet<u64>,
@@ -109,16 +150,7 @@ pub struct VoiceSession {
     pub gateway_session: Option<String>,
     /// The outgoing bitrate last handed to the call (`voice_bitrate`).
     pub bitrate_sent: Option<u32>,
-    /// The voice server closed the call on purpose (4014), and when: it does that both when
-    /// you're disconnected and when you're dragged to another channel or the voice server
-    /// changes, so for [`DISCORD_END_GRACE`] a new voice state or voice server takes the
-    /// call there instead of ending it.
-    pub ended_by_discord: Option<(Instant, String)>,
 }
-
-/// How long a call the voice server closed on purpose waits for the move or new voice server
-/// that usually comes with the close (the two arrive on different connections, either first).
-const DISCORD_END_GRACE: Duration = Duration::from_secs(3);
 
 /// The most a voice channel's bitrate counts for at each server boost level, in bit/s
 /// (Discord: 96 kbit/s unboosted, 128 / 256 / 384 at levels 1-3; VIP servers 384).
@@ -176,6 +208,16 @@ pub fn endpoint_name(endpoint: &str) -> String {
     host.strip_suffix(".discord.media").unwrap_or(host).to_string()
 }
 
+/// Game Overlay > Display Names: when a name shows beside its avatar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum OverlayNames {
+    #[default]
+    Always,
+    /// Only while they speak.
+    Speaking,
+    Never,
+}
+
 /// Voice & Video choices, saved in `<config>/voice.json` (per device, like Discord's).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -211,10 +253,27 @@ pub struct VoicePrefs {
     pub user_volumes: std::collections::HashMap<u64, f32>,
     /// "Stream Volume" per streamer (0–200 %), kept for their next stream like Discord's.
     pub stream_volumes: std::collections::HashMap<u64, f32>,
+    /// Streamers whose stream plays silent for you (a stream's "Mute"), kept like the volume.
+    pub stream_mutes: HashSet<u64>,
+    /// Discord's "Stream Attenuation" (on by default): watched streams play lower while
+    /// someone else in the call talks, by `stream_attenuation_strength` percent (50 by default).
+    pub stream_attenuation: bool,
+    pub stream_attenuation_strength: f32,
     /// People muted for you only (Discord's local "Mute").
     pub local_mutes: HashSet<u64>,
+    /// People whose soundboard sounds don't play for you ("Mute Soundboard").
+    pub local_soundboard_mutes: HashSet<u64>,
+    /// People whose camera is hidden on your screen ("Disable Video").
+    pub disabled_videos: HashSet<u64>,
     /// Call view "Show Non-Video Participants".
     pub show_non_video: bool,
+    /// Voice channels whose call view doesn't show its chat's new messages (Discord's
+    /// "Show New Message Previews", on unless turned off for that channel).
+    pub message_previews_off: HashSet<u64>,
+    /// "Don't ask again" ticked in the "Are you sure?" that hiding your own camera asks.
+    pub skip_hide_own_video_alert: bool,
+    /// Voice & Video "Stream Info Overlay" turned off: no Stream Info card on a hovered stream.
+    pub hide_stream_info: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
     pub soundboard_volume: f32,
     /// How often you played each sound (the picker's "Frequently Used").
@@ -241,6 +300,22 @@ pub struct VoicePrefs {
     pub stream_height: u32,
     pub stream_fps: u32,
     pub stream_audio: bool,
+    /// Game Overlay (Windows, `overlay.rs`): your call shown over games.
+    /// Off until it is turned on.
+    pub game_overlay: bool,
+    /// Only while a game is in front, not over the desktop or other apps.
+    pub overlay_only_in_games: bool,
+    /// "Display Users: Only while speaking".
+    pub overlay_only_speaking: bool,
+    pub overlay_names: OverlayNames,
+    /// "Avatar Size: Large Avatars" (32 px instead of 24).
+    pub overlay_large_avatars: bool,
+    /// "Toggle overlay lock": a Windows virtual-key code and its modifiers
+    /// (`overlay::MOD_*`). Shift + ` by default, like Discord's.
+    pub overlay_lock_key: u32,
+    pub overlay_lock_mods: u32,
+    /// Where the overlay was put (screen pixels); `None`: the top left of the main screen.
+    pub overlay_pos: Option<(i32, i32)>,
 }
 
 impl Default for VoicePrefs {
@@ -262,8 +337,16 @@ impl Default for VoicePrefs {
             sounds: true,
             user_volumes: Default::default(),
             stream_volumes: Default::default(),
+            stream_mutes: Default::default(),
+            stream_attenuation: true,
+            stream_attenuation_strength: 50.0,
             local_mutes: Default::default(),
+            local_soundboard_mutes: Default::default(),
+            disabled_videos: Default::default(),
             show_non_video: true,
+            message_previews_off: Default::default(),
+            skip_hide_own_video_alert: false,
+            hide_stream_info: false,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
             push_to_talk: false,
@@ -280,11 +363,59 @@ impl Default for VoicePrefs {
             stream_height: 1080,
             stream_fps: 60,
             stream_audio: true,
+            game_overlay: false,
+            overlay_only_in_games: true,
+            overlay_only_speaking: false,
+            overlay_names: OverlayNames::Always,
+            overlay_large_avatars: false,
+            // Shift + ` (VK_OEM_3 with MOD_SHIFT).
+            overlay_lock_key: 0xc0,
+            overlay_lock_mods: 4,
+            overlay_pos: None,
         }
     }
 }
 
 impl VoicePrefs {
+    /// "Reset Voice Settings": everything back to default but your choices about
+    /// particular people and sounds.
+    pub fn reset(&mut self) {
+        let old = std::mem::take(self);
+        self.user_volumes = old.user_volumes;
+        self.stream_volumes = old.stream_volumes;
+        self.stream_mutes = old.stream_mutes;
+        self.local_mutes = old.local_mutes;
+        self.local_soundboard_mutes = old.local_soundboard_mutes;
+        self.disabled_videos = old.disabled_videos;
+        self.sound_uses = old.sound_uses;
+        // (Keybinds, chat previews and the hide-camera question aren't voice settings.)
+        self.message_previews_off = old.message_previews_off;
+        self.skip_hide_own_video_alert = old.skip_hide_own_video_alert;
+        self.mute_keybind = old.mute_keybind;
+        self.deafen_keybind = old.deafen_keybind;
+    }
+
+    /// Automatic input sensitivity decides (a speech detector of its own runs
+    /// when noise suppression is off).
+    pub fn auto_sensitivity_on(&self) -> bool {
+        self.auto_sensitivity
+    }
+
+    /// The level marked on the microphone meters: the input sensitivity, or nothing
+    /// (-100) while automatic sensitivity decides.
+    pub fn meter_mark(&self) -> f32 {
+        if self.auto_sensitivity_on() {
+            -100.0
+        } else {
+            self.input_sensitivity
+        }
+    }
+
+    /// The input sensitivity set by hand (only offered while automatic sensitivity is off).
+    pub fn set_input_sensitivity(&mut self, db: f32) {
+        self.input_sensitivity = db;
+    }
+
     fn audio(&self) -> voice::AudioSettings {
         voice::AudioSettings {
             input_device: self.input_device.clone(),
@@ -297,6 +428,7 @@ impl VoicePrefs {
             listen_to_mic: self.listen_to_mic,
             input_sensitivity_db: self.input_sensitivity,
             auto_sensitivity: self.auto_sensitivity,
+            stream_attenuation: if self.stream_attenuation { self.stream_attenuation_strength.clamp(0.0, 100.0) / 100.0 } else { 0.0 },
         }
     }
 }
@@ -310,6 +442,17 @@ pub struct DeviceChoice {
     pub selected: bool,
 }
 
+/// What Discord's voice menus call the system's default device.
+pub fn system_default_name() -> &'static str {
+    if cfg!(windows) {
+        crate::i18n::tr("Windows Default")
+    } else if cfg!(target_os = "macos") {
+        crate::i18n::tr("macOS Default")
+    } else {
+        crate::i18n::tr("System Default")
+    }
+}
+
 /// Voice state outside a call: the preferences, the device list, the mic
 /// test and the call view's device menu.
 pub struct VoiceUi {
@@ -321,10 +464,16 @@ pub struct VoiceUi {
     pub mic_test: Option<voice::MicTest>,
     /// The mic test meter as drawn (dBFS; falls back smoothly).
     pub meter: f32,
+    /// The Noise Suppression popover's mic test deafened you in the call
+    /// (as Discord's does); stopping it undeafens you.
+    pub test_deafened: bool,
     /// The open voice menu (mic / headphone chevrons, call bar, someone's right-click).
     pub menu: Option<crate::ui::voice_menu::VoiceMenu>,
     /// Frame the call view's control bar was last drawn (its menus close with it).
     pub menu_drawn: u64,
+    /// Discord's "Are you sure?" before hiding your own camera, while it's up:
+    /// whether its "Don't ask again" is ticked.
+    pub hide_own_video_alert: Option<bool>,
 }
 
 impl VoiceUi {
@@ -335,7 +484,7 @@ impl VoiceUi {
     /// Saved preferences, applied to the voice engine at once.
     pub fn load() -> Self {
         let prefs = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let ui = Self { prefs, devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, menu: None, menu_drawn: 0 };
+        let ui = Self { prefs, devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None };
         ui.apply();
         ui
     }
@@ -350,6 +499,33 @@ impl VoiceUi {
             (crate::hotkey::Action::ToggleMute, &self.prefs.mute_keybind),
             (crate::hotkey::Action::ToggleDeafen, &self.prefs.deafen_keybind),
         ]);
+    }
+
+    /// Whether the mic test is running. One that stopped by itself (its idle
+    /// stop) is dropped; one that failed is kept, for its error.
+    pub fn mic_testing(&mut self) -> bool {
+        if self.mic_test.as_ref().is_some_and(|m| !m.is_running() && m.error().is_none()) {
+            self.mic_test = None;
+        }
+        self.mic_test.as_ref().is_some_and(|m| m.is_running())
+    }
+
+    /// Start or stop the mic test.
+    pub fn toggle_mic_test(&mut self) {
+        self.mic_test = if self.mic_testing() { None } else { Some(voice::MicTest::start()) };
+        self.meter = -100.0;
+    }
+
+    /// The mic test's meter as drawn this frame (dBFS, -100 while not
+    /// testing): it rises at once and falls back gently (40 dB/s).
+    pub fn test_meter(&mut self, dt: f32) -> f32 {
+        let level = self.mic_test.as_ref().filter(|m| m.is_running()).map(|m| m.level_db());
+        self.meter = match level {
+            Some(l) if l >= self.meter => l,
+            Some(l) => (self.meter - 40.0 * dt.min(0.1)).max(l),
+            None => -100.0,
+        };
+        self.meter
     }
 
     /// Apply and save.
@@ -389,6 +565,26 @@ impl VoiceUi {
         });
         if spawned.is_ok() {
             self.listing = Some(rx);
+        }
+    }
+
+    /// The microphone / speaker the system uses by default, once the devices are listed.
+    pub fn default_device_name(&self, input: bool) -> Option<&str> {
+        self.devices.as_ref().and_then(|d| if input { d.default_input.as_deref() } else { d.default_output.as_deref() })
+    }
+
+    /// The voice popover's second line for a device row (Discord's): the
+    /// device, or for the system's default "Windows Default (Speakers
+    /// (Realtek))" on Windows and the plain "macOS Default" / "System
+    /// Default" elsewhere, which Discord shows without the device.
+    pub fn device_subtitle(&self, input: bool) -> String {
+        let id = if input { &self.prefs.input_device } else { &self.prefs.output_device };
+        if id.is_some() {
+            return self.device_label(input);
+        }
+        match self.default_device_name(input).filter(|_| cfg!(windows)) {
+            Some(name) => crate::i18n::trf("{defaultDeviceName} ({deviceName})", &[("defaultDeviceName", &system_default_name()), ("deviceName", &name)]),
+            None => system_default_name().into(),
         }
     }
 
@@ -470,6 +666,14 @@ impl VoiceUi {
         self.prefs.local_mutes.contains(&user.0)
     }
 
+    pub fn soundboard_muted(&self, user: Id) -> bool {
+        self.prefs.local_soundboard_mutes.contains(&user.0)
+    }
+
+    pub fn video_disabled(&self, user: Id) -> bool {
+        self.prefs.disabled_videos.contains(&user.0)
+    }
+
     /// What the call plays them at: their volume up to `max` percent (see
     /// [`RustCord::volume_max`]), or 0 while muted for you.
     pub fn playback_gain(&self, user: Id, max: f32) -> f32 {
@@ -493,10 +697,16 @@ impl RustCord {
         wanted.min(limit).max(8_000)
     }
 
+    /// How loud Discord's sounds play before each sound's own level (`Cue::gain`): the
+    /// output volume times Notifications → Notification Volume.
+    pub fn cue_volume(&self) -> f32 {
+        self.voice_ui.prefs.output_volume / 100.0 * self.prefs.notification_gain()
+    }
+
     /// Discord's voice cue for `cue`, if sounds are on.
     pub fn voice_cue(&mut self, cue: crate::audio::Cue) {
         if self.voice_ui.prefs.sounds && self.prefs.sounds_allowed() && !self.prefs.muted_cues.iter().any(|c| c == cue.name()) {
-            self.audio.cue(cue, self.voice_ui.prefs.output_volume / 100.0);
+            self.audio.cue(cue, self.cue_volume());
         }
     }
 
@@ -615,6 +825,7 @@ impl RustCord {
                 server: None,
                 started: true,
                 connected: true,
+                dropped: false,
                 ping: Some(30),
                 speaking: HashSet::new(),
                 pings: VecDeque::new(),
@@ -623,7 +834,6 @@ impl RustCord {
                 phase: "",
                 gateway_session: None,
                 bitrate_sent: None,
-                ended_by_discord: None,
             });
         }
         if let (Ok(kind), Some(channel), Some(me)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL"), self.current_channel.filter(|_| self.current_guild.is_none()), self.store.me_id()) {
@@ -697,7 +907,7 @@ impl RustCord {
         let ring = ring.filter(|_| crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_none());
         // Notifications → Sounds: Incoming Ring, and the switch for all sounds.
         let ring = ring.filter(|c| self.prefs.sounds_allowed() && (*c != crate::audio::Cue::Ringing || self.prefs.sound_ring) && !self.prefs.muted_cues.iter().any(|m| m == c.name()));
-        self.audio.set_ring(ring, self.voice_ui.prefs.output_volume / 100.0);
+        self.audio.set_ring(ring, self.cue_volume());
     }
 
     /// Every five seconds while online: what Spotify is playing goes into your
@@ -716,10 +926,23 @@ impl RustCord {
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
     /// activities with others" is off. Only sends when something changed.
+    ///
+    /// Any program on the PC can connect and change its activity as often as it
+    /// likes, and each change can mean API requests (its name, its pictures) and a
+    /// presence update. So, as Discord's own client does, at most 5 updates go out
+    /// in 20 seconds (a change past that goes out when the limit allows, see
+    /// `rpc_tick`), with the 4 games that connected last. The game detected
+    /// running is brought up to date first (`sync_detected_game`).
     pub fn sync_rpc_presence(&mut self) {
+        const RPC_SENDS: usize = 5;
+        const RPC_WINDOW: Duration = Duration::from_secs(20);
+        const MAX_GAMES: usize = 4;
+        self.sync_detected_game();
         let share = self.discord_setting("show_current_game", true);
-        let now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().cloned().collect() } else { Vec::new() };
+        let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().rev().take(MAX_GAMES).cloned().collect() } else { Vec::new() };
+        now.reverse();
         if self.rpc_sent.as_ref() == Some(&now) {
+            self.rpc_due = None;
             return;
         }
         // Nothing to clear on a fresh session.
@@ -727,8 +950,27 @@ impl RustCord {
             self.rpc_sent = Some(now);
             return;
         }
+        let at = Instant::now();
+        while self.rpc_sends.front().is_some_and(|sent| at.duration_since(*sent) >= RPC_WINDOW) {
+            self.rpc_sends.pop_front();
+        }
+        if self.rpc_sends.len() >= RPC_SENDS {
+            let due = self.rpc_sends[0] + RPC_WINDOW;
+            self.rpc_due = Some(due);
+            self.ctx.request_repaint_after(due.saturating_duration_since(at));
+            return;
+        }
+        self.rpc_sends.push_back(at);
+        self.rpc_due = None;
         self.rpc_sent = Some(now.clone());
         self.backend.send(Command::RpcActivities(now));
+    }
+
+    /// A game's change held back by `sync_rpc_presence`'s limit goes out once it's due.
+    pub fn rpc_tick(&mut self) {
+        if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
+            self.sync_rpc_presence();
+        }
     }
 
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
@@ -755,6 +997,22 @@ impl RustCord {
         self.voice_ui.changed();
     }
 
+    /// "Mute Soundboard": their sounds stop playing for you only.
+    pub fn toggle_soundboard_mute(&mut self, user: Id) {
+        if !self.voice_ui.prefs.local_soundboard_mutes.remove(&user.0) {
+            self.voice_ui.prefs.local_soundboard_mutes.insert(user.0);
+        }
+        self.voice_ui.changed();
+    }
+
+    /// "Disable Video": their camera is hidden on your screen only.
+    pub fn toggle_user_video(&mut self, user: Id) {
+        if !self.voice_ui.prefs.disabled_videos.remove(&user.0) {
+            self.voice_ui.prefs.disabled_videos.insert(user.0);
+        }
+        self.voice_ui.changed();
+    }
+
     /// Join (or switch to) a voice channel. Clicking the channel you're
     /// already in opens the call view.
     pub fn join_voice(&mut self, channel: Id) {
@@ -770,11 +1028,19 @@ impl RustCord {
         // (Picking a voice channel is using Discord, for being away.)
         crate::presence::active();
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        // A server you're previewing can't be talked in (Discord's client
+        // allows a lurker no Connect).
+        if guild.is_some_and(|g| self.store.lurking.contains(&g)) {
+            self.toast(crate::i18n::tr("You are in preview mode. Join this server to talk."), true);
+            return;
+        }
         if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
             self.open_call_view();
             return;
         }
         if self.voice.is_some() {
+            // Streams belong to the channel you're leaving.
+            self.end_streams();
             self.backend.send(Command::VoiceDisconnect);
         }
         self.voice = Some(VoiceSession {
@@ -790,6 +1056,7 @@ impl RustCord {
             server: None,
             started: false,
             connected: false,
+            dropped: false,
             ping: None,
             speaking: HashSet::new(),
             pings: VecDeque::with_capacity(PING_HISTORY),
@@ -798,7 +1065,6 @@ impl RustCord {
             phase: "",
             gateway_session: self.store.session_id.clone(),
             bitrate_sent: None,
-            ended_by_discord: None,
         });
         // The call's server sends its voice changes one by one from here on,
         // whichever server is open.
@@ -822,7 +1088,119 @@ impl RustCord {
         self.select_channel(Some(channel));
     }
 
+    /// Discord's Noise Suppression popout over Voice Connected's waveform
+    /// button (web's NOISE_CANCELLATION_POPOUT): 244 px wide, 16 px in, 8 px
+    /// apart: the switch (RustCord's Voice Isolation), what it does, the mic
+    /// test, and what powers it. Discord's text, without its Krisp: RustCord
+    /// suppresses noise with RNNoise. Closes on a click outside or Esc.
+    fn noise_suppression_popout(&mut self, ctx: &egui::Context, button: Rect) {
+        let t = self.theme.clone();
+        let strong = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let mut on = self.voice_ui.prefs.voice_isolation;
+        // Like Discord's, a test in the call deafens you. Undeafening ends
+        // the test; a test that ends by itself undeafens you.
+        let mut testing = self.voice_ui.mic_testing();
+        if self.voice_ui.test_deafened && !(testing && self.self_deaf) {
+            if testing {
+                self.voice_ui.mic_test = None;
+                testing = false;
+            }
+            self.end_test_deafen();
+        }
+        let mut toggle_test = false;
+        let area = egui::Area::new(egui::Id::new(NOISE_POPOUT))
+            .order(Order::Foreground)
+            .pivot(Align2::CENTER_BOTTOM)
+            .fixed_pos(button.center_top() - vec2(0.0, 8.0))
+            .constrain(true)
+            .show(ctx, |ui| {
+                let shadow = egui::epaint::Shadow { offset: vec2(0.0, 4.0), blur: 12.0, spread: 0.0, color: Color32::from_black_alpha(80) };
+                Frame::none().fill(t.bg_floating).rounding(4.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(shadow).inner_margin(Margin::same(16.0)).show(ui, |ui| {
+                    ui.set_width(244.0 - 32.0);
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(crate::i18n::tr("Noise Suppression")).font(crate::style::medium(16.0)).color(t.header_primary));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| crate::ui::toggle_switch(ui, &mut on, &t));
+                    });
+                    ui.label(RichText::new(crate::i18n::tr(NOISE_TEXT)).size(14.0).color(t.text_normal));
+                    ui.label(RichText::new(crate::i18n::tr("Mic Test")).font(strong.clone()).color(t.header_primary));
+                    ui.horizontal(|ui| {
+                        let label = crate::i18n::tr(if testing { "Stop" } else { "Test" });
+                        let b = egui::Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary))
+                            .fill(crate::style::overlay(0.12))
+                            .rounding(8.0)
+                            .min_size(vec2(60.0, 32.0));
+                        let mut r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if !testing && self.voice.is_some() {
+                            r = r.on_hover_text(crate::i18n::tr("You'll be muted and deafened in your voice session during Mic Testing."));
+                        }
+                        toggle_test = r.clicked();
+                        let meter = self.voice_ui.test_meter(ui.input(|i| i.stable_dt));
+                        crate::ui::mic_meter(ui, meter, self.voice_ui.prefs.meter_mark(), ui.available_width());
+                    });
+                    if let Some(e) = self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
+                        ui.label(RichText::new(crate::i18n::tr(e)).size(12.0).color(t.danger));
+                    }
+                    ui.label(RichText::new(crate::i18n::tr("Powered by")).font(strong.clone()).color(t.header_primary));
+                    ui.label(RichText::new("RNNoise").size(14.0).color(t.text_normal));
+                });
+            });
+        if testing {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        if on != self.voice_ui.prefs.voice_isolation {
+            self.voice_ui.set_voice_isolation(on);
+        }
+        if toggle_test {
+            if testing {
+                self.stop_popout_mic_test();
+            } else {
+                if self.voice.is_some() && !self.self_deaf {
+                    self.toggle_self_deaf();
+                    self.voice_ui.test_deafened = true;
+                }
+                self.voice_ui.toggle_mic_test();
+            }
+        }
+        // (A click on the button itself toggles it there.)
+        let on_button = ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| button.contains(p));
+        if (area.response.clicked_elsewhere() && !on_button) || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.close_noise_popout();
+        }
+    }
+
+    /// Whether the Noise Suppression popout is open.
+    fn noise_popout_open(&self) -> bool {
+        self.ctx.data(|d| d.get_temp::<bool>(egui::Id::new(NOISE_POPOUT)).unwrap_or(false))
+    }
+
+    /// Close the Noise Suppression popout; its mic test stops with it.
+    fn close_noise_popout(&mut self) {
+        self.ctx.data_mut(|d| d.remove::<bool>(egui::Id::new(NOISE_POPOUT)));
+        self.stop_popout_mic_test();
+    }
+
+    /// Stop the popout's mic test, undeafening you if it deafened you.
+    fn stop_popout_mic_test(&mut self) {
+        self.voice_ui.mic_test = None;
+        self.end_test_deafen();
+    }
+
+    /// Undeafen you if the popout's mic test deafened you (and you still are).
+    fn end_test_deafen(&mut self) {
+        if std::mem::take(&mut self.voice_ui.test_deafened) && self.voice.is_some() && self.self_deaf {
+            self.toggle_self_deaf();
+        }
+    }
+
     pub fn leave_voice(&mut self) {
+        // The Noise Suppression popout and its mic test go with the call
+        // (you stay deafened if the test deafened you, as in Discord).
+        if self.noise_popout_open() || self.voice_ui.test_deafened {
+            self.ctx.data_mut(|d| d.remove::<bool>(egui::Id::new(NOISE_POPOUT)));
+            self.voice_ui.mic_test = None;
+            self.voice_ui.test_deafened = false;
+        }
         self.ring_when_connected = None;
         self.camera_when_connected = None;
         self.end_streams();
@@ -855,25 +1233,6 @@ impl RustCord {
 
     /// A moderator's Server Mute / Server Deafen on you in the call you're in:
     /// (muted, deafened). Discord shows them on your own buttons too.
-    /// The tray icon follows the call, as Discord's does: a circle while you're
-    /// in one, green while you talk, red while you're muted or deafened.
-    pub fn update_call_icon(&self) {
-        use crate::tray::CallIcon;
-        let icon = match &self.voice {
-            Some(v) if v.connected => {
-                if self.self_mute || self.self_deaf || self.server_muted_me().0 {
-                    CallIcon::Muted
-                } else if self.store.me_id().is_some_and(|me| v.speaking.contains(&me.0)) {
-                    CallIcon::Speaking
-                } else {
-                    CallIcon::Connected
-                }
-            }
-            _ => CallIcon::None,
-        };
-        crate::tray::set_call_icon(icon);
-    }
-
     pub fn server_muted_me(&self) -> (bool, bool) {
         let f = self.voice.as_ref().zip(self.store.me_id()).map(|(v, me)| self.store.voice_flags_in(v.channel, me)).unwrap_or_default();
         (f.server_mute || f.server_deaf, f.server_deaf)
@@ -907,46 +1266,42 @@ impl RustCord {
         let Some(v) = self.voice.as_mut() else { return };
         match name {
             "VOICE_STATE_UPDATE" if Id::from_value(&d["user_id"]) == me => {
-                // Another of your devices (the official app on your phone…) has its own
-                // voice state: only this session's is about this call.
-                let session = d["session_id"].as_str();
-                let other_device = matches!((session, my_session.as_deref()), (Some(s), Some(mine)) if s != mine);
-                if other_device {
-                    if Id::from_value(&d["channel_id"]).is_some() && v.connected {
-                        // Joined voice elsewhere: Discord moves the call there (like the official app).
-                        log::info!("voice: joined on another device; leaving here");
-                        self.backend.send(Command::VoiceDisconnect);
-                        self.voice = None;
-                        self.toast(crate::i18n::tr("You joined voice on another device."), false);
+                match own_voice_state(v.guild, v.channel, v.session_id.is_some(), my_session.as_deref(), d) {
+                    OwnState::Ignore => return,
+                    OwnState::OtherDevice { joined } => {
+                        if joined && (v.connected || v.dropped) {
+                            // Joined voice elsewhere: Discord moves the call there (like the official app).
+                            log::info!("voice: joined on another device; leaving here");
+                            self.backend.send(Command::VoiceDisconnect);
+                            self.voice = None;
+                            self.toast(crate::i18n::tr("You joined voice on another device."), false);
+                        }
+                        return;
                     }
-                    return;
-                }
-                match Id::from_value(&d["channel_id"]) {
                     // RustCord's own leave during a rejoin: not the end of the call.
-                    None if v.leave_pending => {
+                    OwnState::Gone if v.leave_pending => {
                         v.leave_pending = false;
                         if let Some(r) = v.rejoin.as_mut() {
                             r.departed = true;
                         }
                         return;
                     }
-                    // Moved / disconnected by a moderator, or left elsewhere.
-                    None => {
+                    // Disconnected by a moderator, or left elsewhere.
+                    OwnState::Gone => {
                         self.backend.send(Command::VoiceDisconnect);
                         self.voice = None;
+                        self.voice_cue(crate::audio::Cue::Leave);
                         return;
                     }
-                    Some(c) => {
-                        // Moved to another channel by someone: Discord's "moved" sound, and
-                        // the call follows (the voice server ends the one in the old channel).
-                        let changed = v.channel != c;
-                        moved = changed && (v.connected || v.ended_by_discord.is_some());
-                        if changed && (v.started || v.ended_by_discord.is_some()) && v.rejoin.is_none() {
-                            log::info!("voice: moved to another channel; connecting there");
-                            v.started = false;
-                            v.ended_by_discord = None;
+                    OwnState::In(c) => {
+                        // Moved to another channel by someone: Discord's "moved" sound.
+                        if v.channel != c {
+                            moved = v.connected_at.is_some();
+                            v.channel = c;
+                            v.speaking.clear();
+                            // A connection still being set up was for the old channel.
+                            v.started &= v.connected;
                         }
-                        v.channel = c;
                         if let Some(s) = d["session_id"].as_str() {
                             if v.session_id.is_none() {
                                 log::info!("voice: own voice state after {} ms", v.joined_at.elapsed().as_millis());
@@ -966,7 +1321,6 @@ impl RustCord {
                     log::info!("voice: voice server {} after {} ms", endpoint_name(endpoint), v.joined_at.elapsed().as_millis());
                     v.server = Some((token.to_string(), endpoint.to_string()));
                     v.started = false;
-                    v.ended_by_discord = None;
                 } else {
                     log::info!("voice: voice server update without an endpoint (waiting for the next one)");
                 }
@@ -974,6 +1328,11 @@ impl RustCord {
             _ => return,
         }
         if moved {
+            if let Some(channel) = self.voice.as_ref().map(|v| v.channel) {
+                log::info!("voice: moved to channel {channel}");
+                self.backend.send(Command::VoiceMoved(channel));
+            }
+            self.end_streams();
             self.voice_cue(crate::audio::Cue::UserMoved);
         }
         self.maybe_start_call();
@@ -991,6 +1350,7 @@ impl RustCord {
         let (Some(session_id), Some((token, endpoint))) = (v.session_id.clone(), v.server.clone()) else { return };
         v.started = true;
         v.connected = false;
+        v.dropped = false;
         // The join timeout counts from this connection attempt (a voice server move
         // mid-call starts a new one).
         v.joined_at = Instant::now();
@@ -1020,6 +1380,7 @@ impl RustCord {
         v.gen = next_gen();
         v.started = false;
         v.connected = false;
+        v.dropped = false;
         v.session_id = None;
         v.server = None;
         v.speaking.clear();
@@ -1071,18 +1432,8 @@ impl RustCord {
         }
         let mut wake: Option<Duration> = None;
         let mut timed_out = false;
-        // The voice server closed the call and neither a move nor a new voice server came:
-        // Discord really disconnected this device.
-        if let Some((at, why)) = self.voice.as_ref().and_then(|v| v.ended_by_discord.clone()) {
-            if now >= at + DISCORD_END_GRACE {
-                log::info!("voice: no move or new voice server followed the close; leaving");
-                let gen = self.voice.as_ref().map_or(0, |v| v.gen);
-                self.on_voice_event(gen, voice::VoiceEvent::Disconnected { reason: Some(why) });
-                return;
-            }
-            wake = Some(at + DISCORD_END_GRACE - now);
-        }
-        if let Some(v) = self.voice.as_mut().filter(|v| v.ended_by_discord.is_none()) {
+        let mut unheard = false;
+        if let Some(v) = self.voice.as_mut() {
             if let Some(r) = v.rejoin.as_mut() {
                 match r.left_at {
                     None if now >= r.due => {
@@ -1101,6 +1452,12 @@ impl RustCord {
                     }
                     Some(_) => wake = Some(Duration::from_millis(200)),
                 }
+            } else if v.dropped {
+                if now >= v.joined_at + MOVE_WAIT {
+                    unheard = true;
+                } else {
+                    wake = Some(v.joined_at + MOVE_WAIT - now);
+                }
             } else if !v.connected {
                 if now >= v.joined_at + JOIN_TIMEOUT {
                     timed_out = true;
@@ -1110,6 +1467,10 @@ impl RustCord {
             } else if v.attempt > 0 && v.up_since.is_some_and(|at| now >= at + STABLE_AFTER) {
                 v.attempt = 0;
             }
+        }
+        if unheard {
+            self.toast(crate::i18n::trf("Voice disconnected: {r}", &[("r", &"Discord disconnected this device from the call")]), true);
+            self.leave_voice();
         }
         if timed_out {
             let why = match self.voice.as_ref() {
@@ -1178,14 +1539,18 @@ impl RustCord {
                 match reason {
                     // RustCord stopped it itself.
                     None => {}
-                    // Discord ended this device's call on purpose (moved to another device,
-                    // disconnected by a moderator, channel deleted): don't fight it.
-                    Some(r) if r.contains("disconnected this device") && v.ended_by_discord.is_none() => {
-                        // Wait a moment for a move or a new voice server (voice_tick).
+                    // Close 4014: moved or disconnected by a moderator, or the channel was
+                    // deleted. Send nothing, as Discord's client: a move brings a new voice
+                    // server, anything else a voice state with no channel.
+                    Some(r) if r.ends_with("disconnected this device from the call") => {
+                        v.started = false;
                         v.connected = false;
-                        v.ended_by_discord = Some((Instant::now(), r));
-                        self.ctx.request_repaint_after(DISCORD_END_GRACE);
+                        v.dropped = true;
+                        v.server = None;
+                        v.speaking.clear();
+                        v.joined_at = Instant::now();
                     }
+                    // Discord ended this device's call on purpose (rate limited): don't fight it.
                     Some(r) if r.contains("disconnected this device") => {
                         let channel = v.channel;
                         self.voice = None;
@@ -1378,12 +1743,23 @@ impl RustCord {
         if !iso_on {
             ui.painter().line_segment([iso.center() + vec2(-8.0, -8.0), iso.center() + vec2(8.0, 8.0)], Stroke::new(2.0_f32, ic));
         }
-        let tip = if iso_on { "Voice Isolation: on (click for Studio, no processing)" } else { "Voice Isolation: off (click to cut background noise)" };
-        if iresp.on_hover_text(tip).clicked() {
-            self.voice_ui.set_voice_isolation(!iso_on);
+        // Discord's Noise Suppression popout (no tooltip while it's open).
+        let popout = self.noise_popout_open();
+        crate::ui::a11y(&iresp, egui::WidgetType::Button, crate::i18n::tr("Noise Suppression"));
+        let iresp = if popout { iresp } else { iresp.on_hover_text(crate::i18n::tr("Noise Suppression")) };
+        if iresp.clicked() {
+            if popout {
+                self.close_noise_popout();
+            } else {
+                self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(NOISE_POPOUT), true));
+            }
+        }
+        if self.noise_popout_open() {
+            self.noise_suppression_popout(ui.ctx(), iso);
         }
         let hang = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(32.0, 32.0));
         let resp = ui.interact(hang, egui::Id::new("voice_hangup"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ui::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Disconnect"));
         if resp.hovered() {
             ui.painter().rect_filled(hang, 6.0, t.bg_hover);
         }
@@ -1412,7 +1788,9 @@ impl RustCord {
         let fg = if cam_on { Color32::WHITE } else if cam_ready { t.header_primary } else { t.text_muted };
         ui.painter().text(cam.center(), Align2::CENTER_CENTER, crate::camera::CAMERA, icon_font(18.0), fg);
         let tip = if cam_on { "Turn Off Camera" } else if self.camera.pending { "Starting your camera…" } else if cam_ready { "Turn On Camera" } else { "Turn On Camera (once you're connected)" };
-        let camera_clicked = cr.on_hover_text(crate::i18n::tr(tip)).clicked() && cam_ready;
+        let tip = crate::i18n::tr(tip);
+        crate::ui::a11y(&cr, egui::WidgetType::Button, tip);
+        let camera_clicked = cr.on_hover_text(tip).clicked() && cam_ready;
         let live = self.go_live.is_some();
         let can_share = live || self.can_go_live();
         let share = Rect::from_min_size(pos2(cam.right() + 8.0, row.top()), vec2(w, 32.0));
@@ -1422,10 +1800,12 @@ impl RustCord {
         ui.painter().rect_stroke(share, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
         let fg = if live { Color32::WHITE } else if can_share { t.header_primary } else { t.text_muted };
         ui.painter().text(share.center(), Align2::CENTER_CENTER, crate::golive::SCREEN, icon_font(18.0), fg);
-        let tip = if live { "Stream options" } else if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" };
-        let share_clicked = sr.on_hover_text(crate::i18n::tr(tip)).clicked();
+        let tip = crate::i18n::tr(if live { "Stream options" } else if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" });
+        crate::ui::a11y(&sr, egui::WidgetType::Button, tip);
+        let share_clicked = sr.on_hover_text(tip).clicked();
         let sb = Rect::from_min_size(pos2(share.right() + 8.0, row.top()), vec2(w, 32.0));
         let br = ui.interact(sb, egui::Id::new("voice_panel_soundboard"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ui::a11y(&br, egui::WidgetType::Button, crate::i18n::tr("Open Soundboard"));
         let sb_open = self.soundboard_open();
         ui.painter().rect_filled(sb, 8.0, crate::ui::soundboard::button_fill(sb_open, br.hovered(), t));
         ui.painter().rect_stroke(sb, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
@@ -1441,12 +1821,16 @@ impl RustCord {
             self.open_profile(user, guild, at);
         }
         if share_clicked {
-            if live {
+            // Watching streams: Discord's menu with "Stop Watching — name" for each.
+            if self.offers_stop_watching() {
+                self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::ManageStreams, share);
+            } else if live {
                 self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::GoLive, share);
             } else {
                 self.open_share_picker();
             }
         }
+        self.voice_menu_anchor(crate::ui::voice_menu::VoiceMenuKind::ManageStreams, share);
         if camera_clicked {
             self.toggle_camera();
         }
@@ -1561,8 +1945,7 @@ fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
         if chrono::Timelike::minute(&at) % 2 != 0 || x > plot.right() - 16.0 {
             continue;
         }
-        let label = at.format(crate::ui::time_fmt()).to_string();
-        let label = label.strip_prefix('0').unwrap_or(&label);
+        let label = crate::dates::format(&at, crate::dates::Format::Time);
         p.text(pos2(x, plot.bottom() + 11.0), Align2::CENTER_CENTER, label, small.clone(), t.text_muted);
     }
     let points: Vec<egui::Pos2> = pings
@@ -1605,6 +1988,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn per_person_choices_are_saved_and_survive_a_reset() {
+        let mut prefs = VoicePrefs { input_volume: 40.0, ..Default::default() };
+        prefs.local_soundboard_mutes.insert(2);
+        prefs.disabled_videos.insert(3);
+        prefs.stream_mutes.insert(4);
+        prefs.message_previews_off.insert(5);
+        prefs.stream_attenuation_strength = 80.0;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<VoicePrefs>(&saved).unwrap(), prefs);
+        // A file from before these choices existed still loads, with Discord's defaults.
+        let old: VoicePrefs = serde_json::from_str("{}").unwrap();
+        assert!(old.disabled_videos.is_empty() && old.stream_mutes.is_empty() && old.message_previews_off.is_empty());
+        assert!(old.stream_attenuation && old.stream_attenuation_strength == 50.0);
+        assert!((old.audio().stream_attenuation - 0.5).abs() < 1e-6);
+        prefs.reset();
+        assert_eq!(prefs.input_volume, 100.0);
+        assert_eq!(prefs.stream_attenuation_strength, 50.0);
+        assert!(prefs.local_soundboard_mutes.contains(&2) && prefs.disabled_videos.contains(&3));
+        assert!(prefs.stream_mutes.contains(&4) && prefs.message_previews_off.contains(&5));
+    }
+
+    #[test]
+    fn your_own_voice_state_is_read_against_the_call() {
+        let (guild, here, there) = (Some(Id(1)), Id(10), Id(11));
+        let state = |g: u64, c: Option<u64>, session: &str| serde_json::json!({ "guild_id": g.to_string(), "channel_id": c.map(|c| c.to_string()), "session_id": session });
+        let read = |answered: bool, d: Value| own_voice_state(guild, here, answered, Some("mine"), &d);
+        assert_eq!(read(true, state(1, Some(10), "mine")), OwnState::In(here));
+        // A moderator moved you.
+        assert_eq!(read(true, state(1, Some(11), "mine")), OwnState::In(there));
+        assert_eq!(read(true, state(1, None, "mine")), OwnState::Gone);
+        // Switching channels: late news of the one you left, before the answer to the join.
+        assert_eq!(read(false, state(1, Some(11), "mine")), OwnState::Ignore);
+        assert_eq!(read(false, state(1, Some(10), "mine")), OwnState::In(here));
+        // Switching servers: leaving the old one isn't the end of the new call.
+        assert_eq!(read(false, state(2, None, "mine")), OwnState::Ignore);
+        assert_eq!(read(true, state(2, Some(20), "phone")), OwnState::OtherDevice { joined: true });
+        assert_eq!(read(true, state(1, None, "phone")), OwnState::OtherDevice { joined: false });
+    }
+
+    #[test]
     fn endpoint_names_match_discords() {
         assert_eq!(endpoint_name("c-lhr09-6118dde8.discord.media:443"), "c-lhr09-6118dde8");
         assert_eq!(endpoint_name("wss://rotterdam1234.discord.media"), "rotterdam1234");
@@ -1637,5 +2060,22 @@ mod tests {
         assert!(!studio.audio().echo_cancellation);
         let custom = VoicePrefs { custom_profile: true, voice_isolation: false, echo_cancellation: true, ..p };
         assert!(custom.audio().echo_cancellation);
+    }
+
+    #[test]
+    fn the_default_device_row_names_the_device_like_discord() {
+        let mut ui = VoiceUi { prefs: VoicePrefs::default(), devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None };
+        let word = system_default_name();
+        assert_eq!(ui.device_subtitle(true), word);
+        let mic = voice::AudioDevice { id: "mic".into(), name: "Микрофон (HK2)".into() };
+        ui.devices = Some(voice::AudioDevices { inputs: vec![mic], outputs: vec![], default_input: Some("Микрофон (HK2)".into()), default_output: None });
+        // Discord names the device only on Windows.
+        let expected = if cfg!(windows) { format!("{word} (Микрофон (HK2))") } else { word.to_string() };
+        assert_eq!(ui.device_subtitle(true), expected);
+        assert_eq!(ui.device_subtitle(false), word);
+        assert_eq!(ui.default_device_name(true), Some("Микрофон (HK2)"));
+        // A chosen device is named as it is.
+        ui.prefs.input_device = Some("mic".into());
+        assert_eq!(ui.device_subtitle(true), "Микрофон (HK2)");
     }
 }

@@ -1,16 +1,15 @@
 # Builds RustCord for macOS on GitHub's machines: an Apple Silicon and an Intel
 # build, joined into one RustCord.app in a .dmg. Every run starts the app on a
 # Mac and keeps screenshots of it; every push gets the .dmg under the run's
-# "Artifacts", and a published release also gets it attached next to the
-# Windows installer.
+# "Artifacts". A version tag (v1.2.3, made when that version's release is
+# published) also attaches it to that release, next to the Windows installer.
 name: macOS build
 
 on:
   push:
     branches: [main, macos]
+    tags: ["v*"]
   pull_request:
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -116,7 +115,7 @@ jobs:
     # made, and runs nothing from the repository itself. A failed smoke test
     # stops it, as before.
     needs: package
-    if: github.event_name == 'release'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -130,5 +129,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" dist/*.dmg dist/*.dmg.sha256 --clobber

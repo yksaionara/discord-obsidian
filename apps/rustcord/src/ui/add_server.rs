@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// The dialog's width, border included.
 const W: f32 = 444.0;
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
@@ -207,11 +206,11 @@ fn choice(ui: &mut Ui, t: &Theme, r: Rect, id: &str, icon: ImageSource<'static>,
 }
 
 /// Discord's filled button (brand or the quiet grey one).
-fn button(ui: &mut Ui, r: Rect, id: &str, label: &str, brand: bool, enabled: bool) -> bool {
+fn button(ui: &mut Ui, t: &Theme, r: Rect, id: &str, label: &str, brand: bool, enabled: bool) -> bool {
     let resp = ui.interact(r, egui::Id::new(("add_server_btn", id)), if enabled { Sense::click() } else { Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     let (fill, stroke, text) = if brand {
-        let fill = if !enabled { BRAND.gamma_multiply(0.5) } else if resp.hovered() { Color32::from_rgb(0x47, 0x52, 0xc4) } else { BRAND };
+        let fill = if !enabled { t.accent.gamma_multiply(0.5) } else if resp.hovered() { t.accent_hover() } else { t.accent };
         (fill, crate::style::rgba(255, 255, 255, 20), Color32::WHITE)
     } else {
         (if resp.hovered() { mod_subtle(0.2) } else { mod_subtle(0.12) }, mod_subtle(0.16), Color32::from_rgb(220, 220, 223))
@@ -333,6 +332,7 @@ impl RustCord {
                     friend_stranger: false,
                     friend_name: None,
                     server: Some(request),
+                    profile_save: false,
                     challenge,
                     view: None,
                     rect: None,
@@ -473,7 +473,7 @@ fn landing(ui: &mut Ui, t: &Theme, m: Rect) -> Option<Act> {
     ui.painter().rect_filled(footer, egui::Rounding { nw: 0.0, ne: 0.0, sw: 11.0, se: 11.0 }, t.surface_high);
     centered(ui, footer.top() + 17.0, cx, 410.0, "Have an invite already?", semibold(20.0), t.header_primary);
     let b = Rect::from_min_size(pos2(m.left() + 25.0, footer.top() + 49.0), vec2(394.0, 40.0));
-    if button(ui, b, "join", "Join a Server", false, true) {
+    if button(ui, t, b, "join", "Join a Server", false, true) {
         act = Some(Act::Go(Step::Join));
     }
     act
@@ -553,7 +553,7 @@ fn customize(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act>
     }
     let ok = !st.name.trim().is_empty() && !st.busy;
     let b = Rect::from_min_size(pos2(m.right() - 25.0 - 100.0, m.bottom() - 57.0), vec2(100.0, 40.0));
-    if button(ui, b, "create", if st.busy { "…" } else { "Create" }, true, ok) || (enter && ok) {
+    if button(ui, t, b, "create", if st.busy { "…" } else { "Create" }, true, ok) || (enter && ok) {
         act = Some(Act::Create);
     }
     act
@@ -610,7 +610,7 @@ fn join(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
     }
     let ok = !st.invite.trim().is_empty() && !st.busy;
     let b = Rect::from_min_size(pos2(m.right() - 25.0 - 110.0, m.bottom() - 57.0), vec2(110.0, 40.0));
-    if button(ui, b, "join", if st.busy { "…" } else { "Join Server" }, true, ok) || (enter && ok) {
+    if button(ui, t, b, "join", if st.busy { "…" } else { "Join Server" }, true, ok) || (enter && ok) {
         act = Some(Act::Join);
     }
     act

@@ -6,8 +6,9 @@
 //!   activities: IDENTIFY carries that, and Discord keeps the account's saved
 //!   status. After that it is the status picked in the account's settings
 //!   ("online" when none), "idle" while you're away from an Online status,
-//!   with the custom status, the games' Rich Presence and Spotify (nothing
-//!   while Invisible; one game at most).
+//!   with the custom status, the games' Rich Presence, the game detected
+//!   running (`crate::games`) and Spotify (nothing while Invisible; one game
+//!   at most).
 //! - Being away is counted from the last click, wheel turn, typed character,
 //!   window focus, channel switch or word said in a call, taken half a
 //!   second after a burst of them ends (moving the pointer isn't using it).
@@ -59,8 +60,9 @@ pub struct SelfPresence {
     status: String,
     custom: Option<CustomStatus>,
     emoji: Value,
-    /// The games' Rich Presence, then what Spotify plays.
+    /// The games' Rich Presence, the game detected running, then what Spotify plays.
     games: Vec<Value>,
+    detected: Option<Value>,
     spotify: Option<Value>,
     idle_since: Option<u64>,
     afk: bool,
@@ -77,6 +79,7 @@ impl Default for SelfPresence {
             custom: None,
             emoji: Value::Null,
             games: Vec::new(),
+            detected: None,
             spotify: None,
             idle_since: None,
             afk: false,
@@ -120,6 +123,11 @@ impl SelfPresence {
         self.push();
     }
 
+    pub fn set_detected(&mut self, game: Option<Value>) {
+        self.detected = game;
+        self.push();
+    }
+
     pub fn set_spotify(&mut self, spotify: Option<Value>) {
         self.spotify = spotify;
         self.push();
@@ -159,6 +167,8 @@ impl SelfPresence {
             all.push(custom_status_activity(cs, &self.emoji));
         }
         all.extend(self.games.iter().cloned());
+        // (As Discord's app: not when a game's Rich Presence already has its name.)
+        all.extend(self.detected.iter().filter(|d| !self.games.iter().any(|g| g["name"] == d["name"])).cloned());
         all.extend(self.spotify.clone());
         one_game(all)
     }
@@ -477,6 +487,18 @@ mod tests {
         let one = one_game(vec![custom.clone(), plain.clone(), song.clone()]);
         assert_eq!(one, [custom.clone(), plain.clone(), song.clone()]);
         assert_eq!(one_game(vec![song.clone(), plain, rich.clone(), custom.clone()]), [custom, rich, song]);
+    }
+
+    /// A detected game goes out after the games' Rich Presence, and not at
+    /// all when one of them is the same game.
+    #[test]
+    fn a_detected_game_gives_way_to_its_rich_presence() {
+        let detected = json!({ "type": 0, "name": "Deep Game", "timestamps": { "start": 5 } });
+        let mut p = SelfPresence { opened: true, status: "online".into(), detected: Some(detected.clone()), ..Default::default() };
+        assert_eq!(p.local(10)["activities"], json!([detected]));
+        let rich = json!({ "type": 0, "name": "Deep Game", "details": "level 3" });
+        p.games = vec![rich.clone()];
+        assert_eq!(p.local(10)["activities"], json!([rich]));
     }
 
     #[test]

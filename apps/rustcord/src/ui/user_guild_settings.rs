@@ -19,11 +19,43 @@ use std::time::{Duration, Instant};
 const FOLD_SAVE_DELAY: Duration = Duration::from_secs(15);
 
 impl RustCord {
-    /// Save a change to one server's settings, with any folding not sent yet.
+    /// Keep a copy of a server's notification settings before changing them,
+    /// to put back if Discord refuses the change. A copy taken while another
+    /// change is on its way is the older one, kept.
+    pub fn before_notify_change(&mut self, guild: Id) {
+        let held = self.notify_undo.get(&guild).is_some_and(|(_, on_way)| *on_way > 0);
+        if !held {
+            let before = self.store.notify_snapshot(guild);
+            self.notify_undo.insert(guild, (before, 0));
+        }
+    }
+
+    /// Save a change to one server's settings (already shown, copied first
+    /// with [`Self::before_notify_change`]), with any folding not sent yet.
     pub fn save_guild_settings(&mut self, guild: Id, change: Value) {
         let mut guilds = Map::new();
         guilds.insert(guild.to_string(), change);
-        self.send_guild_settings(guilds);
+        if let Some((_, on_way)) = self.notify_undo.get_mut(&guild) {
+            *on_way += 1;
+        }
+        self.send_guild_settings(guilds, Some(guild));
+    }
+
+    /// Discord's answer to a notification change: on a refusal, and with no
+    /// other change for that server still on its way, its settings go back.
+    pub(crate) fn notify_saved(&mut self, guild: Id, error: Option<String>) {
+        let last = self.notify_undo.get_mut(&guild).is_some_and(|(_, on_way)| {
+            *on_way = on_way.saturating_sub(1);
+            *on_way == 0
+        });
+        let before = if last { self.notify_undo.remove(&guild).map(|(before, _)| before) } else { None };
+        if let Some(e) = error {
+            log::warn!("settings: Discord refused a notification change: {e}");
+            self.toast(crate::i18n::trf("Couldn't save the server setting: {e}", &[("e", &e)]), true);
+            if let Some(before) = before {
+                self.store.restore_notify(before);
+            }
+        }
     }
 
     /// Fold (or unfold) a category in its server's channel list: kept in
@@ -47,13 +79,14 @@ impl RustCord {
         if now < at {
             ctx.request_repaint_after(at - now);
         } else {
-            self.send_guild_settings(Map::new());
+            self.send_guild_settings(Map::new(), None);
         }
     }
 
     /// Send `guilds` (server → change) with the folds the account doesn't
-    /// have yet merged in; nothing when there's neither.
-    fn send_guild_settings(&mut self, mut guilds: Map<String, Value>) {
+    /// have yet merged in; nothing when there's neither. `notify`: the server
+    /// whose notification change it carries.
+    fn send_guild_settings(&mut self, mut guilds: Map<String, Value>, notify: Option<Id>) {
         self.fold_save_at = None;
         let server_of: HashMap<Id, Id> = self
             .collapsed
@@ -65,7 +98,7 @@ impl RustCord {
             return;
         }
         self.collapsed_synced = self.collapsed.clone();
-        self.backend.send(Command::GuildSettings(Value::Object(guilds)));
+        self.backend.send(Command::GuildSettings { guilds: Value::Object(guilds), notify });
     }
 
     /// The account's folded categories, from READY (`all`: every server's

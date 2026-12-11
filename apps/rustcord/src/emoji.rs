@@ -93,14 +93,23 @@ pub fn install_text_emoji(ctx: &eframe::egui::Context) {
 /// ones still on screen alive in the texture cache). Call once per frame.
 pub fn pump_text_emoji(ctx: &eframe::egui::Context) {
     use eframe::egui::load::{SizeHint, TexturePoll};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    // Only a drawn frame asks for pictures, and a frame that would look like
+    // the one on screen isn't drawn (see eframe's `OnScreen`): after one of
+    // those, an empty list says nothing about what is on screen.
+    static PAINTED_BEFORE: AtomicU64 = AtomicU64::new(0);
+    let painted = eframe::egui_glow::painter::PAINTED.frames.load(Relaxed);
+    let drawn = PAINTED_BEFORE.swap(painted, Relaxed) != painted;
     let wanted = match TEXT_EMOJI.lock() {
         Ok(mut g) => std::mem::take(&mut g.get_or_insert_with(Default::default).wanted),
         Err(_) => return,
     };
     if wanted.is_empty() {
-        if let Ok(mut g) = TEXT_EMOJI.lock() {
-            if let Some(s) = g.as_mut() {
-                s.ready.clear();
+        if drawn {
+            if let Ok(mut g) = TEXT_EMOJI.lock() {
+                if let Some(s) = g.as_mut() {
+                    s.ready.clear();
+                }
             }
         }
         return;
@@ -121,11 +130,19 @@ pub fn pump_text_emoji(ctx: &eframe::egui::Context) {
     let now = std::time::Instant::now();
     state.failed.retain(|_, at| at.elapsed() < RETRY_FAILED);
     state.failed.extend(failed.into_iter().map(|seq| (seq, now)));
-    // A picture that just arrived: draw the frame again with it.
+    // A picture that just arrived: draw the frame again with it (even though
+    // its shapes are the same as the frame on screen).
     if ready.iter().any(|(seq, id)| state.ready.get(seq) != Some(id)) {
+        eframe::egui::epaint::emoji::pictures_changed();
         ctx.request_repaint();
     }
-    state.ready = ready;
+    // A drawn frame asked for every emoji on screen; otherwise only the
+    // pending ones came back, and the rest are still shown.
+    if drawn {
+        state.ready = ready;
+    } else {
+        state.ready.extend(ready);
+    }
     state.wanted.extend(pending);
 }
 
@@ -365,6 +382,9 @@ mod tests {
         assert_eq!(qualified("\u{2764}"), "\u{2764}\u{FE0F}");
         assert_eq!(qualified("\u{1F980}"), "\u{1F980}");
         assert_eq!(qualified("\u{1F44D}\u{1F3FD}"), "\u{1F44D}\u{1F3FD}");
+        // The picker table's thumbs carry U+FE0F, an Unknown Emoji to Discord's reactions (#278).
+        assert_eq!(qualified("\u{1F44D}\u{FE0F}"), "\u{1F44D}");
+        assert_eq!(qualified("\u{1F44E}\u{FE0F}"), "\u{1F44E}");
     }
 
     #[test]

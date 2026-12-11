@@ -13,12 +13,17 @@
 //! whether that user is on RustCord (`lookup`), and remembers the answer for
 //! a few minutes. With "Show that I use RustCord" off it asks the service to
 //! hide your row instead of saying hello.
+//!
+//! Hellos and byes carry a secret of this RustCord's ([`secret`]): the first
+//! one the service sees claims your row, and from then on nobody else can say
+//! hello for it or hide it.
 
 use crate::backend::{Emitter, Event};
 use discord::model::Id;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 /// The service's address, given when RustCord is built: the
@@ -59,10 +64,60 @@ fn allowed(url: &str) -> bool {
     }
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// A user's row key: the hex SHA-256 of "rustcord-user:<id>".
 pub fn key(user: Id) -> String {
-    let digest = Sha256::digest(format!("rustcord-user:{user}").as_bytes());
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    hex(&Sha256::digest(format!("rustcord-user:{user}").as_bytes()))
+}
+
+/// This account's secret for its row (see `server/registry.mjs`): worked out
+/// from one random secret per install, `registry-secret` in the config
+/// folder, so it outlives logging out and back in, and two accounts on one
+/// PC send secrets that can't be matched up. None without a config folder
+/// (unit tests): then none is sent, as by RustCord versions before secrets.
+fn secret(me: Id) -> Option<String> {
+    let install = install_secret(&crate::paths::config_dir()?.join("registry-secret"))?;
+    Some(account_secret(&install, me))
+}
+
+fn account_secret(install: &[u8; 32], me: Id) -> String {
+    hex(&Sha256::new().chain_update(b"rustcord-registry-secret:").chain_update(install).chain_update(me.to_string()).finalize())
+}
+
+/// The install's secret, made the first time it's needed.
+fn install_secret(path: &Path) -> Option<[u8; 32]> {
+    use rand::RngCore;
+    use std::io::Write;
+    let read = || -> Option<[u8; 32]> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let text = text.trim();
+        let mut bytes = [0u8; 32];
+        if text.len() != 64 {
+            return None;
+        }
+        for (b, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
+            *b = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(bytes)
+    };
+    if let Some(bytes) = read() {
+        return Some(bytes);
+    }
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let _ = std::fs::create_dir_all(path.parent()?);
+    // Never over an existing one (two RustCords starting at once keep the same).
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => file.write_all(hex(&bytes).as_bytes()).ok().map(|()| bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read(),
+        Err(e) => {
+            log::warn!("registry: couldn't keep its secret: {e}");
+            None
+        }
+    }
 }
 
 /// The service's answer about some users.
@@ -109,6 +164,11 @@ fn client() -> Result<reqwest::Client, String> {
 
 async fn post(client: &reqwest::Client, url: String, body: Value, asked: &[Id]) -> Result<Answer, String> {
     let mut resp = client.post(url).json(&body).send().await.map_err(|e| e.to_string())?;
+    if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        return Err("another RustCord (a reinstall, or another PC) has claimed this account's row; \
+                    it's free again 30 days after that one's last hello"
+            .to_string());
+    }
     if !resp.status().is_success() {
         return Err(format!("the registry answered {}", resp.status()));
     }
@@ -128,9 +188,13 @@ async fn post(client: &reqwest::Client, url: String, body: Value, asked: &[Id]) 
 }
 
 /// Say hello (`share`) or ask to be hidden; the answer is about you.
-async fn hello(client: &reqwest::Client, base: &str, me: Id, share: bool) -> Result<Answer, String> {
+async fn hello(client: &reqwest::Client, base: &str, me: Id, secret: Option<&str>, share: bool) -> Result<Answer, String> {
     let path = if share { "hello" } else { "bye" };
-    post(client, format!("{base}/v1/{path}"), json!({ "key": key(me) }), &[me]).await
+    let mut body = json!({ "key": key(me) });
+    if let Some(secret) = secret {
+        body["secret"] = json!(secret);
+    }
+    post(client, format!("{base}/v1/{path}"), body, &[me]).await
 }
 
 /// Ask whether these users are on RustCord.
@@ -156,9 +220,10 @@ pub async fn run(em: Emitter, me: Id, share: bool) {
             return;
         }
     };
+    let secret = secret(me);
     let mut failures = 0u32;
     loop {
-        match hello(&client, &base, me, share).await {
+        match hello(&client, &base, me, secret.as_deref(), share).await {
             Ok(a) => {
                 failures = 0;
                 em.emit(Event::Registry(a));
@@ -235,21 +300,41 @@ mod tests {
         // Fresh IDs each run, so a registry that keeps its rows works too.
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let (a, b, nobody) = (Id(seed), Id(seed + 1), Id(seed + 2));
-        let first = hello(&client, &base, a, true).await.unwrap();
+        let (mine, theirs) = (account_secret(&[1; 32], a), account_secret(&[2; 32], a));
+        let first = hello(&client, &base, a, Some(&mine), true).await.unwrap();
         let joined = first.users[0].1.expect("hello answers about yourself").0;
         assert!(joined <= first.now);
-        hello(&client, &base, b, true).await.unwrap();
+        hello(&client, &base, b, Some(&account_secret(&[1; 32], b)), true).await.unwrap();
         // Asking about three people answers about exactly those three.
         let seen = lookup(&client, &base, &[a, b, nobody]).await.unwrap();
         assert_eq!(seen.users.len(), 3);
         assert_eq!(seen.users[0].1.map(|r| r.0), Some(joined));
         assert!(seen.users[1].1.is_some());
         assert_eq!(seen.users[2], (nobody, None));
+        // Another RustCord can't take the row, or take it down.
+        assert!(hello(&client, &base, a, Some(&theirs), true).await.is_err());
+        assert!(hello(&client, &base, a, Some(&theirs), false).await.is_err());
         // The setting off: hidden for everyone.
-        assert_eq!(hello(&client, &base, a, false).await.unwrap().users[0].1, None);
+        assert_eq!(hello(&client, &base, a, Some(&mine), false).await.unwrap().users[0].1, None);
         assert_eq!(lookup(&client, &base, &[a]).await.unwrap().users[0].1, None);
         // And back on, with the same join date.
-        assert_eq!(hello(&client, &base, a, true).await.unwrap().users[0].1.map(|r| r.0), Some(joined));
+        assert_eq!(hello(&client, &base, a, Some(&mine), true).await.unwrap().users[0].1.map(|r| r.0), Some(joined));
+    }
+
+    #[test]
+    fn each_install_and_account_has_its_own_secret() {
+        let dir = std::env::temp_dir().join(format!("rustcord-registry-secret-{}", std::process::id()));
+        let path = dir.join("registry-secret");
+        let _ = std::fs::remove_dir_all(&dir);
+        let made = install_secret(&path).expect("made");
+        assert_eq!(install_secret(&path), Some(made), "kept, not made again");
+        let mine = account_secret(&made, Id(1));
+        assert_eq!(mine.len(), 64);
+        assert!(mine.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(mine, account_secret(&made, Id(2)));
+        assert_ne!(mine, account_secret(&[0; 32], Id(1)));
+        assert!(!mine.contains(&hex(&made)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

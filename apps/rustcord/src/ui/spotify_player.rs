@@ -418,7 +418,7 @@ impl RustCord {
                 ui.add_space(6.0);
                 match &self.spotify_panel.playlists {
                     None => {
-                        ui.spinner();
+                        super::chat_placeholder::text_rows(ui, 1, t.text_normal, 3);
                     }
                     Some(Err(e)) => {
                         ui.label(egui::RichText::new(e).size(13.0).color(t.danger));

@@ -232,7 +232,7 @@ pub fn platform_name(kind: &str) -> String {
     .to_string()
 }
 
-/// What Discord shows under a connection: "Member since 26 Apr 2020", then
+/// What Discord shows under a connection: "Member since Apr 26, 2020", then
 /// counts such as "12 Games" or "254 Posts  61 Followers".
 pub fn metadata_lines(meta: Option<&serde_json::Value>) -> Vec<String> {
     let Some(m) = meta else { return Vec::new() };
@@ -244,7 +244,8 @@ pub fn metadata_lines(meta: Option<&serde_json::Value>) -> Vec<String> {
             .ok()
             .or_else(|| chrono::NaiveDate::parse_from_str(s.get(..10).unwrap_or(s), "%Y-%m-%d").ok());
         if let Some(d) = date {
-            lines.push(format!("Member since {}", d.format("%-d %b %Y")));
+            let date = crate::dates::format(&d.and_time(chrono::NaiveTime::MIN), crate::dates::Format::ShortMonthDate);
+            lines.push(crate::i18n::trf("Member since {date}", &[("date", &date)]));
         }
     }
     let mut stats = Vec::new();
@@ -277,9 +278,9 @@ mod tests {
     #[test]
     fn connection_stats_read_like_discord() {
         let meta = serde_json::json!({ "created_at": "2018-10-03T12:00:00+00:00", "statuses_count": "254", "followers_count": 61 });
-        assert_eq!(metadata_lines(Some(&meta)), vec!["Member since 3 Oct 2018".to_string(), "254 Posts   61 Followers".to_string()]);
+        assert_eq!(metadata_lines(Some(&meta)), vec!["Member since Oct 3, 2018".to_string(), "254 Posts   61 Followers".to_string()]);
         let steam = serde_json::json!({ "created_at": "2020-04-26T00:00:00", "game_count": "1", "item_count_dota2": "1200" });
-        assert_eq!(metadata_lines(Some(&steam)), vec!["Member since 26 Apr 2020".to_string(), "1 Game   1,200 Dota 2 Items".to_string()]);
+        assert_eq!(metadata_lines(Some(&steam)), vec!["Member since Apr 26, 2020".to_string(), "1 Game   1,200 Dota 2 Items".to_string()]);
         assert!(metadata_lines(None).is_empty());
     }
 

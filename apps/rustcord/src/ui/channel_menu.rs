@@ -49,6 +49,7 @@ impl RustCord {
     pub fn open_channel_menu(&mut self, channel: Id, at: Pos2) {
         self.server_menu = None;
         self.guild_menu = None;
+        self.folder_menu = None;
         self.dm_menu = None;
         self.channel_menu = Some((channel, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
@@ -304,6 +305,7 @@ impl RustCord {
     /// Removing also clears its pin (FAVORITED), like Discord's web client.
     fn set_in_channel_list(&mut self, ch: Id, add: bool) {
         let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) else { return };
+        self.before_notify_change(g);
         let mut flags = self.store.channel_flags.get(&ch).copied().unwrap_or(0);
         if add {
             flags |= GuildNotify::CHANNEL_OPT_IN;
@@ -315,10 +317,14 @@ impl RustCord {
         self.save_guild_settings(g, patch);
     }
 
-    /// Mute a server channel for `secs` seconds (-1: until unmuted), or
-    /// unmute it (None), here and on Discord.
+    /// Mute a server channel, DM or group DM for `secs` seconds (-1: until
+    /// unmuted), or unmute it (None), here and on Discord.
     pub fn mute_channel(&mut self, ch: Id, secs: Option<i64>) {
-        let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) else { return };
+        let Some(c) = self.store.channels.get(&ch) else { return };
+        let guild = c.guild_id;
+        if let Some(g) = guild {
+            self.before_notify_change(g);
+        }
         let over = match secs {
             None => {
                 self.store.muted_channels.remove(&ch);
@@ -336,13 +342,19 @@ impl RustCord {
             }
         };
         let patch = json!({ "channel_overrides": { ch.to_string(): over } });
-        self.save_guild_settings(g, patch);
+        match guild {
+            Some(g) => self.save_guild_settings(g, patch),
+            // A DM or group DM: Discord saves it in the settings without a
+            // server, as the DM menu's Pin does.
+            None => self.api("dm-mute", reqwest::Method::PATCH, "/users/@me/guilds/@me/settings", Some(patch)),
+        }
     }
 
     /// A server channel's notification level (3: back to the category's or
     /// server's), here and on Discord.
     pub fn set_channel_notify(&mut self, ch: Id, n: u8) {
         let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) else { return };
+        self.before_notify_change(g);
         if n == 3 {
             self.store.channel_notify.remove(&ch);
         } else {

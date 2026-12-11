@@ -75,11 +75,12 @@ pub struct Select {
     list_height: f32,
     field_height: f32,
     text: WidgetText,
+    emoji: Option<String>,
 }
 
 impl Select {
     pub fn from_id_salt(salt: impl std::hash::Hash) -> Self {
-        Self { salt: egui::Id::new(salt), width: None, list_height: 5.0 * ROW, field_height: ROW, text: WidgetText::default() }
+        Self { salt: egui::Id::new(salt), width: None, list_height: 5.0 * ROW, field_height: ROW, text: WidgetText::default(), emoji: None }
     }
 
     /// The field's width (default: all there is).
@@ -102,6 +103,12 @@ impl Select {
 
     pub fn selected_text(mut self, text: impl Into<WidgetText>) -> Self {
         self.text = text.into();
+        self
+    }
+
+    /// An emoji drawn before the field's text (a language's flag).
+    pub fn selected_emoji(mut self, emoji: &str) -> Self {
+        self.emoji = Some(emoji.to_string());
         self
     }
 
@@ -128,8 +135,9 @@ impl Select {
             } else {
                 p.rect_stroke(rect.shrink(0.5), 8.0, Stroke::new(1.0_f32, crate::style::overlay(0.2)));
             }
-            let galley = one_line(ui, &t, self.text, w - 13.0 - 40.0);
-            p.galley(pos2(rect.left() + 13.0, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
+            let x = rect.left() + 13.0 + self.emoji.as_deref().map_or(0.0, |e| paint_emoji(ui, e, pos2(rect.left() + 13.0, rect.center().y)));
+            let galley = one_line(ui, &t, self.text, rect.right() - 40.0 - x);
+            ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
             super::paint_icon(p, Rect::from_center_size(pos2(rect.right() - 21.0, rect.center().y), vec2(20.0, 20.0)), icon::CHEVRON_DOWN, t.header_primary);
         }
         if !open {
@@ -148,7 +156,10 @@ impl Select {
         };
         ctx.data_mut(|d| d.insert_temp(scroll_flag(), opening));
         let list_height = self.list_height;
-        let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(pos).constrain(true).show(&ctx, |ui| {
+        // Over dialogs: on their own level when that's above Foreground (a
+        // dialog drawn at Tooltip level, such as the custom status one).
+        let order = ui.layer_id().order.max(Order::Foreground);
+        let area = egui::Area::new(id).order(order).fixed_pos(pos).constrain(true).show(&ctx, |ui| {
             Frame::none()
                 .fill(t.bg_floating)
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
@@ -187,11 +198,31 @@ impl Select {
     }
 }
 
+/// A 20 px colour emoji with its left edge at `left` (vertically centred
+/// there); returns the room it takes, gap included.
+fn paint_emoji(ui: &Ui, emoji: &str, left: egui::Pos2) -> f32 {
+    let r = Rect::from_min_size(pos2(left.x, left.y - 10.0), vec2(20.0, 20.0));
+    if ui.is_rect_visible(r) {
+        egui::Image::new(crate::emoji::twemoji_url(emoji)).paint_at(ui, r);
+    }
+    20.0 + 8.0
+}
+
 /// One row of an open [`Select`]; clicking it closes the list.
 pub fn option(ui: &mut Ui, selected: bool, text: impl Into<WidgetText>) -> Response {
+    option_row(ui, selected, None, text.into())
+}
+
+/// A row with an emoji before its text (a language's flag).
+pub fn option_emoji(ui: &mut Ui, selected: bool, emoji: &str, text: impl Into<WidgetText>) -> Response {
+    option_row(ui, selected, Some(emoji), text.into())
+}
+
+fn option_row(ui: &mut Ui, selected: bool, emoji: Option<&str>, text: WidgetText) -> Response {
     let t = theme(ui.ctx());
     let w = ui.available_width();
-    let galley = one_line(ui, &t, text.into(), w - 8.0 - 32.0);
+    let lead = if emoji.is_some() { 28.0 } else { 0.0 };
+    let galley = one_line(ui, &t, text, w - 8.0 - lead - 32.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if selected {
@@ -203,7 +234,10 @@ pub fn option(ui: &mut Ui, selected: bool, text: impl Into<WidgetText>) -> Respo
         };
         let p = ui.painter();
         p.rect_filled(rect, 4.0, fill);
-        p.galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
+        if let Some(e) = emoji {
+            paint_emoji(ui, e, pos2(rect.left() + 8.0, rect.center().y));
+        }
+        p.galley(pos2(rect.left() + 8.0 + lead, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
         if selected {
             paint_tick(p, pos2(rect.right() - 14.0, rect.center().y), 20.0, t.header_primary);
         }
@@ -243,13 +277,18 @@ mod tests {
     /// select at its top left, with the pointer at `at` and the button going
     /// down or up there when `pressed` says so.
     fn frame(ctx: &Context, at: Pos2, pressed: Option<bool>) {
+        frame_at(ctx, Order::Foreground, at, pressed);
+    }
+
+    /// [`frame`] with the dialog on layer level `order`.
+    fn frame_at(ctx: &Context, order: Order, at: Pos2, pressed: Option<bool>) {
         let mut events = vec![Event::PointerMoved(at)];
         if let Some(pressed) = pressed {
             events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
         }
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
         let _ = ctx.run(input, |ctx| {
-            Area::new(egui::Id::new("dialog")).order(Order::Foreground).fixed_pos(Pos2::ZERO).show(ctx, |ui| {
+            Area::new(egui::Id::new("dialog")).order(order).fixed_pos(Pos2::ZERO).show(ctx, |ui| {
                 ui.set_min_size(vec2(600.0, 500.0));
                 Select::from_id_salt("pick").width(200.0).selected_text("One").show_ui(ui, |ui| {
                     option(ui, true, "One");
@@ -284,5 +323,20 @@ mod tests {
         frame(&ctx, off, Some(false));
         frame(&ctx, off, None);
         assert!(!ctx.memory(|m| m.any_popup_open()), "the click closed the list");
+    }
+
+    /// A dialog drawn at Tooltip level (the custom status one): its list
+    /// opens over it, not under it.
+    #[test]
+    fn the_list_opens_over_a_tooltip_level_dialog() {
+        let ctx = Context::default();
+        crate::style::install_fonts(&ctx);
+        let field = pos2(100.0, 20.0);
+        for pressed in [None, None, Some(true), Some(false), None] {
+            frame_at(&ctx, Order::Tooltip, field, pressed);
+        }
+        assert!(ctx.memory(|m| m.any_popup_open()), "the click opened the list");
+        let on_list = pos2(100.0, 70.0);
+        assert!(ctx.layer_id_at(on_list).is_some_and(|l| l.id != egui::Id::new("dialog")), "the list is on top of the dialog");
     }
 }

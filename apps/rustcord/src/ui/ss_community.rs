@@ -461,7 +461,7 @@ fn rules_editor(ui: &mut Ui, t: &Theme, g: Id, d: &mut AccessDraft, new_rule: &m
 
 /// Discord's "Careful — you have unsaved changes!" bar, floating at the
 /// bottom of the page. Returns (Save Changes, Reset) clicks.
-fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
+pub(in crate::ui) fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
     let x = ui.max_rect().x_range();
     let bottom = ui.clip_rect().bottom();
     let bar = Rect::from_min_max(pos2(x.min - 10.0, bottom - 72.0), pos2(x.max + 10.0, bottom - 20.0));
@@ -943,9 +943,7 @@ impl RustCord {
         }
         let Some(v) = self.ss_loaded(ui, t, &tag, &path, acts) else { return };
         let boosts = vu64(v, "premium_subscription_count");
-        let created = chrono::DateTime::from_timestamp((g.timestamp_ms() / 1000) as i64, 0)
-            .map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string())
-            .unwrap_or_default();
+        let created = crate::dates::local((g.timestamp_ms() / 1000) as i64).map(|d| crate::dates::format(&d, crate::dates::Format::ShortMonthDate)).unwrap_or_default();
         let tiles = [
             ("MEMBERS", grouped(vu64(v, "approximate_member_count"))),
             ("ONLINE", grouped(vu64(v, "approximate_presence_count"))),

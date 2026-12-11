@@ -15,9 +15,6 @@ use eframe::egui::{
 const ACTIVE_NOW_W: f32 = 360.0;
 /// Below this content width the column is hidden, like Discord.
 const ACTIVE_NOW_MIN: f32 = 900.0;
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
-const BRAND_TEXT: Color32 = Color32::from_rgb(0x94, 0x9c, 0xf7);
 
 fn strong(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()))
@@ -85,7 +82,7 @@ enum Pill {
 
 /// One of the header's pill tabs, with an optional red count badge.
 fn pill(ui: &mut Ui, t: &Theme, label: &str, kind: Pill, badge: usize) -> Response {
-    let galley = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), FontId::proportional(16.0), Color32::PLACEHOLDER);
+    let galley = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), crate::style::medium(16.0), Color32::PLACEHOLDER);
     let badge_g = (badge > 0).then(|| ui.painter().layout_no_wrap(badge.to_string(), strong(12.0), Color32::WHITE));
     let badge_w = badge_g.as_ref().map_or(0.0, |g| (g.size().x + 9.0).max(16.0));
     let w = 24.0 + galley.size().x + if badge_w > 0.0 { badge_w + 8.0 } else { 0.0 };
@@ -95,8 +92,8 @@ fn pill(ui: &mut Ui, t: &Theme, label: &str, kind: Pill, badge: usize) -> Respon
         Pill::Selected => (overlay(0.2), t.header_primary),
         Pill::Normal if hovered => (overlay(0.12), t.interactive_hover),
         Pill::Normal => (Color32::TRANSPARENT, t.interactive_normal),
-        Pill::Brand => (if hovered { BRAND_HOVER } else { BRAND }, Color32::WHITE),
-        Pill::BrandSelected => (crate::style::rgba(88, 101, 242, 40), BRAND_TEXT),
+        Pill::Brand => (if hovered { t.accent_hover() } else { t.accent }, Color32::WHITE),
+        Pill::BrandSelected => (t.accent_alpha(40), t.accent_text()),
     };
     ui.painter().rect_filled(rect, 8.0, fill);
     let text_w = galley.size().x;
@@ -109,21 +106,32 @@ fn pill(ui: &mut Ui, t: &Theme, label: &str, kind: Pill, badge: usize) -> Respon
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A round 36px action button (message, more, accept, …). `tint` colours
-/// the glyph on hover (green accept, red ignore).
-fn round_button(ui: &mut Ui, t: &Theme, center: egui::Pos2, id: egui::Id, glyph: Option<&str>, tip: &str, tint: Option<Color32>) -> Response {
+/// A round 36px action button (message, more, accept, …) with a 20px icon,
+/// like Discord's `actionButton`: --background-base-lower, and the darker
+/// --background-base-lowest while its row is hovered. `tint` colours the
+/// glyph on hover (green accept, red ignore).
+#[allow(clippy::too_many_arguments)]
+fn round_button(ui: &mut Ui, t: &Theme, center: egui::Pos2, id: egui::Id, glyph: Option<&str>, tip: &str, tint: Option<Color32>, row_hovered: bool) -> Response {
     let r = Rect::from_center_size(center, vec2(36.0, 36.0));
     let b = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().circle_filled(center, 18.0, t.bg_secondary);
-    let color = if b.hovered() { tint.unwrap_or(t.interactive_hover) } else { t.interactive_normal };
+    let fill = if row_hovered { t.bg_secondary } else { t.bg_primary };
+    ui.painter().circle_filled(center, 18.0, fill);
+    if b.is_pointer_button_down_on() {
+        ui.painter().circle_filled(center, 18.0, t.controls.hover);
+    }
+    let color = match () {
+        _ if b.is_pointer_button_down_on() && tint.is_none() => t.interactive_active,
+        _ if b.hovered() => tint.unwrap_or(t.interactive_hover),
+        _ => t.interactive_normal,
+    };
     match glyph {
         Some(g) => {
-            ui.painter().text(center, Align2::CENTER_CENTER, g, icon_font(17.0), color);
+            ui.painter().text(center, Align2::CENTER_CENTER, g, icon_font(20.0), color);
         }
-        // Vertical "more" dots.
+        // MoreVerticalIcon: three dots, r 2 at y 4/12/20 of 24.
         None => {
-            for dy in [-5.0, 0.0, 5.0] {
-                ui.painter().circle_filled(center + vec2(0.0, dy), 1.8, color);
+            for dy in [-1.0, 0.0, 1.0] {
+                ui.painter().circle_filled(center + vec2(0.0, dy * 20.0 / 3.0), 20.0 / 12.0, color);
             }
         }
     }
@@ -240,7 +248,7 @@ impl RustCord {
 
     pub fn friends_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
-        let pending = self.store.incoming_requests();
+        let pending = self.pending_friend_badge() as usize;
         let mut action = None;
         TopBottomPanel::top("friends_header")
             .exact_height(48.0)
@@ -250,7 +258,7 @@ impl RustCord {
                 ui.painter().hline(full.x_range(), full.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(RichText::new(icon::PEOPLE).font(icon_font(20.0)).color(t.text_muted));
+                    ui.label(RichText::new(icon::FRIENDS).font(icon_font(20.0)).color(t.text_muted));
                     ui.label(RichText::new(crate::i18n::tr("Friends")).font(strong(16.0)).color(t.header_primary));
                     let (dot, _) = ui.allocate_exact_size(vec2(12.0, 32.0), Sense::hover());
                     ui.painter().circle_filled(dot.center(), 2.0, t.interactive_muted);
@@ -344,15 +352,18 @@ impl RustCord {
                         .fill(Color32::from_black_alpha(31))
                         .stroke(Stroke::new(1.0_f32, overlay(0.2)))
                         .rounding(8.0)
-                        .inner_margin(Margin { left: 12.0, right: 12.0, top: 9.0, bottom: 9.0 })
+                        .inner_margin(Margin { left: 12.0, right: 12.0, top: 0.0, bottom: 0.0 })
                         .show(ui, |ui| {
                             ui.set_width(w - 26.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(icon::SEARCH).font(icon_font(15.0)).color(t.text_muted));
-                                ui.add_space(4.0);
+                            // 40px with the 1px border, like Discord's.
+                            ui.set_height(38.0);
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.label(RichText::new(icon::SEARCH).font(icon_font(16.0)).color(t.text_muted));
                                 let field = egui::TextEdit::singleline(&mut self.friends_search)
                                     .id(egui::Id::new("friends_search_edit"))
                                     .frame(false)
+                                    .margin(Margin::symmetric(2.0, 2.0))
                                     .hint_text(RichText::new(crate::i18n::tr("Search")).color(t.text_muted))
                                     .font(FontId::proportional(16.0))
                                     .desired_width(ui.available_width() - 24.0);
@@ -400,14 +411,15 @@ impl RustCord {
                     if tab == FriendsTab::Pending && received > 0 || tab != FriendsTab::Pending {
                         section(ui, title(if tab == FriendsTab::Pending { received } else { rows.len() }));
                     }
-                    let mut prev_hovered = true;
+                    // Discord draws a divider above every row, the first one too.
+                    let mut prev_hovered = false;
                     for (i, row) in rows.iter().enumerate() {
                         if tab == FriendsTab::Pending && row.kind == 4 && (i == 0 || rows[i - 1].kind != 4) {
                             if i > 0 {
                                 ui.add_space(8.0);
                             }
                             section(ui, crate::i18n::trf("Sent — {n}", &[("n", &(rows.len() - received))]));
-                            prev_hovered = true;
+                            prev_hovered = false;
                         }
                         let (a, hovered) = self.friend_row(ui, &t, row, prev_hovered);
                         prev_hovered = hovered;
@@ -436,7 +448,7 @@ impl RustCord {
         if hovered {
             ui.painter().rect_filled(rect, 8.0, t.bg_hover);
         } else if !prev_hovered {
-            ui.painter().hline(rect.left() + 10.0..=rect.right() - 10.0, rect.top() + 0.5, Stroke::new(1.0_f32, overlay(0.12)));
+            ui.painter().hline(rect.left() + 16.0..=rect.right() - 10.0, rect.top() + 0.5, Stroke::new(1.0_f32, overlay(0.12)));
         }
         let status = self.store.status_of(row.id).to_string();
         let av = Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 16.0), vec2(32.0, 32.0));
@@ -488,35 +500,35 @@ impl RustCord {
         let busy = self.relationship_pending(row.id) && row.kind != 1;
         if busy {
             let c = center(if row.kind == 3 { 0.5 } else { 0.0 });
-            ui.painter().circle_filled(c, 18.0, t.bg_secondary);
+            ui.painter().circle_filled(c, 18.0, if hovered { t.bg_secondary } else { t.bg_primary });
             egui::Spinner::new().size(18.0).color(t.interactive_normal).paint_at(ui, Rect::from_center_size(c, vec2(18.0, 18.0)));
         }
         match row.kind {
             _ if busy => {}
             1 => {
-                let more = round_button(ui, t, center(0.0), id(0), None, "More", None);
+                let more = round_button(ui, t, center(0.0), id(0), None, "More", None, hovered);
                 if more.clicked() {
                     action = Some(FriendAction::Menu(row.id, more.rect.left_bottom() + vec2(0.0, 4.0)));
                 }
-                if round_button(ui, t, center(1.0), id(1), Some(icon::MESSAGE), "Message", None).clicked() {
+                if round_button(ui, t, center(1.0), id(1), Some(icon::CHAT), "Message", None, hovered).clicked() {
                     action = Some(FriendAction::Message(row.id));
                 }
             }
             3 => {
-                if round_button(ui, t, center(0.0), id(0), Some(icon::CLOSE), "Ignore", Some(t.danger)).clicked() {
+                if round_button(ui, t, center(0.0), id(0), Some(icon::CLOSE), "Ignore", Some(t.danger), hovered).clicked() {
                     action = Some(FriendAction::Remove(row.id));
                 }
-                if round_button(ui, t, center(1.0), id(1), Some(icon::CHECK), crate::i18n::tr("Accept"), green).clicked() {
+                if round_button(ui, t, center(1.0), id(1), Some(icon::CHECK), crate::i18n::tr("Accept"), green, hovered).clicked() {
                     action = Some(FriendAction::Accept(row.id));
                 }
             }
             4 => {
-                if round_button(ui, t, center(0.0), id(0), Some(icon::CLOSE), crate::i18n::tr("Cancel"), Some(t.danger)).clicked() {
+                if round_button(ui, t, center(0.0), id(0), Some(icon::CLOSE), crate::i18n::tr("Cancel"), Some(t.danger), hovered).clicked() {
                     action = Some(FriendAction::Remove(row.id));
                 }
             }
             _ => {
-                if round_button(ui, t, center(0.0), id(0), Some(icon::CLOSE), "Unblock", Some(t.danger)).clicked() {
+                if round_button(ui, t, center(0.0), id(0), Some(icon::CLOSE), "Unblock", Some(t.danger), hovered).clicked() {
                     action = Some(FriendAction::Remove(row.id));
                 }
             }
@@ -943,6 +955,7 @@ impl RustCord {
     fn add_friend_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
         let mut send = false;
+        let mut explore = false;
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(30.0, 20.0))).show_inside(ui, |ui| {
             ui.label(RichText::new(crate::i18n::tr("Add Friend")).font(strong(20.0)).color(t.header_primary));
             ui.add_space(8.0);
@@ -967,7 +980,7 @@ impl RustCord {
                         send |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let ok = !self.add_friend_input.trim().is_empty();
-                            let (fill, fg) = if ok { (BRAND, Color32::WHITE) } else { (BRAND.gamma_multiply(0.5), crate::style::rgba(255, 255, 255, 140)) };
+                            let (fill, fg) = if ok { (t.accent, Color32::WHITE) } else { (t.accent.gamma_multiply(0.5), crate::style::rgba(255, 255, 255, 140)) };
                             let button = egui::Button::new(RichText::new(crate::i18n::tr("Send Friend Request")).font(strong(14.0)).color(fg)).fill(fill).rounding(8.0).min_size(vec2(0.0, 32.0));
                             send |= ui.add_enabled(ok, button).clicked();
                         });
@@ -990,10 +1003,12 @@ impl RustCord {
             ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::SEARCH, icon_font(16.0), Color32::WHITE);
             ui.painter().text(pos2(tile.right() + 12.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Explore Discoverable Servers"), strong(15.0), t.header_primary);
             ui.painter().text(pos2(rect.right() - 16.0, rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(12.0), t.interactive_normal);
-            if resp.on_hover_text(crate::i18n::tr("Opens on discord.com")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.com/discovery/servers"));
-            }
+            explore = resp.clicked();
         });
+        if explore {
+            self.open_discover();
+            return;
+        }
         let name = self.add_friend_input.trim().to_string();
         if send && !name.is_empty() {
             self.backend.send(crate::backend::Command::SendFriendRequest { name, captcha: None });
@@ -1147,7 +1162,7 @@ impl RustCord {
                     ui.painter().rect(decline_r, 8.0, if decline.hovered() { overlay(0.2) } else { overlay(0.12) }, Stroke::new(1.0_f32, overlay(0.04)));
                     ui.painter().text(decline_r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Decline"), strong(14.0), t.header_primary);
                     let accept = ui.interact(accept_r, egui::Id::new(("req_accept", c.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.painter().rect_filled(accept_r, 8.0, if accept.hovered() { BRAND_HOVER } else { BRAND });
+                    ui.painter().rect_filled(accept_r, 8.0, if accept.hovered() { t.accent_hover() } else { t.accent });
                     ui.painter().text(accept_r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Accept DM"), strong(14.0), Color32::WHITE);
                     if decline.clicked() {
                         action = Some((c.id, Some(false)));
@@ -1254,7 +1269,7 @@ impl RustCord {
             ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), crate::style::medium(16.0), t.header_primary);
             cancel |= nr.clicked();
             let yr = ui.interact(yes, ok_id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect(yes, 8.0, if yr.hovered() { BRAND_HOVER } else { BRAND }, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
+            ui.painter().rect(yes, 8.0, if yr.hovered() { t.accent_hover() } else { t.accent }, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
             ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr("Accept"), crate::style::medium(16.0), Color32::WHITE);
             confirm |= yr.clicked();
         });
@@ -1266,6 +1281,7 @@ impl RustCord {
             ctx.memory_mut(|m| m.surrender_focus(ok_id));
             self.stranger_confirm = None;
             log::info!("friends: accepting {user}'s request (confirmed as a stranger's)");
+            self.show_relationship(user, true);
             self.backend.send(crate::backend::Command::AcceptStranger { user });
         } else if cancel {
             ctx.memory_mut(|m| m.surrender_focus(ok_id));

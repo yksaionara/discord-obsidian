@@ -588,7 +588,7 @@ fn install_posters(ctx: &egui::Context) {
     let (shared, ctx2) = (cache.clone(), ctx.clone());
     let _ = std::thread::Builder::new().name("rustcord-posters".into()).spawn(move || {
         while let Ok((uri, bytes)) = rx.recv() {
-            let still = match first_frame(&bytes) {
+            let still = match crate::net_images::survive_panic("poster", || first_frame(&bytes)) {
                 Ok(img) => Still::Ready(Arc::new(img)),
                 Err(e) => {
                     log::debug!("poster failed for {}: {e}", crate::net_images::log_url(&uri));
@@ -615,7 +615,7 @@ fn shrink(img: image::DynamicImage) -> ColorImage {
 
 fn first_frame(bytes: &[u8]) -> Result<ColorImage, String> {
     // Pictures, and a GIF's first frame.
-    if let Ok(img) = image::load_from_memory(bytes) {
+    if let Ok(img) = crate::net_images::decode_limited(bytes) {
         return Ok(shrink(img));
     }
     #[cfg(windows)]

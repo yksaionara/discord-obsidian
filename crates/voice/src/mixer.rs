@@ -82,6 +82,17 @@ impl Mixer {
             .filter(|s| s.activity > 0)
             .map(|s| s.user)
     }
+    /// Someone is talking and heard: not turned all the way down (a local mute is volume 0).
+    pub fn heard_speaking(&self, volumes: &[(u64, u16)]) -> bool {
+        self.speakers.iter().any(|s| {
+            s.activity > 0
+                && volumes
+                    .iter()
+                    .take(64)
+                    .find(|(user, _)| *user == s.user)
+                    .is_none_or(|(_, percent)| *percent > 0)
+        })
+    }
     /// Mix one 20ms frame, preserving up to 120ms packets without bursting playback queues.
     #[cfg(test)]
     pub fn pop(&mut self) -> (Option<Frame>, bool) {

@@ -251,6 +251,8 @@ pub fn save_ready(account: Id, mut d: Value) {
                 if let Value::Object(g) = g {
                     g.remove("presences");
                     g.remove("voice_states");
+                    // A saved event may have ended since: the next READY has them.
+                    g.remove("guild_scheduled_events");
                 }
             }
         }

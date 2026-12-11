@@ -137,16 +137,35 @@ pub fn shared_bytes(bytes: egui::load::Bytes) -> Arc<[u8]> {
     }
 }
 
-/// Decode a downloaded picture, refusing anything absurdly large: a small
-/// file can claim a huge size ("decompression bomb") and take gigabytes.
-pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+/// The most memory one decode may take: a small file can claim a huge size
+/// ("decompression bomb") and take gigabytes.
+pub const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What RustCord decodes at most (stills and each animation frame).
+pub fn picture_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    limits
+}
+
+/// Decode a downloaded picture, refusing anything absurdly large (see
+/// [`picture_limits`]).
+pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(picture_limits());
     reader.decode()
+}
+
+/// `decode`'s result, or `Err` if it panicked: a decoder thread lives on
+/// after a file that trips a bug in a decoder, instead of leaving every
+/// picture after it loading forever.
+pub fn survive_panic<T>(what: &str, decode: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or_else(|_| {
+        log::warn!("{what}: the decoder crashed on a file, which is skipped");
+        Err(format!("{what} decoder crashed"))
+    })
 }
 
 impl FastImages {
@@ -158,19 +177,20 @@ impl FastImages {
             let (jobs, cache, ctx) = (jobs.clone(), cache.clone(), ctx.clone());
             let _ = std::thread::Builder::new().name(format!("rustcord-decode-{i}")).spawn(move || loop {
                 let (uri, bytes) = next_job(&jobs);
-                let decoded = match decode_limited(&bytes) {
-                    Ok(img) => {
-                        let rgba = img.into_rgba8();
-                        let size = [rgba.width() as usize, rgba.height() as usize];
-                        // An avatar: its dominant colour, for profiles without a banner.
-                        if crate::palette::wants(&uri) {
-                            if let Some(c) = crate::palette::dominant(rgba.as_raw(), size[0], size[1]) {
-                                crate::palette::remember(&uri, c);
-                            }
+                let decoded = survive_panic("picture", || {
+                    let rgba = decode_limited(&bytes).map_err(|e| e.to_string())?.into_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    // An avatar: its dominant colour, for profiles without a banner.
+                    if crate::palette::wants(&uri) {
+                        if let Some(c) = crate::palette::dominant(rgba.as_raw(), size[0], size[1]) {
+                            crate::palette::remember(&uri, c);
                         }
-                        Decoded::Ready(Arc::new(rgba_into_image(size, rgba.into_raw())), Instant::now())
                     }
-                    Err(e) => Decoded::Failed(e.to_string()),
+                    Ok(rgba_into_image(size, rgba.into_raw()))
+                });
+                let decoded = match decoded {
+                    Ok(image) => Decoded::Ready(Arc::new(image), Instant::now()),
+                    Err(e) => Decoded::Failed(e),
                 };
                 if let Ok(mut c) = cache.lock() {
                     if matches!(c.get(&uri), Some(Decoded::Pending)) {

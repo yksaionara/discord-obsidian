@@ -69,6 +69,7 @@ impl RustCord {
         let threads = self.store.channels.values().any(|c| c.guild_id == Some(guild) && channel_kind::is_thread(c.kind) && !c.archived());
         // Security Actions / Report Raid: Community servers, moderators.
         let moderator = community && has(super::guild_menu::INCIDENT_PERMS);
+        let lurking = self.store.lurking.contains(&guild);
         let mut picked: Option<GuildAct> = None;
         let mut tag_page = false;
         let medium14 = crate::style::medium(14.0);
@@ -123,6 +124,14 @@ impl RustCord {
                                 picked = Some(act);
                             }
                         };
+                        // A server you only preview: Discord's GuildHeaderPopout
+                        // offers Leave Server alone there (and the ID).
+                        if lurking {
+                            pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
+                            sep(ui);
+                            pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                            return;
+                        }
 
                         pick(row(ui, icon::BOOST, "Server Boost", false, None), GuildAct::Boost);
                         // The tag's chip in front of "Server Tag".
@@ -319,78 +328,6 @@ impl RustCord {
                     done = true;
                 }
             }
-            ServerDialog::Nickname { guild, nick, pronouns, bio } => {
-                let guild = *guild;
-                let me = self.store.me_id();
-                // The server's own pronouns and bio are Nitro perks.
-                let nitro = self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0) > 0;
-                // Without Change Nickname the box stays, greyed out, as in Discord.
-                let can_nick = self.store.guild_perms(guild) & permissions::CHANGE_NICKNAME != 0;
-                let profile = me.and_then(|me| self.profiles.get(&(me, Some(guild)))).and_then(|p| p.as_ref().ok()).and_then(|p| p.guild_member_profile.clone());
-                let loaded = me.is_some_and(|me| self.profiles.contains_key(&(me, Some(guild))));
-                if pronouns.is_none() && loaded {
-                    *pronouns = Some(profile.as_ref().and_then(|p| p.pronouns.clone()).unwrap_or_default());
-                    *bio = Some(profile.as_ref().and_then(|p| p.bio.clone()).unwrap_or_default());
-                }
-                let (was_pronouns, was_bio) = (profile.as_ref().and_then(|p| p.pronouns.clone()).unwrap_or_default(), profile.as_ref().and_then(|p| p.bio.clone()).unwrap_or_default());
-                // Clicking off closes it only while nothing is changed.
-                let now = me.and_then(|me| self.store.members.get(&(guild, me))).and_then(|m| m.nick.as_deref()).unwrap_or_default();
-                let unchanged = now == nick.as_str() && pronouns.as_ref().is_none_or(|p| *p == was_pronouns) && bio.as_ref().is_none_or(|b| *b == was_bio);
-                let off = modal(ctx, &t, "Edit Per-server Profile", |ui| {
-                    field(ui, &t, "SERVER NICKNAME");
-                    ui.add_enabled(can_nick, TextEdit::singleline(nick).desired_width(f32::INFINITY).char_limit(32).margin(vec2(8.0, 6.0)).hint_text(tr("Your name in this server")));
-                    if !can_nick {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(tr("You don't have permission to change your nickname in this server.")).size(12.0).color(t.text_muted));
-                    }
-                    if nitro {
-                        if let (Some(p), Some(b)) = (pronouns.as_mut(), bio.as_mut()) {
-                            ui.add_space(12.0);
-                            field(ui, &t, "PRONOUNS");
-                            ui.add(TextEdit::singleline(p).desired_width(f32::INFINITY).char_limit(40).margin(vec2(8.0, 6.0)).hint_text(tr("Add your pronouns")));
-                            ui.add_space(12.0);
-                            field(ui, &t, "ABOUT ME");
-                            ui.add(TextEdit::multiline(b).desired_width(f32::INFINITY).desired_rows(4).char_limit(190).hint_text(tr("You can use markdown and links if you'd like.")));
-                        } else {
-                            ui.add_space(8.0);
-                            ui.spinner();
-                        }
-                    }
-                    ui.add_space(16.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold(tr("Save")).color(Color32::WHITE)).fill(t.accent).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            let mut body = json!({});
-                            if can_nick {
-                                // An empty nickname clears it.
-                                let n = nick.trim();
-                                body["nick"] = json!((!n.is_empty()).then_some(n));
-                            }
-                            if let (true, Some(p), Some(b)) = (nitro, pronouns.as_ref(), bio.as_ref()) {
-                                if *p != was_pronouns {
-                                    body["pronouns"] = json!(p.trim());
-                                }
-                                if *b != was_bio {
-                                    body["bio"] = json!(b.trim());
-                                }
-                            }
-                            if let Some(me) = me {
-                                // Fresh copy next time the profile is shown.
-                                self.profiles.remove(&(me, Some(guild)));
-                                self.profile_requested.remove(&(me, Some(guild)));
-                            }
-                            // (Nothing to save when only the greyed-out nickname is there.)
-                            if body.as_object().is_some_and(|b| !b.is_empty()) {
-                                self.api("pp:save", reqwest::Method::PATCH, format!("/guilds/{guild}/members/@me"), Some(body));
-                            }
-                            done = true;
-                        }
-                        if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            done = true;
-                        }
-                    });
-                });
-                done |= off && unchanged;
-            }
             ServerDialog::LeaveServer { guild } => {
                 let guild = *guild;
                 let name = self.store.guilds.get(&guild).map(|g| g.guild.name.clone()).unwrap_or_default();
@@ -399,7 +336,12 @@ impl RustCord {
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(Button::new(bold(tr("Leave Server")).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            self.backend.send(Command::LeaveGuild(guild));
+                            // (A server you're previewing is left as Discord's client leaves it.)
+                            if self.store.lurking.contains(&guild) {
+                                self.stop_lurking(guild);
+                            } else {
+                                self.backend.send(Command::LeaveGuild(guild));
+                            }
                             done = true;
                         }
                         if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -448,7 +390,6 @@ fn create_channel_dialog(
     private: &mut bool,
     create: &mut bool,
 ) -> bool {
-    const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
     let strong = |s: f32| FontId::new(s, egui::FontFamily::Name(crate::style::BOLD.into()));
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     dim(ctx, 170);
@@ -488,9 +429,9 @@ fn create_channel_dialog(
                         let (row, resp) = ui.allocate_exact_size(vec2(412.0, 58.0), Sense::click());
                         let sel = *kind == k;
                         let c = pos2(row.left() + 10.0, row.top() + 14.0);
-                        ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, if sel { BRAND } else { t.interactive_normal }));
+                        ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, if sel { t.accent } else { t.interactive_normal }));
                         if sel {
-                            ui.painter().circle_filled(c, 9.0, BRAND);
+                            ui.painter().circle_filled(c, 9.0, t.accent);
                             ui.painter().circle_filled(c, 3.5, Color32::WHITE);
                         }
                         let ix = row.left() + 42.0;
@@ -515,7 +456,7 @@ fn create_channel_dialog(
                 let focused = ui.memory(|m| m.has_focus(id));
                 Frame::none()
                     .fill(Color32::from_black_alpha(46))
-                    .stroke(Stroke::new(if focused { 2.0_f32 } else { 1.0_f32 }, if focused { BRAND } else { overlay(0.2) }))
+                    .stroke(Stroke::new(if focused { 2.0_f32 } else { 1.0_f32 }, if focused { t.accent } else { overlay(0.2) }))
                     .rounding(8.0)
                     .inner_margin(Margin { left: 12.0, right: 12.0, top: 9.0, bottom: 9.0 })
                     .show(ui, |ui| {
@@ -573,7 +514,7 @@ fn create_channel_dialog(
                     let cancel = Button::new(RichText::new(tr("Cancel")).font(strong(15.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(w, 40.0));
                     close |= ui.add(cancel).clicked();
                     let ok = !name.trim().is_empty();
-                    let fill = if ok { BRAND } else { BRAND.gamma_multiply(0.5) };
+                    let fill = if ok { t.accent } else { t.accent.gamma_multiply(0.5) };
                     let label = if category { tr("Create Category") } else { tr("Create Channel") };
                     let b = Button::new(RichText::new(label).font(strong(15.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(w, 40.0));
                     *create |= ui.add_enabled(ok, b).clicked();

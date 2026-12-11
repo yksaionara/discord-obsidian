@@ -338,7 +338,7 @@ impl RustCord {
             } else if !ready {
                 t.accent.gamma_multiply(0.5)
             } else if cr.hovered() {
-                Color32::from_rgb(0x47, 0x52, 0xc4)
+                t.accent_hover()
             } else {
                 t.accent
             };
@@ -457,7 +457,7 @@ fn settings_view(ui: &mut Ui, p: &egui::Painter, rect: Rect, left: f32, inner_w:
         let resp = ui.interact(r, egui::Id::new(("invite_settings_btn", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let fill = match (primary, resp.hovered()) {
             (true, false) => t.accent,
-            (true, true) => Color32::from_rgb(0x47, 0x52, 0xc4),
+            (true, true) => t.accent_hover(),
             (false, h) => grey(h),
         };
         p.rect(r, 8.0, fill, Stroke::new(1.0_f32, if primary { crate::style::rgba(255, 255, 255, 20) } else { rgba(153, 153, 153, 10) }));

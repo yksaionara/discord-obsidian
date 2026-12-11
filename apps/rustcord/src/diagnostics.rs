@@ -105,7 +105,7 @@ pub fn init() {
     // The network libraries never log below info, whatever RUST_LOG says: at
     // trace they write whole frames and requests, and the gateway's IDENTIFY
     // and RESUME carry the login token.
-    for module in ["tungstenite", "tokio_tungstenite", "hyper", "hyper_util", "reqwest", "h2", "rustls", "native_tls"] {
+    for module in ["tungstenite", "tokio_tungstenite", "hyper", "hyper_util", "reqwest", "h2", "rustls", "wreq", "http2"] {
         builder.filter_module(module, log::LevelFilter::Info);
     }
     // D-Bus on Linux (the keyring, accessibility) logs every socket read at info,
@@ -340,9 +340,12 @@ pub fn trim_after_graphics_setup() {
 /// A call or stream keeps touching its own memory, but leaves behind what
 /// joining and decoding set up once (watching a stream took a 200 MB working
 /// set down to 85 MB). Those pages are released too, on a slower clock: a
-/// minute in, then only after a real regrowth. What the call still uses comes
-/// straight back from Windows' standby list (a soft fault, microseconds), so
-/// audio and video carry on undisturbed.
+/// minute in, then after a real regrowth once you stop clicking around, and
+/// once more a moment after the call ends. Pages another program reads in are
+/// handed back during a call as at any other time: a voice call itself holds
+/// only ~5 MB, and a call left at 200 MB was mostly such pages. What the call
+/// still uses comes straight back from Windows' standby list (a soft fault,
+/// microseconds), so audio and video carry on undisturbed.
 pub mod idle {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::time::Duration;
@@ -356,12 +359,16 @@ pub mod idle {
     const REGROW_SECS: u64 = 300;
     /// In a call: the first release this long after it started (joining and
     /// the first decoded pictures have settled by then), and again after a
-    /// regrowth once this long has passed. A watched 1080p stream keeps about
-    /// 100 MB in use; what comes back beyond that is mostly pages something
-    /// else read in (a virus scanner sweeps the whole process, ~200 MB at
-    /// once), which nothing in RustCord touches again.
+    /// regrowth once this long has passed and nothing was clicked or typed
+    /// for `CALL_QUIET_SECS` (chats being opened bring their pages straight
+    /// back). A watched 1080p stream keeps about 100 MB in use.
     const CALL_SETTLE_SECS: u64 = 60;
     const CALL_REGROW_SECS: u64 = 60;
+    const CALL_QUIET_SECS: u64 = 10;
+    /// After a call or stream ends: one release this long after it (its
+    /// threads and buffers are gone by then). What it left behind would
+    /// otherwise wait for the next idle release, a minute or more away.
+    const CALL_ENDED_SECS: u64 = 3;
 
     static LAST_INPUT: AtomicU64 = AtomicU64::new(0);
     static FOREGROUND: AtomicBool = AtomicBool::new(true);
@@ -383,19 +390,24 @@ pub mod idle {
     }
 
     /// Releases during one call or stream: a minute in, then again whenever it
-    /// has regrown well past where it settled after the last release.
+    /// has regrown well past the least it needed since the last release.
     #[derive(Default)]
     struct CallReleases {
-        /// When the call started, the last release, and the size soon after
-        /// it (seconds since start; 0: not yet).
+        /// When the call started and the last release (seconds since start;
+        /// 0: not yet).
         started: u64,
         released: u64,
-        settled: u64,
+        /// The least in RAM (MB) at any look since the last release (0: none
+        /// yet). The first look alone was the baseline before: taken while
+        /// chats were being opened, it sat so high that a call stayed at
+        /// 200 MB for good.
+        floor: u64,
     }
 
     impl CallReleases {
-        /// Whether to release now, with `size` MB in RAM.
-        fn due(&mut self, now: u64, size: u64) -> bool {
+        /// Whether to release now, with `size` MB in RAM; `quiet`: nothing
+        /// clicked or typed for a while.
+        fn due(&mut self, now: u64, size: u64, quiet: bool) -> bool {
             if self.started == 0 {
                 self.started = now;
             }
@@ -405,14 +417,38 @@ pub mod idle {
             if self.released == 0 {
                 return true;
             }
-            if self.settled == 0 {
-                self.settled = size;
-            }
-            size >= self.settled + REGROW_MB && now >= self.released + CALL_REGROW_SECS
+            self.floor = if self.floor == 0 { size } else { self.floor.min(size) };
+            quiet && size >= self.floor + REGROW_MB && now >= self.released + CALL_REGROW_SECS
         }
 
         fn released(&mut self, now: u64) {
-            (self.released, self.settled) = (now, 0);
+            (self.released, self.floor) = (now, 0);
+        }
+    }
+
+    /// Notices a call or stream ending, for one release `CALL_ENDED_SECS`
+    /// later (none if another starts before then).
+    #[derive(Default)]
+    struct CallEnd {
+        in_call: bool,
+        /// When the last one ended (seconds since start), until released.
+        ended: Option<u64>,
+    }
+
+    impl CallEnd {
+        /// Looked at every second: whether to release now.
+        fn due(&mut self, now: u64, in_call: bool) -> bool {
+            if std::mem::replace(&mut self.in_call, in_call) && !in_call {
+                self.ended = Some(now);
+            }
+            if in_call {
+                self.ended = None;
+            }
+            let due = self.ended.is_some_and(|at| now >= at + CALL_ENDED_SECS);
+            if due {
+                self.ended = None;
+            }
+            due
         }
     }
 
@@ -488,14 +524,36 @@ pub mod idle {
     #[test]
     fn call_releases_settle_then_wait_for_regrowth() {
         let mut call = CallReleases::default();
-        assert!(!call.due(100, 200), "not while joining");
-        assert!(!call.due(150, 200));
-        assert!(call.due(160, 200), "a minute in");
+        assert!(!call.due(100, 200, true), "not while joining");
+        assert!(!call.due(150, 200, true));
+        assert!(call.due(160, 200, true), "a minute in");
         call.released(160);
-        assert!(!call.due(170, 90), "settles at 90 MB");
-        assert!(!call.due(300, 140), "50 MB regrowth is not enough");
-        assert!(!call.due(210, 160), "nor before a minute has passed");
-        assert!(call.due(220, 160));
+        assert!(!call.due(170, 180, false), "straight back while chats open");
+        assert!(!call.due(180, 90, true), "then settles at 90 MB");
+        assert!(!call.due(190, 140, true), "50 MB regrowth is not enough");
+        assert!(!call.due(200, 160, true), "nor before a minute has passed");
+        assert!(!call.due(220, 160, false), "nor while in use");
+        assert!(call.due(230, 160, true));
+        call.released(230);
+        assert!(!call.due(240, 200, true), "the first look after a release is no baseline");
+        assert!(!call.due(250, 120, true));
+        assert!(call.due(300, 190, true), "regrown 70 MB from the least it needed");
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_release_follows_the_end_of_a_call() {
+        let mut end = CallEnd::default();
+        assert!(!end.due(10, false), "no call, nothing to release");
+        assert!(!end.due(11, true));
+        assert!(!end.due(100, false), "just ended: its threads are still closing");
+        assert!(!end.due(102, false));
+        assert!(end.due(103, false));
+        assert!(!end.due(104, false), "once");
+        assert!(!end.due(200, true));
+        assert!(!end.due(201, false));
+        assert!(!end.due(202, true), "rejoined straight away");
+        assert!(!end.due(210, true));
     }
 
     /// Start watching (once, at start-up).
@@ -504,6 +562,7 @@ pub mod idle {
             // (Seconds since start of the last release, and its size soon after.)
             let (mut released_at, mut settled) = (0u64, 0u64);
             let mut call: Option<CallReleases> = None;
+            let mut call_end = CallEnd::default();
             #[cfg(windows)]
             let mut page_ins = PageIns::default();
             let mut tick = 0u64;
@@ -520,13 +579,25 @@ pub mod idle {
                 // to do may not for a long time. This is that call, and costs
                 // next to nothing when there is nothing to hand back.
                 unsafe { libmimalloc_sys::mi_collect(false) };
+                if call_end.due(now(), IN_CALL.load(Relaxed)) {
+                    let size = super::working_set_mb();
+                    super::release_unused_memory();
+                    super::trim_working_set();
+                    log::info!("memory: call ended with {size} MB in RAM, unused pages handed back to the system");
+                    // It stands in for this idle stretch's release.
+                    (released_at, settled) = (now(), 0);
+                    continue;
+                }
+                // In a call too: a call that was swept stayed ~150 MB up until
+                // it ended, because the in-call release waits for a regrowth.
                 #[cfg(windows)]
-                if !IN_CALL.load(Relaxed) {
-                    if let Some((ws, commit)) = super::win_mem::own_usage() {
-                        let mb = |b: u64| b / (1024 * 1024);
-                        if let Some(read_in) = page_ins.look(now(), mb(ws), mb(commit)) {
-                            super::trim_working_set();
-                            log::info!("memory: {read_in} MB read into Discord Obsidian's memory from outside (a virus scan?), handed back to the system");
+                if let Some((ws, commit)) = super::win_mem::own_usage() {
+                    let mb = |b: u64| b / (1024 * 1024);
+                    if let Some(read_in) = page_ins.look(now(), mb(ws), mb(commit)) {
+                        super::trim_working_set();
+                        log::info!("memory: {read_in} MB read into Discord Obsidian's memory from outside (a virus scan?), handed back to the system");
+                        if let Some(call) = call.as_mut() {
+                            call.released(now());
                         }
                     }
                 }
@@ -539,7 +610,8 @@ pub mod idle {
                 } else if !BUSY.load(Relaxed) {
                     let size = super::working_set_mb();
                     let call = call.get_or_insert_default();
-                    if call.due(now, size) {
+                    let quiet = now >= LAST_INPUT.load(Relaxed) + CALL_QUIET_SECS;
+                    if call.due(now, size, quiet) {
                         super::release_unused_memory();
                         super::trim_working_set();
                         log::info!("memory: in a call with {size} MB in RAM, unused pages handed back to the system");

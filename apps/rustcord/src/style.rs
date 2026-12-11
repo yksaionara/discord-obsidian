@@ -45,6 +45,11 @@ pub struct Theme {
     pub overlays: Overlays,
     /// Discord's light theme (light Nitro presets).
     pub light: bool,
+    /// The macOS UI theme's see-through window is on: surfaces are
+    /// translucent over the system's backdrop (see `backdrop.rs`).
+    pub glass: bool,
+    /// How see-through the glass is, 0 (solid) to 1.
+    pub glass_clear: f32,
     /// Code-block highlighting colours (Discord's --text-code-*).
     pub syntax: Syntax,
     /// Button colours that differ by theme (Discord's --control-*).
@@ -304,6 +309,43 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
+/// Discord's brand colour (--brand-500): the accent of the built-in themes,
+/// and the colour Discord's other brand shades were made for.
+const BRAND: Color32 = hex(0x5865f2);
+
+/// A colour's straight channels (the inverse of [`rgba`]).
+fn unmultiplied(c: Color32) -> [u8; 4] {
+    let a = c.a();
+    if a == 0 || a == 255 {
+        return c.to_array();
+    }
+    let un = |v: u8| ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+    [un(c.r()), un(c.g()), un(c.b()), a]
+}
+
+/// `shade`, one of Discord's shades of [`BRAND`], carried over to `accent`:
+/// each channel moves toward black (or white) by the share its counterpart
+/// in [`BRAND`] moves to become `shade`. Counterparts are matched by
+/// brightness, so a red accent gets a darker or lighter red rather than a
+/// purple. [`BRAND`] itself gets `shade` back exactly.
+fn brand_shade(accent: Color32, shade: Color32) -> Color32 {
+    let [r, g, b, a] = unmultiplied(accent);
+    let mine = [r, g, b];
+    let (brand, shade) = (BRAND.to_array(), shade.to_array());
+    let by_brightness = |c: [u8; 3]| {
+        let mut i = [0, 1, 2];
+        i.sort_by_key(|&k| c[k]);
+        i
+    };
+    let mut out = [0u8; 3];
+    for (i, j) in by_brightness(mine).into_iter().zip(by_brightness([brand[0], brand[1], brand[2]])) {
+        let (c, from, to) = (mine[i] as u32, brand[j] as u32, shade[j] as u32);
+        let v = if to <= from { (c * to + from / 2) / from } else { c + ((255 - c) * (to - from) + (255 - from) / 2) / (255 - from) };
+        out[i] = v as u8;
+    }
+    rgba(out[0], out[1], out[2], a)
+}
+
 /// CSS `rgba()` blended the way a browser does it: premultiplied in sRGB
 /// (gamma) space. egui's `from_rgba_unmultiplied` premultiplies in linear
 /// space, which makes Discord's translucent overlays come out far too bright;
@@ -404,7 +446,7 @@ impl Theme {
             interactive_active: hex(k.text_strong),
             interactive_muted: modc(k.mod_strong + 0.15),
             text_link: hex(k.link),
-            accent: hex(0x5865f2),
+            accent: BRAND,
             danger: hex(0xf23f43),
             channel_default: hex(k.channels),
             border_subtle: modc(0.12),
@@ -414,6 +456,8 @@ impl Theme {
             text_mix: None,
             overlays: Overlays::default(),
             light: name == "light",
+            glass: false,
+            glass_clear: crate::ui::ui_theme::TRANSPARENCY / 100.0,
             syntax: Syntax::for_theme(name),
             controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: hex(k.critical_text) },
         }
@@ -429,10 +473,52 @@ impl Theme {
         }
     }
 
+    /// Whether surfaces are laid over something drawn behind them: a client
+    /// theme's gradient, or the see-through window.
+    pub fn layered(&self) -> bool {
+        self.gradient.is_some() || self.glass
+    }
+
+    /// One of Discord's shades of its brand colour (`discord`: the value
+    /// Discord uses with #5865F2) in this theme's accent. The default accent
+    /// gets `discord` back exactly.
+    pub fn brand_shade(&self, discord: Color32) -> Color32 {
+        brand_shade(self.accent, discord)
+    }
+
+    /// A brand button while hovered (Discord's --brand-560).
+    pub fn accent_hover(&self) -> Color32 {
+        self.brand_shade(hex(0x4752c4))
+    }
+
+    /// Discord's solid brand buttons in its newer screens (--control-brand-*):
+    /// at rest, hovered and pressed.
+    pub fn accent_fills(&self) -> [Color32; 3] {
+        [self.accent, self.brand_shade(hex(0x4452bb)), self.brand_shade(hex(0x3a48a3))]
+    }
+
+    /// The lighter brand of selection and focus edges (--brand-400).
+    pub fn accent_light(&self) -> Color32 {
+        self.brand_shade(hex(0x7487f8))
+    }
+
+    /// Brand-coloured text (--brand-360).
+    pub fn accent_text(&self) -> Color32 {
+        self.brand_shade(hex(0x949cf7))
+    }
+
+    /// The accent at alpha `a`, blended like CSS `rgba()` (Discord's tinted
+    /// brand fills).
+    pub fn accent_alpha(&self, a: u8) -> Color32 {
+        let [r, g, b, own] = unmultiplied(self.accent);
+        rgba(r, g, b, ((a as u16 * own as u16 + 127) / 255) as u8)
+    }
+
     /// A whole page's / panel's background: the colour, or nothing under a
-    /// client theme (the gradient behind shows through, as in Discord).
+    /// client theme (the gradient behind shows through, as in Discord) or
+    /// the see-through window.
     pub fn page(&self, c: Color32) -> Color32 {
-        if self.gradient.is_some() {
+        if self.layered() {
             Color32::TRANSPARENT
         } else {
             c
@@ -610,8 +696,10 @@ impl Theme {
         // 8 x 12 px padding and a 0 12 24 rgba(0,0,0,.24) shadow.
         v.window_fill = self.surface_high;
         v.window_stroke = Stroke::new(1.0_f32, self.border_subtle);
-        v.window_rounding = Rounding::same(8.0);
-        v.menu_rounding = Rounding::same(8.0);
+        // (Softer under a pill UI theme, like the rest of its shapes.)
+        let corner = if crate::ui::ui_theme::current().pills() { 12.0 } else { 8.0 };
+        v.window_rounding = Rounding::same(corner);
+        v.menu_rounding = Rounding::same(corner);
         v.popup_shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) };
         v.extreme_bg_color = self.bg_tertiary;
         v.faint_bg_color = self.bg_secondary_alt;
@@ -873,7 +961,19 @@ fn use_system_text_antialiasing() {
     };
     let mode = from_env.unwrap_or_else(system_text_antialiasing);
     log::info!("fonts: {} antialiasing", ["grayscale", "LCD (RGB)", "LCD (BGR)"][mode as usize]);
-    eframe::egui_glow::painter::TEXT_LCD.store(mode, std::sync::atomic::Ordering::Relaxed);
+    SYSTEM_TEXT_LCD.store(mode, Ordering::Relaxed);
+    eframe::egui_glow::painter::TEXT_LCD.store(mode, Ordering::Relaxed);
+}
+
+/// The antialiasing Windows asks for (see `use_system_text_antialiasing`).
+static SYSTEM_TEXT_LCD: AtomicU8 = AtomicU8::new(0);
+
+/// Over the see-through window text is antialiased in grayscale: ClearType
+/// blends each subpixel with the colour already under it, which there is
+/// only part of what ends up on screen.
+pub fn set_see_through_text(on: bool) {
+    let mode = if on { 0 } else { SYSTEM_TEXT_LCD.load(Ordering::Relaxed) };
+    eframe::egui_glow::painter::TEXT_LCD.store(mode, Ordering::Relaxed);
 }
 
 /// 0: grayscale, 1: ClearType on an RGB screen, 2: on a BGR screen.
@@ -1042,7 +1142,7 @@ impl Cjk {
     /// The forms a CJK fallback font (by its key) draws.
     fn of_font(key: &str) -> Option<Cjk> {
         match key {
-            "yu-gothic" => Some(Cjk::Japanese),
+            "yu-gothic" | "meiryo" => Some(Cjk::Japanese),
             "malgun" | "apple-sd-gothic-neo" => Some(Cjk::Korean),
             "microsoft-jhenghei" => Some(Cjk::TraditionalChinese),
             "microsoft-yahei" | "hiragino-sans-gb" => Some(Cjk::SimplifiedChinese),
@@ -1099,14 +1199,19 @@ struct Fallback {
 fn fallback_fonts(language: Option<Cjk>) -> Vec<Fallback> {
     let mut fonts: Vec<Fallback> = SYSTEM_FALLBACKS
         .iter()
-        .map(|&(key, path, primary)| Fallback { key, path, primary, face: key.starts_with("noto-cjk").then(|| Cjk::noto_face(language)) })
+        .map(|&(key, path, primary)| {
+            let face = if key == "meiryo" { Some("Meiryo") } else { key.starts_with("noto-cjk").then(|| Cjk::noto_face(language)) };
+            Fallback { key, path, primary, face }
+        })
         .collect();
     if let Some(language) = language {
         let is_cjk = |f: &Fallback| Cjk::of_font(f.key).is_some();
         if let Some(start) = fonts.iter().position(is_cjk) {
             let end = start + fonts[start..].iter().take_while(|f| is_cjk(f)).count();
             // (A stable sort: fonts of the same rank keep their order.)
-            fonts[start..end].sort_by_key(|f| language.rank(Cjk::of_font(f.key)));
+            // Discord's Japanese stack asks Meiryo before Yu Gothic (#268).
+            let not_meiryo_in_japanese = |f: &Fallback| !(language == Cjk::Japanese && f.key == "meiryo");
+            fonts[start..end].sort_by_key(|f| (language.rank(Cjk::of_font(f.key)), not_meiryo_in_japanese(f)));
         }
     }
     fonts
@@ -1153,6 +1258,9 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
         // font first (see `Cjk`). Each is asked for what those before it
         // lack.
         ("yu-gothic", "YuGothR.ttc", false),
+        // Discord's own for Japanese text in Japanese (`:lang(ja)`); Windows
+        // has it with Japanese language support.
+        ("meiryo", "meiryo.ttc", false),
         ("malgun", "malgun.ttf", false),
         ("microsoft-jhenghei", "msjh.ttc", false),
         ("microsoft-yahei", "msyh.ttc", false),
@@ -1182,9 +1290,24 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
     // Symbols and other scripts, where each distribution keeps them
     // (Debian/Ubuntu, Arch, Fedora); the ones not installed are skipped.
     &[
+        // Math letters ("𝐑𝐮𝐥𝐞𝐬", "𝒲ℯ𝓁𝒸ℴ𝓂ℯ"), which servers put in channel and
+        // member names: Noto Sans Math, for those alone (see `math_letters`)
+        // and before the others, so a name's letters all come from one font.
+        // DejaVu Sans has two of its styles and most of the letters kept
+        // among the Letterlike Symbols (ℯ ℴ), so asked first it mixed fonts
+        // within a word; nothing else here has the rest (#286).
+        ("noto-math", "/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf", true),
+        ("noto-math-arch", "/usr/share/fonts/noto/NotoSansMath-Regular.ttf", true),
+        ("noto-math-fedora", "/usr/share/fonts/google-noto/NotoSansMath-Regular.ttf", true),
         ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", false),
         ("dejavu-sans-arch", "/usr/share/fonts/TTF/DejaVuSans.ttf", false),
         ("dejavu-sans-fedora", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", false),
+        // Noto Sans: Fedora's text font, which installs no DejaVu (small
+        // capitals like "ᴡᴇʟᴄᴏᴍᴇ" were boxes there, #286), and what DejaVu
+        // lacks elsewhere.
+        ("noto-sans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", false),
+        ("noto-sans-arch", "/usr/share/fonts/noto/NotoSans-Regular.ttf", false),
+        ("noto-sans-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", false),
         // Chinese, Japanese and Korean: one collection with a face for each
         // language's forms; the interface language's is used (see `Cjk`).
         ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
@@ -1264,6 +1387,9 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
         }
         if Cjk::of_font(key).is_some() || key.starts_with("noto-cjk") {
             data = centred_without_line_gap(data);
+        }
+        if key.starts_with("noto-math") {
+            data = data.only(math_letters);
         }
         fonts.font_data.insert(key.to_string(), data);
         let family = fonts.families.entry(FontFamily::Proportional).or_default();
@@ -1425,10 +1551,11 @@ fn hebrew_or_arabic(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE)
 }
 
-/// Mathematical Alphanumeric Symbols (bold, italic, script… letters).
-#[cfg(target_os = "macos")]
+/// Mathematical Alphanumeric Symbols (bold, italic, script… letters), and
+/// the letters of those styles Unicode had encoded before among the
+/// Letterlike Symbols, which fill the block's holes (script ℯ, double-struck ℝ).
 fn math_letters(c: char) -> bool {
-    matches!(c as u32, 0x1D400..=0x1D7FF)
+    matches!(c as u32, 0x1D400..=0x1D7FF) || "ℎℬℰℱℋℐℒℳℛℯℊℴℭℌℑℜℨℂℍℕℙℚℝℤ".contains(c)
 }
 
 pub const BOLD: &str = "bold";
@@ -1464,7 +1591,7 @@ pub fn medium(size: f32) -> egui::FontId {
 }
 
 /// Discord's icons (its 24×24 SVGs, as a font).
-const DISCORD_ICONS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/discord-icons.ttf"));
+pub(crate) const DISCORD_ICONS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/discord-icons.ttf"));
 /// Off Windows: Discord's icons at the Segoe code points that Windows' own
 /// icon font draws there.
 #[cfg(not(windows))]
@@ -1522,6 +1649,8 @@ pub mod icon {
     pub const STICKER_SMALL: &str = "\u{F1028}";
     /// CrownIcon: the group owner in a group DM's member list.
     pub const CROWN: &str = "\u{F1029}";
+    /// ChatIcon (solid bubble): the Message button on a friends-list row.
+    pub const CHAT: &str = "\u{F102A}";
     pub const INVITE: &str = "\u{E8FA}";
     pub const MIC_OFF: &str = "\u{F781}";
     pub const DEAFENED: &str = "\u{F100F}";
@@ -1614,6 +1743,36 @@ mod tests {
     use eframe::egui::epaint::text::{FontData, FontDefinitions, LayoutJob, LayoutSection, TextFormat};
     use eframe::egui::epaint::Fonts;
     use eframe::egui::{FontFamily, FontId};
+
+    /// The default theme's brand shades are exactly the values RustCord used
+    /// to have written in, so it doesn't change by a pixel.
+    #[test]
+    fn default_accent_shades_are_discords() {
+        use super::hex;
+        let t = super::Theme::default();
+        assert_eq!(t.accent, hex(0x5865f2));
+        assert_eq!(t.accent_hover(), hex(0x4752c4));
+        assert_eq!(t.accent_fills(), [hex(0x5865f2), hex(0x4452bb), hex(0x3a48a3)]);
+        assert_eq!(t.accent_light(), hex(0x7487f8));
+        assert_eq!(t.accent_text(), hex(0x949cf7));
+        assert_eq!(t.brand_shade(hex(0xb9c8ff)), hex(0xb9c8ff));
+        for a in [26, 40, 61, 255] {
+            assert_eq!(t.accent_alpha(a), super::rgba(88, 101, 242, a));
+        }
+    }
+
+    /// A theme's own accent gets shades of itself: a red accent hovers a
+    /// darker red and its brand text is a lighter red.
+    #[test]
+    fn brand_shades_follow_the_accent() {
+        let t = super::Theme { accent: super::hex(0xe0403c), ..Default::default() };
+        let hover = t.accent_hover();
+        assert!(hover.r() < t.accent.r() && hover.r() > hover.g() && hover.r() > hover.b(), "{hover:?}");
+        let text = t.accent_text();
+        assert!(text.r() >= t.accent.r() && text.g() > t.accent.g() && text.r() > text.b(), "{text:?}");
+        let [rest, hovered, pressed] = t.accent_fills();
+        assert!(rest == t.accent && pressed.r() < hovered.r() && hovered.r() < rest.r());
+    }
 
     /// The decorative characters servers put in their names (issue #3) have a
     /// font: Yi, Canadian syllabics, Vai, Tibetan, Bengali, historic scripts,
@@ -1798,11 +1957,13 @@ mod tests {
         assert_eq!(fallback_fonts(None).iter().map(|f| (f.key, f.path, f.primary)).collect::<Vec<_>>(), super::SYSTEM_FALLBACKS);
         #[cfg(windows)]
         {
-            assert_eq!(cjk(None), ["yu-gothic", "malgun", "microsoft-jhenghei", "microsoft-yahei"]);
-            assert_eq!(cjk(Some(Cjk::Japanese)), cjk(None));
-            assert_eq!(cjk(Some(Cjk::Korean)), ["malgun", "yu-gothic", "microsoft-jhenghei", "microsoft-yahei"]);
-            assert_eq!(cjk(Some(Cjk::TraditionalChinese)), ["microsoft-jhenghei", "microsoft-yahei", "yu-gothic", "malgun"]);
-            assert_eq!(cjk(Some(Cjk::SimplifiedChinese)), ["microsoft-yahei", "microsoft-jhenghei", "yu-gothic", "malgun"]);
+            assert_eq!(cjk(None), ["yu-gothic", "meiryo", "malgun", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::Japanese)), ["meiryo", "yu-gothic", "malgun", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::Korean)), ["malgun", "yu-gothic", "meiryo", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::TraditionalChinese)), ["microsoft-jhenghei", "microsoft-yahei", "yu-gothic", "meiryo", "malgun"]);
+            assert_eq!(cjk(Some(Cjk::SimplifiedChinese)), ["microsoft-yahei", "microsoft-jhenghei", "yu-gothic", "meiryo", "malgun"]);
+            let meiryo = fallback_fonts(Some(Cjk::Japanese)).into_iter().find(|f| f.key == "meiryo").and_then(|f| f.face);
+            assert_eq!(meiryo, Some("Meiryo"));
         }
         #[cfg(target_os = "macos")]
         {
@@ -1900,6 +2061,32 @@ mod tests {
         }
     }
 
+    /// The letters of "fancy text" names (𝐑𝐮𝐥𝐞𝐬, 𝒲ℯ𝓁𝒸ℴ𝓂ℯ, 𝕎𝕖𝕝𝕔𝕠𝕞𝕖) are math
+    /// letters, those kept among the Letterlike Symbols too; other symbols
+    /// and small capitals are not (#286).
+    #[test]
+    fn fancy_letters_are_math_letters() {
+        assert!("𝐑𝐮𝐥𝐞𝐬𝒲𝓁𝒸𝓂𝕎𝕖𝕝𝕔𝕠𝕞𝔚𝔢𝙒𝙚𝚆𝚎𝟘𝟿".chars().all(super::math_letters));
+        assert!("ℎℬℰℱℋℐℒℳℛℯℊℴℭℌℑℜℨℂℍℕℙℚℝℤ".chars().all(super::math_letters));
+        assert!(!"Rules ™ ℃ № ℹ ᴡᴇʟᴄᴏᴍᴇ ・ ✦".chars().any(super::math_letters));
+    }
+
+    /// Noto Sans Math is asked before the other fallbacks (DejaVu Sans has
+    /// some math letters) and, where installed, has every letter of a fancy
+    /// name, so the name is drawn in one font (#286).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn noto_sans_math_draws_fancy_names() {
+        let first: Vec<&str> = super::SYSTEM_FALLBACKS.iter().take_while(|(_, _, primary)| *primary).map(|(key, ..)| *key).collect();
+        assert_eq!(first, ["noto-math", "noto-math-arch", "noto-math-fedora"]);
+        let installed = super::SYSTEM_FALLBACKS.iter().filter(|(key, ..)| key.starts_with("noto-math")).find_map(|(_, path, _)| super::font_file(path));
+        let Some(math) = installed else { return };
+        let face = ttf_parser::Face::parse(&math.font, 0).unwrap();
+        for c in "𝐑𝐮𝐥𝐞𝐬𝒲ℯ𝓁𝒸ℴ𝓂𝕎𝕖𝕝𝕔𝕠𝕞𝔚𝔢𝙒𝙚𝚆𝚎".chars() {
+            assert!(face.glyph_index(c).is_some(), "{c}");
+        }
+    }
+
     /// Arabic letters join (issue #13: a word came out as separate letters):
     /// shaped, from Arial as in Chrome, and laid out right to left.
     #[cfg(windows)]
@@ -1987,5 +2174,95 @@ mod tests {
         for (c, chrome) in [('\u{61f}', 0.0), ('\u{645}', 122.7), ('\u{2014}', 132.6), ('H', 148.7), ('1', 187.3), ('\u{5e2}', 234.5), ('\u{5e9}', 267.4)] {
             assert!((left(c) - chrome).abs() < 2.5, "{c:?} at {} (Chrome {chrome})", left(c));
         }
+    }
+
+    /// Brackets inside right-to-left text are drawn mirrored, as in a browser:
+    /// there "(" shows the ")" picture. In left-to-right text they stay as typed.
+    #[test]
+    fn brackets_in_right_to_left_text_are_mirrored() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: FontId::proportional(16.0), ..Default::default() };
+        // Where a character's picture is in the font atlas, give or take the
+        // texel or two it moves by to sit between pixels.
+        let picture = |text: &str, c: char| {
+            let galley = ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+            let uv = galley.rows[0].glyphs.iter().find(|g| g.chr == c).unwrap().uv_rect;
+            (uv.min[1], uv.max[1], uv.min[0])
+        };
+        let same = |a: (u16, u16, u16), b: (u16, u16, u16)| a.0 == b.0 && a.1 == b.1 && a.2.abs_diff(b.2) <= 2;
+        // Hebrew on both sides makes the pair right-to-left.
+        let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} (\u{5e2}\u{5d5}\u{5dc}\u{5dd})";
+        assert!(same(picture(hebrew, '('), picture("a)", ')')));
+        assert!(same(picture(hebrew, ')'), picture("a(", '(')));
+        assert!(same(picture("a (b) \u{5e9}", '('), picture("a(", '(')));
+    }
+
+    /// A letter's combining marks, stacked "Zalgo" marks too, are shaped
+    /// with it into one picture while each character keeps a glyph of its
+    /// own (for the cursor and copying), and an extreme stack neither
+    /// panics nor overflows the font atlas (PR #245).
+    #[test]
+    fn combining_marks_are_shaped() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: super::medium(16.0), ..Default::default() };
+        let layout = |text: &str| ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+
+        // "o" with a ring and a dot above: gg sans draws both marks itself.
+        let accented = "o\u{30a}\u{307}";
+        let galley = layout(accented);
+        let glyphs = &galley.rows[0].glyphs;
+        assert_eq!(galley.rows[0].text(), accented);
+        assert_eq!(glyphs.len(), 3, "a glyph per character");
+        assert_eq!(glyphs.iter().filter(|g| !g.uv_rect.is_nothing()).count(), 1, "one picture");
+        let bare = layout("o");
+        assert!((galley.rows[0].rect.width() - bare.rows[0].rect.width()).abs() < 0.5, "the marks take no room");
+        assert!(glyphs[0].uv_rect.size.y > bare.rows[0].glyphs[0].uv_rect.size.y, "the marks sit above the letter");
+
+        let extreme: String = std::iter::once('a').chain(std::iter::repeat_n('\u{307}', 80)).collect();
+        assert_eq!(layout(&extreme).rows[0].glyphs.len(), 81);
+
+        // A whole Zalgo name: every character keeps its glyph whatever the fonts.
+        let zalgo = "P\u{314}\u{34b}\u{334}u\u{314}\u{365}\u{31a}r\u{305}\u{304}\u{35e}g\u{35b}\u{363}\u{314}a\u{36d}\u{346}\u{335}t\u{36d}\u{304}\u{352}o\u{30a}\u{307}rio";
+        let galley = layout(zalgo);
+        let row = &galley.rows[0];
+        assert_eq!(row.text(), zalgo);
+        assert_eq!(row.glyphs.len(), zalgo.chars().count());
+        // "Purgatorio": a picture per letter, its marks included, where one
+        // font draws every mark of a letter. Segoe UI does on Windows. On
+        // Linux it depends on the fonts installed: DejaVu Sans lacks some of
+        // these rarer marks, and a letter with one keeps its marks as
+        // pictures of their own, as it did before.
+        if cfg!(windows) {
+            assert_eq!(row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing()).count(), 10);
+            let plain = layout("Purgatorio").rows[0].rect.width();
+            assert!((row.rect.width() - plain).abs() < 15.0, "{} wide, {plain} without the marks", row.rect.width());
+        }
+    }
+
+    /// The layout looks for combining marks only from U+0300 on (a byte
+    /// from 0xCC on in UTF-8; the first mark is U+0300), so other text pays
+    /// a compare per character: everything before it is laid out a
+    /// character at a time as before, and U+0300 joins its letter.
+    #[test]
+    fn combining_mark_fast_path() {
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let mut utf8 = [0; 4];
+            assert_eq!(c.encode_utf8(&mut utf8).as_bytes()[0] >= 0xCC, c >= '\u{300}', "{c:?}");
+        }
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: super::medium(16.0), ..Default::default() };
+        let layout = |text: &str| ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+        for c in ('\u{21}'..'\u{300}').filter(|c| !c.is_control()) {
+            let alone = layout(&c.to_string()).rows[0].glyphs[0].advance_width;
+            let after_a = layout(&format!("a{c}")).rows[0].glyphs[1].advance_width;
+            assert!((after_a - alone).abs() < 0.01, "{c:?}: {after_a} after a letter, {alone} alone");
+        }
+        assert_eq!(layout("a\u{300}").rows[0].glyphs[1].advance_width, 0.0);
     }
 }

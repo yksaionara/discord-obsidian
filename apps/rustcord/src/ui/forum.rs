@@ -1181,7 +1181,8 @@ impl RustCord {
                     };
                     if searching {
                         if found.is_none() {
-                            note(ui, crate::i18n::tr("Searching…"));
+                            // Stand-in posts until the results arrive.
+                            super::chat_placeholder::post_cards(ui, channel.id.0 ^ 2, 2, t.text_normal, t.border_subtle);
                         } else if shown == 0 {
                             note(ui, crate::i18n::tr("No posts match."));
                         }
@@ -1193,13 +1194,15 @@ impl RustCord {
                             }
                         });
                     } else if !self.forum.loaded || (shown == 0 && !self.forum.active_loaded) {
-                        note(ui, crate::i18n::tr("Loading posts…"));
+                        // Stand-in posts until the first page arrives.
+                        super::chat_placeholder::post_cards(ui, channel.id.0, 4, t.text_normal, t.border_subtle);
                     } else if shown == 0 && !self.forum.has_more {
                         note(ui, crate::i18n::tr(if self.forum.tags.is_empty() { "There are no posts here yet." } else { "No posts match." }));
                     } else if self.forum.has_more {
-                        // Reaching the end of the list brings the next page.
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Loading more posts…"), FontId::proportional(14.0), t.text_muted);
+                        // Stand-in posts at the end: reaching them brings the next page.
+                        let top = ui.cursor().top();
+                        super::chat_placeholder::post_cards(ui, channel.id.0 ^ 1, 2, t.text_normal, t.border_subtle);
+                        let r = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
                         more = ui.is_rect_visible(r) && self.forum.tag.is_none();
                     }
                 });

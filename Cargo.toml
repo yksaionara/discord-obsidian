@@ -6,8 +6,8 @@ members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord"]
 version = "0.6.7"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
-# The oldest Rust that builds RustCord (Arc::new_zeroed_slice, in net_images.rs).
-rust-version = "1.92"
+# The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
+rust-version = "1.98"
 
 # Dependencies (egui, image and audio decoding, crypto) are optimised even in
 # debug builds, otherwise drawing, decoding and voice crawl.
@@ -23,6 +23,10 @@ strip = true
 [patch.crates-io]
 davey = { path = "crates/voice/vendor/davey" }
 hpke-rs = { path = "crates/voice/vendor/hpke-rs" }
+# eframe 0.29.1 that doesn't draw a frame again when it would look the same as
+# the one on screen, and wakes no frame for raw mouse motion (see
+# crates/vendor/eframe/src/native/glow_integration.rs).
+eframe = { path = "crates/vendor/eframe" }
 # egui_glow 0.29.1 with text shaded like Chrome's (see crates/vendor/egui_glow/src/painter.rs).
 egui_glow = { path = "crates/vendor/egui_glow" }
 # egui-winit 0.29.1 that keeps text typed with AltGr as Ctrl + Alt on Windows,

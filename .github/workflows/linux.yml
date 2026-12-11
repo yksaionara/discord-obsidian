@@ -1,14 +1,14 @@
 # Builds RustCord for Linux on GitHub's machines. Every push gets a download
-# under the run's "Artifacts"; a published release also gets the .tar.gz
-# attached next to the Windows installer.
+# under the run's "Artifacts". A version tag (v1.2.3, made when that version's
+# release is published) also attaches the .tar.gz to it, next to the Windows
+# installer.
 name: Linux build
 
 on:
   push:
     branches: [main, linux]
+    tags: ["v*"]
   pull_request:
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -28,9 +28,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake nasm \
+            pkg-config cmake nasm clang libclang-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+            libasound2-dev libdbus-1-dev libxdo-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -71,7 +71,7 @@ jobs:
     needs: build
     # As before, the build is attached even when a later step of `build` (the
     # tests) failed. Without a build there is nothing to download, and this fails.
-    if: ${{ !cancelled() && github.event_name == 'release' }}
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -85,5 +85,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.ref_name }}
         run: gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber

@@ -29,6 +29,12 @@ use windows_capture::{
     },
     window::Window,
 };
+// windows-capture's own `windows` (a later version than the crate's), whose
+// Direct3D 11 objects its frames come in.
+use windows_capture_d3d::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
+    ID3D11Texture2D,
+};
 
 #[path = "audio_windows.rs"]
 mod audio;
@@ -319,14 +325,94 @@ fn frame_bytes(width: u32, height: u32) -> Result<(usize, usize), &'static str> 
     Ok((row_bytes, data_len))
 }
 
-struct Handler(Flags);
+struct Handler {
+    flags: Flags,
+    /// The processor-readable copy of the frames, kept while they keep their size and
+    /// format: `Frame::buffer` makes one the size of the frame for every frame (8 MB at
+    /// 1080p, 33 MB at 4K) and drops it, and Direct3D 11 frees what is dropped only
+    /// later (#276). The Desktop Duplication path keeps one the same way.
+    staging: Option<Staging>,
+}
+
+struct Staging {
+    texture: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+    format: i32,
+}
+
+impl Handler {
+    /// Copies the frame into the staging texture and hands it on.
+    #[allow(unsafe_code)] // Direct3D 11 calls on the frame's own device and context.
+    fn read(&mut self, frame: &Frame, width: u32, height: u32) -> Result<(), &'static str> {
+        const UNREADABLE: &str = "Captured frame could not be read";
+        let format = frame.desc().Format.0;
+        let reusable = self.staging.as_ref().is_some_and(|staging| {
+            (staging.width, staging.height, staging.format) == (width, height, format)
+        });
+        if !reusable {
+            self.staging = None;
+            let mut desc = *frame.desc();
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.SampleDesc.Count = 1;
+            desc.SampleDesc.Quality = 0;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            let mut texture = None;
+            // SAFETY: a plain staging texture description, for the frame's own device.
+            unsafe { frame.device().CreateTexture2D(&desc, None, Some(&mut texture)) }
+                .map_err(|_| UNREADABLE)?;
+            let texture = texture.ok_or(UNREADABLE)?;
+            self.staging = Some(Staging {
+                texture,
+                width,
+                height,
+                format,
+            });
+        }
+        let staging = &self.staging.as_ref().ok_or(UNREADABLE)?.texture;
+        let context = frame.device_context();
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: both textures are the frame's device's, of the same size and format, and
+        // the staging one isn't mapped (each Map below has its Unmap).
+        unsafe {
+            context.CopyResource(staging, frame.as_raw_texture());
+            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        }
+        .map_err(|_| UNREADABLE)?;
+        let stride = mapped.RowPitch as usize;
+        let delivered = if mapped.pData.is_null() {
+            Err(UNREADABLE)
+        } else {
+            // SAFETY: Map gives `RowPitch` readable bytes for each of the texture's rows,
+            // until the Unmap below.
+            let source = unsafe {
+                std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * height as usize)
+            };
+            self.flags.deliver(source, stride, width, height)
+        };
+        // SAFETY: mapped above. Then the work is sent on (Direct3D 11 frees what was
+        // released only when its context is flushed).
+        unsafe {
+            context.Unmap(staging, 0);
+            context.Flush();
+        }
+        delivered
+    }
+}
 
 impl GraphicsCaptureApiHandler for Handler {
     type Flags = Flags;
     type Error = &'static str;
 
     fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        Ok(Self(context.flags))
+        Ok(Self {
+            flags: context.flags,
+            staging: None,
+        })
     }
 
     fn on_frame_arrived(
@@ -334,33 +420,31 @@ impl GraphicsCaptureApiHandler for Handler {
         frame: &mut Frame,
         control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
-        if self.0.stop.load(Ordering::Acquire) {
+        if self.flags.stop.load(Ordering::Acquire) {
             control.stop();
             return Ok(());
         }
-        if !self.0.due() {
+        if !self.flags.due() {
             return Ok(());
         }
         let (width, height) = (frame.width(), frame.height());
         if let Err(error) = frame_bytes(width, height) {
-            self.0.stop.store(true, Ordering::Release);
+            self.flags.stop.store(true, Ordering::Release);
             control.stop();
             return Err(error);
         }
-        let mut buffer = frame.buffer().map_err(|_| {
-            self.0.stop.store(true, Ordering::Release);
-            "Captured frame could not be read"
-        })?;
-        let stride = buffer.row_pitch() as usize;
-        self.0.deliver(buffer.as_raw_buffer(), stride, width, height)?;
-        if self.0.once {
+        if let Err(error) = self.read(frame, width, height) {
+            self.flags.stop.store(true, Ordering::Release);
+            return Err(error);
+        }
+        if self.flags.once {
             control.stop();
         }
         Ok(())
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
-        self.0.stop.store(true, Ordering::Release);
+        self.flags.stop.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -801,8 +885,8 @@ fn start_item<T: Item>(
     if width == 0 || height == 0 || width > MAX_SOURCE_WIDTH || height > MAX_SOURCE_HEIGHT {
         return Err("Selected source exceeds the capture limit");
     }
-    // Windows 11 keeps a per-application consent; an application that never asks is denied and
-    // the Settings page lists no request. Asking here shows the system prompt once.
+    // Windows 11 keeps a per-application consent; asking shows its prompt once and lists the app
+    // in Settings. The answer isn't final (see `request_access`): the item and session below are.
     request_access(cancel)?;
     // The item conversion can still refuse the source (a protected window, for example).
     item.probe()?;
@@ -887,57 +971,42 @@ const DENIED: &str = "Windows blocked screen capture for this app; allow it in S
 /// How often a pending consent wait checks whether the share was cancelled.
 const CONSENT_POLL: Duration = Duration::from_millis(50);
 
-/// Asks Windows for the programmatic capture consent this application needs.
+/// Asks Windows for the programmatic capture consent, once per process.
 ///
-/// The consent is per application: an application that never asks is denied outright and the
-/// Settings page lists no request. The call shows the system prompt once; the wait stays
-/// cancellable so a share stopped while the prompt is open releases the worker at once.
-/// A granted consent is remembered for the process, so thumbnails do not ask again.
+/// The call shows the system prompt where Windows has one and lists the app on the Settings
+/// page; the wait stays cancellable so a share stopped while the prompt is open releases the
+/// worker at once. Its answer is only advice: an unpackaged executable can be told it is denied
+/// (by its own switch or the whole PC's) while Windows still lets it capture, and Discord shares
+/// without asking at all. So a share only stops when the capture item or session itself is
+/// refused, and that refusal still names the setting.
 fn request_access(stop: &AtomicBool) -> Result<(), &'static str> {
     use windows::Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind};
-    use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
     use windows_future::AsyncStatus;
-    static ALLOWED: OnceLock<()> = OnceLock::new();
-    if ALLOWED.get().is_some() {
+    static ASKED: OnceLock<()> = OnceLock::new();
+    if ASKED.get().is_some() {
         return Ok(());
     }
-    // SAFETY: WinRT activation needs an initialized apartment on this worker thread. Only the
-    // consent call below decides the outcome, so an already-initialized mode is harmless.
+    // SAFETY: WinRT activation needs an initialized apartment on this worker thread; an
+    // already-initialized mode is harmless, since nothing here depends on the consent's answer.
     #[allow(unsafe_code)]
     unsafe {
         let _ = windows::Win32::System::WinRT::RoInitialize(
             windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
         );
     }
-    let Ok(operation) =
+    // Builds without the consent API report their decision through the capture item instead.
+    if let Ok(operation) =
         GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Programmatic)
-    else {
-        // Builds without the consent API report their decision through the capture item instead.
-        let _ = ALLOWED.set(());
-        return Ok(());
-    };
-    while operation.Status() == Ok(AsyncStatus::Started) {
-        if stop.load(Ordering::Acquire) {
-            return Err("Screen sharing was cancelled");
+    {
+        while operation.Status() == Ok(AsyncStatus::Started) {
+            if stop.load(Ordering::Acquire) {
+                return Err("Screen sharing was cancelled");
+            }
+            std::thread::sleep(CONSENT_POLL);
         }
-        std::thread::sleep(CONSENT_POLL);
     }
-    match operation.GetResults() {
-        Ok(status) if status == AppCapabilityAccessStatus::Allowed => {
-            let _ = ALLOWED.set(());
-            Ok(())
-        }
-        // A decision the owner made is the only answer this call can be trusted with: an
-        // unpackaged executable reports NotDeclaredByApp even where capture is already allowed,
-        // and that decision still belongs to the capture item.
-        Ok(status)
-            if status == AppCapabilityAccessStatus::DeniedByUser
-                || status == AppCapabilityAccessStatus::DeniedBySystem =>
-        {
-            Err(DENIED)
-        }
-        _ => Ok(()),
-    }
+    let _ = ASKED.set(());
+    Ok(())
 }
 
 /// The item conversion is the first place Windows reports the privacy decision.

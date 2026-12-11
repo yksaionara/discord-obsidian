@@ -293,14 +293,33 @@ impl EmbedView {
     fn set_region(&self, _region: Option<[i32; 4]>) {}
 }
 
+/// The hosts whose players open in RustCord, as in Discord. An embed's video
+/// address comes from the page that was linked, so any other is opened in the
+/// browser instead of being loaded into the player's web view.
+const PLAYERS: &[&str] = &[
+    "www.youtube.com",
+    "youtube.com",
+    "www.youtube-nocookie.com",
+    "player.twitch.tv",
+    "clips.twitch.tv",
+    "www.tiktok.com",
+    "w.soundcloud.com",
+    "player.vimeo.com",
+    "streamable.com",
+];
+
 /// The iframe address for an embed's video, with the provider's parameters
-/// the way Discord adds them (autoplay; Twitch's `parent`).
+/// the way Discord adds them (autoplay; Twitch's `parent`). None for a
+/// player that isn't one of [`PLAYERS`].
 pub fn player_src(provider: Option<&str>, video_url: &str) -> Option<String> {
     let mut u = url::Url::parse(video_url).ok()?;
     if u.scheme() != "https" {
         return None;
     }
     let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    if !PLAYERS.contains(&host.as_str()) {
+        return None;
+    }
     let set = |u: &mut url::Url, add: &[(&str, &str)], strip: &[&str]| {
         let kept: Vec<(String, String)> =
             u.query_pairs().filter(|(k, _)| !strip.contains(&k.as_ref()) && !add.iter().any(|(a, _)| a == k)).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
@@ -406,6 +425,10 @@ mod tests {
     #[test]
     fn http_players_are_refused() {
         assert!(player_src(None, "http://example.com/player").is_none());
+        // Only known players, whatever the embed calls its provider.
+        assert!(player_src(None, "https://example.com/player").is_none());
+        assert!(player_src(Some("YouTube"), "https://www.youtube.com.example.com/embed/x").is_none());
+        assert!(player_src(None, "https://player.vimeo.com/video/76979871").is_some());
     }
 
     #[test]

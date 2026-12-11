@@ -43,6 +43,12 @@ impl RustCord {
             }
         }
 
+        let desc = "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.";
+        if let Some(v) = super::settings::toggle_row(ui, t, "Detect Running Games", desc, ex.game_detection) {
+            self.prefs.experiments.game_detection = v;
+            changed = true;
+        }
+
         let desc = "Records every request Discord Obsidian sends (to Discord's API, Spotify, and for pictures and media) and lists them live in a window you can keep open while you use Discord Obsidian, with how many went out in the last minute. Kept in memory only, never saved, and forgotten when switched off.";
         if let Some(v) = super::settings::toggle_row(ui, t, "Request Log", desc, ex.request_log) {
             self.prefs.experiments.request_log = v;

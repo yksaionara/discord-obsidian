@@ -26,9 +26,8 @@ const TITLE_CHANGE: &str = "Change Friend Nickname";
 const SUBTITLE: &str = "Find a friend faster with a personal nickname. It will only be visible to you in your direct messages.";
 /// Discord's limit on the field.
 const MAX_CHARS: usize = 32;
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
-/// `--text-brand` in Discord's dark themes (the "Reset Friend Nickname" link).
+/// `--text-brand` in Discord's dark themes (the "Reset Friend Nickname"
+/// link), for its own brand colour: drawn as a shade of the theme's accent.
 const TEXT_BRAND: Color32 = Color32::from_rgb(0x63, 0x74, 0xf4);
 /// `--text-brand` in the light theme.
 const TEXT_BRAND_LIGHT: Color32 = Color32::from_rgb(0x46, 0x4c, 0xd5);
@@ -120,7 +119,7 @@ impl RustCord {
             save |= resp.lost_focus() && enter;
 
             // "Reset Friend Nickname": empties the field and gives it the focus back.
-            let link_color = if t.light { TEXT_BRAND_LIGHT } else { TEXT_BRAND };
+            let link_color = t.brand_shade(if t.light { TEXT_BRAND_LIGHT } else { TEXT_BRAND });
             let galley = ui.painter().layout_no_wrap(crate::i18n::tr("Reset Friend Nickname").into(), medium(14.0), link_color);
             let link = Rect::from_min_size(pos2(left, field.bottom() + 8.0), vec2(galley.size().x, 18.0));
             let lr = ui.interact(link, egui::Id::new("friend_nickname_reset"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -144,7 +143,7 @@ impl RustCord {
             ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), medium(16.0), t.header_primary);
             close |= nr.clicked();
             let yr = ui.interact(yes, save_id, if saving { Sense::hover() } else { Sense::click() });
-            let fill = if yr.hovered() && !saving { BRAND_HOVER } else { BRAND };
+            let fill = if yr.hovered() && !saving { t.accent_hover() } else { t.accent };
             ui.painter().rect(yes, 8.0, if saving { fill.gamma_multiply(0.5) } else { fill }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
             ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr("Save"), medium(16.0), if saving { Color32::from_white_alpha(128) } else { Color32::WHITE });
             save |= yr.on_hover_cursor(CursorIcon::PointingHand).clicked();

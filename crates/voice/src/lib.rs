@@ -82,7 +82,7 @@ use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
 pub use audio::call_input_level_db;
-pub use ogg_opus::decode_ogg_opus;
+pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
@@ -1447,7 +1447,7 @@ mod tests {
         drop(watch);
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
         // The watch's audio input left the call's mix with it.
-        assert!(handle.shared.streams.mix(None, true, false).is_none());
+        assert!(handle.shared.streams.mix(None, true, false, false).is_none());
     }
 
     #[test]

@@ -9,8 +9,11 @@
 //! the button went down: the list under that point stays the hovered one and
 //! nothing else lights up (Chrome doesn't hover either). Each frame then
 //! feeds that list its distance as if a wheel had turned.
+//!
+//! On a link the middle button is the link's (a middle click opens it, see
+//! `leaving::link_clicked`), as in Chrome, where autoscroll never starts there.
 
-use eframe::egui::{self, Color32, Context, CursorIcon, Event, Key, PointerButton, Pos2, RawInput, Shape, Stroke, Vec2};
+use eframe::egui::{self, Color32, Context, CursorIcon, Event, Id, Key, PointerButton, Pos2, RawInput, Rect, Shape, Stroke, Vec2};
 
 /// Chromium's dead zone around the click (`kNoMiddleClickAutoscrollRadius`),
 /// per axis, in CSS pixels (egui points here).
@@ -20,6 +23,16 @@ const DEAD_ZONE: f32 = 15.0;
 /// above about 1e-23), asking whether the list under the click scrolls that
 /// way: one that can takes it out of the frame's input.
 const PROBE: f32 = 1e-30;
+
+/// Where the frame just drawn had something taking the middle button itself.
+const LINK_AT: &str = "middle_button_link_at";
+
+/// Something that takes the middle button itself (a link) is under the
+/// pointer, at `rect`: pressed there, the button starts no autoscroll. Said
+/// every frame it's hovered; it holds for the next frame's input.
+pub fn leave_middle_button(ctx: &Context, rect: Rect) {
+    ctx.data_mut(|d| d.insert_temp(Id::new(LINK_AT), rect));
+}
 
 #[derive(Default)]
 pub struct Autoscroll {
@@ -74,19 +87,20 @@ impl Autoscroll {
     /// From `raw_input_hook`: starts and stops autoscroll and keeps from egui
     /// the input it uses. `enabled` is false while the middle button is the
     /// Push-to-Talk key (holding it to talk mustn't scroll anything).
-    pub fn filter(&mut self, raw: &mut RawInput, enabled: bool) {
+    pub fn filter(&mut self, ctx: &Context, raw: &mut RawInput, enabled: bool) {
+        let link_at = ctx.data(|d| d.get_temp::<Rect>(Id::new(LINK_AT)));
         let events = std::mem::take(&mut raw.events);
         raw.events.extend(self.give_back.take());
         for e in events {
-            self.event(e, enabled, &mut raw.events);
+            self.event(e, enabled, link_at, &mut raw.events);
         }
     }
 
-    fn event(&mut self, e: Event, enabled: bool, out: &mut Vec<Event>) {
+    fn event(&mut self, e: Event, enabled: bool, link_at: Option<Rect>, out: &mut Vec<Event>) {
         let Some(a) = &mut self.on else {
             match e {
-                // (RustCord has no other use for the middle button.)
-                Event::PointerButton { button: PointerButton::Middle, pressed, pos, .. } if enabled => {
+                // (Pressed on a link, it goes to egui for the link to open.)
+                Event::PointerButton { button: PointerButton::Middle, pressed, pos, .. } if enabled && !link_at.is_some_and(|r| r.contains(pos)) => {
                     if pressed {
                         self.on = Some(Active { origin: pos, pointer: pos, outside: false, mode: Mode::Initial, axes: None, found: [false; 2], probe: Vec2::ZERO, probes: 0, scrolled_at: None });
                         out.push(Event::PointerMoved(pos));
@@ -143,6 +157,8 @@ impl Autoscroll {
     /// Before the frame's UI: this frame's scroll, or while it's finding out
     /// whether anything under the click scrolls, the probe.
     pub fn before_ui(&mut self, ctx: &Context) {
+        // (The links this frame draws say again where they are.)
+        ctx.data_mut(|d| d.remove::<Rect>(Id::new(LINK_AT)));
         let Some(a) = &mut self.on else { return };
         let delta = match a.axes {
             None => {
@@ -267,7 +283,7 @@ mod tests {
     /// Runs events through the filter: what egui gets.
     fn feed(s: &mut Autoscroll, events: Vec<Event>) -> Vec<Event> {
         let mut raw = RawInput { events, ..Default::default() };
-        s.filter(&mut raw, true);
+        s.filter(&Context::default(), &mut raw, true);
         raw.events
     }
 
@@ -310,9 +326,26 @@ mod tests {
         let mut s = Autoscroll::default();
         let press = button(PointerButton::Middle, true, pos2(1.0, 1.0));
         let mut raw = RawInput { events: vec![press.clone()], ..Default::default() };
-        s.filter(&mut raw, false);
+        s.filter(&Context::default(), &mut raw, false);
         assert_eq!(raw.events, vec![press]);
         assert!(s.on.is_none());
+    }
+
+    #[test]
+    fn a_link_keeps_the_middle_button() {
+        let mut s = Autoscroll::default();
+        let ctx = Context::default();
+        leave_middle_button(&ctx, Rect::from_min_size(pos2(10.0, 10.0), vec2(80.0, 20.0)));
+        // Pressed on the link: egui gets the click, autoscroll stays off.
+        let click = vec![button(PointerButton::Middle, true, pos2(20.0, 20.0)), button(PointerButton::Middle, false, pos2(20.0, 20.0))];
+        let mut raw = RawInput { events: click.clone(), ..Default::default() };
+        s.filter(&ctx, &mut raw, true);
+        assert_eq!(raw.events, click);
+        assert!(s.on.is_none());
+        // Beside it, autoscroll as usual.
+        let mut raw = RawInput { events: vec![button(PointerButton::Middle, true, pos2(20.0, 60.0))], ..Default::default() };
+        s.filter(&ctx, &mut raw, true);
+        assert!(s.on.is_some());
     }
 
     #[test]

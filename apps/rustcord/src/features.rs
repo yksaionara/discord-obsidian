@@ -28,6 +28,8 @@ pub enum PickerTarget {
     PollAnswer(usize),
     /// A field of a forum's Channel Settings (its server's emoji only).
     Settings { channel: Id, slot: EmojiSlot },
+    /// Into the bio on Settings → Profiles, at the caret.
+    ProfileBio,
 }
 
 /// Where a Channel Settings pick goes.
@@ -54,7 +56,7 @@ impl PickerTarget {
         match self {
             Self::React { channel, .. } | Self::Insert { channel } | Self::Settings { channel, .. } => Some(*channel),
             Self::PollAnswer(_) => poll.map(|p| p.channel),
-            Self::StatusReact { .. } => None,
+            Self::StatusReact { .. } | Self::ProfileBio => None,
         }
     }
 }
@@ -115,6 +117,9 @@ pub struct ComposeTools {
     pub schedule: Option<(Id, chrono::DateTime<chrono::Local>)>,
     pub schedule_dialog: Option<ScheduleDraft>,
     pub command: Option<CommandDraft>,
+    /// Commands with files, waiting for them to be stored: the store
+    /// request's tag and the interaction to send then.
+    pub command_files: Vec<(String, serde_json::Value)>,
     /// The composer's rect this frame (the command list sits above it).
     pub composer_rect: Option<(Id, egui::Rect)>,
     /// Escape closed the command list for this draft.
@@ -193,6 +198,28 @@ pub struct ThreadDraft {
     pub name: String,
     pub message: String,
     pub private: bool,
+    /// The message it starts from ("Create Thread" on a message), and the
+    /// name Discord gives such a thread when none is typed (shown in the
+    /// empty name box).
+    pub from: Option<(Id, String)>,
+    /// Where it was started, as Discord web names it in the request
+    /// ("Plus Button", "Thread Browser Toolbar", "Message").
+    pub location: &'static str,
+}
+
+/// The request tag for a channel's older threads (the channel id follows).
+pub const OLDER_THREADS_TAG: &str = "threads:older:";
+
+/// A channel's older (archived) threads, the Threads popout's last section,
+/// asked for once per channel as Discord web does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OlderThreads {
+    Loading,
+    /// The newest 25 by latest activity are in the store. `until`: while
+    /// Discord has more, the last one's latest activity (its last message
+    /// id). The list stops there, as Discord web's does, so a thread known
+    /// from elsewhere doesn't show past a gap.
+    Loaded { until: Option<Id> },
 }
 
 /// "Schedule Message → Custom…": a date and a quarter hour.
@@ -302,9 +329,6 @@ pub enum ServerDialog {
     /// `category`: making a category rather than a channel.
     /// `kind`: 0 text, 2 voice, 15 forum. `private`: hidden from @everyone.
     CreateChannel { guild: Id, parent: Option<Id>, name: String, kind: u8, private: bool, category: bool },
-    /// "Edit Per-server Profile": nickname, and with Nitro the server's own
-    /// pronouns and bio (`None` until your server profile has loaded).
-    Nickname { guild: Id, nick: String, pronouns: Option<String>, bio: Option<String> },
     LeaveServer { guild: Id },
     /// The channel menu's "Delete Channel" confirmation.
     DeleteChannel { channel: Id, category: bool },
@@ -401,6 +425,11 @@ pub struct LocalPrefs {
     /// UI zoom (1.0 = 100%).
     pub zoom: f32,
     pub reduced_motion: bool,
+    /// Settings → Language & Time → Time format: 1 12-hour, 2 24-hour, else
+    /// Auto (the language's own clock, Discord's default). None until chosen.
+    pub time_format: Option<u8>,
+    /// The 24-hour switch from before Auto existed: read, no longer written.
+    #[serde(skip_serializing)]
     pub hour24: bool,
     /// Server list + channel list width (Discord: 375 by default, dragged
     /// between 264 and 432).
@@ -436,17 +465,28 @@ pub struct LocalPrefs {
     /// The graphics driver ("renderer, OpenGL version") last seen drawing the
     /// frameless window in place: no check while it stays the same.
     pub frame_checked: String,
+    /// Discord's "Start Minimized": started at sign-in, RustCord goes
+    /// straight to the tray (Windows, see autostart.rs). Kept while opening
+    /// at sign-in is off, for when it's on again.
+    pub start_minimized: bool,
     // ---- Notifications ----
     /// Windows notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
     /// The red badge on the taskbar button (mention count, or a dot for unreads).
     pub unread_badge: bool,
+    /// Windows: flash the taskbar button when a DM or mention notification
+    /// arrives while RustCord isn't the window in use (Discord's "Enable
+    /// Taskbar Flashing", on by default as there).
+    pub taskbar_flashing: bool,
     /// Sounds: a new DM or mention, one in the channel you're reading, an incoming call.
     pub sound_message: bool,
     pub sound_current_channel: bool,
     pub sound_ring: bool,
     /// "Disable All Notification Sounds" (voice chimes included).
     pub sounds_off: bool,
+    /// Notification Volume (0–100): message sounds, rings and call sounds, on top of the
+    /// output volume; voices in a call are left alone.
+    pub notification_volume: f32,
     /// Call sounds switched off one by one (Discord's names: "mute", "user_join"…).
     pub muted_cues: Vec<String>,
     // ---- Appearance ----
@@ -454,6 +494,14 @@ pub struct LocalPrefs {
     pub theme_follow_device: bool,
     /// The theme to go back to in dark mode while following Windows.
     pub theme_dark: String,
+    /// The whole-UI theme (Settings → Appearance → UI Themes): Classic is
+    /// Discord's own look.
+    pub ui_theme: crate::ui::ui_theme::UiTheme,
+    /// How see-through the macOS UI theme's window is, 0 (solid) to 100 %.
+    pub glass_transparency: f32,
+    /// The macOS UI theme's window stays see-through while another window
+    /// is active (Windows turns its own see-through windows solid then).
+    pub glass_unfocused: bool,
     /// Write the theme you pick to your Discord account too.
     pub sync_theme: bool,
     /// A send button in the message box.
@@ -548,15 +596,27 @@ pub struct Experiments {
     pub emoji_sync: bool,
     /// Cameras on macOS (AVFoundation), not yet tried on a real Mac.
     pub macos_cameras: bool,
+    /// Detect the game being played from the running programs (`crate::games`).
+    pub game_detection: bool,
 }
 
 impl Default for Experiments {
     fn default() -> Self {
-        Self { spam_warnings: true, request_log: false, spotify_player: false, emoji_sync: false, macos_cameras: false }
+        Self { spam_warnings: true, request_log: false, spotify_player: false, emoji_sync: false, macos_cameras: false, game_detection: false }
     }
 }
 
 impl LocalPrefs {
+    /// The clock Time format picks (a 24-hour switch turned on before Auto
+    /// existed still counts).
+    pub fn clock(&self) -> crate::dates::Clock {
+        match self.time_format {
+            Some(v) => crate::dates::Clock::from_u8(v),
+            None if self.hour24 => crate::dates::Clock::H23,
+            None => crate::dates::Clock::Auto,
+        }
+    }
+
     /// Streamer Mode is on and hiding this.
     pub fn streaming_hides(&self, what: fn(&LocalPrefs) -> bool) -> bool {
         self.streamer_mode && what(self)
@@ -566,11 +626,16 @@ impl LocalPrefs {
     pub fn sounds_allowed(&self) -> bool {
         !self.sounds_off && !self.streaming_hides(|p| p.streamer_no_sounds)
     }
+
+    /// Notification Volume as a gain (0.0–1.0).
+    pub fn notification_gain(&self) -> f32 {
+        (self.notification_volume / 100.0).clamp(0.0, 1.0)
+    }
 }
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { zoom: 1.0, reduced_motion: false, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
+        Self { zoom: 1.0, reduced_motion: false, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -580,15 +645,21 @@ impl Default for LocalPrefs {
             minimize_to_tray: true,
             windows_title_bar: None,
             frame_checked: String::new(),
+            start_minimized: false,
             desktop_notifications: true,
             unread_badge: true,
+            taskbar_flashing: true,
             sound_message: true,
             sound_current_channel: false,
             sound_ring: true,
             sounds_off: false,
+            notification_volume: 100.0,
             muted_cues: Vec::new(),
             theme_follow_device: false,
             theme_dark: String::new(),
+            ui_theme: Default::default(),
+            glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
+            glass_unfocused: false,
             sync_theme: true,
             send_button: false,
             streamer_mode: false,
@@ -790,7 +861,7 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::ui::IMAGE_ALT.store(prefs.image_descriptions, Relaxed);
     crate::ui::LEGACY_INPUT.store(prefs.legacy_chat_input, Relaxed);
     crate::diagnostics::set_debug(prefs.debug_logging);
-    crate::ui::HOUR24.store(prefs.hour24, Relaxed);
+    crate::dates::set_clock(prefs.clock());
     crate::spellcheck::ENABLED.store(prefs.spellcheck, Relaxed);
     crate::ui::STICKER_ANIM.store(prefs.animate_stickers.min(2), Relaxed);
 }
@@ -816,6 +887,15 @@ pub fn save_open_folders(dir: Option<&Path>, open: &std::collections::HashSet<u6
 fn is_image_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].iter().any(|e| n.ends_with(e))
+}
+
+/// Your status as it was before changes still on their way to Discord.
+pub struct StatusUndo {
+    status: String,
+    chosen: String,
+    custom: Option<discord::settings_proto::CustomStatus>,
+    /// Changes sent and not answered yet.
+    on_way: u32,
 }
 
 impl RustCord {
@@ -921,6 +1001,23 @@ impl RustCord {
                 self.emoji_picker = None;
                 return;
             }
+            (PickerTarget::ProfileBio, _) => {
+                let text = match &picked {
+                    PickedEmoji::Unicode(e) => e.clone(),
+                    PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if *animated { "a" } else { "" }),
+                };
+                let (ctx, id) = (self.ctx.clone(), crate::ui::profile_editor::bio_id());
+                let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                let bio = &mut self.profile_editor.draft.bio;
+                let len = bio.chars().count();
+                if len + text.chars().count() <= crate::ui::profile_editor::BIO_LIMIT {
+                    let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
+                    let byte = bio.char_indices().nth(at).map_or(bio.len(), |(b, _)| b);
+                    bio.insert_str(byte, &text);
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + text.chars().count()))));
+                    st.store(&ctx, id);
+                }
+            }
             (PickerTarget::Insert { channel }, _) => {
                 // The composer draws <:name:id> tokens as the emoji image, like Discord.
                 let text = match &picked {
@@ -949,7 +1046,11 @@ impl RustCord {
     }
 
     /// Add your reaction (never removes; the picker and menu always add).
+    /// Not in a server you only preview (they're hidden there, as in Discord).
     pub fn add_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+        if self.join_first(channel, crate::ui::discover::JoinAsk::React) {
+            return;
+        }
         let emoji = crate::emoji::discord_reaction(emoji);
         let already = self
             .store
@@ -957,6 +1058,8 @@ impl RustCord {
             .is_some_and(|m| m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji)));
         if !already {
             self.track_reaction(&emoji);
+            // Shown at once; taken back if Discord refuses (ReactFailed).
+            self.store.my_reaction(channel, msg, emoji.clone(), true);
             self.backend.send(Command::React { channel, msg, emoji, add: true });
         }
     }
@@ -1252,13 +1355,40 @@ impl RustCord {
 
     // ---- status -------------------------------------------------------------
 
-    /// Set your status ("online" | "idle" | "dnd" | "invisible") and custom status.
+    /// Set your status ("online" | "idle" | "dnd" | "invisible") and custom
+    /// status: shown at once, put back if Discord refuses.
     pub fn set_status(&mut self, status: &str, custom: Option<discord::settings_proto::CustomStatus>) {
+        let undo = self.status_undo.get_or_insert_with(|| StatusUndo {
+            status: self.store.my_status.clone(),
+            chosen: self.store.chosen_status.clone(),
+            custom: self.store.my_custom.clone(),
+            on_way: 0,
+        });
+        undo.on_way += 1;
         self.store.my_status = status.to_string();
         self.store.chosen_status = status.to_string();
         self.store.my_custom = custom.clone();
         let emoji = self.status_emoji(custom.as_ref());
         self.backend.send(Command::SetStatus { status: status.to_string(), custom, emoji });
+    }
+
+    /// Discord's answer to a status change: on a refusal, and with no other
+    /// change still on its way, your status goes back to what it was.
+    pub(crate) fn status_saved(&mut self, error: Option<String>) {
+        let last = self.status_undo.as_mut().is_some_and(|u| {
+            u.on_way = u.on_way.saturating_sub(1);
+            u.on_way == 0
+        });
+        let before = if last { self.status_undo.take() } else { None };
+        let Some(e) = error else { return };
+        self.toast(crate::i18n::trf("Couldn't save your status: {e}", &[("e", &e)]), true);
+        if let Some(b) = before {
+            self.store.my_status = b.status.clone();
+            self.store.chosen_status = b.chosen;
+            self.store.my_custom = b.custom.clone();
+            let emoji = self.status_emoji(b.custom.as_ref());
+            self.backend.send(Command::PresenceSettings(crate::presence::Settings { status: b.status, custom: b.custom, emoji, afk_timeout: None }));
+        }
     }
 
     /// A custom status's emoji as your presence carries it (looked up in your servers).
@@ -1395,7 +1525,15 @@ impl RustCord {
         if self.relationship_busy.len() == 3 {
             self.toast(crate::i18n::tr("Sending friend requests one at a time, so Discord doesn't flag your account."), false);
         }
+        self.show_relationship(user, add);
         self.backend.send(Command::Relationship { user, add, location });
+    }
+
+    /// Show a friend-list change at once, keeping what was there to put
+    /// back if Discord doesn't make it (`Event::RelationshipDone`).
+    pub(crate) fn show_relationship(&mut self, user: Id, add: bool) {
+        let before = self.store.my_relationship(user, add);
+        self.relationship_undo.entry(user).or_insert(before);
     }
 
     /// A friend-list change for `user` is waiting or on its way.
@@ -1739,10 +1877,22 @@ mod tests {
 
     #[test]
     fn a_first_save_or_a_missing_file_writes_everything() {
-        let now = json!({ "zoom": 1.1, "hour24": true });
+        let now = json!({ "zoom": 1.1, "time_format": 2 });
         assert_eq!(merge_changed(None, Some(&now), &now), now);
         assert_eq!(merge_changed(Some(json!({ "zoom": 1.5 })), None, &now), now);
         // A field the file doesn't have yet (a newer RustCord's) is added.
-        assert_eq!(merge_changed(Some(json!({ "zoom": 1.5 })), Some(&now), &now), json!({ "zoom": 1.5, "hour24": true }));
+        assert_eq!(merge_changed(Some(json!({ "zoom": 1.5 })), Some(&now), &now), json!({ "zoom": 1.5, "time_format": 2 }));
+    }
+
+    #[test]
+    fn notification_volume_is_full_until_changed() {
+        // A settings file from before Notification Volume existed.
+        let prefs: super::LocalPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.notification_gain(), 1.0);
+        let mut prefs = super::LocalPrefs::default();
+        for (volume, gain) in [(0.0, 0.0), (50.0, 0.5), (100.0, 1.0), (-10.0, 0.0), (250.0, 1.0)] {
+            prefs.notification_volume = volume;
+            assert_eq!(prefs.notification_gain(), gain, "{volume}");
+        }
     }
 }

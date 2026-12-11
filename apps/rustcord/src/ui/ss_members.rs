@@ -55,11 +55,10 @@ fn join_method(e: &Value) -> (&str, &'static str) {
     }
 }
 
-/// "19 days ago" over "3 Nov 2026, 22:29".
+/// "19 days ago" over "Nov 3, 2026, 10:29 PM" (Discord's Members table).
 fn when(unix: i64) -> (String, String) {
-    let Some(dt) = chrono::DateTime::from_timestamp(unix, 0) else { return (String::new(), String::new()) };
-    let local = dt.with_timezone(&chrono::Local);
-    let date = format!("{}, {}", local.format("%-d %b %Y"), local.format(crate::ui::time_fmt()));
+    let Some(local) = crate::dates::local(unix) else { return (String::new(), String::new()) };
+    let date = crate::dates::format(&local, crate::dates::Format::ShortMonthDateTime);
     (crate::ui::relative_time(unix - chrono::Utc::now().timestamp()), date)
 }
 
@@ -115,10 +114,7 @@ impl RustCord {
 
         match self.api_result(&tag) {
             None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(tr("Loading…")).color(t.text_muted));
-                });
+                crate::ui::chat_placeholder::user_rows(ui, 1, t.text_normal, 32.0, false);
             }
             Some(Err(e)) => {
                 ui.label(RichText::new(trf("Couldn't load the members: {e}", &[("e", &e)])).color(t.danger));

@@ -569,29 +569,44 @@ impl FontImpl {
         let uv_rect = match (sub_min, sub_max, min_y, max_y) {
             (Some(sub_min), Some(sub_max), Some(min_y), Some(max_y)) => {
                 // As in `allocate_glyph`: whole pixels, with room for the
-                // filter around the ink.
+                // filter around the ink. Marks stacked further than four
+                // times the font's size from the baseline ("Zalgo" text) are
+                // cut off there, so one cluster can't fill the atlas.
+                let reach = (self.scale_in_pixels * 4.0).ceil().max(64.0) as i32;
+                let (min_y, max_y) = (min_y.max(-reach), max_y.min(reach));
                 let left = (sub_min - 2).div_euclid(3);
                 let right = (sub_max + 4 + 2).div_euclid(3);
                 let glyph_width = (right - left) as usize;
-                let glyph_height = (max_y - min_y) as usize;
-                let glyph_pos = {
-                    let atlas = &mut self.atlas.lock();
-                    let (pos, image) = atlas.allocate((MARGIN_LEFT + 3 * glyph_width + MARGIN_RIGHT, glyph_height));
+                let glyph_height = (max_y - min_y).max(0) as usize;
+                let alloc_width = MARGIN_LEFT + 3 * glyph_width + MARGIN_RIGHT;
+                let mut atlas = self.atlas.lock();
+                let atlas_width = atlas.size()[0];
+                // (An image wider than the atlas would panic in `allocate`,
+                // and one taller than half of it would crowd out the rest.)
+                if glyph_height == 0 || atlas_width < alloc_width || atlas_width / 2 < glyph_height {
+                    UvRect::default()
+                } else {
+                    let (pos, image) = atlas.allocate((alloc_width, glyph_height));
                     let glyph_pos = (pos.0 + MARGIN_LEFT, pos.1);
                     // Overlapping strokes (a mark on its letter) cover as one
                     // shape would: combined as coverage first, then stored.
                     let sub_width = 3 * glyph_width;
                     let mut coverage = vec![0.0_f32; sub_width * glyph_height];
                     for (raster, dx, dy) in &rasters {
-                        let x0 = (raster.min_x + dx - 3 * left) as usize;
-                        let y0 = (raster.min_y + dy - min_y) as usize;
+                        let x0 = raster.min_x + dx - 3 * left;
+                        let y0 = raster.min_y + dy - min_y;
                         for y in 0..raster.height {
+                            // (Rows cut off above are left out.)
+                            let Ok(row) = usize::try_from(y0 + y as i32) else { continue };
+                            if glyph_height <= row {
+                                break;
+                            }
                             for x in 0..raster.width {
                                 let v = raster.coverage[y * raster.width + x];
-                                if 0.0 < v && x0 + x < sub_width {
-                                    if let Some(c) = coverage.get_mut((y0 + y) * sub_width + x0 + x) {
-                                        *c = 1.0 - (1.0 - *c) * (1.0 - v);
-                                    }
+                                let column = (x0 + x as i32) as usize;
+                                if 0.0 < v && column < sub_width {
+                                    let c = &mut coverage[row * sub_width + column];
+                                    *c = 1.0 - (1.0 - *c) * (1.0 - v);
                                 }
                             }
                         }
@@ -601,14 +616,13 @@ impl FontImpl {
                             image.set((glyph_pos.0 + i % sub_width, glyph_pos.1 + i / sub_width), c);
                         }
                     }
-                    glyph_pos
-                };
-                UvRect {
-                    offset: vec2(left as f32, min_y as f32) / self.pixels_per_point + self.y_offset_in_points * Vec2::Y,
-                    size: vec2(glyph_width as f32, glyph_height as f32) / self.pixels_per_point,
-                    min: [glyph_pos.0 as u16, glyph_pos.1 as u16],
-                    max: [(glyph_pos.0 + 3 * glyph_width) as u16, (glyph_pos.1 + glyph_height) as u16],
-                    gray: self.gray,
+                    UvRect {
+                        offset: vec2(left as f32, min_y as f32) / self.pixels_per_point + self.y_offset_in_points * Vec2::Y,
+                        size: vec2(glyph_width as f32, glyph_height as f32) / self.pixels_per_point,
+                        min: [glyph_pos.0 as u16, glyph_pos.1 as u16],
+                        max: [(glyph_pos.0 + 3 * glyph_width) as u16, (glyph_pos.1 + glyph_height) as u16],
+                        gray: self.gray,
+                    }
                 }
             }
             _ => UvRect::default(),
@@ -698,6 +712,13 @@ impl Font {
     /// [`FontImpl::covers`]).
     pub(crate) fn font_impl_for(&self, c: char) -> Option<&FontImpl> {
         self.fonts.iter().find(|font| font.covers(c)).map(|font| &**font)
+    }
+
+    /// RustCord: the first font of the family that draws every character of
+    /// `text` (a letter with its combining marks: one font has to shape them
+    /// for the marks to go on the letter).
+    pub(crate) fn font_impl_for_all(&self, text: &str) -> Option<&FontImpl> {
+        self.fonts.iter().find(|font| text.chars().all(|c| font.covers(c))).map(|font| &**font)
     }
 
     /// All supported characters, and in which font they are available in.

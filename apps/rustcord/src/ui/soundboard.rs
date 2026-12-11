@@ -123,7 +123,7 @@ impl RustCord {
                     return;
                 }
                 let user = Id::from_value(&d["user_id"]);
-                if user.is_some_and(|u| self.voice_ui.locally_muted(u)) {
+                if user.is_some_and(|u| self.voice_ui.locally_muted(u) || self.voice_ui.soundboard_muted(u)) {
                     return;
                 }
                 let ours = user.is_some() && user == self.store.me_id();
@@ -254,7 +254,7 @@ impl RustCord {
                     let field = bar.with_max_x(bar.right() - 40.0);
                     let id = egui::Id::new("soundboard_search");
                     let focused = ui.memory(|m| m.has_focus(id));
-                    ui.painter().rect(field, 8.0, t.bg_tertiary, Stroke::new(1.0_f32, if focused { super::voice_menu::BLURPLE } else { t.border_subtle }));
+                    ui.painter().rect(field, 8.0, t.bg_tertiary, Stroke::new(1.0_f32, if focused { t.accent } else { t.border_subtle }));
                     ui.painter().text(pos2(field.left() + 16.0, field.center().y), Align2::CENTER_CENTER, icon::SEARCH, icon_font(14.0), t.text_muted);
                     let edit = Rect::from_min_max(pos2(field.left() + 30.0, field.top()), pos2(field.right() - 8.0, field.bottom()));
                     let mut eui = ui.new_child(egui::UiBuilder::new().max_rect(edit).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -376,8 +376,9 @@ impl RustCord {
                             section(ui, "Discord", None, Some(SOUNDBOARD), defaults.iter().collect());
                         }
                         if loading {
-                            ui.add_space(20.0);
-                            ui.vertical_centered(|ui| ui.label(egui::RichText::new(crate::i18n::tr("Loading sounds…")).color(t.text_muted)));
+                            // Stand-in sounds, three to a row like the real ones.
+                            ui.add_space(8.0);
+                            super::chat_placeholder::tiles(ui, t.text_normal, vec2((ui.available_width() - 16.0) / 3.0, 32.0), 8.0, 6, 8.0);
                         }
                     });
                 });

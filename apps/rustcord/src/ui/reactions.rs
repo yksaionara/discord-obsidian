@@ -54,18 +54,26 @@ impl RustCord {
         selected = selected.min(reactions.len() - 1);
         let current = reactions[selected].clone();
         let tag = list_tag(msg, &current.emoji, current.count);
-        // Fetch who reacted (up to Discord's page of 100).
-        let name = current.emoji.name.clone().unwrap_or_default();
-        let spec = match current.emoji.id {
-            Some(id) => format!("{name}:{id}"),
-            None => name,
+        // Fetch who reacted (up to Discord's page of 100). Discord web doesn't
+        // ask in a server you only preview: the list stays empty there.
+        let lurking = self.store.lurking_in(channel);
+        if !lurking {
+            let name = current.emoji.name.clone().unwrap_or_default();
+            let spec = match current.emoji.id {
+                Some(id) => format!("{name}:{id}"),
+                None => name,
+            };
+            let spec: String = url::form_urlencoded::byte_serialize(spec.as_bytes()).collect();
+            self.api_get_once(&tag, format!("/channels/{channel}/messages/{msg}/reactions/{spec}?limit=100&type=0"));
+        }
+        let users: Option<Result<Vec<User>, String>> = if lurking {
+            Some(Ok(Vec::new()))
+        } else {
+            self.api_result(&tag).map(|r| match r {
+                Ok(v) => serde_json::from_value::<Vec<User>>(v.clone()).map_err(|e| e.to_string()),
+                Err(e) => Err(e.clone()),
+            })
         };
-        let spec: String = url::form_urlencoded::byte_serialize(spec.as_bytes()).collect();
-        self.api_get_once(&tag, format!("/channels/{channel}/messages/{msg}/reactions/{spec}?limit=100&type=0"));
-        let users: Option<Result<Vec<User>, String>> = self.api_result(&tag).map(|r| match r {
-            Ok(v) => serde_json::from_value::<Vec<User>>(v.clone()).map_err(|e| e.to_string()),
-            Err(e) => Err(e.clone()),
-        });
 
         let screen = ctx.screen_rect();
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -134,8 +142,8 @@ impl RustCord {
                             let w = right_w;
                             match &users {
                                 None => {
-                                    ui.add_space(24.0);
-                                    ui.vertical_centered(|ui| ui.spinner());
+                                    // Stand-in people until the list arrives.
+                                    super::chat_placeholder::user_rows(ui, selected as u64, t.text_normal, 24.0, false);
                                 }
                                 Some(Err(e)) => {
                                     ui.add_space(16.0);

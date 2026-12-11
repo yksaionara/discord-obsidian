@@ -55,9 +55,6 @@ const BADGE_PACKS_IMAGE: &str = "https://cdn.discordapp.com/assets/content/8dd1f
 
 /// Discord's --guild-boosting-pink-refresh.
 const PINK: Color32 = Color32::from_rgb(255, 76, 210);
-const BRAND: Color32 = Color32::from_rgb(88, 101, 242);
-const BRAND_HOVER: Color32 = Color32::from_rgb(68, 82, 187);
-const BRAND_ACTIVE: Color32 = Color32::from_rgb(58, 72, 163);
 /// --status-positive / --text-feedback-positive.
 const POSITIVE: Color32 = Color32::from_rgb(61, 158, 96);
 const POSITIVE_TEXT: Color32 = Color32::from_rgb(94, 180, 121);
@@ -623,8 +620,9 @@ fn cost_text(cost: u32, plus: bool) -> String {
     crate::i18n::trf(template, &[("cost", &cost)])
 }
 
+/// "12/5", "5.12.": Discord's boost dates (month and day).
 fn day_month(ms: i64) -> String {
-    DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&Local).format("%d/%m").to_string()).unwrap_or_default()
+    DateTime::from_timestamp_millis(ms).map(|d| crate::dates::format(&d.with_timezone(&Local), crate::dates::Format::DayMonth)).unwrap_or_default()
 }
 
 /// Recent Activity's date: Today, Yesterday or the date.
@@ -633,7 +631,7 @@ fn activity_date(ms: i64, today: chrono::NaiveDate) -> String {
     match (today - d.date_naive()).num_days() {
         0 => crate::i18n::tr("Today").into(),
         1 => crate::i18n::tr("Yesterday").into(),
-        _ => d.format("%d/%m/%Y").to_string(),
+        _ => crate::dates::format(&d, crate::dates::Format::Date),
     }
 }
 
@@ -656,14 +654,15 @@ fn button_bg(ui: &Ui, t: &Theme, rect: Rect, id: egui::Id, look: Look, alpha: f3
     let alpha = if enabled { alpha } else { alpha * 0.5 };
     let (fill, border) = match look {
         Look::Primary => {
+            let [rest, hovered, pressed] = t.accent_fills();
             let c = if !live {
-                BRAND
+                rest
             } else if resp.is_pointer_button_down_on() {
-                BRAND_ACTIVE
+                pressed
             } else if resp.hovered() {
-                BRAND_HOVER
+                hovered
             } else {
-                BRAND
+                rest
             };
             (c, rgba(255, 255, 255, 20))
         }
@@ -1312,9 +1311,12 @@ impl RustCord {
                     if ui.interact(name_rect, egui::Id::new(("gp_boost_who", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         acts.push(Act::Profile(a.user.clone(), row.left_top() - vec2(330.0, 0.0)));
                     }
-                    let full = DateTime::from_timestamp_millis(a.at).map(|d| d.with_timezone(&Local).format(if super::hour24() { "%A, %-d %B %Y at %H:%M" } else { "%A, %-d %B %Y at %I:%M %P" }).to_string());
-                    if let Some(full) = full {
-                        ui.interact(ts, egui::Id::new(("gp_boost_when", i)), Sense::hover()).on_hover_text(full);
+                    // The full date, made only while hovered.
+                    let unix = a.at.div_euclid(1000);
+                    if crate::dates::local(unix).is_some() {
+                        ui.interact(ts, egui::Id::new(("gp_boost_when", i)), Sense::hover()).on_hover_ui(|ui| {
+                            ui.label(&*crate::dates::cached(unix, crate::dates::Shown::Format(crate::dates::Format::FullDateTime)));
+                        });
                     }
                 }
             });
@@ -1506,7 +1508,7 @@ impl RustCord {
                         if c.beta {
                             let g = p.layout_no_wrap("BETA".into(), strong(12.0), Color32::WHITE);
                             let chip = Rect::from_min_size(pos2(r.right() - 13.0 - g.size().x - 12.0, r.top() + 13.0), vec2(g.size().x + 12.0, 16.0));
-                            p.rect_filled(chip, 8.0, BRAND);
+                            p.rect_filled(chip, 8.0, t.accent);
                             p.galley(pos2(chip.left() + 6.0, chip.center().y - g.size().y / 2.0), g, Color32::WHITE);
                         }
                         let fg = if c.active { t.text_normal } else { t.text_muted };

@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 /// A click that got no answer at all (connection trouble) gives up after this.
 const GIVE_UP: Duration = Duration::from_secs(15);
 
@@ -214,8 +213,9 @@ impl RustCord {
     /// interaction of type 3, like the official client sends.
     pub(super) fn start_interaction(&mut self, channel: Id, msg: Id, component_type: u8, custom_id: String, values: Option<Vec<String>>) {
         self.open_select = None;
-        // One at a time, as in Discord (the controls are off meanwhile).
-        if self.interaction.is_some() {
+        // One at a time, as in Discord (the controls are off meanwhile), and
+        // none in a server you only preview (they're off there too).
+        if self.interaction.is_some() || self.store.lurking_in(channel) {
             return;
         }
         let Some(m) = self.store.message(channel, msg) else { return };
@@ -410,7 +410,7 @@ impl RustCord {
                         close |= b.on_hover_cursor(CursorIcon::PointingHand).clicked();
                         let on = ready && !busy;
                         let (r, b) = ui.allocate_exact_size(vec2(bw, 40.0), if on { Sense::click() } else { Sense::hover() });
-                        let fill = if b.hovered() && on { Color32::from_rgb(0x47, 0x52, 0xc4) } else { BRAND };
+                        let fill = if b.hovered() && on { t.accent_hover() } else { t.accent };
                         ui.painter().rect(r, 8.0, fill.gamma_multiply(if on || busy { 1.0 } else { 0.5 }), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                         if busy {
                             loading_dots(ui, r.center(), Color32::WHITE);
@@ -642,7 +642,7 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
             let focused = ui.memory(|m| m.has_focus(id));
             let out = Frame::none()
                 .fill(Color32::from_black_alpha(31))
-                .stroke(Stroke::new(1.0_f32, if focused { BRAND } else { crate::style::overlay(0.2) }))
+                .stroke(Stroke::new(1.0_f32, if focused { t.accent } else { crate::style::overlay(0.2) }))
                 .rounding(8.0)
                 .inner_margin(Margin::symmetric(12.0, 9.0))
                 .show(ui, |ui| {
@@ -663,7 +663,7 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
             let shown: Vec<&str> = options.iter().filter(|o| picked.contains(&o.value)).map(|o| o.label.as_str()).collect();
             let text = if shown.is_empty() { placeholder.clone() } else { shown.join(", ") };
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), if busy { Sense::hover() } else { Sense::click() });
-            ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if *open { BRAND } else { crate::style::overlay(0.2) }));
+            ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if *open { t.accent } else { crate::style::overlay(0.2) }));
             let p = ui.painter_at(rect.shrink2(vec2(12.0, 0.0)));
             super::paint_text_emoji(ui, &p, pos2(rect.left() + 12.0, rect.center().y), &text, medium(16.0), if shown.is_empty() { t.text_muted } else { t.text_normal });
             ui.painter().text(pos2(rect.right() - 17.0, rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON_DOWN, icon_font(11.0), t.interactive_normal);
@@ -688,7 +688,7 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
                                 super::paint_text_emoji(ui, &p, pos2(r.left() + 10.0, r.top() + 39.0), d, FontId::proportional(14.0), t.text_muted);
                             }
                             if on {
-                                ui.painter().text(pos2(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), BRAND);
+                                ui.painter().text(pos2(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), t.accent);
                             }
                             if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 if on {

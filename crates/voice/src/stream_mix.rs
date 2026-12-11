@@ -8,7 +8,7 @@ use crate::{Frame, PlaybackFrame, stream_playout::Playout};
 use std::{
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU16, AtomicU64, Ordering},
+        atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering},
         mpsc::{Receiver, SyncSender, sync_channel},
     },
     time::{Duration, Instant},
@@ -18,6 +18,11 @@ use std::{
 /// (the audio worker's 5 ms poll, its ring buffer and the device's shared-mode buffer).
 /// Video presentation follows the stream's audio by this much.
 const OUTPUT_LATENCY: Duration = Duration::from_millis(40);
+
+/// "Stream Attenuation" moves this far toward its target each 20 ms tick: down within
+/// about 60 ms when someone starts talking, back up over about half a second.
+const ATTENUATION_ATTACK: f32 = 0.5;
+const ATTENUATION_RELEASE: f32 = 0.1;
 
 struct Input {
     id: u64,
@@ -31,6 +36,9 @@ struct Input {
 pub(crate) struct StreamMix {
     inputs: Mutex<Vec<Input>>,
     next_id: AtomicU64,
+    /// How much the streams are lowered right now (`f32` bits, 0.0: not at all). Only the
+    /// call loop's tick reads and writes it.
+    lowered: AtomicU32,
 }
 
 /// Removes its input from the mix when dropped (the watch ended).
@@ -83,7 +91,9 @@ impl StreamMix {
 
     /// One call tick: add every watched stream to `call` (None when no participant spoke).
     /// While `enabled` is false (deafened, or the call is not secure) queued PCM is dropped.
-    pub fn mix(&self, call: Option<Frame>, enabled: bool, stalled: bool) -> Option<Frame> {
+    /// While `talking` (someone else in the call is heard) the streams play lower by the
+    /// "Stream Attenuation" setting, ramped across the frame so the change doesn't click.
+    pub fn mix(&self, call: Option<Frame>, enabled: bool, stalled: bool, talking: bool) -> Option<Frame> {
         // Registration never blocks the media clock: a contended tick skips stream audio.
         let Ok(mut inputs) = self.inputs.try_lock() else {
             return call;
@@ -91,6 +101,15 @@ impl StreamMix {
         if inputs.is_empty() {
             return call;
         }
+        let target = if talking { crate::settings::stream_attenuation() } else { 0.0 };
+        let from = f32::from_bits(self.lowered.load(Ordering::Relaxed));
+        let rate = if target > from { ATTENUATION_ATTACK } else { ATTENUATION_RELEASE };
+        let mut to = from + (target - from) * rate;
+        if (to - target).abs() < 0.001 {
+            to = target;
+        }
+        self.lowered.store(to.to_bits(), Ordering::Relaxed);
+        let step = (to - from) / 960.0;
         let mut output = call;
         for input in inputs.iter_mut() {
             let volume = input.volume.load(Ordering::Relaxed);
@@ -102,8 +121,9 @@ impl StreamMix {
                 presentation.played(Instant::now() + OUTPUT_LATENCY);
             }
             let mixed = output.get_or_insert([0.0; 960]);
-            for (out, sample) in mixed.iter_mut().zip(frame.samples) {
-                *out = (*out + sample).clamp(-1.0, 1.0);
+            for (i, (out, sample)) in mixed.iter_mut().zip(frame.samples).enumerate() {
+                let gain = 1.0 - (from + step * (i + 1) as f32);
+                *out = (*out + sample * gain).clamp(-1.0, 1.0);
             }
         }
         output
@@ -117,25 +137,61 @@ mod tests {
     #[test]
     fn watched_audio_mixes_with_the_call_at_its_volume_and_leaves_with_its_watch() {
         let mix = Arc::new(StreamMix::default());
-        assert_eq!(mix.mix(None, true, false), None);
+        assert_eq!(mix.mix(None, true, false, false), None);
         let volume = Arc::new(AtomicU16::new(50));
         let (send, registration) = mix.register(volume.clone());
         // The bridge starts after three frames of headroom.
         for _ in 0..3 {
             send.send([0.4; 960].into()).unwrap();
         }
-        let mixed = mix.mix(Some([0.1; 960]), true, false).unwrap();
+        let mixed = mix.mix(Some([0.1; 960]), true, false, false).unwrap();
         assert!((mixed[0] - 0.3).abs() < 1e-6, "{}", mixed[0]);
-        let alone = mix.mix(None, true, false).unwrap();
+        let alone = mix.mix(None, true, false, false).unwrap();
         assert!((alone[0] - 0.2).abs() < 1e-6);
         // Deafened: queued stream audio is dropped, the call frame passes through.
-        assert_eq!(mix.mix(Some([0.0; 960]), false, false), Some([0.0; 960]));
+        assert_eq!(mix.mix(Some([0.0; 960]), false, false, false), Some([0.0; 960]));
         volume.store(0, Ordering::Relaxed);
         for _ in 0..3 {
             send.send([0.4; 960].into()).unwrap();
         }
-        assert_eq!(mix.mix(None, true, false), None);
+        assert_eq!(mix.mix(None, true, false, false), None);
         drop(registration);
         assert!(mix.lock().is_empty());
+    }
+
+    #[test]
+    fn stream_attenuation_lowers_streams_only_while_others_talk() {
+        let _serial = crate::settings::test_serial();
+        let mix = Arc::new(StreamMix::default());
+        let (send, _registration) = mix.register(Arc::new(AtomicU16::new(100)));
+        let tick = |talking: bool| {
+            send.send([0.4; 960].into()).unwrap();
+            mix.mix(None, true, false, talking).map(|frame| frame[959])
+        };
+        crate::settings::set_audio_settings(&crate::settings::AudioSettings {
+            stream_attenuation: 0.5,
+            ..Default::default()
+        });
+        // Three frames of headroom first, at full volume while nobody talks.
+        for _ in 0..2 {
+            assert_eq!(tick(false), None);
+        }
+        assert_eq!(tick(false), Some(0.4));
+        // Talking: down to half within a few ticks, never below.
+        let mut last = 0.4;
+        for _ in 0..12 {
+            let now = tick(true).unwrap();
+            assert!(now <= last && now >= 0.2 - 1e-6, "{now}");
+            last = now;
+        }
+        assert!((last - 0.2).abs() < 1e-3, "{last}");
+        // Quiet again: back up to full volume, more slowly.
+        let first = tick(false).unwrap();
+        assert!(first > 0.2 && first < 0.25, "{first}");
+        for _ in 0..80 {
+            last = tick(false).unwrap();
+        }
+        assert!((last - 0.4).abs() < 1e-6, "{last}");
+        crate::settings::set_audio_settings(&crate::settings::AudioSettings::default());
     }
 }
