@@ -416,6 +416,31 @@ pub fn stream_controls(ui: &mut Ui, over: Rect, id: egui::Id, muted: bool, fulls
     out
 }
 
+/// Discord's "Stream Info" card, top-left of `over`: (label, value) rows,
+/// as wide as its longest row needs.
+pub(crate) fn stream_info_card(p: &egui::Painter, over: Rect, rows: &[(&str, String)]) {
+    let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
+    let label_color = crate::style::rgba(255, 255, 255, 200);
+    let laid: Vec<_> = rows
+        .iter()
+        .map(|(k, v)| (p.layout_no_wrap(crate::i18n::tr(k).to_string(), FontId::proportional(12.5), label_color), p.layout_no_wrap(v.clone(), bold(13.0), Color32::WHITE)))
+        .collect();
+    let width = laid.iter().map(|(k, v)| k.size().x + v.size().x + 32.0).fold(210.0_f32, f32::max);
+    let card = Rect::from_min_size(over.min + vec2(12.0, 12.0), vec2(width, 12.0 + 19.0 * (rows.len() + 1) as f32));
+    p.rect_filled(card, 8.0, Color32::from_black_alpha(185));
+    p.text(card.min + vec2(10.0, 8.0), Align2::LEFT_TOP, crate::i18n::tr("Stream Info"), bold(13.0), Color32::WHITE);
+    for (i, (k, v)) in laid.into_iter().enumerate() {
+        let y = card.top() + 8.0 + 19.0 * (i + 1) as f32;
+        p.galley(pos2(card.left() + 10.0, y), k, label_color);
+        p.galley(pos2(card.right() - 10.0 - v.size().x, y), v, Color32::WHITE);
+    }
+}
+
+/// A bitrate as Discord writes it: "18.2 Mbps".
+fn mbps(kbps: u32) -> String {
+    format!("{:.1} Mbps", kbps as f32 / 1000.0)
+}
+
 /// Discord's red "LIVE" pill; returns its width.
 pub fn paint_live(p: &egui::Painter, left_center: egui::Pos2, size: f32) -> f32 {
     let font = FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
@@ -432,6 +457,52 @@ impl RustCord {
     /// The call you're in can be shared from (connected, not already live).
     pub fn can_go_live(&self) -> bool {
         self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none()
+    }
+
+    /// Your stream's numbers (Stream Info on your tile, the connection stats,
+    /// the game overlay): what is sent, against the frame rate you picked.
+    /// None while you're not live. Discord sends no video until someone
+    /// watches, so until then there is no frame rate to show.
+    pub fn own_stream_info(&self) -> Option<Vec<(&'static str, String)>> {
+        let g = self.go_live.as_ref()?;
+        let s = g.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
+        let sending = s.fps >= 0.5 || !g.viewers.is_empty();
+        let fps = if sending { format!("{:.0} / {}", s.fps, g.quality.fps) } else { crate::i18n::tr("No viewers yet").to_string() };
+        let mut rows = vec![("FPS:", fps)];
+        if s.width > 0 {
+            rows.push(("Resolution:", format!("{} x {}", s.width, s.height)));
+        }
+        if sending {
+            rows.push(("Bitrate:", mbps(s.bitrate_kbps)));
+        }
+        if !s.engine.is_empty() {
+            rows.push(("Encoder:", s.engine.to_string()));
+        }
+        rows.push(("Dropped frames:", s.dropped.to_string()));
+        rows.push(("Viewers:", g.viewers.len().to_string()));
+        Some(rows)
+    }
+
+    /// The same in one line, for the game overlay: "1440p · 143/144 FPS ·
+    /// 18.2 Mbps", or that nobody watches yet.
+    pub fn own_stream_line(&self) -> Option<String> {
+        let g = self.go_live.as_ref()?;
+        let s = g.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
+        if s.fps < 0.5 && g.viewers.is_empty() {
+            return Some(crate::i18n::tr("No viewers yet").to_string());
+        }
+        let size = if s.height > 0 { format!("{}p · ", s.height) } else { String::new() };
+        Some(format!("{size}{:.0}/{} FPS · {}", s.fps, g.quality.fps, mbps(s.bitrate_kbps)))
+    }
+
+    /// Your stream's Stream Info over its tile while the pointer is on it.
+    pub fn own_stream_info_over(&self, ui: &Ui, rect: Rect) {
+        if self.voice_ui.prefs.hide_stream_info || rect.width() < 320.0 || !ui.rect_contains_pointer(rect) {
+            return;
+        }
+        let Some(rows) = self.own_stream_info() else { return };
+        stream_info_card(&ui.painter_at(rect), rect, &rows);
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 
     /// Your stream is up, so what it shows can be changed (one change at a time).
@@ -1073,28 +1144,19 @@ impl RustCord {
         }
         let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
         // Stream Info, top-left, while the pointer is on it.
-        if hovered && tex.is_some() && !small {
-            let rows = [
+        if hovered && tex.is_some() && !small && !self.voice_ui.prefs.hide_stream_info {
+            let mut rows = vec![
                 ("Video Codec:", if stats.codec.is_empty() { "H264".to_string() } else { stats.codec.to_string() }),
                 ("Resolution:", if stats.width > 0 { format!("{} x {}", stats.width, stats.height) } else { format!("{} x {}", size.0, size.1) }),
                 ("FPS:", if stats.fps > 0.0 { format!("{:.0}", stats.fps) } else { "–".into() }),
             ];
-            let mut extra: Vec<(&str, String)> = Vec::new();
             if stats.bitrate_kbps > 0 {
-                extra.push(("Bitrate:", format!("{:.1} Mbps", stats.bitrate_kbps as f32 / 1000.0)));
+                rows.push(("Bitrate:", mbps(stats.bitrate_kbps)));
             }
             if !stats.engine.is_empty() {
-                extra.push(("Decoder:", stats.engine.to_string()));
+                rows.push(("Decoder:", stats.engine.to_string()));
             }
-            let lines = 1 + rows.len() + extra.len();
-            let card = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(210.0, 12.0 + 19.0 * lines as f32));
-            p.rect_filled(card, 8.0, Color32::from_black_alpha(185));
-            p.text(card.min + vec2(10.0, 8.0), Align2::LEFT_TOP, crate::i18n::tr("Stream Info"), bold(13.0), Color32::WHITE);
-            for (i, (k, v)) in rows.iter().map(|(k, v)| (*k, v.clone())).chain(extra.into_iter()).enumerate() {
-                let y = card.top() + 8.0 + 19.0 * (i + 1) as f32;
-                p.text(pos2(card.left() + 10.0, y), Align2::LEFT_TOP, crate::i18n::tr(k), FontId::proportional(12.5), crate::style::rgba(255, 255, 255, 200));
-                p.text(pos2(card.right() - 10.0, y), Align2::RIGHT_TOP, v, bold(13.0), Color32::WHITE);
-            }
+            stream_info_card(&p, rect, &rows);
             // Keep the numbers fresh while it's shown.
             ctx.request_repaint_after(Duration::from_millis(500));
         }

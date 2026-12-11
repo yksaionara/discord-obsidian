@@ -30,6 +30,8 @@ use std::sync::Arc;
 const PAD: f32 = 6.0;
 const HEADER_H: f32 = 32.0;
 const ROW_GAP: f32 = 4.0;
+/// Your stream's line while you're live.
+const STREAM_H: f32 = 22.0;
 const MAX_PILL_W: f32 = 224.0;
 const MAX_NAME_W: f32 = 156.0;
 /// Unlocked, it is at least this wide (room for the header's buttons).
@@ -162,6 +164,8 @@ struct View {
     names: OverlayNames,
     large: bool,
     ppp: f32,
+    /// Your stream's numbers while you're live ("1440p · 143/144 FPS · 18.2 Mbps").
+    stream: Option<String>,
 }
 
 struct Row {
@@ -221,6 +225,10 @@ impl RustCord {
         }
         if !self.overlay.showing {
             return;
+        }
+        // Your stream's numbers change by themselves: looked at once a second.
+        if self.go_live.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let Some(hash) = self.overlay_hash(ctx) else { return };
         if self.overlay.drawn == Some(hash) {
@@ -304,6 +312,7 @@ impl RustCord {
         (channel, ctx.pixels_per_point().to_bits(), crate::i18n::locale()).hash(&mut h);
         (prefs.overlay_names, prefs.overlay_large_avatars, prefs.overlay_only_speaking).hash(&mut h);
         (self.overlay.unlocked, self.overlay.hover, self.overlay.avatar_gen, self.self_mute, self.self_deaf).hash(&mut h);
+        self.own_stream_line().hash(&mut h);
         if let Some(c) = self.store.channels.get(&channel) {
             c.name.hash(&mut h);
             for r in &c.recipients {
@@ -331,7 +340,9 @@ impl RustCord {
             names: prefs.overlay_names,
             large: prefs.overlay_large_avatars,
             ppp: ctx.pixels_per_point(),
+            stream: None,
         };
+        view.stream = self.own_stream_line();
         let px = view.avatar_px();
         let mut wanted = Vec::new();
         for user in self.overlay_members(channel) {
@@ -461,6 +472,11 @@ fn render(ctx: &egui::Context, view: &View, avatars: &HashMap<Id, Avatar>) -> Op
         rows.push(RowLayout { name, mark, live, initial, pill_w });
     }
     let more = (view.extra > 0).then(|| layout(crate::i18n::trf("+ {n} more", &[("n", &view.extra)]), medium(11.5), Color32::from_rgb(0xb5, 0xba, 0xc1)));
+    // Your stream's line: the LIVE tag, then its numbers.
+    let stream = view.stream.as_ref().map(|s| (layout(live_text.clone(), bold(9.5), Color32::WHITE), layout(s.clone(), medium(11.5), Color32::WHITE)));
+    if let Some((tag, g)) = &stream {
+        width = width.max(6.0 + tag.size().x + 10.0 + 6.0 + g.size().x + 8.0);
+    }
     if let Some(g) = &more {
         width = width.max(av_size + 6.0 + g.size().x + 16.0);
     }
@@ -468,8 +484,9 @@ fn render(ctx: &egui::Context, view: &View, avatars: &HashMap<Id, Avatar>) -> Op
     let header_h = if view.unlocked { HEADER_H + 6.0 } else { 0.0 };
     let rows_h = if rows.is_empty() { 0.0 } else { rows.len() as f32 * (row_h + ROW_GAP) - ROW_GAP };
     let more_h = if more.is_some() { 20.0 + ROW_GAP } else { 0.0 };
+    let stream_h = if stream.is_some() { STREAM_H + ROW_GAP } else { 0.0 };
     let px_w = ((width + PAD * 2.0).max(64.0) * ppp).ceil() as u32;
-    let px_h = ((PAD * 2.0 + header_h + rows_h + more_h).max(40.0) * ppp).ceil() as u32;
+    let px_h = ((PAD * 2.0 + header_h + stream_h + rows_h + more_h).max(40.0) * ppp).ceil() as u32;
     let mut pixmap = tiny_skia::Pixmap::new(px_w, px_h)?;
     let tf = tiny_skia::Transform::from_scale(ppp, ppp);
     let mut hitboxes = Vec::new();
@@ -506,6 +523,15 @@ fn render(ctx: &egui::Context, view: &View, avatars: &HashMap<Id, Avatar>) -> Op
         let title = layout(view.title.clone(), bold(12.5), Color32::WHITE);
         texts.push(Text { x: PAD + 10.0, y: y + (HEADER_H - title.size().y) / 2.0, galley: title, clip: Some(x + size - 6.0) });
         y += header_h;
+    }
+    if let Some((tag, g)) = stream {
+        fill_rounded_rect(&mut pixmap, tf, (PAD, y, width, STREAM_H), 6.0, [11, 12, 14, 196]);
+        let (lw, lh) = (tag.size().x + 10.0, tag.size().y + 3.0);
+        let (lx, ly) = (PAD + 6.0, y + (STREAM_H - lh) / 2.0);
+        fill_rounded_rect(&mut pixmap, tf, (lx, ly, lw, lh), 4.0, [237, 66, 69, 255]);
+        texts.push(Text { x: lx + 5.0, y: ly + 1.5, galley: tag, clip: None });
+        texts.push(Text { x: lx + lw + 6.0, y: y + (STREAM_H - g.size().y) / 2.0, galley: g, clip: Some(PAD + width - 6.0) });
+        y += STREAM_H + ROW_GAP;
     }
 
     for (row, l) in view.rows.iter().zip(rows) {
@@ -1431,6 +1457,7 @@ mod tests {
             names: OverlayNames::Always,
             large: false,
             ppp: 1.0,
+            stream: None,
         };
         let s = render(&ctx, &view, &HashMap::new()).expect("a picture");
         assert!(s.width > 200 && s.height > 100);
@@ -1442,5 +1469,10 @@ mod tests {
         // The header's four buttons and Alice's LIVE tag.
         assert_eq!(s.hitboxes.len(), 5);
         assert_eq!(s.hitboxes[4].hit, Hit::Watch(Id(1)));
+        // Live: your stream's line goes under the header, and nothing else moves.
+        let live = View { stream: Some("1440p · 143/144 FPS · 18.2 Mbps".into()), ..view };
+        let l = render(&ctx, &live, &HashMap::new()).expect("a picture");
+        assert_eq!(l.height, s.height + (STREAM_H + ROW_GAP) as i32);
+        assert_eq!(l.hitboxes.len(), 5);
     }
 }

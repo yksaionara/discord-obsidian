@@ -1856,6 +1856,10 @@ impl RustCord {
         let server = v.server.as_ref().map(|(_, e)| endpoint_name(e)).filter(|s| !s.is_empty());
         let (connected, last) = (v.connected, v.ping);
         let average = (!pings.is_empty()).then(|| pings.iter().map(|(_, ms)| u64::from(*ms)).sum::<u64>() / pings.len() as u64);
+        let own_stream = self.own_stream_info();
+        if own_stream.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
         let area = egui::Area::new(egui::Id::new("voice_stats"))
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
@@ -1901,6 +1905,25 @@ impl RustCord {
                             ui.label(RichText::new(title).size(13.0).color(glyph_color));
                         });
                         ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(t.text_muted)).wrap());
+                        // While you're live: your stream, as its Stream Info shows it.
+                        if let Some(rows) = &own_stream {
+                            ui.add_space(8.0);
+                            let y = ui.cursor().top();
+                            ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(RichText::new(crate::golive::SCREEN).font(icon_font(13.0)).color(crate::golive::LIVE_RED));
+                                ui.label(RichText::new(crate::i18n::tr("Your Stream")).size(13.0).color(t.header_primary));
+                            });
+                            for (name, value) in rows {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.label(RichText::new(crate::i18n::tr(name)).size(13.0).color(t.text_muted));
+                                    ui.label(RichText::new(value).size(13.0).color(t.text_normal));
+                                });
+                            }
+                        }
                     });
             });
         // Click elsewhere or Escape closes it (the status line toggles it itself).

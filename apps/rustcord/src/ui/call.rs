@@ -446,6 +446,9 @@ impl RustCord {
                 let row_w = in_row as f32 * size.x + (in_row - 1) as f32 * TILE_GAP;
                 let min = pos2(grid.center().x - row_w / 2.0 + col as f32 * (size.x + TILE_GAP), top + row as f32 * (size.y + TILE_GAP));
                 let resp = paint_tile(ui, t, Rect::from_min_size(min, size), tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id));
+                if tile.me && tile.screen {
+                    self.own_stream_info_over(ui, resp.rect);
+                }
                 let controls = if playing(tile.id) { crate::golive::stream_controls(ui, resp.rect, egui::Id::new(("tile_controls", tile.id.0)), muted(tile.id), false) } else { Default::default() };
                 if controls.mute {
                     mute = Some(tile.id);
@@ -472,6 +475,9 @@ impl RustCord {
                 for (i, tile) in tiles.iter().enumerate() {
                     let min = pos2(left + (i % cols) as f32 * (size.x + TILE_GAP), space.top() + (i / cols) as f32 * (size.y + TILE_GAP));
                     let resp = paint_tile(ui, t, Rect::from_min_size(min, size), tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id));
+                if tile.me && tile.screen {
+                    self.own_stream_info_over(ui, resp.rect);
+                }
                     let controls = if playing(tile.id) { crate::golive::stream_controls(ui, resp.rect, egui::Id::new(("tile_controls", tile.id.0)), muted(tile.id), false) } else { Default::default() };
                 if controls.mute {
                     mute = Some(tile.id);
