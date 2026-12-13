@@ -149,6 +149,8 @@ pub struct RustCord {
     pub demo: bool,
     pub screen: Screen,
     pub conn: ConnState,
+    /// Keeps a full screen window over the whole monitor (see `full_screen`).
+    full_screen: crate::full_screen::Keeper,
     pub login: LoginState,
 
     pub store: Store,
@@ -706,6 +708,7 @@ impl RustCord {
             demo,
             screen: Screen::Login,
             conn: ConnState::Offline,
+            full_screen: Default::default(),
             login: LoginState::default(),
             store: Store::default(),
             theme: Theme::default(),
@@ -4772,6 +4775,10 @@ impl eframe::App for RustCord {
             Screen::Main => self.main_ui(ctx),
         }
         self.check_window_frame(ctx);
+        let full_screen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if let Some(again) = self.full_screen.tick(self.hwnd, full_screen) {
+            ctx.request_repaint_after(again);
+        }
         self.sync_backdrop();
         // Games the profile cards drew but RustCord doesn't know yet.
         let wanted: Vec<Id> = self.apps_wanted.borrow_mut().drain().filter(|id| self.apps_requested.insert(*id)).collect();

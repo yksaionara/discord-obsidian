@@ -702,6 +702,12 @@ where
     loop {
         let held = st.presence.held.as_ref().map(|(at, _)| *at);
         tokio::select! {
+            // In this order: what has arrived is read before the heartbeat
+            // falls due. Left to chance, a busy moment found the ACK waiting
+            // unread, called the connection dead and reconnected, and a
+            // resume that then failed ended the call and the stream with it.
+            biased;
+
             _ = tokio::time::sleep_until(held.unwrap_or_else(Instant::now)), if held.is_some() => {
                 match st.presence.release(Instant::now()) {
                     Some(op3) if connected => {
@@ -711,18 +717,6 @@ where
                     }
                     _ => {}
                 }
-            }
-
-            _ = tokio::time::sleep_until(next_heartbeat) => {
-                if !acked {
-                    return SessionEnd::Reconnect("heartbeat not acknowledged".into());
-                }
-                acked = false;
-                let hb = json!({ "op": 1, "d": st.seq });
-                if tx.send(WsMessage::text(hb.to_string())).await.is_err() {
-                    return SessionEnd::Reconnect("failed to send heartbeat".into());
-                }
-                next_heartbeat = Instant::now() + Duration::from_millis(interval);
             }
 
             msg = rx.next() => match msg {
@@ -838,6 +832,18 @@ where
                 Some(Err(e)) => return SessionEnd::Reconnect(e.to_string()),
                 None => return SessionEnd::Reconnect("connection closed".into()),
             },
+
+            _ = tokio::time::sleep_until(next_heartbeat) => {
+                if !acked {
+                    return SessionEnd::Reconnect("heartbeat not acknowledged".into());
+                }
+                acked = false;
+                let hb = json!({ "op": 1, "d": st.seq });
+                if tx.send(WsMessage::text(hb.to_string())).await.is_err() {
+                    return SessionEnd::Reconnect("failed to send heartbeat".into());
+                }
+                next_heartbeat = Instant::now() + Duration::from_millis(interval);
+            }
 
             cmd = cmds.recv() => match cmd {
                 Some(GatewayCommand::Send(v)) => {

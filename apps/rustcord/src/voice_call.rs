@@ -1433,7 +1433,13 @@ impl RustCord {
         let mut wake: Option<Duration> = None;
         let mut timed_out = false;
         let mut unheard = false;
+        // Joins and moves are answered on the main gateway: while it reconnects,
+        // their clocks wait for it rather than giving up on the call.
+        let online = self.conn == crate::app::ConnState::Online;
         if let Some(v) = self.voice.as_mut() {
+            if !online && v.rejoin.is_none() && (v.dropped || !v.connected) {
+                v.joined_at = now;
+            }
             if let Some(r) = v.rejoin.as_mut() {
                 match r.left_at {
                     None if now >= r.due => {
@@ -1469,8 +1475,11 @@ impl RustCord {
             }
         }
         if unheard {
-            self.toast(crate::i18n::trf("Voice disconnected: {r}", &[("r", &"Discord disconnected this device from the call")]), true);
-            self.leave_voice();
+            // A moderator's disconnect brings a voice state with no channel, which
+            // has ended the call already; still here, the move found no server
+            // in time, so the call joins again.
+            self.schedule_rejoin(crate::i18n::tr("Discord didn't assign a voice server").to_string());
+            wake = Some(Duration::from_millis(500));
         }
         if timed_out {
             let why = match self.voice.as_ref() {
@@ -1575,6 +1584,11 @@ impl RustCord {
 
     /// Is `user` talking in the call you're in?
     pub fn is_speaking(&self, user: Id) -> bool {
+        // A moderator's mute or deafen silences you on Discord's side, whatever
+        // the mic hears: no ring, as in Discord.
+        if self.store.me_id() == Some(user) && self.server_muted_me().0 {
+            return false;
+        }
         self.voice.as_ref().is_some_and(|v| v.speaking.contains(&user.0))
     }
 
