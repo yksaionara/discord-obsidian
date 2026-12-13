@@ -31,8 +31,9 @@ For the ZIP:
 The package needs no Rust or Visual Studio installation. It includes the native
 media code and Skia renderer. Opened from Explorer, Discord Obsidian shows only its
 window and writes its diagnostics to `obsidian.log` in its data folder,
-`%LOCALAPPDATA%\Discord Obsidian\Discord Obsidian\data`, or the `--data-dir` folder. The log
-grows across starts and starts over past 4 MiB. Started from a console, as
+`%LOCALAPPDATA%\Discord Obsidian\data`, or the `--data-dir` folder. The log
+grows across starts; one past 4 MiB moves to `obsidian.old.log` as the next
+start begins, replacing the one there, so the session before keeps its log. Started from a console, as
 `run-obsidian.cmd` does, Discord Obsidian writes there instead. If it closes immediately,
 run `run-obsidian.cmd` to keep the error visible. `run-obsidian.cmd --renderer
 gpu` or `--renderer software` picks the renderer for one start; see [Rendering

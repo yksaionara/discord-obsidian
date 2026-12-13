@@ -982,8 +982,14 @@ async fn send(
                 for (index, mut packet) in packetizer.packets(&payload, frame.timestamp, frame.keyframe).into_iter().enumerate() {
                     if !idle || index >= BURST {
                         due += airtime(packet.len(), paced);
-                        if due > Instant::now() + Duration::from_millis(1) {
-                            tokio::time::sleep_until(due).await;
+                        // A keyframe paced out at a low rate takes seconds,
+                        // and the voice server ends a session whose
+                        // heartbeats stop: they go on meanwhile.
+                        while due > Instant::now() + Duration::from_millis(1) {
+                            tokio::select! {
+                                () = tokio::time::sleep_until(due) => break,
+                                _ = heartbeat.tick() => note(&mut dropped, connection.heartbeat().await),
+                            }
                         }
                     }
                     loss.sent += 1;
@@ -1078,7 +1084,10 @@ async fn send(
                 }
             }
             received = connection.udp.recv(&mut datagram) => {
-                let packet = &datagram[..received?];
+                let Some(length) = crate::voice_connection::received(received)? else {
+                    continue;
+                };
+                let packet = &datagram[..length];
                 if !rtp::is_rtcp(packet) {
                     sent.rtp_back += 1;
                     continue;
@@ -1462,7 +1471,10 @@ async fn receive_stream(
                 flowing = received.decoded;
             }
             length = connection.udp.recv(&mut datagram) => {
-                let packet = &datagram[..length?];
+                let Some(length) = crate::voice_connection::received(length)? else {
+                    continue;
+                };
+                let packet = &datagram[..length];
                 received.packets += 1;
                 if rtp::is_rtcp(packet) {
                     received.rtcp += 1;

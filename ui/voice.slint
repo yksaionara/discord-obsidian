@@ -805,6 +805,10 @@ component StageTile inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     animate x, y, width, height { duration: root.full ? 0ms : 160ms; easing: ease-out; }
     property <bool> stop-shown: root.stop-label != "" && (touch.has-hover || root.focused);
+    // Too short for Watch, its eye button, LIVE and the name at once, such
+    // as the row beneath a large tile above a DM's messages: Watch alone,
+    // above the name, which carries the stream's icon.
+    property <bool> small: root.height < 120px;
     @children
     touch := TouchArea {
         mouse-cursor: root.zoom-to > 1 ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab)
@@ -860,17 +864,18 @@ component StageTile inherits Rectangle {
         // Inside the touch area, so the pointer on a button still hovers the tile.
         if root.offer-watch: HorizontalLayout {
             alignment: center; spacing: 8px;
+            padding-bottom: root.small ? 20px : 0px;
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    height: 36px; width: watch-text.preferred-width + 32px; border-radius: 8px;
+                    height: root.small ? 28px : 36px; width: watch-text.preferred-width + (root.small ? 20px : 32px); border-radius: 8px;
                     background: watch-touch.has-hover ? #6d6f78e6 : #4e5058cc;
                     border-width: 1px; border-color: #ffffff1f;
                     animate background { duration: Theme.quick; }
                     accessible-role: button; accessible-label: watch-text.text;
                     accessible-action-default => { root.watch(); }
                     watch-text := Text {
-                        text: root.offer-also ? "Watch" : "Watch Stream";
+                        text: root.offer-also || root.small ? "Watch" : "Watch Stream";
                         color: #ffffff; font-size: 14px; font-weight: 600;
                     }
                     watch-touch := TouchArea {
@@ -879,7 +884,7 @@ component StageTile inherits Rectangle {
                     }
                 }
             }
-            if root.offer-also: VerticalLayout {
+            if root.offer-also && !root.small: VerticalLayout {
                 alignment: center;
                 IconButton {
                     size: 36px; glyph: 20px; radius: 8px;
@@ -889,7 +894,7 @@ component StageTile inherits Rectangle {
                 }
             }
         }
-        if root.live-badge && !root.stop-shown: LivePill { x: parent.width - self.width - 10px; y: 10px; }
+        if root.live-badge && !root.stop-shown && !(root.small && root.offer-watch): LivePill { x: parent.width - self.width - 10px; y: 10px; }
         if root.stream-controls && (touch.has-hover || root.stream-muted || root.focused): HorizontalLayout {
             x: parent.width - self.preferred-width - 10px; y: parent.height - 32px - 10px; height: 32px;
             spacing: 6px;
@@ -1039,39 +1044,47 @@ export component ParticipantGrid inherits Flickable {
     property <int> extra: (root.sharing ? 1 : 0) + root.stream-tiles.length;
     property <int> count: root.participants.length + self.extra;
     property <bool> focusing: root.focused >= 0 && root.focused < self.count;
-    // A few people take the columns, and the size, that make their tiles
-    // largest within both the width and the height, so a short call above a
-    // DM's messages shows everyone without scrolling. Side by side wins
-    // unless stacking makes tiles a tenth larger. More people take tiles at
-    // least 240px wide, and scroll.
+    // As Discord's grid: every tile in sight, as large as both the width and
+    // the height allow, so streams and people need no scrolling to find. Of
+    // up to eight columns, the most whose tiles come within a tenth of the
+    // largest fit win, so side by side wins over stacking that's barely
+    // larger. Only tiles that would be narrower than 160px scroll instead,
+    // in as many columns of at least that as the width takes.
     pure function fitted(columns: int) -> length {
         let rows = ceil(root.count / columns);
-        min(420px, (root.span - (columns - 1) * root.gap) / columns,
+        min((root.span - (columns - 1) * root.gap) / columns,
             (root.height - 2 * root.inset - (rows - 1) * root.gap) / rows / 0.5625)
     }
-    property <int> fewest: max(1, min(self.count, floor((self.span + self.gap) / (240px + self.gap))));
-    property <int> best-fit: self.count >= 2 && self.fitted(2) * 1.1 > self.fitted(1)
-        ? (self.count >= 3 && self.fitted(3) * 1.1 > self.fitted(2)
-            ? (self.count >= 4 && self.fitted(4) * 1.1 > self.fitted(3) ? 4 : 3) : 2)
-        : 1;
-    // With a tile large, the others are small, 120 to 192px wide, in rows
-    // beneath it; full screen shows it alone.
+    property <length> largest-fit: max(self.fitted(1), self.fitted(2), self.fitted(3), self.fitted(4),
+        self.fitted(5), self.fitted(6), self.fitted(7), self.fitted(8));
+    pure function more-columns(columns: int, chosen: int) -> int {
+        columns <= root.count && root.fitted(columns) * 1.1 >= root.largest-fit ? columns : chosen
+    }
+    property <int> best-fit: self.more-columns(8, self.more-columns(7, self.more-columns(6,
+        self.more-columns(5, self.more-columns(4, self.more-columns(3, self.more-columns(2, 1)))))));
+    property <bool> fits: self.fitted(self.best-fit) >= 160px;
+    property <int> fewest: max(1, min(self.count, floor((self.span + self.gap) / (160px + self.gap))));
+    // With a tile large, the others are small, in one row beneath it as
+    // Discord's are: up to 192px wide, narrower to keep to one row, down to
+    // 96px, and to a third of the height above a DM's messages, so the large
+    // tile keeps its room. Full screen shows it alone.
     property <int> others: self.count - 1;
     property <length> strip-width: self.others <= 0 ? 0px
-        : max(120px, min(192px, (self.span - (self.others - 1) * self.gap) / self.others));
+        : max(96px, min(192px, (self.span - (self.others - 1) * self.gap) / self.others,
+            (self.height - 2 * self.inset) / 3 / 0.5625));
     property <int> strip-columns: max(1, min(self.others, floor((self.span + self.gap) / (self.strip-width + self.gap))));
     property <int> strip-rows: root.full || self.others <= 0 ? 0 : ceil(self.others / self.strip-columns);
     property <length> strip-height: self.strip-rows * self.strip-width * 0.5625 + max(0, self.strip-rows - 1) * self.gap;
     property <length> under-focus: self.strip-rows > 0 ? self.gap + self.strip-height : 0px;
     property <length> focus-width: root.full ? self.width
-        : min(self.span, max(160px, self.height - 2 * self.inset - self.under-focus) / 0.5625);
+        : min(self.span, max(120px, self.height - 2 * self.inset - self.under-focus) / 0.5625);
     property <length> focus-height: root.full ? self.height : self.focus-width * 0.5625;
     property <length> focus-top: root.full ? 0px : max(self.inset, (self.height - self.focus-height - self.under-focus) / 2);
     property <int> columns: self.focusing ? (root.full ? 0 : self.strip-columns)
-        : self.count <= 4 ? self.best-fit : self.fewest;
+        : self.fits ? self.best-fit : self.fewest;
     property <length> tile-width: self.focusing ? self.strip-width
-        : self.count <= 4 ? max(160px, self.fitted(self.columns))
-        : min(420px, (self.span - (self.columns - 1) * self.gap) / self.columns);
+        : self.fits ? self.fitted(self.columns)
+        : (self.span - (self.columns - 1) * self.gap) / self.columns;
     property <length> tile-height: self.tile-width * 0.5625;
     // The tiles in rows: all of them, or all but the large one.
     property <int> placed: self.focusing ? self.others : self.count;
@@ -1085,9 +1098,13 @@ export component ParticipantGrid inherits Flickable {
     pure function large(slot: int) -> bool { root.focusing && slot == root.focused }
     // The place in the rows of the tile at `slot`, which skip the large one.
     pure function place(slot: int) -> int { root.focusing && slot > root.focused ? slot - 1 : slot }
+    // A last row the tiles don't fill sits in the middle, as Discord's does.
+    property <int> last-row: floor(max(0, self.placed - 1) / max(1, self.columns)) * max(1, self.columns);
+    property <length> last-shift: (max(1, self.columns) - (self.placed - self.last-row)) * (self.tile-width + self.gap) / 2;
     pure function tile-x(slot: int) -> length {
         root.large(slot) ? (root.width - root.focus-width) / 2
             : (root.width - root.grid-width) / 2 + mod(root.place(slot), max(1, root.columns)) * (root.tile-width + root.gap)
+                + (root.place(slot) >= root.last-row ? root.last-shift : 0px)
     }
     pure function tile-y(slot: int) -> length {
         root.large(slot) ? root.focus-top
@@ -1112,7 +1129,8 @@ export component ParticipantGrid inherits Flickable {
             alignment: center; spacing: 10px;
             // Black in every theme, as a stream's stage.
             Image { height: 34px; source: @image-url("icons/screen-share.svg"); image-fit: contain; colorize: #b5b8c1; }
-            Text { text: root.share-status; color: #b5b8c1; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
+            // A small tile has only room for the icon above its name.
+            if (root.large(0) ? root.focus-height : root.tile-height) >= 160px: Text { text: root.share-status; color: #b5b8c1; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
         }
         TileChip { tile-width: parent.width; tile-height: parent.height; name: "Your screen"; live: root.share-live; note: !root.share-live && root.share-frame.width > 0 ? root.share-status : ""; }
     }

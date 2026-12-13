@@ -69,7 +69,10 @@ Discord Obsidian follows the rules Discord documents for every client:
 - **Gateway resume.** When the connection drops, Discord Obsidian resumes the session at
   READY's `resume_gateway_url` with op 6 and the last sequence number, and
   Discord replays what was missed. Discord Obsidian also resumes after op 7, after op 9
-  with `d: true`, and when a heartbeat goes unacknowledged. It identifies again
+  with `d: true`, and when a heartbeat goes unacknowledged; before it calls a
+  heartbeat unacknowledged it reads what has already arrived, as a task that
+  ran late finds the ACK waiting, and the warning it logs says how long
+  Discord has been silent. It identifies again
   only when Discord won't resume: op 9 with `d: false`, close codes 4007 and
   4009, or three failed attempts. After op 9 it waits a random one to five
   seconds first, or longer when sessions keep ending. Opening a connection,

@@ -3783,7 +3783,11 @@ impl Adapter {
         window.set_account_speaking(
             voice.active()
                 && voice.participants.iter().any(|person| {
-                    person.local && person.speaking && !person.muted && person.connected
+                    person.local
+                        && person.speaking
+                        && !person.muted
+                        && !person.deafened
+                        && person.connected
                 }),
         );
         window.set_voice_visible(voice.active() || voice.error.is_some());
@@ -3997,7 +4001,10 @@ impl Adapter {
                         } else {
                             &person.user
                         })),
-                        speaking: person.speaking && !person.muted && person.connected,
+                        speaking: person.speaking
+                            && !person.muted
+                            && !person.deafened
+                            && person.connected,
                         connected: person.connected,
                         status: if let Some(problem) = &person.problem {
                             problem.as_str()

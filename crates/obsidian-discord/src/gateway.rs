@@ -17,7 +17,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::{
     net::TcpStream,
@@ -354,6 +354,7 @@ impl Gateway {
             interval: Duration::from_secs(40),
             next_heartbeat: Instant::now(),
             acked: true,
+            heard: Instant::now(),
             token: token.to_owned(),
             session_id: None,
             resume_url: None,
@@ -703,6 +704,8 @@ struct Connection {
     /// Discord acknowledged the last heartbeat; a connection that stops
     /// answering is dead, and resumes.
     acked: bool,
+    /// When anything last came from Discord, for the log when it stops.
+    heard: Instant,
     token: String,
     /// The session, and where it resumes, from READY.
     session_id: Option<String>,
@@ -755,7 +758,27 @@ impl Connection {
             let presence_at = self.presences.free_at(now).max(free_at);
             tokio::select! {
                 () = tokio::time::sleep_until(self.next_heartbeat) => {
+                    // A task that ran late finds the ACK waiting unread; what
+                    // has arrived is read first, rather than taking a busy
+                    // moment for a dead connection, which then had to
+                    // resume, and ended the call if it couldn't.
+                    while !self.acked {
+                        let Some(message) = self.receive().now_or_never() else {
+                            break;
+                        };
+                        if let Some(dispatch) = self.handle(message?).await? {
+                            for dispatch in split(dispatch) {
+                                let _ = events.send(Ok(dispatch));
+                            }
+                        }
+                    }
                     if !self.acked {
+                        tracing::warn!(
+                            interval_seconds = self.interval.as_secs(),
+                            silent_seconds = self.heard.elapsed().as_secs(),
+                            late_ms = self.next_heartbeat.elapsed().as_millis() as u64,
+                            "no heartbeat ACK from Discord's gateway in an interval"
+                        );
                         bail!("Discord's gateway stopped answering heartbeats");
                     }
                     self.beat().await?;
@@ -965,6 +988,7 @@ impl Connection {
                 .await
                 .ok_or_else(|| anyhow!("Discord closed the gateway"))?
                 .context("lost the connection to Discord's gateway")?;
+            self.heard = Instant::now();
             match message {
                 Message::Text(text) => {
                     return serde_json::from_str(&text)
@@ -1157,6 +1181,7 @@ mod tests {
             interval: SLOW_HEARTBEAT,
             next_heartbeat: Instant::now(),
             acked: true,
+            heard: Instant::now(),
             token: "token".into(),
             session_id: None,
             resume_url: None,
@@ -1461,6 +1486,51 @@ mod tests {
             Event::Other("GUILD_AUDIT_LOG_ENTRY_CREATE".into())
         );
         assert_eq!(other.data["id"], "7");
+    }
+
+    /// A connection whose task ran late finds the ACK waiting as its next
+    /// heartbeat falls due; it reads it rather than calling Discord gone.
+    /// Each round, which of the two the task saw first was left to chance.
+    #[tokio::test]
+    async fn an_ack_waiting_when_the_heartbeat_falls_due_keeps_the_connection() {
+        let discord = Discord::new().await;
+        let (socket, mut peer) = tokio::join!(open(&discord.url), discord.accept(SLOW_HEARTBEAT));
+        let interval = Duration::from_millis(200);
+        let mut connection = Connection {
+            socket: socket.unwrap(),
+            inflater: Inflater::default(),
+            sequence: None,
+            interval,
+            next_heartbeat: Instant::now(),
+            acked: true,
+            heard: Instant::now(),
+            token: "token".into(),
+            session_id: None,
+            resume_url: None,
+            limiter: limiter(),
+            presences: Limiter::new(PRESENCE_LIMIT, presence_window()),
+            presence: None,
+            resumes: 0,
+            heartbeats: Heartbeats::default(),
+        };
+        // HELLO, which the test's connection skips.
+        connection.receive().await.unwrap();
+        let (_commands, mut commanded) = mpsc::unbounded_channel();
+        let (events, _received) = mpsc::unbounded_channel();
+        for round in 0..24 {
+            connection.acked = false;
+            connection.next_heartbeat = Instant::now();
+            peer.send(json!({"op": HEARTBEAT_ACK})).await;
+            // Until the ACK waits on this side, as it does for a task
+            // that ran late.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let served = timeout(
+                Duration::from_millis(60),
+                connection.serve(&mut commanded, &events, &mut None),
+            )
+            .await;
+            assert!(served.is_err(), "round {round}: {served:?}");
+        }
     }
 
     #[tokio::test]

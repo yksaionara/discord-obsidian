@@ -7993,6 +7993,120 @@ fn the_picker_lists_what_the_account_uses_for_a_message_or_a_reaction() {
     assert_eq!(window.get_emoji_rows().row_count(), 1);
 }
 
+/// Discord's call grid: with friends streaming and this account sharing,
+/// every tile shows at once, and watching one leaves the others in one row
+/// beneath it; none waits below the fold.
+#[test]
+fn every_call_tile_is_in_sight_while_several_share_their_screens() {
+    let window = showing(vec![]);
+    type Laid = (i32, f32, f32, f32, f32, f32, i32);
+    let laid: Rc<RefCell<Option<Laid>>> = Rc::new(RefCell::new(None));
+    let kept = laid.clone();
+    window.on_call_tiles(
+        move |columns, width, height, gap, top, _scrolled, shown, focused, _, _| {
+            *kept.borrow_mut() = Some((columns, width, height, gap, top, shown, focused));
+        },
+    );
+    window.set_voice_room(true);
+    window.set_voice_chat(false);
+    window.set_voice_here(true);
+    window.set_voice_ready(true);
+    window.set_sharing(true);
+    let person = |id: &str, local: bool, live: bool| PersonRow {
+        id: id.into(),
+        person: id.into(),
+        name: id.into(),
+        local,
+        live,
+        connected: true,
+        ..Default::default()
+    };
+    window.set_participants(ModelRc::new(VecModel::from(vec![
+        person("1", true, true),
+        person("2", false, true),
+        person("3", false, true),
+        person("4", false, false),
+    ])));
+    window.set_participant_watch(ModelRc::new(VecModel::from(vec![0, 0, 0, 0])));
+    // Slint makes conditional elements, such as the grid, as the window's
+    // items are walked: a pointer passing does that without drawing.
+    let lay_out = |width: f32, height: f32| {
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(width, height));
+        for x in [5., 6.] {
+            window
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(x, 5.),
+                });
+            settle(&window);
+        }
+    };
+    for (width, height) in [(1600., 900.), (1280., 720.), (1100., 620.)] {
+        lay_out(width, height);
+        let (columns, tile, tall, gap, top, shown, focused) = laid.borrow().unwrap();
+        assert_eq!(focused, -1);
+        // Your screen and four people: five tiles.
+        let rows = (5_u32.div_ceil(columns as u32)) as f32;
+        let bottom = top + rows * tall + (rows - 1.) * gap;
+        assert!(
+            bottom <= shown,
+            "{width}x{height}: tiles end at {bottom}, below {shown}"
+        );
+        assert!(tile >= 160., "{width}x{height}: tiles {tile}px wide");
+    }
+    // Watching saaaiiiiii's stream shows it large, and the four other
+    // tiles in one row beneath it, all in sight.
+    window.set_watched_streams(ModelRc::new(VecModel::from(vec![WatchedStream {
+        user: "2".into(),
+        person: "2".into(),
+        ..Default::default()
+    }])));
+    window.set_participant_watch(ModelRc::new(VecModel::from(vec![0, 1, 0, 0])));
+    window.set_call_focus(2);
+    for (width, height) in [(1600., 900.), (1100., 620.)] {
+        lay_out(width, height);
+        let (columns, _, tall, _, top, shown, focused) = laid.borrow().unwrap();
+        assert_eq!(focused, 2);
+        assert_eq!(columns, 4, "{width}x{height}: one row");
+        assert!(
+            top + tall <= shown,
+            "{width}x{height}: the row ends at {}, below {shown}",
+            top + tall
+        );
+    }
+    // A DM's call, above its messages, has less room, and still shows all.
+    window.set_voice_room(false);
+    window.set_call_shown(true);
+    for (width, height) in [(1280., 720.), (1100., 620.)] {
+        lay_out(width, height);
+        let (columns, _, tall, _, top, shown, focused) = laid.borrow().unwrap();
+        assert_eq!(focused, 2);
+        assert_eq!(columns, 4, "a DM's call at {width}x{height}: one row");
+        assert!(
+            top + tall <= shown,
+            "a DM's call at {width}x{height}: the row ends at {}, below {shown}",
+            top + tall
+        );
+    }
+    window.set_call_focus(-1);
+    for (width, height) in [(1280., 720.), (1100., 620.)] {
+        lay_out(width, height);
+        let (columns, tile, tall, gap, top, shown, _) = laid.borrow().unwrap();
+        let rows = (5_u32.div_ceil(columns as u32)) as f32;
+        let bottom = top + rows * tall + (rows - 1.) * gap;
+        assert!(
+            bottom <= shown,
+            "a DM's call at {width}x{height}: tiles end at {bottom}, below {shown}"
+        );
+        assert!(
+            tile >= 160.,
+            "a DM's call at {width}x{height}: tiles {tile}px wide"
+        );
+    }
+}
+
 #[test]
 fn resizing_the_grid_fills_the_rows_it_is_scrolled_to() {
     i_slint_backend_testing::init_no_event_loop();
@@ -9223,6 +9337,57 @@ fn review_settings_snapshots() {
             window.window().dispatch_event(event);
         }
     }
+    // Three friends, two of them streaming, and this account sharing too:
+    // every tile in sight at once, as Discord's grid shows them.
+    let person = |id: &str, name: &str, local: bool, live: bool| PersonRow {
+        id: id.into(),
+        person: id.into(),
+        name: name.into(),
+        initial: name[..1].to_uppercase().into(),
+        local,
+        live,
+        connected: true,
+        status: "Listening".into(),
+        ..Default::default()
+    };
+    window.set_participants(ModelRc::new(VecModel::from(vec![
+        person("1", "hiro", true, true),
+        person("2", "saaaiiiiii", false, true),
+        person("3", "kai", false, true),
+        person("4", "mo", false, false),
+    ])));
+    window.set_participant_watch(ModelRc::new(VecModel::from(vec![0, 0, 0, 0])));
+    window.set_share_live(true);
+    window.set_share_status("Sharing your screen".into());
+    save("call-streams.png", 1600., 900.);
+    save("call-streams-small.png", 1100., 620.);
+    // Watching one: it shows large, the others in a row beneath it, and the
+    // pointer on it shows its controls.
+    window.set_watched_streams(ModelRc::new(VecModel::from(vec![WatchedStream {
+        user: "2".into(),
+        person: "2".into(),
+        status: "Connecting...".into(),
+        ..Default::default()
+    }])));
+    window.set_participant_watch(ModelRc::new(VecModel::from(vec![0, 1, 0, 0])));
+    window.set_watch_user("2".into());
+    window.set_call_focus(2);
+    save("call-watching-small.png", 1100., 620.);
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(1600., 900.));
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(900., 330.),
+        });
+    save("call-watching.png", 1600., 900.);
+    // A DM's call, above its messages.
+    window.set_voice_room(false);
+    window.set_call_shown(true);
+    save("call-dm-watching.png", 1280., 720.);
+    window.set_call_focus(-1);
+    save("call-dm.png", 1280., 720.);
     // The main window, on the local preview's sample server.
     let runtime = tempfile::tempdir().unwrap();
     let adapter = Adapter::new(

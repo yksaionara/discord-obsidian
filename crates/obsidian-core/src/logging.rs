@@ -21,23 +21,10 @@ pub fn init_to_stderr() {
 }
 
 /// Logs to `path`, for a Discord Obsidian started without a console, as from Windows'
-/// Explorer. Each start adds to it; one past [`LOG_FILE_SIZE`] starts over.
-/// Falls back to standard output when the file won't open.
+/// Explorer. Each start adds to it; see [`open_log`] for one grown past
+/// [`LOG_FILE_SIZE`]. Falls back to standard output when the file won't open.
 pub fn init_to_file(path: &Path) {
-    if let Some(directory) = path.parent() {
-        let _ = std::fs::create_dir_all(directory);
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .and_then(|file| {
-            if file.metadata()?.len() > LOG_FILE_SIZE {
-                file.set_len(0)?;
-            }
-            Ok(file)
-        });
-    let Ok(file) = file else {
+    let Ok(file) = open_log(path) else {
         return init();
     };
     let writer = file.try_clone().map(std::sync::Mutex::new);
@@ -64,6 +51,29 @@ pub fn for_worker() -> Stdio {
         .map_or_else(Stdio::inherit, Stdio::from)
 }
 
+/// Opens the log at `path` to add to. One past [`LOG_FILE_SIZE`] moves to
+/// `*.old.log` first, replacing the one there, so the session before keeps
+/// its log beside the new one; one that won't move starts over.
+///
+/// The size is checked before opening: a file opened to append can't be cut
+/// on Windows, which has no right to write anywhere but its end then, and
+/// cutting one so failed every start once the log passed the limit, leaving
+/// Discord Obsidian without a log.
+fn open_log(path: &Path) -> std::io::Result<File> {
+    if let Some(directory) = path.parent() {
+        let _ = std::fs::create_dir_all(directory);
+    }
+    if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > LOG_FILE_SIZE)
+        && std::fs::rename(path, path.with_extension("old.log")).is_err()
+    {
+        File::create(path)?;
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+}
+
 static LOG_FILE: OnceLock<File> = OnceLock::new();
 
 const LOG_FILE_SIZE: u64 = 4 << 20;
@@ -79,4 +89,29 @@ fn filter() -> Targets {
     Targets::new()
         .with_target("obsidian", level)
         .with_target("obsidian_core", level)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[test]
+    fn a_full_log_moves_aside_and_the_next_start_still_logs() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("obsidian.log");
+        std::fs::write(&path, vec![b'x'; LOG_FILE_SIZE as usize + 1]).unwrap();
+        let mut log = open_log(&path).unwrap();
+        log.write_all(b"started\n").unwrap();
+        drop(log);
+        assert_eq!(std::fs::read(&path).unwrap(), b"started\n");
+        let old = std::fs::metadata(directory.path().join("obsidian.old.log")).unwrap();
+        assert_eq!(old.len(), LOG_FILE_SIZE + 1);
+        // One under the limit is added to.
+        let mut log = open_log(&path).unwrap();
+        log.write_all(b"again\n").unwrap();
+        drop(log);
+        assert_eq!(std::fs::read(&path).unwrap(), b"started\nagain\n");
+    }
 }

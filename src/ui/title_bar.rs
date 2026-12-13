@@ -175,24 +175,30 @@ pub(super) fn bind(window: &ObsidianWindow, adapter: &Rc<RefCell<Adapter>>) {
 /// Windows keeps the taskbar over a borderless fullscreen window that still
 /// has a resizable frame, and draws its border around it; winit leaves the
 /// frame, and a maximized window's place clear of the taskbar, on a window
-/// without decorations. So once winit has gone full
-/// screen, the window loses its frame and its border, and gets them back
-/// on leaving.
+/// without decorations. So once winit has gone full screen, the window loses
+/// its frame, its border and its rounded corners, and gets them back on
+/// leaving. A window winit still holds maximized is cut to the work area,
+/// 48 px short over the taskbar, with its frame showing in the gap, so the
+/// window is checked until it covers the monitor, and while it's full
+/// screen, in case winit maximizes it again.
 #[cfg(windows)]
 mod full_screen {
     use std::cell::Cell;
     use windows_sys::Win32::{
         Foundation::{HWND, RECT},
         Graphics::{
-            Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute},
+            Dwm::{
+                DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
+                DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+            },
             Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
         },
         UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_TOP, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WS_BORDER, WS_CAPTION,
-            WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE, WS_MAXIMIZE,
-            WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+            GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOP, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+            SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WS_BORDER,
+            WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_WINDOWEDGE,
+            WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
         },
     };
 
@@ -213,42 +219,92 @@ mod full_screen {
         }
     }
 
-    fn border(hwnd: HWND, color: u32) {
+    /// The styles a full screen window loses. WS_MAXIMIZE too: winit keeps a
+    /// maximized window without decorations off the taskbar, so a window
+    /// maximized before going full screen drew 48 px short, with the taskbar
+    /// showing through.
+    const FRAME: isize = (WS_CAPTION
+        | WS_THICKFRAME
+        | WS_SYSMENU
+        | WS_MINIMIZEBOX
+        | WS_MAXIMIZEBOX
+        | WS_BORDER
+        | WS_DLGFRAME
+        | WS_MAXIMIZE) as isize;
+
+    fn attribute(hwnd: HWND, attribute: i32, value: u32) {
         // SAFETY: a u32 the size given, for a window this process owns.
         unsafe {
             DwmSetWindowAttribute(
                 hwnd,
-                DWMWA_BORDER_COLOR as u32,
-                (&raw const color).cast(),
+                attribute as u32,
+                (&raw const value).cast(),
                 size_of::<u32>() as u32,
             );
         }
     }
 
-    /// Takes the frame and border off, and covers the whole monitor.
-    pub(super) fn enter(hwnd: HWND) {
-        // SAFETY: Win32 calls on this process's own window, with structures
-        // sized as they ask.
+    /// Whether a window with `style` at `window` still needs `enter`: it
+    /// keeps a frame or is maximized, or doesn't cover `monitor`.
+    pub(super) fn uncovered(style: isize, window: RECT, monitor: RECT) -> bool {
+        let same = window.left == monitor.left
+            && window.top == monitor.top
+            && window.right == monitor.right
+            && window.bottom == monitor.bottom;
+        style & FRAME != 0 || !same
+    }
+
+    /// The monitor the window is on, as a rectangle.
+    fn monitor(hwnd: HWND) -> Option<RECT> {
+        // SAFETY: a structure sized as it asks, for this process's window.
         unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let extended = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SAVED.set(Some((style, extended)));
-            // WS_MAXIMIZE too: winit keeps a maximized window without
-            // decorations off the taskbar, so a window maximized before going
-            // full screen drew 48 px short, with the taskbar showing through.
-            let frame = (WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
-                | WS_BORDER | WS_DLGFRAME | WS_MAXIMIZE) as isize;
-            let edges = (WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME) as isize;
-            SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !frame) | WS_POPUP as isize);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended & !edges);
-            border(hwnd, COLOR_NONE);
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..std::mem::zeroed()
             };
             let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            if GetMonitorInfoW(monitor, &mut info) != 0 {
-                let RECT { left, top, right, bottom } = info.rcMonitor;
+            (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcMonitor)
+        }
+    }
+
+    /// Takes the frame, border and corners off and covers the whole monitor,
+    /// unless the window does already.
+    pub(super) fn cover(hwnd: HWND) {
+        let Some(monitor) = monitor(hwnd) else {
+            return;
+        };
+        // SAFETY: Win32 calls on this process's own window, with structures
+        // sized as they ask.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let mut window = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut window) != 0 && !uncovered(style, window, monitor) {
+                return;
+            }
+            let extended = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            // The styles from before full screen, not those winit gave it
+            // again while it was.
+            if SAVED.get().is_none() {
+                SAVED.set(Some((style, extended)));
+            } else {
+                tracing::info!("the full screen window lost its place; covering the monitor again");
+            }
+            let edges = (WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME) as isize;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !FRAME) | WS_POPUP as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended & !edges);
+            attribute(hwnd, DWMWA_BORDER_COLOR, COLOR_NONE);
+            attribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                DWMWCP_DONOTROUND as u32,
+            );
+            {
+                let RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                } = monitor;
                 SetWindowPos(
                     hwnd,
                     HWND_TOP,
@@ -273,7 +329,8 @@ mod full_screen {
         unsafe {
             SetWindowLongPtrW(hwnd, GWL_STYLE, style);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, extended);
-            border(hwnd, COLOR_DEFAULT);
+            attribute(hwnd, DWMWA_BORDER_COLOR, COLOR_DEFAULT);
+            attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT as u32);
             SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),
@@ -287,24 +344,40 @@ mod full_screen {
     }
 }
 
+#[cfg(windows)]
+thread_local! {
+    /// Keeps a full screen window covering its monitor, until it leaves.
+    static FULL_SCREEN_CHECK: Cell<Option<slint::Timer>> = const { Cell::new(None) };
+}
+
 /// The window went full screen, as the stage asks, or left it.
 pub(super) fn full_screen_changed(weak: &slint::Weak<ObsidianWindow>, on: bool) {
     #[cfg(windows)]
     {
         if on {
-            // After winit has applied full screen, which happens as Slint
-            // next syncs the window's properties.
+            // Winit applies full screen as Slint next syncs the window's
+            // properties, which may come after a busy frame, and maximizes the
+            // window again whenever its flags change while it holds it
+            // maximized. So the window is checked from then on, until it
+            // leaves full screen: a few calls, ten times a second.
             let weak = weak.clone();
-            slint::Timer::single_shot(Duration::from_millis(80), move || {
-                winit(&weak, |winit| {
-                    if winit.fullscreen().is_some()
-                        && let Some(hwnd) = full_screen::hwnd(winit)
-                    {
-                        full_screen::enter(hwnd);
-                    }
-                });
-            });
+            let check = slint::Timer::default();
+            check.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(100),
+                move || {
+                    winit(&weak, |winit| {
+                        if winit.fullscreen().is_some()
+                            && let Some(hwnd) = full_screen::hwnd(winit)
+                        {
+                            full_screen::cover(hwnd);
+                        }
+                    });
+                },
+            );
+            FULL_SCREEN_CHECK.set(Some(check));
         } else {
+            FULL_SCREEN_CHECK.set(None);
             winit(weak, |winit| {
                 if let Some(hwnd) = full_screen::hwnd(winit) {
                     full_screen::leave(hwnd);
@@ -339,5 +412,41 @@ mod tests {
         assert!(!framed("sway"));
         assert!(!framed("niri"));
         assert!(!framed(""));
+    }
+
+    /// The screenshot a full screen stream left: maximized on a 1080p
+    /// monitor whose taskbar is 48 px, so winit cut it to the work area.
+    #[cfg(windows)]
+    #[test]
+    fn a_full_screen_window_still_maximized_or_short_is_covered_again() {
+        use windows_sys::Win32::{
+            Foundation::RECT,
+            UI::WindowsAndMessaging::{WS_MAXIMIZE, WS_POPUP, WS_THICKFRAME, WS_VISIBLE},
+        };
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let popup = (WS_POPUP | WS_VISIBLE) as isize;
+        assert!(!full_screen::uncovered(popup, monitor, monitor));
+        assert!(full_screen::uncovered(
+            popup | WS_MAXIMIZE as isize,
+            monitor,
+            monitor
+        ));
+        assert!(full_screen::uncovered(
+            popup | WS_THICKFRAME as isize,
+            monitor,
+            monitor
+        ));
+        let maximized = RECT {
+            left: -8,
+            top: -8,
+            right: 1928,
+            bottom: 1040,
+        };
+        assert!(full_screen::uncovered(popup, maximized, monitor));
     }
 }

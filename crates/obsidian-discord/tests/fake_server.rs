@@ -56,6 +56,24 @@ impl Listener for Hearer {
     }
 }
 
+/// Hears as [`Hearer`] does, and counts the voice connection's drops
+/// rather than failing on them, for a test that drops it on purpose.
+#[derive(Default)]
+struct Patient {
+    hearer: Hearer,
+    drops: std::sync::atomic::AtomicUsize,
+}
+
+impl Listener for Patient {
+    fn tick(&self, voices: &[(u64, &[i16])]) {
+        self.hearer.tick(voices);
+    }
+    fn disconnected(&self, _reason: &str) {
+        self.drops
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// What the fake heard from the call connection that identified with `token`.
 fn call_audio(server: &str, token: &str) -> serde_json::Value {
     let calls: serde_json::Value =
@@ -2933,6 +2951,117 @@ async fn shows_embeds_and_media() {
         .await
         .unwrap();
     let _ = std::fs::remove_file(&path);
+}
+
+/// Discord closes the call's voice connection with 4014 before it names
+/// the server it moved the call to, as it may: the call waits, and carries
+/// on there. It used to end with the connection, and the move failed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn calls_follow_a_move_named_after_the_old_server_closed() {
+    let Fixture {
+        _fake,
+        discord,
+        server,
+        guild,
+        lounge,
+        ..
+    } = Fixture::start("calls_follow_a_move_named_after_the_old_server_closed").await;
+    let mut live = discord.live();
+    let assigned = discord.join(&guild, &lounge).await.unwrap();
+    let listener = std::sync::Arc::new(Patient::default());
+    let mut call = timeout(
+        WAIT,
+        Call::connect(&assigned, &guild, &lounge, listener.clone()),
+    )
+    .await
+    .expect("timed out connecting to voice")
+    .unwrap();
+    post_control(server, "/_control/voice-move?close-first", "");
+    let moved = live_where(&mut live, |event| match event {
+        Live::VoiceMoved {
+            guild: moved,
+            server,
+        } if moved == guild => Some(server),
+        _ => None,
+    })
+    .await;
+    until("the old connection closed", || {
+        listener.drops.load(std::sync::atomic::Ordering::Relaxed) > 0
+    })
+    .await;
+    timeout(WAIT, call.move_to(&moved, &lounge))
+        .await
+        .expect("timed out moving the call")
+        .unwrap();
+    let (microphone, input) = obsidian_discord::voice::live_microphone();
+    let track = call.play(input);
+    say(&microphone, 15).await;
+    track.pause().unwrap();
+    until("audio went out on the new server", || {
+        call_audio(server, "fake-voice-token-moved")["packets"].as_u64() >= Some(15)
+    })
+    .await;
+}
+
+/// The gateway's session ends for good, as after a resume that failed: on
+/// the new session the call joins its channel again and moves there, as
+/// Discord's client does, rather than ending.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts testing/fake_discord.ts with bun; run scripts/test-fake-discord"]
+async fn calls_join_again_on_a_new_gateway_session() {
+    let Fixture {
+        _fake,
+        discord,
+        server,
+        guild,
+        lounge,
+        ..
+    } = Fixture::start("calls_join_again_on_a_new_gateway_session").await;
+    let assigned = discord.join(&guild, &lounge).await.unwrap();
+    let listener = std::sync::Arc::new(Patient::default());
+    let mut call = timeout(
+        WAIT,
+        Call::connect(&assigned, &guild, &lounge, listener.clone()),
+    )
+    .await
+    .expect("timed out connecting to voice")
+    .unwrap();
+    let identifies = |server: &str| {
+        let sessions: serde_json::Value =
+            serde_json::from_str(&control(server, "GET", "/_control/sessions", "")).unwrap();
+        sessions["identifies"].as_u64().unwrap_or(0)
+    };
+    let before = identifies(server);
+    post_control(server, "/_control/gateway-invalidate", "");
+    until("the session identified again", || {
+        identifies(server) > before
+    })
+    .await;
+    snapshot_where(&discord, |snapshot| snapshot.status == Status::Online).await;
+    let rejoined = timeout(WAIT, discord.join(&guild, &lounge))
+        .await
+        .expect("timed out joining again")
+        .unwrap();
+    assert_ne!(rejoined.session_id, assigned.session_id);
+    timeout(WAIT, call.move_to(&rejoined, &lounge))
+        .await
+        .expect("timed out moving the call")
+        .unwrap();
+    let before = call_audio(server, &rejoined.token)["packets"]
+        .as_u64()
+        .unwrap_or(0);
+    let (microphone, input) = obsidian_discord::voice::live_microphone();
+    let track = call.play(input);
+    say(&microphone, 15).await;
+    track.pause().unwrap();
+    until("audio went out after joining again", || {
+        call_audio(server, &rejoined.token)["packets"]
+            .as_u64()
+            .unwrap_or(0)
+            >= before + 15
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

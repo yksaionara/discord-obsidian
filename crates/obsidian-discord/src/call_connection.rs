@@ -178,7 +178,12 @@ async fn run(
                         let reason = format!("{error:#}");
                         let _ = reply.send(Err(error));
                         listener.disconnected(&reason);
-                        return;
+                        let Some((moved, to)) = media.disconnected(&mut orders).await else {
+                            return;
+                        };
+                        connection = moved;
+                        identity = to;
+                        drops = 0;
                     }
                 }
             }
@@ -192,10 +197,19 @@ async fn run(
                 let code = error
                     .downcast_ref::<Closed>()
                     .and_then(|closed| closed.code);
-                // Disconnected from the call, or the session ended: final.
+                // Disconnected from the call, or the session ended: final
+                // for this connection. Discord may name another voice
+                // server, as it does after 4014 when it moves the call, or
+                // the call joins again: the call waits for that.
                 if matches!(code, Some(4014 | 4006)) || drops > RETRIES {
                     listener.disconnected(&format!("{error:#}"));
-                    return;
+                    let Some((moved, to)) = media.disconnected(&mut orders).await else {
+                        return;
+                    };
+                    connection = moved;
+                    identity = to;
+                    drops = 0;
+                    continue;
                 }
                 tracing::info!(
                     error = format!("{error:#}"),
@@ -220,7 +234,12 @@ async fn run(
                         }
                         Err(again) => {
                             listener.disconnected(&format!("{error:#}; then {again:#}"));
-                            return;
+                            let Some((moved, to)) = media.disconnected(&mut orders).await else {
+                                return;
+                            };
+                            connection = moved;
+                            identity = to;
+                            drops = 0;
                         }
                     }
                 }
@@ -294,6 +313,37 @@ impl Media {
             stats,
             reported: Reported::default(),
         })
+    }
+
+    /// Waits, with no connection, until told to connect to another voice
+    /// server or to leave: what's asked of the camera meanwhile holds for
+    /// the next connection. The connection and who it identifies as, or
+    /// `None` to leave. A connection that fails answers its order and waits
+    /// again.
+    async fn disconnected(
+        &mut self,
+        orders: &mut mpsc::UnboundedReceiver<Order>,
+    ) -> Option<(Connection, Identity)> {
+        let mut camera = self.filming.take().map(call_video::Sending::into_camera);
+        let connected = loop {
+            match orders.recv().await? {
+                Order::Leave => return None,
+                Order::Film(filmed) => camera = filmed,
+                Order::Want(wants) => self.watching.want(wants),
+                Order::Move(to, reply) => match Connection::open(&to, codecs(), &[]).await {
+                    Ok(connection) => {
+                        let _ = reply.send(Ok(()));
+                        break (connection, to);
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                },
+            }
+        };
+        self.reset();
+        self.filming = camera.map(|camera| call_video::Sending::new(camera, &connected.0));
+        Some(connected)
     }
 
     /// A new connection: speakers, cameras and their SSRCs start over.
@@ -408,7 +458,9 @@ impl Media {
                         }
                     }
                     length = connection.udp.recv(&mut datagram) => {
-                        self.receive(connection, &datagram[..length?]).await?;
+                        if let Some(length) = crate::voice_connection::received(length)? {
+                            self.receive(connection, &datagram[..length]).await?;
+                        }
                     }
                 }
             }

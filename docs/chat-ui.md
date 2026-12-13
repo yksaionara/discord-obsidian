@@ -561,8 +561,8 @@ The window follows Discord's arrangement:
   theme, audio devices, message text size, clock and link previews, notifications,
   sounds, reconnect, sign out). A caret beside mute and deafen opens a
   device menu; the input menu shows a local level meter. While you speak in
-  a call, unmuted, the panel's avatar has the same green ring as your row in
-  the call. While a game is detected and not being streamed, a bar names it
+  a call, unmuted and undeafened by yourself and by the server, the panel's
+  avatar has the same green ring as your row in the call. While a game is detected and not being streamed, a bar names it
   above the account panel, as Discord's client shows what you play, with a
   button that opens the share menu once in a call. After quitting in a
   call, the next start shows a green notice under the title bar, "You were
@@ -750,9 +750,14 @@ the call's grid. While watching, the window takes new stream pictures every
 A stage tile's full screen is winit's borderless full screen. On Windows
 winit leaves the resizable frame on a window without decorations, so the
 taskbar stayed over it and DWM drew its border around it; once winit has
-gone full screen, `src/ui/title_bar.rs` takes the frame and border off and
-sizes the window to the monitor, and puts them back on leaving.
-It also clears the window's maximized style: winit keeps a maximized
-window without decorations clear of the taskbar, so a window maximized
-before going full screen drew short of the screen's foot. The server rail's
+gone full screen, `src/ui/title_bar.rs` takes the frame, border and
+rounded corners off and sizes the window to the monitor, and puts them
+back on leaving. It also clears the window's maximized style: winit keeps
+a maximized window without decorations to the work area, so a window
+maximized before going full screen drew 48 px short of the screen's foot,
+with its frame showing light in the gap. Winit applies full screen when
+Slint next syncs the window, and maximizes the window again whenever its
+flags change while it holds it maximized, so the window is checked ten
+times a second while it's full screen, and covers the monitor again
+whenever it doesn't. The server rail's
 foot shows the app's version.

@@ -16,7 +16,9 @@ menu, the input and output volumes with the microphone's level between them,
 Deafen and Voice Settings; the camera's opens Camera, Preview Camera and
 Video Settings; "..." opens Invite to Voice, Grid View and Voice & Video
 Settings. The voice view shows the participants and
-their mute, deafen and speaking state; a deafened person shows crossed-out
+their mute, deafen and speaking state. A moderator's mute or deafen hides
+your own speaking ring, as your own mute does and as Discord's client
+shows it. A deafened person shows crossed-out
 microphone and headphones in the channel list, and only the red crossed-out
 headphones on their tile in the call. MatrixRTC doesn't share deafening, so in
 Discord Obsidian calls only your own shows. Clicking a voice channel joins it. Clicking
@@ -66,12 +68,17 @@ In a call that carries video, the camera button in the call's controls turns
 the camera on and off. Each participant whose camera is on has a feed of
 their own, and their tile in the grid shows it in place of their avatar; the
 people list beside the channel marks them with a camera. Your own camera shows
-mirrored, as a mirror would. Up to four people take the columns that make
-their tiles largest within both the grid's width and height, so a call
-above a DM's messages shows both people side by side without scrolling;
-more take tiles at least 240px wide, and scroll. A click on a tile shows it
-large, as Discord's focus does, with the others in rows of small tiles
-beneath; a click beside it shows the grid again. The large tile goes full
+mirrored, as a mirror would. As in Discord's grid, every tile, the
+streams' and your own shared screen's among them, is in sight at once:
+the tiles take the columns, up to eight, that make them largest within
+both the grid's width and height, preferring more columns while the
+tiles stay within a tenth of the largest, and a last row they don't fill
+sits in the middle. Only tiles that would be narrower than 160px scroll
+instead. A click on a tile shows it large, as Discord's focus does, with
+the others in one row of small tiles beneath, 96 to 192px wide and at
+most a third of the grid's height, so the row stays in sight above a DM's
+messages too; a click beside it shows the grid again. A tile too short
+for Watch, its eye button, LIVE and the name at once offers Watch alone. The large tile goes full
 screen from its button or a double click, over the whole window, until
 Escape. Rust keeps which tile is large (`tiles::Focus`), by whose it is, so
 it stays as people come and go. The grid tells Rust its columns, tile size,

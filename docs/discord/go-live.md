@@ -345,7 +345,11 @@ the UDP socket, its keys, the SSRCs and DAVE's group, at once the first time
 and a second longer each time after; if the resume fails it identifies again
 from the start, and a sender announces its video again on the new SSRCs. It
 asks for a keyframe either way. Close codes 4004, 4006, 4011 and 4014 are
-final, as are more than 3 drops within a minute of each other. Each time,
+final, as are more than 3 drops within a minute of each other. A sender
+keeps beating while it paces a large frame out, which at a low bitrate takes
+seconds, and a media socket passes over an ICMP error for an earlier packet
+or a datagram too large for its buffer rather than ending the stream (see
+[Voice](voice.md)). Each time,
 the worker reports `Reconnecting` and Discord Obsidian sends the gateway
 STREAM_PING (op 21) with the stream key, as Discord's client does. A stream
 whose connection doesn't come back ends with a plain message saying so; the

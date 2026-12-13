@@ -110,6 +110,11 @@ impl Sending {
         }
     }
 
+    /// The camera, for a connection still to come.
+    pub fn into_camera(self) -> Camera {
+        self.camera
+    }
+
     /// Announces the camera with op 12, as on a new connection.
     pub async fn announce(&mut self, connection: &mut Connection) -> Result<()> {
         self.packetizer = Packetizer::new(connection.video, SEND_CODEC);

@@ -438,6 +438,7 @@ impl Connection {
 
             let udp = UdpSocket::bind(if ip.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await?;
             widen(&udp);
+            let _ = quiet_resets(&udp);
             udp.connect((ip, port)).await?;
             prioritize(&udp);
             let (address, port) = discover(&udp, ssrc).await?;
@@ -704,15 +705,100 @@ fn widen(udp: &UdpSocket) {
     }
 }
 
+/// Stops Windows handing an ICMP "port unreachable" or "TTL expired" for
+/// an earlier packet to the next receive as an error (WSAECONNRESET,
+/// WSAENETRESET), as libuv does for every UDP socket of Discord's client.
+/// One such message, after a stray packet or a moment's routing trouble,
+/// ended the call's connection, which then reconnected, and ended a stream
+/// for everyone watching. [`received`] passes over any that still come.
+/// Whether Windows took both settings; true elsewhere.
+fn quiet_resets(udp: &UdpSocket) -> bool {
+    #[cfg(windows)]
+    {
+        let mut quiet = true;
+        use std::os::windows::io::AsRawSocket;
+        use windows::Win32::Networking::WinSock::{SOCKET, WSAIoctl};
+        /// `_WSAIOW(IOC_VENDOR, 12)` and `(IOC_VENDOR, 15)`, from mstcpip.h.
+        const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
+        const SIO_UDP_NETRESET: u32 = 0x9800_000F;
+        let socket = SOCKET(udp.as_raw_socket() as usize);
+        for (control, name) in [
+            (SIO_UDP_CONNRESET, "connreset"),
+            (SIO_UDP_NETRESET, "netreset"),
+        ] {
+            let off: u32 = 0;
+            let mut returned = 0u32;
+            // SAFETY: the socket is open for the call, and the input is a
+            // BOOL the size given; nothing comes back and nothing overlaps.
+            let failed = unsafe {
+                WSAIoctl(
+                    socket,
+                    control,
+                    Some((&raw const off).cast()),
+                    size_of::<u32>() as u32,
+                    None,
+                    0,
+                    &raw mut returned,
+                    None,
+                    None,
+                )
+            } != 0;
+            if failed {
+                tracing::debug!(name, "UDP keeps reporting ICMP errors to receives");
+                quiet = false;
+            }
+        }
+        quiet
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = udp;
+        true
+    }
+}
+
+/// A media socket's receive, with what doesn't end the connection passed
+/// over as `None`: an ICMP error for an earlier packet, which Windows hands
+/// to the next receive, or a datagram too large for the buffer, which
+/// Windows fails where other systems cut it. Either costs one packet at
+/// most, as loss on the path does.
+pub(crate) fn received(result: std::io::Result<usize>) -> std::io::Result<Option<usize>> {
+    match result {
+        Ok(length) => Ok(Some(length)),
+        Err(error) if passing(&error) => {
+            tracing::debug!(%error, "a media socket passed over a receive error");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Errors a media socket carries on after, receiving or sending.
+fn passing(error: &std::io::Error) -> bool {
+    /// WSAEMSGSIZE and WSAENETRESET.
+    #[cfg(windows)]
+    const PASSING: [i32; 2] = [10040, 10052];
+    #[cfg(not(windows))]
+    const PASSING: [i32; 0] = [];
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionRefused
+    ) || error
+        .raw_os_error()
+        .is_some_and(|code| PASSING.contains(&code))
+}
+
 /// Sends a media packet, or drops it when the system's buffers are full:
 /// as on a congested path, viewers ask for it again or the next keyframe
 /// makes up for it. Windows fails a send to a full buffer (WSAENOBUFS)
 /// where other systems wait, and taking that as the end of the
-/// connection dropped a stream and the call with it. Whether it was sent.
+/// connection dropped a stream and the call with it. An ICMP error for an
+/// earlier packet, which a send may report too, drops only this one.
+/// Whether it was sent.
 pub(crate) async fn send_media(udp: &UdpSocket, packet: &[u8]) -> std::io::Result<bool> {
     match udp.send(packet).await {
         Ok(_) => Ok(true),
-        Err(error) if buffers_full(&error) => Ok(false),
+        Err(error) if buffers_full(&error) || passing(&error) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -730,6 +816,32 @@ fn buffers_full(error: &std::io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn icmp_errors_and_oversized_datagrams_pass() {
+        use std::io::{Error, ErrorKind};
+        for passing in [ErrorKind::ConnectionReset, ErrorKind::ConnectionRefused] {
+            assert_eq!(super::received(Err(Error::from(passing))).unwrap(), None);
+        }
+        #[cfg(windows)]
+        for code in [10040, 10052] {
+            assert_eq!(
+                super::received(Err(Error::from_raw_os_error(code))).unwrap(),
+                None
+            );
+        }
+        assert_eq!(super::received(Ok(12)).unwrap(), Some(12));
+        assert!(super::received(Err(Error::from(ErrorKind::NotConnected))).is_err());
+    }
+
+    /// Windows takes both settings that keep ICMP errors from receives. A
+    /// loopback test can't show those errors: this machine's firewall keeps
+    /// back the "port unreachable" a closed local port would answer with.
+    #[tokio::test]
+    async fn media_sockets_stop_hearing_icmp_errors() {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        assert!(super::quiet_resets(&udp));
+    }
+
     #[test]
     fn a_full_buffer_drops_the_packet() {
         assert!(super::buffers_full(&std::io::Error::from(std::io::ErrorKind::WouldBlock)));

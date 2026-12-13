@@ -172,6 +172,31 @@ VOICE_SERVER_UPDATE, which the call follows as it follows any move. The
 call holds the session only weakly for this, so a call never keeps a
 session going.
 
+A connection that gives up (close code 4006 or 4014, more than three drops
+within a minute, or a resume and a new connection that both fail) ends, but
+the call waits for the next server rather than ending with it: Discord may
+close the old connection with 4014 before it names the server it moved the
+call to. If no move comes within 5 seconds and Discord still lists this
+account in the channel, the call joins the channel again and connects to the
+server Discord gives, as Discord's client reconnects; if Discord took the
+account out, as a moderator's disconnect does, the call ends. When the main
+gateway's session is lost for good, so it identifies again, the call waits
+up to 90 seconds for the new session, shown as "RTC Connecting", then joins
+the channel again on it and says its mute, deafen and camera again, rather
+than ending; a stream it shared ends with the old session.
+
+Joining tries the voice server three times, a second longer each time after
+the first, each failure sending op 5 as a drop does, within the join's 35
+second deadline.
+
+On Windows, a UDP socket hands an ICMP "port unreachable" or "TTL expired"
+for an earlier packet to its next receive as an error. Media sockets turn
+that off (`SIO_UDP_CONNRESET`, `SIO_UDP_NETRESET`), as libuv does for
+Discord's client, and pass over any such error that still comes, and a
+datagram too large for the buffer, which Windows fails where other systems
+cut it; either costs a packet at most. Taking them as the end of the
+connection made a call reconnect, and ended a stream for everyone watching.
+
 Before it selects the protocol, a connection, a call's or a stream's, learns
 its public address and port with UDP address discovery: a 74-byte ask, which
 the voice server answers with them. A lost packet would otherwise end the

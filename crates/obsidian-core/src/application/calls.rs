@@ -373,8 +373,12 @@ impl Application {
             }
             _ => {}
         }
+        // This account's own row follows at once; a moderator's mute holds.
         for participant in &mut self.state.voice.participants {
-            participant.muted = self.state.voice.muted;
+            if participant.local {
+                participant.muted = self.state.voice.muted || participant.server_muted;
+                participant.deafened = self.state.voice.deafened || participant.server_deafened;
+            }
         }
         call_sounds(&before, &self.state.voice)
     }

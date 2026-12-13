@@ -8615,13 +8615,21 @@ const server = Bun.serve<SocketData>({
     if (req.method === "POST" && path === "/_control/voice-move") {
       // Discord moves Alice's call in the server to another voice server: it
       // names the new one, and the old one closes with 4014 once she's there.
+      // With ?close-first the old one closes first, and the new one is named
+      // a moment later, as Discord does too.
       const state = voice.get(ALICE);
       if (!state?.guild) return new Response("Alice isn't in a server's voice channel\n", { status: 409 });
       voiceToken = MOVED_VOICE_TOKEN;
-      for (const ws of sockets) {
-        if (ws.data.session !== state.session) continue;
-        send(ws, 0, { guild_id: state.guild, token: MOVED_VOICE_TOKEN, endpoint: voiceEndpoint(ws) }, "VOICE_SERVER_UPDATE");
-      }
+      const name = () => {
+        for (const ws of sockets) {
+          if (ws.data.session !== state.session) continue;
+          send(ws, 0, { guild_id: state.guild, token: MOVED_VOICE_TOKEN, endpoint: voiceEndpoint(ws) }, "VOICE_SERVER_UPDATE");
+        }
+      };
+      if (url.searchParams.has("close-first")) {
+        for (const ws of voiceSockets) if (!ws.data.stream && ws.data.callKey) ws.close(4014, "Disconnected.");
+        setTimeout(name, 500);
+      } else name();
       return new Response("moved Alice's call\n");
     }
     if (req.method === "POST" && path === "/_control/elsewhere") {
@@ -8757,6 +8765,12 @@ const server = Bun.serve<SocketData>({
     if (req.method === "POST" && path === "/_control/slow") {
       slowMs = Number(await req.text()) || 0;
       return new Response(`history and media take ${slowMs} ms\n`);
+    }
+    if (req.method === "POST" && path === "/_control/gateway-invalidate") {
+      // Op 9, not resumable: the session is gone, and the client identifies
+      // again with a new one, as after a resume that failed.
+      for (const ws of sockets) if (ws.data.identified) send(ws, 9, false);
+      return new Response("invalidated the gateway sessions\n");
     }
     if (req.method === "POST" && path === "/_control/gateway-reconnect") {
       // Discord's op 7: the client should drop the connection and resume.

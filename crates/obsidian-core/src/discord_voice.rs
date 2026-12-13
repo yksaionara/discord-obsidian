@@ -155,7 +155,11 @@ enum SoundEvent {
 /// Joining the call: Discord's voice server, then connecting to it.
 type Joining<'a> = Pin<Box<dyn Future<Output = Result<(VoiceServer, DiscordCall)>> + 'a>>;
 
-/// Connects to the voice server Discord assigned for `channel`.
+/// Connects to the voice server Discord assigned for `channel`. A try that
+/// fails, as when a packet of the handshake or address discovery is lost
+/// on the way, goes again after a moment, up to [`CONNECT_TRIES`], each
+/// telling Discord the connection failed, which may give the call another
+/// voice server, as Discord's client does; the join's deadline still holds.
 fn connect<'a>(
     server: VoiceServer,
     guild: &'a str,
@@ -163,9 +167,48 @@ fn connect<'a>(
     hearing: Arc<Hearing>,
 ) -> Joining<'a> {
     Box::pin(async move {
-        let call = DiscordCall::connect(&server, guild, &channel, hearing).await?;
-        Ok((server, call))
+        let mut tries = 1;
+        loop {
+            match DiscordCall::connect(&server, guild, &channel, hearing.clone()).await {
+                Ok(call) => return Ok((server, call)),
+                Err(error) if tries < CONNECT_TRIES => {
+                    tracing::info!(
+                        error = format!("{error:#}"),
+                        tries,
+                        "couldn't connect to the voice server; trying again"
+                    );
+                    server.ping.ping();
+                    tokio::time::sleep(CONNECT_WAIT * tries).await;
+                    tries += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     })
+}
+
+/// How many times joining tries the voice server, and how much longer each
+/// try after the first waits.
+const CONNECT_TRIES: u32 = 3;
+const CONNECT_WAIT: Duration = Duration::from_secs(1);
+
+/// Joins the call's channel again and moves the call to the voice server
+/// Discord gives: after a new gateway session, whose voice session the old
+/// connection no longer belongs to, or a voice connection lost for good.
+async fn rejoin(
+    discord: &Discord,
+    guild: &str,
+    channel: &str,
+    call: &mut DiscordCall,
+) -> Result<VoiceServer> {
+    let rejoined = async {
+        let server = discord.join(guild, channel).await?;
+        call.move_to(&server, channel).await?;
+        anyhow::Ok(server)
+    };
+    tokio::time::timeout(REJOIN_TIMEOUT, rejoined)
+        .await
+        .map_err(|_| anyhow::anyhow!("rejoining the call took too long"))?
 }
 
 /// Ringing the others for a DM call this account started: whether Discord
@@ -506,6 +549,12 @@ pub(crate) async fn call(
         let mut dropped = false;
         let lost = tokio::time::sleep(MOVE_GRACE);
         tokio::pin!(lost);
+        // The gateway's connection went, and the call ends when `gone` comes
+        // unless it's back by then: the call waits for it, as Discord's
+        // client does, and joins again on the new session.
+        let mut offline = false;
+        let gone = tokio::time::sleep(OFFLINE_GRACE);
+        tokio::pin!(gone);
         loop {
             let talking = capture.as_ref().is_some_and(Capture::talking);
             let participants = discord_participants(
@@ -1123,12 +1172,63 @@ pub(crate) async fn call(
                     dropped = true;
                     lost.as_mut().reset(tokio::time::Instant::now() + MOVE_GRACE);
                 }
-                () = &mut lost, if dropped => {
-                    bail!("Discord voice disconnected. Join again to reconnect.");
+                // Lost for good, and Discord named no other server: the call
+                // joins again once, as Discord's client reconnects, before
+                // it ends. Not while the gateway is gone, which rejoins
+                // when it's back.
+                () = &mut lost, if dropped && !offline => {
+                    // Disconnected by a moderator, or the channel's gone:
+                    // Discord took this account out, and the call ends.
+                    if !listed(&discord_states.borrow(), &channel, &me) {
+                        bail!("Discord voice disconnected. Join again to reconnect.");
+                    }
+                    tracing::info!("the call's voice connection is gone; joining again");
+                    state.phase = Phase::Reconnecting;
+                    snapshots.send_replace(state.clone());
+                    match rejoin(discord, guild, &channel, &mut call).await {
+                        Ok(next) => {
+                            server = next;
+                            dropped = false;
+                            state.phase = Phase::Connected;
+                            discord.set_self(guild, &channel, state.muted, state.deafened, state.camera_phase == CameraPhase::On);
+                            snapshots.send_replace(state.clone());
+                        }
+                        Err(error) => {
+                            tracing::warn!(error = format!("{error:#}"), "could not join the call again");
+                            bail!("Discord voice disconnected. Join again to reconnect.");
+                        }
+                    }
+                }
+                () = &mut gone, if offline => {
+                    bail!("Lost the connection to Discord. Join again when it's back.");
                 }
                 changed = discord_states.changed() => {
-                    if changed.is_err() || discord_states.borrow().status != Status::Online {
+                    if changed.is_err() {
                         bail!("Lost the connection to Discord. Join again when it's back.");
+                    }
+                    let online = discord_states.borrow().status == Status::Online;
+                    if !online && !offline {
+                        tracing::warn!("lost the connection to Discord; the call waits for it");
+                        offline = true;
+                        gone.as_mut().reset(tokio::time::Instant::now() + OFFLINE_GRACE);
+                        state.phase = Phase::Reconnecting;
+                        snapshots.send_replace(state.clone());
+                    } else if online && offline {
+                        offline = false;
+                        tracing::info!("Discord is back; joining the call again");
+                        match rejoin(discord, guild, &channel, &mut call).await {
+                            Ok(next) => {
+                                server = next;
+                                dropped = false;
+                                state.phase = Phase::Connected;
+                                discord.set_self(guild, &channel, state.muted, state.deafened, state.camera_phase == CameraPhase::On);
+                                snapshots.send_replace(state.clone());
+                            }
+                            Err(error) => {
+                                tracing::warn!(error = format!("{error:#}"), "could not join the call again");
+                                bail!("Lost the connection to Discord. Join again when it's back.");
+                            }
+                        }
                     }
                     // A channel made for the call may be named only now.
                     if let Some(name) = call_name(&discord_states.borrow(), guild, &channel)
@@ -1177,6 +1277,11 @@ const ATTENUATION_HOLD: Duration = Duration::from_millis(600);
 const MOVE_GRACE: Duration = Duration::from_secs(5);
 /// How long connecting to the voice server a call moved to may take.
 const MOVE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a call waits for the gateway to come back before it ends:
+/// reconnecting waits up to a minute between tries.
+const OFFLINE_GRACE: Duration = Duration::from_secs(90);
+/// How long joining again may take, Discord's answer and the connection.
+const REJOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Opens the chosen speakers, or the system default if they're gone.
 fn open_discord_speakers(
@@ -1275,7 +1380,7 @@ fn discord_participants(
                 server_muted: member.server_muted,
                 server_deafened: member.server_deafened,
                 speaking: if local {
-                    talking && !state.muted
+                    own_ring(talking, state.muted, member)
                 } else {
                     member
                         .user_id
@@ -1324,6 +1429,12 @@ fn discord_participants(
     participants
 }
 
+/// Whether this account's ring shows: it talks, and neither its own mute
+/// nor a moderator's mute or deafen silences it, as Discord shows it.
+fn own_ring(talking: bool, muted: bool, member: &obsidian_discord::service::VoiceMember) -> bool {
+    talking && !muted && !member.server_muted && !member.server_deafened
+}
+
 /// Shows the call in `channel`, where someone moved this account.
 fn moved_to(state: &mut State, snapshot: &Snapshot, guild: &str, channel: &str) {
     tracing::info!("moved to another voice channel");
@@ -1351,6 +1462,14 @@ fn call_name<'a>(snapshot: &'a Snapshot, guild: &str, channel: &str) -> Option<&
     }
 }
 
+/// Whether Discord lists this account in `channel`.
+fn listed(snapshot: &Snapshot, channel: &str, me: &str) -> bool {
+    snapshot
+        .voice
+        .get(channel)
+        .is_some_and(|members| members.iter().any(|member| member.user_id == me))
+}
+
 /// Whether nobody but this account is in a call.
 fn alone(snapshot: &obsidian_discord::service::Snapshot, channel: &str, me: &str) -> bool {
     snapshot
@@ -1359,4 +1478,31 @@ fn alone(snapshot: &obsidian_discord::service::Snapshot, channel: &str, me: &str
         .into_iter()
         .flatten()
         .all(|member| member.user_id == me)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::own_ring;
+    use obsidian_discord::service::VoiceMember;
+
+    #[test]
+    fn a_moderators_mute_or_deafen_hides_this_accounts_ring() {
+        let member = |server_muted, server_deafened| VoiceMember {
+            user_id: "1".into(),
+            name: "me".into(),
+            avatar: String::new(),
+            muted: server_muted,
+            deafened: server_deafened,
+            server_muted,
+            server_deafened,
+            streaming: false,
+            video: false,
+            elsewhere: false,
+        };
+        assert!(own_ring(true, false, &member(false, false)));
+        assert!(!own_ring(false, false, &member(false, false)));
+        assert!(!own_ring(true, true, &member(false, false)));
+        assert!(!own_ring(true, false, &member(true, false)));
+        assert!(!own_ring(true, false, &member(false, true)));
+    }
 }
