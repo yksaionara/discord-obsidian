@@ -86,6 +86,7 @@ pub(crate) fn pool() -> Option<&'static rayon::ThreadPool> {
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .thread_name(|index| format!("rustcord-video-{index}"))
+            .start_handler(|_| crate::timer::above_normal())
             .build()
             .ok()
     })

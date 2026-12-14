@@ -93,6 +93,20 @@ impl Drop for Resolution {
     }
 }
 
+/// Above-normal priority for the calling thread, for the shared conversion threads
+/// (`video_rgba::pool`): Go Live's encoding thread hands each picture's conversion to them,
+/// and its MMCSS registration doesn't carry over: at normal priority they wait behind a
+/// game that keeps every core busy, and so does every picture of the share.
+pub(crate) fn above_normal() {
+    #[cfg(target_os = "windows")]
+    #[allow(unsafe_code)]
+    {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+        // SAFETY: The pseudo-handle of the calling thread needs no closing.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+    }
+}
+
 /// The calling thread's registration with Windows' multimedia scheduler; reverted on drop.
 pub(crate) struct Realtime {
     #[cfg(target_os = "windows")]

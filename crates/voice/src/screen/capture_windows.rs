@@ -42,6 +42,8 @@ mod audio;
 mod cursor;
 #[path = "duplication_windows.rs"]
 mod duplication;
+#[path = "hdr_windows.rs"]
+mod hdr;
 #[path = "window_windows.rs"]
 mod window;
 

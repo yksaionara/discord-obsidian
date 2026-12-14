@@ -521,6 +521,10 @@ fn encode_loop(
     let mut next_frame = Instant::now();
     let mut latest_frame: Option<RawFrame> = None;
     let mut publisher = Publisher::new(preview.clone());
+    // Pictures encoded since `timed_since` and the time handing them to the encoder took
+    // (converting each, then waiting for the one before), for a log line every ten seconds.
+    let (mut timed, mut encode_time, mut encode_longest) = (0u32, Duration::ZERO, Duration::ZERO);
+    let mut timed_since = Instant::now();
     let mut last_preview: Option<Instant> = None;
     let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
     // Sends what the encoder gave for one picture.
@@ -683,11 +687,24 @@ fn encode_loop(
         // A picture sent before and encoded again (a keyframe for a viewer) is stamped now.
         let captured = if latest_at > last_captured { latest_at } else { now };
         last_captured = captured;
+        let encoding_started = Instant::now();
         let encoded = encoder.encode(
             latest_frame.as_ref().expect("latest screen frame"),
             force_keyframe,
             captured,
         )?;
+        let took = encoding_started.elapsed();
+        (timed, encode_time, encode_longest) = (timed + 1, encode_time + took, encode_longest.max(took));
+        if timed_since.elapsed() >= Duration::from_secs(10) {
+            log::info!(
+                "Go Live: encoded {:.0} pictures a second; handing each to the encoder took {:.1} ms on average, {:.1} at most",
+                f64::from(timed) / timed_since.elapsed().as_secs_f64(),
+                encode_time.as_secs_f64() * 1000.0 / f64::from(timed),
+                encode_longest.as_secs_f64() * 1000.0,
+            );
+            (timed, encode_time, encode_longest) = (0, Duration::ZERO, Duration::ZERO);
+            timed_since = Instant::now();
+        }
         preview.stats.set_engine(encoder.engine());
         if let Some(encoded) = encoded {
             deliver(encoded);

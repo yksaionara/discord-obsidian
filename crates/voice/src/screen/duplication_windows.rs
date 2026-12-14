@@ -9,6 +9,11 @@
 //! portrait comes out of it unturned, and is turned back here. Where it can't be used (a
 //! refusal), Windows Graphics Capture shares the screen.
 //!
+//! It always hands over 8-bit BGRA. A screen in HDR (Windows' "Use HDR", or a game in full
+//! screen showing HDR) comes in half floats and is turned into SDR on the graphics card
+//! (hdr_windows.rs); a picture in any other format is treated as the screen being taken away,
+//! never as the end of the share.
+//!
 //! The screen is found by its name (`\\.\DISPLAY1`), as the earlier Discord Obsidian did:
 //! its monitor handle changes when a game in full screen changes its mode.
 //!
@@ -37,7 +42,7 @@ use windows::Win32::{
         },
         Dxgi::{
             Common::{
-                DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90,
+                DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90,
                 DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_SAMPLE_DESC,
             },
             CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_ERROR_WAS_STILL_DRAWING,
@@ -73,7 +78,8 @@ const OPEN_RETRY: Duration = Duration::from_millis(100);
 enum Error {
     /// Windows took it away: the display mode changed (a game in full screen taking the
     /// screen or handing it back), the secure desktop (a UAC prompt, Ctrl+Alt+Del) is up,
-    /// the graphics driver reset. The last picture stays while it's opened again.
+    /// the graphics driver reset, a picture came in a format other than BGRA. The last
+    /// picture stays while it's opened again.
     Lost,
     /// For good: its pictures can't be read, or Windows refuses.
     Failed(&'static str),
@@ -332,6 +338,9 @@ struct Screen {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
+    /// The screen's name, for its SDR brightness, and the HDR picture's conversion once one came.
+    name: [u16; 32],
+    hdr: Option<super::hdr::Hdr>,
     /// Two copies the processor can read, remade when the size changes. A picture is copied
     /// into one while the other, copied a picture earlier, is read: reading the one just
     /// copied waits for the GPU, behind whatever a game has queued, and held a 285 fps game's
@@ -419,6 +428,8 @@ impl Screen {
                     })?;
                     return Ok(Self {
                         monitor: desc.Monitor,
+                        name: desc.DeviceName,
+                        hdr: None,
                         rotation: desc.Rotation,
                         desktop,
                         turned: Vec::new(),
@@ -558,15 +569,32 @@ impl Screen {
         &mut self,
         resource: Option<IDXGIResource>,
     ) -> Result<(ID3D11Texture2D, u32, u32), Error> {
-        let picture: ID3D11Texture2D = resource
+        let mut picture: ID3D11Texture2D = resource
             .and_then(|resource| resource.cast().ok())
             .ok_or(Error::Lost)?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `desc` is the description type the call fills in.
         unsafe { picture.GetDesc(&mut desc) };
-        // Desktop Duplication always hands out 8-bit BGRA, whatever the display mode.
+        // A screen in HDR, whatever it's asked for: drawn as BGRA first.
+        if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+            if self.hdr.is_none() {
+                self.hdr = super::hdr::Hdr::new(&self.device, super::hdr::sdr_white(&self.name));
+            }
+            let hdr = self.hdr.as_mut().ok_or(Error::Lost)?;
+            picture = hdr
+                .convert(&self.device, &self.context, &picture, (desc.Width, desc.Height))
+                .ok_or(Error::Lost)?;
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        }
+        // Any other format: opened again, the game's window standing in if it keeps coming
+        // (`run`).
         if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-            return Err(Error::Failed("the screen's picture format is not BGRA"));
+            // Once per format, so the log says which.
+            static LAST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+            if LAST.swap(desc.Format.0, Ordering::Relaxed) != desc.Format.0 {
+                log::info!("Go Live: the screen gave a picture in DXGI format {}, not BGRA; opening it again", desc.Format.0);
+            }
+            return Err(Error::Lost);
         }
         let (width, height) = (desc.Width, desc.Height);
         let slot = self.newest.map_or(0, |newest| 1 - newest);
@@ -664,6 +692,7 @@ fn turn(source: &[u8], stride: usize, width: u32, height: u32, quarters: u8, out
 #[cfg(test)]
 mod tests {
     use super::*;
+
 
     /// A lost screen is opened again soon, then less often while it stays away, as the
     /// earlier Discord Obsidian did; with the game's window standing in, every 2 s.
