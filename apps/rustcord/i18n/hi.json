@@ -3657,5 +3657,11 @@
   "Share Stream Audio": "स्ट्रीम ऑडियो शेयर करें",
   "Stream options": "स्ट्रीम विकल्प",
   "Add to Favourites": "पसंदीदा में जोड़ें",
-  "Remove from Favourites": "पसंदीदा से हटाएँ"
+  "Remove from Favourites": "पसंदीदा से हटाएँ",
+  "Download": "डाउनलोड करें",
+  "Save File": "फ़ाइल सेव करें",
+  "Saved {name}.": "{name} सेव हो गई।",
+  "Couldn't download {name}: {e}": "{name} डाउनलोड नहीं हो सकी: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} एक फ़ोल्डर है। भेजने के लिए इसे ZIP करें।",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "आपका माइक्रोफ़ोन या स्पीकर नहीं खुल सका ({why})। आप अभी भी कॉल में हैं, और Discord Obsidian कोशिश करता रहेगा।"
 }

@@ -1191,14 +1191,27 @@ impl RustCord {
     }
 
     pub fn add_upload_paths(&mut self, channel: Id, paths: Vec<PathBuf>) {
+        /// Pictures up to this size are read for their preview; bigger ones
+        /// (and every other file) are read while they're sent.
+        const PREVIEW_MAX: u64 = 16 * 1024 * 1024;
         for path in paths {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-            // Pictures are read for their preview; anything else is read
-            // while it's sent.
-            let read = if is_image_name(&name) {
+            let meta = match std::fs::metadata(&path) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.toast(crate::i18n::trf("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]), true);
+                    continue;
+                }
+            };
+            // (Discord takes files, not folders: it would fail once sent.)
+            if meta.is_dir() {
+                self.toast(crate::i18n::trf("{name} is a folder. Zip it to send it.", &[("name", &name)]), true);
+                continue;
+            }
+            let read = if is_image_name(&name) && meta.len() <= PREVIEW_MAX {
                 std::fs::read(&path).map(|b| (b.len() as u64, discord::model::UploadData::Memory(b.into())))
             } else {
-                std::fs::metadata(&path).map(|m| (m.len(), discord::model::UploadData::Disk(path.clone())))
+                Ok((meta.len(), discord::model::UploadData::Disk(path.clone())))
             };
             match read {
                 Ok((size, data)) => self.add_upload(channel, name, data, size),

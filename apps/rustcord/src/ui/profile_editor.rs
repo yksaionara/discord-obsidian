@@ -206,7 +206,7 @@ impl ProfileEditor {
         self.sending.as_ref().is_some_and(|s| s.tag() == tag)
     }
 
-    fn unsaved(&self) -> bool {
+    pub(crate) fn unsaved(&self) -> bool {
         self.key.is_some() && (self.draft != self.original || self.sending.is_some())
     }
 

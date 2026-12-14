@@ -42,6 +42,9 @@ pub enum Command {
     OpenDm(Id),
     /// Download a file (audio attachments).
     FetchBytes(String),
+    /// A file card's Download: ask where (the save dialog), then stream the
+    /// attachment there.
+    SaveAttachment { url: String, name: String },
     /// Change status / custom status live (op 3) and save it to the account.
     /// `emoji`: the custom status's emoji as presence carries it
     /// (`presence::status_emoji`).
@@ -218,7 +221,8 @@ pub enum Event {
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
     Messages { channel: Id, before: Option<Id>, result: Result<Vec<Message>, String> },
-    SendFailed { channel: Id, nonce: String, error: String },
+    /// A message Discord didn't take; its files come back to be sent again.
+    SendFailed { channel: Id, nonce: String, error: String, uploads: Vec<discord::model::Upload> },
     /// Discord wants a captcha solved before it takes this friend request.
     FriendCaptcha { user: Id, challenge: crate::captcha_view::Challenge, stranger: bool },
     /// Discord wants a captcha solved before it takes this friend request by username.
@@ -386,7 +390,7 @@ impl Emitter {
                 | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE"
                 | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE"
                 | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE"
-                | "RELATIONSHIP_REMOVE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" => Some(100),
+                | "RELATIONSHIP_REMOVE" | "USER_UPDATE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" => Some(100),
                 n if n.starts_with("MESSAGE_REACTION") => Some(100),
                 // PRESENCE_UPDATE, GUILD_MEMBER_UPDATE, SESSIONS_REPLACE,
                 // settings, role and emoji changes…
@@ -640,11 +644,12 @@ async fn send_queue(mut rx: UnboundedReceiver<SendJob>) {
 async fn send_message(http: &Http, msg: OutgoingMessage, em: &Emitter) {
     let Err(e) = http.send_message(&msg).await else { return };
     let error = format!("{e:#}");
-    // Once per message, and not for uploads, whose files would have to be sent again.
+    // Once per message. A message with files sends them again with the answer
+    // (Discord often asks in a new DM, files or not).
     match crate::captcha_view::Challenge::from_error(&error) {
-        Some(challenge) if msg.captcha.is_none() && msg.uploads.is_empty() => em.emit(Event::SendCaptcha { msg: Box::new(msg), challenge }),
-        Some(_) => em.emit(Event::SendFailed { channel: msg.channel_id, nonce: msg.nonce, error: crate::i18n::tr("Discord wants a captcha for this message, and Discord Obsidian couldn't complete it. Try again, or send it once from Discord itself.").into() }),
-        None => em.emit(Event::SendFailed { channel: msg.channel_id, nonce: msg.nonce, error }),
+        Some(challenge) if msg.captcha.is_none() => em.emit(Event::SendCaptcha { msg: Box::new(msg), challenge }),
+        Some(_) => em.emit(Event::SendFailed { channel: msg.channel_id, nonce: msg.nonce, error: crate::i18n::tr("Discord wants a captcha for this message, and Discord Obsidian couldn't complete it. Try again, or send it once from Discord itself.").into(), uploads: msg.uploads }),
+        None => em.emit(Event::SendFailed { channel: msg.channel_id, nonce: msg.nonce, error, uploads: msg.uploads }),
     }
 }
 
@@ -1778,6 +1783,20 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     match http.open_dm(user).await {
                         Ok(v) => em.emit(Event::DmOpened(v)),
                         Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't open DM: {e}", &[("e", &e)]))),
+                    }
+                });
+            }
+            Command::SaveAttachment { url, name } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    // (The dialog waits on a thread of its own, not the network's.)
+                    let title = crate::i18n::tr("Save File").to_string();
+                    let picked = tokio::task::spawn_blocking(move || rfd::FileDialog::new().set_title(title).set_file_name(name).save_file()).await.ok().flatten();
+                    let Some(path) = picked else { return };
+                    let shown = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    match http.download_to(&url, &path).await {
+                        Ok(_) => em.emit(Event::Info(crate::i18n::trf("Saved {name}.", &[("name", &shown)]))),
+                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't download {name}: {e}", &[("name", &shown), ("e", &format!("{e:#}"))]))),
                     }
                 });
             }

@@ -46,7 +46,8 @@ pub fn call_input_level_db() -> f32 {
     f32::from_bits(CALL_INPUT_LEVEL.load(Ordering::Relaxed))
 }
 
-/// Six seconds of reopen attempts before an initial device failure fails the call.
+/// Six seconds of reopen attempts before an initial device failure is reported (the call
+/// goes on without audio, retrying every `RECOVERY_PATIENCE`).
 /// Once a call is live, a missing device never ends it: a headset can sleep or switch
 /// Bluetooth profiles for minutes, and the person stays in the channel.
 const MAX_RECOVERY_ATTEMPTS: u8 = 24;
@@ -134,7 +135,8 @@ pub(crate) struct Audio {
 }
 impl Audio {
     /// Start the device worker. Devices stay closed until `set_ready(true)`.
-    /// `fail` is called once if audio cannot be opened at all for this call.
+    /// `fail` is called once if audio cannot be opened for this call; the call goes on
+    /// without it and the devices are retried until they open.
     pub fn start(
         capture: mpsc::SyncSender<Frame>,
         playback: mpsc::Receiver<Frame>,
@@ -371,7 +373,15 @@ fn worker(
                         continue;
                     }
                     fail(error);
-                    break;
+                    if loopback {
+                        break;
+                    }
+                    // A call keeps its place in the channel without devices, as in
+                    // Discord: told once, it then waits for the device like a live call.
+                    opened_once = true;
+                    recovery_attempts = 0;
+                    std::thread::park_timeout(RECOVERY_PATIENCE);
+                    continue;
                 }
             }
         }
@@ -829,18 +839,24 @@ fn select_output_config<I: Iterator<Item = cpal::SupportedStreamConfigRange>>(
     default: impl FnOnce() -> Result<cpal::SupportedStreamConfig, &'static str>,
     supported: impl FnOnce() -> Result<I, &'static str>,
 ) -> Result<cpal::SupportedStreamConfig, &'static str> {
-    if native_mix {
-        return checked(default()?);
+    // A mix format the call can't use (24-bit packed samples, more than eight channels)
+    // isn't the end: the device's other formats are tried, as elsewhere.
+    let native = default().and_then(checked);
+    if native_mix && native.is_ok() {
+        return native;
     }
-    supported()?
+    if native_mix && let Err(error) = &native {
+        log::info!("voice audio: the speaker's mix format can't be used ({error}); trying its other formats");
+    }
+    let Ok(supported) = supported() else { return native };
+    supported
         .take(64)
         .filter(|config| {
             (1..=8).contains(&config.channels()) && supported_format(config.sample_format())
         })
         .filter_map(|config| config.try_with_sample_rate(48_000))
         .min_by_key(|config| config.channels())
-        .map(Ok)
-        .unwrap_or_else(|| checked(default()?))
+        .map_or(native, Ok)
 }
 fn checked(
     config: cpal::SupportedStreamConfig,
@@ -1516,6 +1532,14 @@ mod tests {
             )
             .is_err()
         );
+        // A mix format the call can't use falls back to one the device also offers.
+        let fallback = select_output_config(
+            true,
+            || Ok(default(2, 48_000, SampleFormat::I24)),
+            || Ok([range(2, 44_100, 48_000, SampleFormat::F32)].into_iter()),
+        )
+        .unwrap();
+        assert_eq!((fallback.channels(), fallback.sample_rate(), fallback.sample_format()), (2, 48_000, SampleFormat::F32));
         let voice = select_output_config(
             false,
             || Ok(default(2, 44_100, SampleFormat::I24)),

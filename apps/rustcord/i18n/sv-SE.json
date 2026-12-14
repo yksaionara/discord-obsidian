@@ -3623,5 +3623,11 @@
   "Share Stream Audio": "Dela streamens ljud",
   "Stream options": "Streamalternativ",
   "Add to Favourites": "Lägg till i favoriter",
-  "Remove from Favourites": "Ta bort från favoriter"
+  "Remove from Favourites": "Ta bort från favoriter",
+  "Download": "Ladda ned",
+  "Save File": "Spara fil",
+  "Saved {name}.": "{name} har sparats.",
+  "Couldn't download {name}: {e}": "Kunde inte ladda ned {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} är en mapp. Zippa den för att skicka den.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Kunde inte öppna din mikrofon eller dina högtalare ({why}). Du är fortfarande i samtalet och Discord Obsidian fortsätter att försöka."
 }

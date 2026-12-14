@@ -382,6 +382,23 @@ pub struct VoiceFlags {
     pub video: bool,
 }
 
+/// Whether two copies of a user look the same wherever they're drawn.
+fn same_look(a: &User, b: &User) -> bool {
+    let decoration = |u: &User| u.avatar_decoration_data.as_ref().map(|d| d.asset.clone());
+    a.avatar == b.avatar && a.global_name == b.global_name && a.username == b.username && decoration(a) == decoration(b)
+}
+
+/// Give `old` (a copy kept in a message, a DM or a list) how `new` looks.
+fn take_look(old: &mut User, new: &User) {
+    old.username.clone_from(&new.username);
+    old.global_name.clone_from(&new.global_name);
+    old.avatar.clone_from(&new.avatar);
+    old.avatar_decoration_data.clone_from(&new.avatar_decoration_data);
+    old.primary_guild.clone_from(&new.primary_guild);
+    old.collectibles.clone_from(&new.collectibles);
+    old.display_name_styles.clone_from(&new.display_name_styles);
+}
+
 fn parse_presence(v: &Value) -> Option<(Id, Presence)> {
     let id = Id::from_value(&v["user"]["id"]).or_else(|| Id::from_value(&v["user_id"]))?;
     let status = v["status"].as_str().unwrap_or("offline").to_string();
@@ -2102,10 +2119,58 @@ impl Store {
     pub fn presence_update(&mut self, v: &Value) {
         if let Ok(u) = User::deserialize(&v["user"]) {
             if !u.username.is_empty() && Some(u.id) != self.me_id() {
-                self.users.insert(u.id, u);
+                self.user_changed(u);
             }
         }
         self.put_presence(v);
+    }
+
+    /// USER_UPDATE: your own account changed (a new avatar, name, banner…),
+    /// on this device or another. It shows at once, not after a restart.
+    pub fn user_update(&mut self, v: &Value) {
+        let Ok(u) = User::deserialize(v) else { return };
+        let Some(me) = self.me.as_mut().filter(|me| me.id == u.id && !u.username.is_empty()) else { return };
+        let looks_new = !same_look(me, &u);
+        // (Your Nitro tier comes with READY; keep it if this copy leaves it out.)
+        let premium_type = u.premium_type.or(me.premium_type);
+        *me = User { premium_type, ..u.clone() };
+        if looks_new {
+            self.show_look(&u);
+        }
+        self.users.insert(u.id, u);
+    }
+
+    /// A newer copy of `u`: kept, and when how they look changed since the
+    /// copy kept before (avatar, names, decoration), shown everywhere.
+    pub fn user_changed(&mut self, u: User) {
+        if self.users.get(&u.id).is_some_and(|old| !same_look(old, &u)) {
+            self.show_look(&u);
+        }
+        self.users.insert(u.id, u);
+    }
+
+    /// Put how `u` looks now wherever an older copy of them is drawn: DM
+    /// recipients, loaded messages and member lists. Only that (rare)
+    /// change walks them.
+    fn show_look(&mut self, u: &User) {
+        for ch in self.channels.values_mut() {
+            for r in ch.recipients.iter_mut().filter(|r| r.id == u.id) {
+                take_look(r, u);
+            }
+        }
+        for msgs in self.messages.values_mut() {
+            for m in msgs.list.iter_mut().filter(|m| m.author.id == u.id) {
+                take_look(&mut m.author, u);
+            }
+        }
+        for list in self.member_lists.values_mut() {
+            for item in list.items.iter_mut().flatten() {
+                match item {
+                    ListItem::Member { user, .. } if user.id == u.id => take_look(user, u),
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Someone has a presence per shared server plus one as a friend, and
@@ -2512,6 +2577,33 @@ mod tests {
 
     /// A friend nickname names them in DMs and group DMs (channel names,
     /// authors, typing) and never in a server, where the server nickname rules.
+    #[test]
+    fn a_new_avatar_shows_everywhere_without_a_restart() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), username: "me".into(), avatar: Some("old".into()), premium_type: Some(2), ..Default::default() });
+        store.add_private_channel(&json!({ "id": "100", "type": 1, "recipients": [{ "id": "2", "username": "pat", "avatar": "pat-old" }] }));
+        store.messages.entry(Id(100)).or_default().loaded = true;
+        for (id, author) in [("10", "1"), ("11", "2")] {
+            let m = json!({ "id": id, "channel_id": "100", "content": "hi", "author": { "id": author, "username": if author == "1" { "me" } else { "pat" }, "avatar": if author == "1" { "old" } else { "pat-old" } } });
+            store.insert_message(Message::deserialize(&m).unwrap());
+        }
+        let avatar = |store: &Store, msg: u64| store.message(Id(100), Id(msg)).and_then(|m| m.author.avatar.clone());
+        // Your own, changed on another device: USER_UPDATE.
+        store.user_update(&json!({ "id": "1", "username": "me", "avatar": "new" }));
+        let me = store.me.as_ref().unwrap();
+        assert_eq!((me.avatar.as_deref(), me.premium_type), (Some("new"), Some(2)));
+        assert_eq!(avatar(&store, 10).as_deref(), Some("new"));
+        // Someone else's: the presence that carries their new look.
+        store.presence_update(&json!({ "user": { "id": "2", "username": "pat", "avatar": "pat-old" }, "status": "online" }));
+        assert_eq!(avatar(&store, 11).as_deref(), Some("pat-old"));
+        store.presence_update(&json!({ "user": { "id": "2", "username": "pat", "avatar": "pat-new" }, "status": "online" }));
+        assert_eq!(avatar(&store, 11).as_deref(), Some("pat-new"));
+        assert_eq!(store.channels[&Id(100)].recipients[0].avatar.as_deref(), Some("pat-new"));
+        // (Another account's update isn't yours.)
+        store.user_update(&json!({ "id": "2", "username": "pat", "avatar": "x" }));
+        assert_eq!(store.me.as_ref().unwrap().avatar.as_deref(), Some("new"));
+    }
+
     #[test]
     fn friend_nicknames_show_only_in_dms() {
         let mut store = Store::default();

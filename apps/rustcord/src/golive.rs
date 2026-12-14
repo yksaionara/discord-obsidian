@@ -741,7 +741,8 @@ impl RustCord {
             seq: 0,
             size: (16, 9),
             volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v.min(max) / 100.0),
-            muted: false,
+            // Muted last time: their next stream starts muted too.
+            muted: self.voice_ui.prefs.stream_mutes.contains(&streamer.0),
             zoom: Zoom::default(),
             fullscreen: false,
             viewers: Vec::new(),
@@ -1190,12 +1191,22 @@ impl RustCord {
     }
 
     /// Discord's Mute Stream: `streamer`'s sound off, or back at its volume.
+    /// Mute or unmute `streamer`'s stream; remembered for their next one,
+    /// like the volume.
     pub fn toggle_watch_mute(&mut self, streamer: Id) {
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
         w.muted = !w.muted;
         if let Some(h) = &w.handle {
             h.set_volume(if w.muted { 0.0 } else { w.volume });
         }
+        let muted = w.muted;
+        let mutes = &mut self.voice_ui.prefs.stream_mutes;
+        if muted {
+            mutes.insert(streamer.0);
+        } else {
+            mutes.remove(&streamer.0);
+        }
+        self.voice_ui.changed();
     }
 
     pub fn watch_is_muted(&self, streamer: Id) -> bool {
@@ -1228,13 +1239,14 @@ impl RustCord {
             h.set_volume(w.volume);
         }
         let percent = w.volume * 100.0;
+        let unmuted = self.voice_ui.prefs.stream_mutes.remove(&streamer.0);
         let volumes = &mut self.voice_ui.prefs.stream_volumes;
         if (percent - 100.0).abs() < 0.5 {
             volumes.remove(&streamer.0);
         } else {
             volumes.insert(streamer.0, percent);
         }
-        if save {
+        if save || unmuted {
             self.voice_ui.changed();
         }
     }

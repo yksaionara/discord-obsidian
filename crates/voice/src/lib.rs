@@ -76,7 +76,7 @@ mod hpke_sha3;
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use tokio::sync::{oneshot, watch};
 use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
@@ -147,6 +147,9 @@ pub enum VoiceEvent {
     UserLeft(u64),
     /// Voice gateway heartbeat round trip in milliseconds.
     Ping(u32),
+    /// Your microphone and speakers couldn't be opened (why). The call goes on without
+    /// them and they're retried until Windows offers them again. Sent once per call.
+    AudioUnavailable(&'static str),
     /// Where connecting stands, for the log and the status line: "connecting" (opening the
     /// voice WebSocket), "discovering" (UDP address discovery), "securing" (transport key
     /// received, DAVE group negotiation), "waiting for a peer" (secured, alone in the
@@ -333,13 +336,12 @@ impl VoiceHandle {
         let (playback, playback_receive) = mpsc::sync_channel(audio::QUEUE);
         let (controls, control_receive) = watch::channel(Controls::default());
         let (camera_send, camera_receive) = mpsc::channel();
-        let shared = Arc::new_cyclic(|weak: &Weak<Shared>| {
-            let weak = weak.clone();
+        let events = Events::new(move |event| on_event(event));
+        let shared = Arc::new({
+            // No devices doesn't end the call (Discord stays in the channel too): say so.
+            let audio_events = events.clone();
             let audio = audio::Audio::start(capture_send, playback_receive, move |error| {
-                if let Some(shared) = weak.upgrade() {
-                    let _ = shared.failure.set(error);
-                    shared.stop();
-                }
+                audio_events.emit(VoiceEvent::AudioUnavailable(error));
             });
             let failure = OnceLock::new();
             let audio = audio.map_err(|error| failure.set(error)).ok();
@@ -360,7 +362,6 @@ impl VoiceHandle {
             session: Zeroizing::new(cfg.session_id),
             token: Zeroizing::new(cfg.token),
         };
-        let events = Events::new(move |event| on_event(event));
         let speaking: Arc<Mutex<Vec<u64>>> = Arc::default();
         let media_shared = shared.clone();
         let media_events = events.clone();

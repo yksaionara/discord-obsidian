@@ -3643,5 +3643,11 @@
   "Share Stream Audio": "Yayın Sesini Paylaş",
   "Stream options": "Yayın seçenekleri",
   "Add to Favourites": "Favorilere ekle",
-  "Remove from Favourites": "Favorilerden kaldır"
+  "Remove from Favourites": "Favorilerden kaldır",
+  "Download": "İndir",
+  "Save File": "Dosyayı Kaydet",
+  "Saved {name}.": "{name} kaydedildi.",
+  "Couldn't download {name}: {e}": "{name} indirilemedi: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} bir klasör. Göndermek için ZIP'le.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofonun veya hoparlörlerin açılamadı ({why}). Hâlâ aramadasın ve Discord Obsidian denemeye devam ediyor."
 }

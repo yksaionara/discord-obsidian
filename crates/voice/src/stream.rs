@@ -16,8 +16,8 @@ use crate::{
     PlaybackFrame,
     crypto::{Dave, Encryption, H264_PAYLOAD_TYPE, Identity, MAX_PACKET, MODE, RTX_PAYLOAD_TYPE},
     transport::{
-        PEER_GRACE, UdpFailures, acknowledges, discovery, discovery_request, id, json_send,
-        negotiation_timeout, number, open_socket, public_ip, send, tls_connector,
+        PEER_GRACE, UdpFailures, acknowledges, connect, discovery, discovery_request, id,
+        json_send, negotiation_timeout, number, public_ip, resumable_close, send, tls_connector,
         transient_receive, transition, udp_keepalive,
     },
     video_receive::{
@@ -39,7 +39,7 @@ use std::{
 };
 use tokio::{
     net::UdpSocket,
-    time::{Instant, MissedTickBehavior, timeout},
+    time::{Instant, MissedTickBehavior},
 };
 use tokio_tungstenite::tungstenite::Message;
 use zeroize::Zeroizing;
@@ -478,10 +478,7 @@ pub(crate) async fn run_stream(
         .map(|video| StreamReady::new(video.ready.clone()));
     let tls = tls_connector()?;
     emit(StreamStatus::Connecting);
-    let mut ws = timeout(Duration::from_secs(15), open_socket(&url, &tls))
-        .await
-        .map_err(|_| "Stream connection timed out")?
-        .map_err(|_| "Stream connection failed")?;
+    let mut ws = connect(&url, &tls, "Stream connection failed", "Stream connection timed out").await?;
     // Only stream-scoped credentials go to this validated endpoint.
     json_send(
         &mut ws,
@@ -528,6 +525,12 @@ pub(crate) async fn run_stream(
     let mut missed_acks = 0u8;
     let mut awaiting_ack = None;
     let mut seq_ack = -1i64;
+    // As in a call: a signaling socket that dies or goes silent is resumed (opcode 7) on
+    // a new one, keeping the stream's UDP, keys and DAVE group, instead of ending the
+    // share or the watch. Two resumes in a row without a healthy heartbeat end it.
+    let mut reconnect: Option<&'static str> = None;
+    let mut resuming = false;
+    let mut resume_attempts = 0u8;
     let mut deadline = Some(Instant::now() + Duration::from_secs(90));
     let mut announced = false;
     let mut waiting_announced = false;
@@ -541,6 +544,27 @@ pub(crate) async fn run_stream(
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
+        if let Some(reason) = reconnect.take() {
+            if encryption.is_none() || resume_attempts >= 2 {
+                return Err(reason);
+            }
+            resume_attempts += 1;
+            resuming = true;
+            log::info!("stream: {reason}; resuming (attempt {resume_attempts})");
+            deadline = Some(Instant::now() + Duration::from_secs(30));
+            heartbeat_ms = None;
+            awaiting_ack = None;
+            missed_acks = 0;
+            ws = connect(&url, &tls, "Stream resume failed", "Stream resume timed out").await?;
+            json_send(
+                &mut ws,
+                json!({"op":7,"d":{
+                    "server_id":credentials.server.to_string(),"session_id":credentials.session.as_str(),
+                    "token":credentials.token.as_str(),"seq_ack":seq_ack
+                }}),
+            )
+            .await?;
+        }
         // A transition must discard the rest of an access unit encrypted with the old
         // epoch before any further packet is sent, including between paced batches.
         if !announced
@@ -666,11 +690,15 @@ pub(crate) async fn run_stream(
                     if awaiting_ack.is_some() {
                         missed_acks += 1;
                         if missed_acks >= 2 {
-                            return Err("Discord stream heartbeat was not acknowledged");
+                            reconnect = Some("Discord stream heartbeat was not acknowledged");
+                            continue;
                         }
                     }
                     heartbeat_nonce = heartbeat_nonce.wrapping_add(1);
-                    json_send(&mut ws, json!({"op":3,"d":{"t":heartbeat_nonce,"seq_ack":seq_ack}})).await?;
+                    if json_send(&mut ws, json!({"op":3,"d":{"t":heartbeat_nonce,"seq_ack":seq_ack}})).await.is_err() {
+                        reconnect = Some("Discord stream connection lost");
+                        continue;
+                    }
                     awaiting_ack = Some(heartbeat_nonce);
                     heartbeat_sent = now;
                     heartbeat_at = now + Duration::from_millis(interval);
@@ -964,8 +992,23 @@ pub(crate) async fn run_stream(
             }
             event = ws.next() => {
                 let event = match event {
+                    // A server restart, a crash (4015) or a closure without a code keeps
+                    // the stream session; the voice-range codes end it.
+                    Some(Ok(Message::Close(frame))) => match frame.map(|frame| u16::from(frame.code)) {
+                        Some(code) if !resumable_close(code) => {
+                            log::info!("stream: Discord closed the connection ({code})");
+                            return Err("Discord stream connection closed");
+                        }
+                        _ => {
+                            reconnect = Some("Discord stream connection closed");
+                            continue;
+                        }
+                    },
                     Some(Ok(event)) => event,
-                    _ => return Err("Discord stream connection lost"),
+                    _ => {
+                        reconnect = Some("Discord stream connection lost");
+                        continue;
+                    }
                 };
                 if signal_window.elapsed() > Duration::from_secs(1) {
                     signal_window = Instant::now();
@@ -998,7 +1041,20 @@ pub(crate) async fn run_stream(
                                     }
                                     awaiting_ack = None;
                                     missed_acks = 0;
+                                    // A healthy resumed socket renews the resume budget.
+                                    if !resuming {
+                                        resume_attempts = 0;
+                                    }
                                 }
+                            }
+                            // Resumed: everything else carries on as it was.
+                            9 => {
+                                if !resuming {
+                                    return Err("Unexpected stream resumption");
+                                }
+                                log::info!("stream: resumed");
+                                resuming = false;
+                                deadline = None;
                             }
                             2 => {
                                 if udp.is_some() {

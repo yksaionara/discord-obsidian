@@ -438,7 +438,7 @@ pub(crate) async fn open_socket(
 }
 /// Open the voice WebSocket, retrying with backoff: a refused, reset or timed-out attempt
 /// is often a momentary network change. `failed`/`timed_out` name the final outcome.
-async fn connect(
+pub(crate) async fn connect(
     url: &str,
     tls: &Connector,
     failed: &'static str,
@@ -594,7 +594,7 @@ pub(crate) fn acknowledges(awaiting: Option<u64>, missed: u8, nonce: Option<u64>
 /// Close codes after which the voice session survives and Discord expects a resume: 4015
 /// (voice server crashed) and every code outside the voice range (1000-3999: server
 /// restarts, drains and abnormal closures), as discord.js does.
-fn resumable_close(code: u16) -> bool {
+pub(crate) fn resumable_close(code: u16) -> bool {
     code == 4015 || code < 4000
 }
 /// Terminal voice WebSocket close codes, named for the `Disconnected` reason.

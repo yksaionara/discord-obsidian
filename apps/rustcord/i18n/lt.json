@@ -3652,5 +3652,11 @@
   "Share Stream Audio": "Bendrinti transliacijos garsą",
   "Stream options": "Transliacijos parinktys",
   "Add to Favourites": "Pridėti prie mėgstamiausių",
-  "Remove from Favourites": "Pašalinti iš mėgstamiausių"
+  "Remove from Favourites": "Pašalinti iš mėgstamiausių",
+  "Download": "Atsisiųsti",
+  "Save File": "Įrašyti failą",
+  "Saved {name}.": "{name} įrašytas.",
+  "Couldn't download {name}: {e}": "Nepavyko atsisiųsti {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} yra aplankas. Suarchyvuok jį į ZIP, kad išsiųstum.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nepavyko atidaryti mikrofono ar garsiakalbių ({why}). Vis dar esi skambutyje, o Discord Obsidian toliau bando."
 }

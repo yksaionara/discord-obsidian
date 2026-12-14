@@ -3662,5 +3662,11 @@
   "Share Stream Audio": "Транслювати звук",
   "Stream options": "Параметри трансляції",
   "Add to Favourites": "Додати до улюблених",
-  "Remove from Favourites": "Видалити з улюблених"
+  "Remove from Favourites": "Видалити з улюблених",
+  "Download": "Завантажити",
+  "Save File": "Зберегти файл",
+  "Saved {name}.": "{name} збережено.",
+  "Couldn't download {name}: {e}": "Не вдалося завантажити {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} — це тека. Запакуйте її в ZIP, щоб надіслати.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Не вдалося відкрити мікрофон або динаміки ({why}). Ви досі в дзвінку, і Discord Obsidian продовжує пробувати."
 }

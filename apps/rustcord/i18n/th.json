@@ -3654,5 +3654,11 @@
   "Share Stream Audio": "แชร์เสียงของสตรีม",
   "Stream options": "ตัวเลือกสตรีม",
   "Add to Favourites": "เพิ่มในรายการโปรด",
-  "Remove from Favourites": "ลบออกจากรายการโปรด"
+  "Remove from Favourites": "ลบออกจากรายการโปรด",
+  "Download": "ดาวน์โหลด",
+  "Save File": "บันทึกไฟล์",
+  "Saved {name}.": "บันทึก {name} แล้ว",
+  "Couldn't download {name}: {e}": "ดาวน์โหลด {name} ไม่ได้: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} เป็นโฟลเดอร์ บีบอัดเป็น ZIP เพื่อส่ง",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "เปิดไมโครโฟนหรือลำโพงของคุณไม่ได้ ({why}) คุณยังอยู่ในการโทร และ Discord Obsidian จะพยายามต่อไป"
 }

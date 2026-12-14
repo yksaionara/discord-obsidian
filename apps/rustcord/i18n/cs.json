@@ -3637,5 +3637,11 @@
   "Share Stream Audio": "Sdílet zvuk streamu",
   "Stream options": "Možnosti streamu",
   "Add to Favourites": "Přidat do oblíbených",
-  "Remove from Favourites": "Odebrat z oblíbených"
+  "Remove from Favourites": "Odebrat z oblíbených",
+  "Download": "Stáhnout",
+  "Save File": "Uložit soubor",
+  "Saved {name}.": "{name} uloženo.",
+  "Couldn't download {name}: {e}": "{name} se nepodařilo stáhnout: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} je složka. Pro odeslání ji zabal do ZIP.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofon nebo reproduktory nešlo otevřít ({why}). Stále jsi v hovoru a Discord Obsidian to dál zkouší."
 }

@@ -20,6 +20,8 @@ use eframe::egui::{
 pub enum UiAction {
     /// The star on a picture or video: into (or out of) your favourite GIFs.
     FavoriteMedia(discord::settings_proto::FavoriteGif),
+    /// A file's Download button: save the attachment where you choose.
+    SaveAttachment { url: String, name: String },
     /// The DM start header's Add Friend / Accept (true), Remove Friend / Unblock (false).
     Relationship { user: Id, add: bool },
     Block(Id),
@@ -817,6 +819,21 @@ fn menu_separator(ui: &mut Ui, t: &crate::style::Theme) {
     super::ctx_separator(ui, t);
 }
 
+/// Discord's download icon at the right end of a file card (24 px, muted,
+/// brighter under the pointer). True when clicked.
+fn download_button(ui: &mut Ui, t: &crate::style::Theme, id: egui::Id) -> bool {
+    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+        let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let c = if resp.hovered() { t.interactive_hover } else { t.interactive_normal };
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(20.0), c);
+        let tip = crate::i18n::tr("Download");
+        super::a11y(&resp, egui::WidgetType::Button, tip);
+        resp.on_hover_text(tip).clicked()
+    })
+    .inner
+}
+
 /// A pending upload: preview, name, size and a trash button that overhangs
 /// the top-right corner (Serein's design).
 fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload) -> bool {
@@ -1390,6 +1407,7 @@ impl RustCord {
         match action {
             UiAction::CopyMessageId(msg) => self.ctx.copy_text(msg.to_string()),
             UiAction::FavoriteMedia(gif) => self.favorite_media(gif),
+            UiAction::SaveAttachment { url, name } => self.backend.send(crate::backend::Command::SaveAttachment { url, name }),
             UiAction::CopyMessageLink { channel, msg } => self.copy_link(channel, msg),
             UiAction::MarkUnread { channel, msg } => self.mark_unread(channel, msg),
             UiAction::TogglePin { channel, msg } => {
@@ -2625,6 +2643,9 @@ impl RustCord {
                         ui.add(egui::Hyperlink::from_label_and_url(RichText::new(&a.filename).size(16.0).color(t.text_link), &a.url)).on_hover_cursor(CursorIcon::PointingHand);
                         ui.label(RichText::new(human_size(a.size)).size(12.0).color(t.text_muted));
                     });
+                    if download_button(ui, t, egui::Id::new(("audio_download", a.id))) {
+                        actions.push(UiAction::SaveAttachment { url: a.url.clone(), name: a.filename.clone() });
+                    }
                 });
                 ui.add_space(4.0);
                 let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
@@ -2835,6 +2856,16 @@ impl RustCord {
                 let poster = format!("{proxy}{}format=webp&width={}&height={}", if proxy.contains('?') { '&' } else { '?' }, w as u32, h as u32);
                 let rect = self.video_box(ui, &a.url, Some(&poster), vec2(w.max(150.0), h.max(80.0)), 8.0, actions);
                 self.favorite_star(ui, rect, &a.url, proxy, true, (w, h), actions);
+                // Discord's download, left of the star.
+                if rect.width() >= 104.0 && rect.height() >= 48.0 && ui.rect_contains_pointer(rect) {
+                    let r = Rect::from_min_size(pos2(rect.right() - 76.0, rect.top() + 6.0), vec2(32.0, 32.0));
+                    let resp = ui.interact(r, egui::Id::new(("video_download", a.id)), Sense::click());
+                    ui.painter().rect_filled(r, 6.0, Color32::from_black_alpha(if resp.hovered() { 210 } else { 150 }));
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(16.0), Color32::WHITE);
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Download")).clicked() {
+                        actions.push(UiAction::SaveAttachment { url: a.url.clone(), name: a.filename.clone() });
+                    }
+                }
             } else if let (Some(waveform), Some(secs)) = (&a.waveform, a.duration_secs) {
                 self.voice_message_card(ui, a, waveform, secs, actions);
             } else if crate::audio::is_audio(&a.filename, a.content_type.as_deref()) {
@@ -2887,6 +2918,9 @@ impl RustCord {
                                 ui.add(egui::Hyperlink::from_label_and_url(RichText::new(&a.filename).size(16.0).color(t.text_link), &a.url)).on_hover_cursor(CursorIcon::PointingHand);
                                 ui.label(RichText::new(human_size(a.size)).size(12.0).color(t.text_muted));
                             });
+                            if download_button(ui, t, egui::Id::new(("file_download", a.id))) {
+                                actions.push(UiAction::SaveAttachment { url: a.url.clone(), name: a.filename.clone() });
+                            }
                         });
                     });
             }

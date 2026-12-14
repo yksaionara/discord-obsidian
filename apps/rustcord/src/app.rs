@@ -1662,20 +1662,20 @@ impl RustCord {
                 log::info!("captcha: Discord wants one for a message to {}", msg.channel_id);
                 // One at a time: a second challenged message fails like before.
                 if let Some(old) = self.captcha.replace(CaptchaPrompt { msg: *msg, friend: None, friend_stranger: false, friend_name: None, server: None, profile_save: false, challenge, view: None, rect: None, error: None }) {
-                    self.send_failed(old.msg.channel_id, &old.msg.nonce);
+                    self.send_failed(old.msg.channel_id, &old.msg.nonce, old.msg.uploads);
                 }
             }
             Event::FriendCaptcha { user, challenge, stranger } => {
                 log::info!("captcha: Discord wants one for a friend request to {user}");
                 if let Some(old) = self.captcha.replace(CaptchaPrompt { msg: Default::default(), friend: Some(user), friend_stranger: stranger, friend_name: None, server: None, profile_save: false, challenge, view: None, rect: None, error: None }) {
-                    self.send_failed(old.msg.channel_id, &old.msg.nonce);
+                    self.send_failed(old.msg.channel_id, &old.msg.nonce, old.msg.uploads);
                 }
             }
             Event::FriendRequestCaptcha { name, challenge } => {
                 log::info!("captcha: Discord wants one for a friend request by username");
                 let prompt = CaptchaPrompt { msg: Default::default(), friend: None, friend_stranger: false, friend_name: Some(name), server: None, profile_save: false, challenge, view: None, rect: None, error: None };
                 if let Some(old) = self.captcha.replace(prompt) {
-                    self.send_failed(old.msg.channel_id, &old.msg.nonce);
+                    self.send_failed(old.msg.channel_id, &old.msg.nonce, old.msg.uploads);
                 }
             }
             Event::AddServer { request, result, captcha } => self.add_server_done(request, result, captcha),
@@ -1695,17 +1695,9 @@ impl RustCord {
             }
             Event::StatusSaved { error } => self.status_saved(error),
             Event::GuildSettingsSaved { guild, error } => self.notify_saved(guild, error),
-            Event::SendFailed { channel, nonce, error } => {
+            Event::SendFailed { channel, nonce, error, uploads } => {
                 log::warn!("send: message to {channel} failed: {error}");
-                if let Some(cm) = self.store.messages.get_mut(&channel) {
-                    for m in cm.list.iter_mut() {
-                        if m.meta.pending && m.nonce_string().as_deref() == Some(nonce.as_str()) {
-                            m.meta.pending = false;
-                            m.meta.failed = true;
-                            m.meta.uploading = 0;
-                        }
-                    }
-                }
+                self.send_failed(channel, &nonce, uploads);
                 self.toast(crate::i18n::trf("Message failed to send: {error}", &[("error", &error)]), true);
             }
             Event::Error(e) => self.toast(e, true),
@@ -2123,7 +2115,26 @@ impl RustCord {
                 if let Some(g) = Id::from_value(&d["guild_id"]) {
                     self.store.remember_member(g, &d);
                 }
+                // (It carries the whole user: a new avatar or name shows now.)
+                let me = self.store.me_id();
+                if let Ok(u) = discord::model::User::deserialize(&d["user"]).map_err(drop).and_then(|u| if !u.username.is_empty() && Some(u.id) != me { Ok(u) } else { Err(()) }) {
+                    self.store.user_changed(u);
+                }
                 self.store.member_update(&d)
+            }
+            // Your account changed (here or on another device): the new avatar,
+            // name or banner shows everywhere at once, not after a restart.
+            "USER_UPDATE" => {
+                self.store.user_update(&d);
+                if let Some(me) = self.store.me.clone() {
+                    self.accounts.update(&me);
+                    // Your profile is read afresh the next time it's shown
+                    // (unless you're in the middle of editing it).
+                    if !self.profile_editor.unsaved() {
+                        self.profiles.retain(|(id, _), _| *id != me.id);
+                        self.profile_requested.retain(|(id, _)| *id != me.id);
+                    }
+                }
             }
             "GUILD_MEMBERS_CHUNK" => {
                 if let Some(g) = Id::from_value(&d["guild_id"]) {
@@ -3502,17 +3513,15 @@ impl RustCord {
             ..Default::default()
         };
 
+        // (The files are in place first: a plugin may rename them.)
+        let pending = self.uploads.remove(&channel).unwrap_or_default();
+        out.uploads = pending.iter().map(|u| discord::model::Upload { filename: u.name.clone(), data: u.data.clone() }).collect();
         if !self.rencord.before_send(&mut out) {
+            self.uploads.insert(channel, pending);
             self.toast(crate::i18n::tr("A Rencord plugin blocked this message."), false);
             return;
         }
-        out.uploads = self
-            .uploads
-            .remove(&channel)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|u| discord::model::Upload { filename: u.name, data: u.data })
-            .collect();
+        drop(pending);
         if out.content.trim().is_empty() && out.uploads.is_empty() {
             return;
         }
@@ -4155,7 +4164,9 @@ pub struct CaptchaPrompt {
 
 impl RustCord {
     /// Mark a pending message as failed (its row turns red with "retry").
-    fn send_failed(&mut self, channel: Id, nonce: &str) {
+    /// A message that wasn't sent: marked failed, and its files go back to
+    /// the message box, so sending again doesn't mean finding them again.
+    fn send_failed(&mut self, channel: Id, nonce: &str, uploads: Vec<discord::model::Upload>) {
         if let Some(cm) = self.store.messages.get_mut(&channel) {
             for m in cm.list.iter_mut() {
                 if m.meta.pending && m.nonce_string().as_deref() == Some(nonce) {
@@ -4164,6 +4175,13 @@ impl RustCord {
                     m.meta.uploading = 0;
                 }
             }
+        }
+        for u in uploads {
+            let size = match &u.data {
+                discord::model::UploadData::Memory(b) => b.len() as u64,
+                discord::model::UploadData::Disk(p) => std::fs::metadata(p).map_or(0, |m| m.len()),
+            };
+            self.add_upload(channel, u.filename, u.data, size);
         }
     }
 
@@ -4275,7 +4293,7 @@ impl RustCord {
                         a.busy = false;
                     }
                 } else {
-                    self.send_failed(prompt.msg.channel_id, &prompt.msg.nonce);
+                    self.send_failed(prompt.msg.channel_id, &prompt.msg.nonce, prompt.msg.uploads);
                 }
             }
         }

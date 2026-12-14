@@ -1543,6 +1543,11 @@ impl RustCord {
                 }
             }
             voice::VoiceEvent::UserJoined(_) | voice::VoiceEvent::UserLeft(_) => {}
+            // No microphone or speakers: the call stays, they're retried.
+            voice::VoiceEvent::AudioUnavailable(why) => {
+                log::warn!("voice: in the call without audio devices: {why}");
+                self.toast(crate::i18n::trf("Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.", &[("why", &why)]), true);
+            }
             voice::VoiceEvent::Disconnected { reason } => {
                 log::info!("voice: disconnected ({reason:?}, call {gen})");
                 match reason {

@@ -3596,5 +3596,11 @@
   "Share Stream Audio": "Del streamlyd",
   "Stream options": "Streamindstillinger",
   "Add to Favourites": "Føj til favoritter",
-  "Remove from Favourites": "Fjern fra favoritter"
+  "Remove from Favourites": "Fjern fra favoritter",
+  "Download": "Download",
+  "Save File": "Gem fil",
+  "Saved {name}.": "{name} er gemt.",
+  "Couldn't download {name}: {e}": "Kunne ikke downloade {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} er en mappe. Zip den for at sende den.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Kunne ikke åbne din mikrofon eller dine højttalere ({why}). Du er stadig i opkaldet, og Discord Obsidian bliver ved med at prøve."
 }

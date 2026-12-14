@@ -3644,5 +3644,11 @@
   "Share Stream Audio": "Chia sẻ âm thanh luồng phát",
   "Stream options": "Tùy chọn luồng phát",
   "Add to Favourites": "Thêm vào mục yêu thích",
-  "Remove from Favourites": "Xóa khỏi mục yêu thích"
+  "Remove from Favourites": "Xóa khỏi mục yêu thích",
+  "Download": "Tải xuống",
+  "Save File": "Lưu tệp",
+  "Saved {name}.": "Đã lưu {name}.",
+  "Couldn't download {name}: {e}": "Không thể tải xuống {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} là một thư mục. Hãy nén ZIP để gửi.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Không thể mở micrô hoặc loa của bạn ({why}). Bạn vẫn đang trong cuộc gọi và Discord Obsidian sẽ tiếp tục thử."
 }

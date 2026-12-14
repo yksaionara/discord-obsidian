@@ -15,7 +15,10 @@ use std::sync::{
     OnceLock,
     atomic::{AtomicU32, AtomicU64},
 };
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
 use tokio_tungstenite::WebSocketStream;
 
 type TestSocket = WebSocketStream<TcpStream>;
@@ -473,8 +476,27 @@ async fn exchange() {
     .expect("The replacement share never became ready");
     assert!(!ready.load(Ordering::Acquire), "the replaced share must not send");
     assert!(!sender.is_finished());
-    send_ws.close(None).await.unwrap();
-    view_ws.close(None).await.unwrap();
+    // Discord restarting the stream's server (4015) is resumed on a new socket, as a
+    // call's is: the share keeps going instead of ending.
+    let restart = tokio_tungstenite::tungstenite::protocol::CloseFrame { code: 4015.into(), reason: "synthetic server restart".into() };
+    send_ws.send(Message::Close(Some(restart))).await.unwrap();
+    drop(send_ws);
+    let (tcp, _) = timeout(Duration::from_secs(5), listener.accept()).await.expect("The sender did not reconnect").unwrap();
+    let mut send_ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+    let resume: Value = serde_json::from_str(message(&mut send_ws).await.to_text().unwrap()).unwrap();
+    assert_eq!(resume["op"], 7);
+    assert_eq!(resume["d"]["server_id"], "4");
+    assert_eq!(resume["d"]["session_id"], "synthetic-session");
+    assert_eq!(resume["d"]["token"], "synthetic-token");
+    event(&mut send_ws, json!({"op":8,"d":{"heartbeat_interval":5000}})).await;
+    event(&mut send_ws, json!({"op":9,"d":null})).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!sender.is_finished(), "the resumed share must keep going");
+    // A voice-range close (the stream ended on Discord's side) is final.
+    for ws in [&mut send_ws, &mut view_ws] {
+        let ended = tokio_tungstenite::tungstenite::protocol::CloseFrame { code: 4022.into(), reason: "synthetic end".into() };
+        ws.send(Message::Close(Some(ended))).await.unwrap();
+    }
     assert_eq!(
         sender.await.unwrap(),
         Err("Discord stream connection closed")

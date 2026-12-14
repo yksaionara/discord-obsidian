@@ -3647,5 +3647,11 @@
   "Share Stream Audio": "Közvetítés hangjának megosztása",
   "Stream options": "Közvetítés beállításai",
   "Add to Favourites": "Hozzáadás a kedvencekhez",
-  "Remove from Favourites": "Eltávolítás a kedvencek közül"
+  "Remove from Favourites": "Eltávolítás a kedvencek közül",
+  "Download": "Letöltés",
+  "Save File": "Fájl mentése",
+  "Saved {name}.": "{name} mentve.",
+  "Couldn't download {name}: {e}": "Nem sikerült letölteni: {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} egy mappa. Tömörítsd ZIP-be a küldéshez.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nem sikerült megnyitni a mikrofont vagy a hangszórókat ({why}). Még a hívásban vagy, és a Discord Obsidian tovább próbálkozik."
 }

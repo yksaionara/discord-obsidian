@@ -939,6 +939,20 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     em.emit(Event::Messages { channel, before, result: Ok(msgs) });
                 });
             }
+            // The demo's files are in memory: saved from there.
+            Command::SaveAttachment { url, name } => {
+                let bytes = state.files.lock().ok().and_then(|f| f.get(&url).cloned());
+                let em = em.clone();
+                std::thread::spawn(move || {
+                    let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else { return };
+                    let result = bytes.ok_or_else(|| "file not found".to_string()).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
+                    let shown = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    em.emit(match result {
+                        Ok(()) => Event::Info(crate::i18n::trf("Saved {name}.", &[("name", &shown)])),
+                        Err(e) => Event::Error(crate::i18n::trf("Couldn't download {name}: {e}", &[("name", &shown), ("e", &e)])),
+                    });
+                });
+            }
             Command::FetchBytes(url) => {
                 let result = state
                     .files

@@ -257,6 +257,21 @@ fn captcha_headers(captcha: Option<&crate::model::CaptchaAnswer>) -> Vec<(&'stat
     h
 }
 
+/// Whether `url` is a Discord attachment link that has expired (or is
+/// about to, within a minute) and must be renewed before it's fetched.
+fn attachment_link_expired(url: &str, now: u64) -> bool {
+    let attachment = ["https://cdn.discordapp.com/attachments/", "https://media.discordapp.net/attachments/"].iter().any(|p| url.starts_with(p));
+    if !attachment {
+        return false;
+    }
+    let query = url.split_once('?').map_or("", |(_, q)| q.split('#').next().unwrap_or(q));
+    match query.split('&').find_map(|p| p.strip_prefix("ex=")).and_then(|h| u64::from_str_radix(h, 16).ok()) {
+        Some(ex) => ex <= now + 60,
+        // Unsigned (from before Discord signed its links): it needs a signature.
+        None => true,
+    }
+}
+
 /// The code in an invite as typed: "hTKzmak", "discord.gg/hTKzmak",
 /// "https://discord.com/invite/hTKzmak?event=1". `None` unless it is only
 /// the characters a code is made of (it goes into the request's path).
@@ -762,10 +777,71 @@ impl Http {
         )?)
     }
 
+    /// `url` as it can be fetched now. Discord's attachment links are signed
+    /// and expire (`ex=`, a hex Unix time, about a day out); one past it, or
+    /// an old unsigned one, is renewed with `POST /attachments/refresh-urls`
+    /// as Discord's client does. Anything else, or a failed renewal, is
+    /// returned as it was.
+    pub async fn fresh_attachment_url(&self, url: &str) -> String {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if !attachment_link_expired(url, now) {
+            return url.to_string();
+        }
+        match self.request(Method::POST, "/attachments/refresh-urls", Some(json!({ "attachment_urls": [url] }))).await {
+            Ok(v) => match v["refreshed_urls"][0]["refreshed"].as_str().filter(|u| u.starts_with("https://")) {
+                Some(fresh) => fresh.to_string(),
+                None => url.to_string(),
+            },
+            Err(e) => {
+                log::warn!("http: couldn't renew an attachment link: {e:#}");
+                url.to_string()
+            }
+        }
+    }
+
+    /// Download an attachment to `path` (a file card's Download): streamed
+    /// into `<name>.part` beside it, never all in memory, and renamed once
+    /// whole, so a failed download leaves no half file under the real name.
+    /// Returns the bytes written.
+    pub async fn download_to(&self, url: &str, path: &std::path::Path) -> Result<u64> {
+        use tokio::io::AsyncWriteExt;
+        let url = self.fresh_attachment_url(url).await;
+        let sent = Instant::now();
+        // (Hours, not the plain client's minute: a big file on a slow line.)
+        let mut resp = self.plain.get(&url).timeout(Duration::from_secs(6 * 3600)).send().await.map_err(|e| anyhow!(net_error(e)))?;
+        if !resp.status().is_success() {
+            reqlog::record_media("GET", &url, sent, Some(resp.status().as_u16()), 0, None);
+            return Err(anyhow!("the server answered {}", resp.status().as_u16()));
+        }
+        let mut part = path.as_os_str().to_owned();
+        part.push(".part");
+        let part = std::path::PathBuf::from(part);
+        let mut file = tokio::fs::File::create(&part).await?;
+        let mut total = 0u64;
+        let written = async {
+            while let Some(chunk) = resp.chunk().await.map_err(|e| anyhow!(net_error(e)))? {
+                file.write_all(&chunk).await?;
+                total += chunk.len() as u64;
+            }
+            file.flush().await?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        drop(file);
+        reqlog::record_media("GET", &url, sent, Some(200), total, written.as_ref().err().map(|e| format!("{e:#}")));
+        if let Err(e) = written {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(e);
+        }
+        tokio::fs::rename(&part, path).await?;
+        Ok(total)
+    }
+
     /// Send a message whose files go to Discord's storage first.
     async fn send_with_stored_files(&self, path: &str, mut payload: Value, msg: &OutgoingMessage) -> Result<Message> {
         payload["attachments"] = Value::Array(self.store_files(msg.channel_id, &msg.uploads).await?);
-        Ok(serde_json::from_value(self.request(Method::POST, path, Some(payload)).await?)?)
+        let extra = captcha_headers(msg.captcha.as_ref());
+        Ok(serde_json::from_value(self.request_with(Method::POST, path, Some(payload), &extra).await?)?)
     }
 
     /// Ask for an upload address per file (`/attachments`) and PUT each file
@@ -1268,6 +1344,21 @@ impl Http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_expired_attachment_links_are_renewed() {
+        let now = 0x6760_0000;
+        let link = |ex: u64| format!("https://cdn.discordapp.com/attachments/1/2/a.zip?ex={ex:x}&is=1&hm=ab&");
+        assert!(!attachment_link_expired(&link(now + 3600), now));
+        assert!(attachment_link_expired(&link(now - 1), now));
+        // (Within a minute counts: it could run out on the way.)
+        assert!(attachment_link_expired(&link(now + 30), now));
+        assert!(attachment_link_expired("https://cdn.discordapp.com/attachments/1/2/old.png", now));
+        assert!(attachment_link_expired(&link(now - 1).replace("cdn.discordapp.com", "media.discordapp.net"), now));
+        // Not an attachment: left alone.
+        assert!(!attachment_link_expired("https://cdn.discordapp.com/avatars/1/abc.png", now));
+        assert!(!attachment_link_expired("https://example.com/attachments/a.zip", now));
+    }
 
     /// Requests carry what a browser adds to a page's own API calls, and the
     /// origin only on writes.

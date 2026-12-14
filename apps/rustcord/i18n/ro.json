@@ -3613,5 +3613,11 @@
   "Share Stream Audio": "Partajează sunetul transmisiunii",
   "Stream options": "Opțiuni transmisiune",
   "Add to Favourites": "Adaugă la favorite",
-  "Remove from Favourites": "Elimină din favorite"
+  "Remove from Favourites": "Elimină din favorite",
+  "Download": "Descarcă",
+  "Save File": "Salvează fișierul",
+  "Saved {name}.": "{name} a fost salvat.",
+  "Couldn't download {name}: {e}": "Nu s-a putut descărca {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} este un dosar. Arhivează-l ZIP ca să-l trimiți.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Microfonul sau difuzoarele nu au putut fi deschise ({why}). Ești încă în apel, iar Discord Obsidian continuă să încerce."
 }

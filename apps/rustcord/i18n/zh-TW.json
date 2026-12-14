@@ -3662,5 +3662,11 @@
   "Share Stream Audio": "分享直播音訊",
   "Stream options": "直播選項",
   "Add to Favourites": "加入最愛",
-  "Remove from Favourites": "從最愛中移除"
+  "Remove from Favourites": "從最愛中移除",
+  "Download": "下載",
+  "Save File": "儲存檔案",
+  "Saved {name}.": "已儲存 {name}。",
+  "Couldn't download {name}: {e}": "無法下載 {name}：{e}",
+  "{name} is a folder. Zip it to send it.": "{name} 是資料夾。請壓縮成 ZIP 後再傳送。",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "無法開啟你的麥克風或喇叭（{why}）。你仍在通話中，Discord Obsidian 會繼續嘗試。"
 }

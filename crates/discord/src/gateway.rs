@@ -170,6 +170,9 @@ struct SessionState {
     resume_url: Option<String>,
     seq: Option<u64>,
     backoff: u64,
+    /// Discord asked for the reconnect (op 7): it goes at once, as Discord's
+    /// client does, instead of after the backoff.
+    reconnect_now: bool,
     /// Payloads to send as soon as a session is up (see [`MAX_PENDING`]).
     pending: Vec<Value>,
     /// What the app sent last (op, size, start of it), to name the culprit
@@ -261,6 +264,9 @@ where
 
         // Back off, keeping whatever the app asks for meanwhile (member list
         // subscriptions, voice state…) for the next session.
+        if std::mem::take(&mut state.reconnect_now) {
+            continue;
+        }
         let deadline = Instant::now() + Duration::from_secs(state.backoff);
         loop {
             tokio::select! {
@@ -788,7 +794,11 @@ where
                             let hb = json!({ "op": 1, "d": st.seq });
                             let _ = tx.send(WsMessage::text(hb.to_string())).await;
                         }
-                        7 => return SessionEnd::Reconnect("server asked to reconnect".into()),
+                        7 => {
+                            // Only a session that came up: a loop of them still backs off.
+                            st.reconnect_now = connected;
+                            return SessionEnd::Reconnect("server asked to reconnect".into());
+                        }
                         9 => {
                             if !p.data.as_bool().unwrap_or(false) {
                                 st.session_id = None;

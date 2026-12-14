@@ -3637,5 +3637,11 @@
   "Share Stream Audio": "Udostępniaj dźwięk transmisji",
   "Stream options": "Opcje transmisji",
   "Add to Favourites": "Dodaj do ulubionych",
-  "Remove from Favourites": "Usuń z ulubionych"
+  "Remove from Favourites": "Usuń z ulubionych",
+  "Download": "Pobierz",
+  "Save File": "Zapisz plik",
+  "Saved {name}.": "Zapisano {name}.",
+  "Couldn't download {name}: {e}": "Nie udało się pobrać {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} to folder. Spakuj go do ZIP, aby go wysłać.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nie udało się otworzyć mikrofonu ani głośników ({why}). Nadal jesteś w rozmowie, a Discord Obsidian próbuje dalej."
 }

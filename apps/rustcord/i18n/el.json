@@ -3644,5 +3644,11 @@
   "Share Stream Audio": "Κοινή χρήση ήχου μετάδοσης",
   "Stream options": "Επιλογές μετάδοσης",
   "Add to Favourites": "Προσθήκη στα αγαπημένα",
-  "Remove from Favourites": "Αφαίρεση από τα αγαπημένα"
+  "Remove from Favourites": "Αφαίρεση από τα αγαπημένα",
+  "Download": "Λήψη",
+  "Save File": "Αποθήκευση αρχείου",
+  "Saved {name}.": "Το {name} αποθηκεύτηκε.",
+  "Couldn't download {name}: {e}": "Δεν ήταν δυνατή η λήψη του {name}: {e}",
+  "{name} is a folder. Zip it to send it.": "Το {name} είναι φάκελος. Συμπίεσέ τον σε ZIP για να τον στείλεις.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Δεν ήταν δυνατό να ανοίξουν το μικρόφωνο ή τα ηχεία σου ({why}). Είσαι ακόμα στην κλήση και το Discord Obsidian συνεχίζει να προσπαθεί."
 }

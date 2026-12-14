@@ -3661,5 +3661,11 @@
   "Share Stream Audio": "共享直播音频",
   "Stream options": "直播选项",
   "Add to Favourites": "添加到收藏",
-  "Remove from Favourites": "从收藏中移除"
+  "Remove from Favourites": "从收藏中移除",
+  "Download": "下载",
+  "Save File": "保存文件",
+  "Saved {name}.": "已保存 {name}。",
+  "Couldn't download {name}: {e}": "无法下载 {name}：{e}",
+  "{name} is a folder. Zip it to send it.": "{name} 是文件夹。请压缩为 ZIP 后发送。",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "无法打开你的麦克风或扬声器（{why}）。你仍在通话中，Discord Obsidian 会继续尝试。"
 }

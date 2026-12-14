@@ -3658,5 +3658,11 @@
   "Share Stream Audio": "配信の音声を共有",
   "Stream options": "配信オプション",
   "Add to Favourites": "お気に入りに追加",
-  "Remove from Favourites": "お気に入りから削除"
+  "Remove from Favourites": "お気に入りから削除",
+  "Download": "ダウンロード",
+  "Save File": "ファイルを保存",
+  "Saved {name}.": "{name} を保存しました。",
+  "Couldn't download {name}: {e}": "{name} をダウンロードできませんでした: {e}",
+  "{name} is a folder. Zip it to send it.": "{name} はフォルダーです。送信するには ZIP にしてください。",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "マイクまたはスピーカーを開けませんでした ({why})。通話には参加したままで、Discord Obsidian は再試行を続けます。"
 }

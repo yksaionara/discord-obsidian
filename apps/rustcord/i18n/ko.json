@@ -3663,5 +3663,11 @@
   "Share Stream Audio": "방송 오디오 공유",
   "Stream options": "방송 옵션",
   "Add to Favourites": "즐겨찾기에 추가",
-  "Remove from Favourites": "즐겨찾기에서 제거"
+  "Remove from Favourites": "즐겨찾기에서 제거",
+  "Download": "다운로드",
+  "Save File": "파일 저장",
+  "Saved {name}.": "{name}을(를) 저장했어요.",
+  "Couldn't download {name}: {e}": "{name}을(를) 다운로드할 수 없어요: {e}",
+  "{name} is a folder. Zip it to send it.": "{name}은(는) 폴더예요. 보내려면 ZIP으로 압축하세요.",
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "마이크나 스피커를 열 수 없어요 ({why}). 통화에는 계속 참여 중이며 Discord Obsidian이 계속 시도해요."
 }
