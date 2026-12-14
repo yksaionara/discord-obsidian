@@ -596,13 +596,11 @@ pub struct Experiments {
     pub emoji_sync: bool,
     /// Cameras on macOS (AVFoundation), not yet tried on a real Mac.
     pub macos_cameras: bool,
-    /// Detect the game being played from the running programs (`crate::games`).
-    pub game_detection: bool,
 }
 
 impl Default for Experiments {
     fn default() -> Self {
-        Self { spam_warnings: true, request_log: false, spotify_player: false, emoji_sync: false, macos_cameras: false, game_detection: false }
+        Self { spam_warnings: true, request_log: false, spotify_player: false, emoji_sync: false, macos_cameras: false }
     }
 }
 

@@ -1,4 +1,4 @@
-//! Running game detection (Settings → Experimental, off by default), as in
+//! Running game detection, always on as in
 //! Discord's desktop app: the programs running on this computer are matched
 //! against Discord's list of detectable games and the games added in
 //! Settings → Registered Games, and the game found shows as "Playing …" in
@@ -10,8 +10,8 @@
 //! asks the API for `/applications/detectable`, and neither does RustCord.
 //! RustCord keeps only this system's executables from the list, in a small
 //! file in the cache folder, and looks at the running programs every
-//! [`SCAN_EVERY`] on a thread of its own. While the experiment is off there
-//! is no thread, no download and no file written.
+//! [`SCAN_EVERY`] on a thread of its own. Each game can be switched off in
+//! Registered Games, and "Share my activity" keeps it out of your presence.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -669,6 +669,10 @@ impl Games {
         for r in d.reports.try_iter() {
             match r {
                 Report::Playing(p) => {
+                    match &p {
+                        Some(g) => log::info!("games: playing {} ({})", g.name, g.exe),
+                        None => log::info!("games: no game running"),
+                    }
                     self.playing = p;
                     out.playing = true;
                 }

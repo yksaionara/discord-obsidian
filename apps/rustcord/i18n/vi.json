@@ -1066,7 +1066,6 @@
   "Describe yourself like a game character": "Hãy mô tả bản thân như một nhân vật trong trò chơi",
   "Description": "Mô tả",
   "Desert Khaki": "Kaki sa mạc",
-  "Detect Running Games": "Phát hiện trò chơi đang chạy",
   "Developer": "Nhà phát triển",
   "Developer Mode": "Chế Độ Nhà Phát Triển",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Chế Độ Nhà Phát Triển sẽ hiển thị các mục menu ngữ cảnh, rất hữu ích cho việc viết ứng dụng bằng API Discord.",
@@ -2641,7 +2640,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Hiển thị huy hiệu đỏ trên biểu tượng ứng dụng khi bạn có tin nhắn chưa đọc: số lượt đề cập và tin nhắn trực tiếp, hoặc một chấm cho tin nhắn chưa đọc khác.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Hiển thị cho người dùng Discord Obsidian khác huy hiệu Discord Obsidian trên hồ sơ của bạn, kèm thời gian bạn đã dùng Discord Obsidian và việc bạn có đang dùng hay không (không hiển thị khi bạn ở chế độ Vô hình), và hiển thị huy hiệu của họ cho bạn. Khi bật, Discord Obsidian báo cho máy chủ đăng ký của Discord Obsidian vài phút một lần rằng bạn đang dùng nó, và hỏi về các hồ sơ bạn mở; máy chủ thấy địa chỉ IP của bạn và mã băm của ID người dùng, mà bất kỳ ai biết ID của bạn đều có thể tính ra. Khi tắt, Discord Obsidian hoàn toàn không liên hệ với nó.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Hiển thị cho người dùng Discord Obsidian khác huy hiệu Discord Obsidian trên hồ sơ của bạn, kèm thời gian bạn đã dùng Discord Obsidian và việc bạn có đang dùng hay không. Huy hiệu bị tắt trong bản dựng này.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Hiển thị trò chơi bạn đang chơi làm hoạt động của bạn, giống như ứng dụng Discord trên máy tính: các chương trình đang chạy trên máy tính này được so khớp với danh sách trò chơi có thể phát hiện của Discord và các trò chơi bạn thêm trong Cài đặt → Trò chơi đã đăng ký. Discord trên trình duyệt không thể thấy các chương trình đang chạy, nên chỉ ứng dụng Discord trên máy tính mới hiển thị trò chơi được phát hiện. Mỗi ngày một lần, Discord Obsidian tải danh sách của Discord từ CDN của Discord, cũng là tệp mà các ứng dụng của Discord sử dụng. Khi tính năng này tắt, không có gì chạy và không có gì được tải xuống.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Hiển thị những ai đang trong cuộc gọi của bạn phía trên trò chơi ở chế độ cửa sổ hoặc không viền. Lớp phủ là một cửa sổ trong suốt của chính Discord Obsidian: không có gì được thêm vào trò chơi.",
   "Shuffle: off": "Phát ngẫu nhiên: tắt",
   "Shuffle: on": "Phát ngẫu nhiên: bật",
@@ -3650,5 +3648,6 @@
   "Saved {name}.": "Đã lưu {name}.",
   "Couldn't download {name}: {e}": "Không thể tải xuống {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} là một thư mục. Hãy nén ZIP để gửi.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Không thể mở micrô hoặc loa của bạn ({why}). Bạn vẫn đang trong cuộc gọi và Discord Obsidian sẽ tiếp tục thử."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Không thể mở micrô hoặc loa của bạn ({why}). Bạn vẫn đang trong cuộc gọi và Discord Obsidian sẽ tiếp tục thử.",
+  "Lost the stream's connection. Reconnecting…": "Mất kết nối với buổi phát. Đang kết nối lại…"
 }

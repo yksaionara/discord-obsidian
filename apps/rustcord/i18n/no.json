@@ -1061,7 +1061,6 @@
   "Describe yourself like a game character": "Beskriv deg selv som en spillfigur",
   "Description": "Beskrivelse",
   "Desert Khaki": "Ørkenkhaki",
-  "Detect Running Games": "Oppdag spill som kjører",
   "Developer": "Utvikler",
   "Developer Mode": "Utviklermodus",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Utviklermodus viser elementer i hurtigmenyen som er nyttige for dem som skriver apper ved hjelp av Discord API.",
@@ -2626,7 +2625,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Viser et rødt merke på appikonet når du har uleste meldinger: antall nevninger og direktemeldinger, eller en prikk for andre uleste meldinger.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Viser andre Discord Obsidian-brukere et Discord Obsidian-merke på profilen din, med hvor lenge du har brukt Discord Obsidian og om du bruker det nå (ikke mens du er usynlig), og viser deg deres. Mens dette er på, forteller Discord Obsidian Discord Obsidians registerserver med noen minutters mellomrom at du bruker det, og spør den om profilene du åpner; serveren ser IP-adressen din og en hash av bruker-ID-en din, som alle som kjenner ID-en din kan regne ut. Mens det er av, kontakter Discord Obsidian den ikke i det hele tatt.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Viser andre Discord Obsidian-brukere et Discord Obsidian-merke på profilen din, med hvor lenge du har brukt Discord Obsidian og om du bruker det nå. Merker er av i denne versjonen.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Viser spillet du spiller som aktiviteten din, slik Discords skrivebordsapp gjør: programmene som kjører på denne datamaskinen, sammenlignes med Discords liste over gjenkjennbare spill og spillene du legger til under Innstillinger → Registrerte spill. Discord i nettleseren kan ikke se programmer som kjører, så bare Discords skrivebordsapp viser et oppdaget spill. Én gang om dagen laster Discord Obsidian ned Discords liste fra Discords CDN, den samme filen som Discords apper bruker. Ingenting kjører og ingenting lastes ned mens dette er av.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Viser hvem som er i samtalen din over spill i vindus- eller kantløs modus. Overlegget er et gjennomsiktig vindu fra Discord Obsidian selv: ingenting legges til i spillet.",
   "Shuffle: off": "Tilfeldig rekkefølge: av",
   "Shuffle: on": "Tilfeldig rekkefølge: på",
@@ -3627,5 +3625,6 @@
   "Saved {name}.": "{name} er lagret.",
   "Couldn't download {name}: {e}": "Kunne ikke laste ned {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} er en mappe. Zip den for å sende den.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Kunne ikke åpne mikrofonen eller høyttalerne dine ({why}). Du er fortsatt i samtalen, og Discord Obsidian fortsetter å prøve."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Kunne ikke åpne mikrofonen eller høyttalerne dine ({why}). Du er fortsatt i samtalen, og Discord Obsidian fortsetter å prøve.",
+  "Lost the stream's connection. Reconnecting…": "Mistet tilkoblingen til strømmen. Kobler til igjen…"
 }

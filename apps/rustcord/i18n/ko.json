@@ -1070,7 +1070,6 @@
   "Describe yourself like a game character": "자신을 게임 캐릭터처럼 묘사해 보세요",
   "Description": "설명",
   "Desert Khaki": "사막 카키",
-  "Detect Running Games": "실행 중인 게임 감지",
   "Developer": "개발자",
   "Developer Mode": "개발자 모드",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "개발자 모드는 Discord API를 사용하여 앱을 제작하는 분들에게 도움을 주는 컨텍스트 메뉴를 표시합니다.",
@@ -2650,7 +2649,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "읽지 않은 메시지가 있으면 앱 아이콘에 빨간 배지를 표시해요: 멘션과 다이렉트 메시지 수, 또는 그 외 읽지 않은 메시지는 점으로 표시돼요.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "다른 Discord Obsidian 사용자에게 내 프로필에 Discord Obsidian를 얼마나 오래 사용했는지, 지금 사용 중인지(오프라인 표시 상태일 때는 제외)를 보여 주는 Discord Obsidian 배지를 표시하고, 나에게도 그들의 배지를 보여 줘요. 켜져 있는 동안 Discord Obsidian는 몇 분마다 Discord Obsidian 레지스트리 서버에 내가 사용 중이라고 알리고, 내가 여는 프로필에 대해 문의해요. 서버에는 내 IP 주소와 사용자 ID의 해시가 보이는데, 이 해시는 내 ID를 아는 사람이면 누구나 계산할 수 있어요. 꺼져 있는 동안 Discord Obsidian는 레지스트리 서버에 전혀 접속하지 않아요.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "다른 Discord Obsidian 사용자에게 내 프로필에 Discord Obsidian를 얼마나 오래 사용했는지, 지금 사용 중인지를 보여 주는 Discord Obsidian 배지를 표시해요. 이 빌드에서는 배지가 꺼져 있어요.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Discord 데스크톱 앱처럼 플레이 중인 게임을 활동으로 표시해요. 이 컴퓨터에서 실행 중인 프로그램을 Discord의 감지 가능한 게임 목록, 그리고 설정 → 등록된 게임에서 추가한 게임과 비교해요. 브라우저의 Discord는 실행 중인 프로그램을 볼 수 없어서 감지된 게임은 Discord 데스크톱 앱에서만 표시돼요. Discord Obsidian는 하루에 한 번 Discord의 CDN에서 Discord의 목록을 다운로드해요. Discord 앱이 사용하는 것과 같은 파일이에요. 꺼져 있는 동안에는 아무것도 실행되거나 다운로드되지 않아요.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "창 모드 또는 테두리 없는 모드의 게임 위에 통화 중인 사람을 표시합니다. 오버레이는 Discord Obsidian 자체의 투명한 창이므로 게임에는 아무것도 추가되지 않습니다.",
   "Shuffle: off": "셔플: 꺼짐",
   "Shuffle: on": "셔플: 켜짐",
@@ -3669,5 +3667,6 @@
   "Saved {name}.": "{name}을(를) 저장했어요.",
   "Couldn't download {name}: {e}": "{name}을(를) 다운로드할 수 없어요: {e}",
   "{name} is a folder. Zip it to send it.": "{name}은(는) 폴더예요. 보내려면 ZIP으로 압축하세요.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "마이크나 스피커를 열 수 없어요 ({why}). 통화에는 계속 참여 중이며 Discord Obsidian이 계속 시도해요."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "마이크나 스피커를 열 수 없어요 ({why}). 통화에는 계속 참여 중이며 Discord Obsidian이 계속 시도해요.",
+  "Lost the stream's connection. Reconnecting…": "방송 연결이 끊겼어요. 다시 연결하는 중…"
 }

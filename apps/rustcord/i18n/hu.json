@@ -1068,7 +1068,6 @@
   "Describe yourself like a game character": "Mutasd be magad egy játékkarakterként",
   "Description": "Leírás",
   "Desert Khaki": "Sivatagi khaki",
-  "Detect Running Games": "Futó játékok észlelése",
   "Developer": "Fejlesztő",
   "Developer Mode": "Fejlesztői mód",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "A Fejlesztői mód hasznos helyi menüt jelenít meg azok számára, akik alkalmazásokat programoznak a Discord API-val.",
@@ -2640,7 +2639,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Piros jelvényt mutat az alkalmazás ikonján, ha olvasatlan üzeneteid vannak: az említések és közvetlen üzenetek számát, vagy egy pontot más olvasatlan üzenetekhez.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Más Discord Obsidian-felhasználóknak Discord Obsidian-jelvényt mutat a profilodon, azzal, hogy mióta használod a Discord Obsidianot, és hogy éppen használod-e (nem, ha Láthatatlan vagy), és megmutatja neked az övékét. Bekapcsolt állapotban a Discord Obsidian néhány percenként jelzi a Discord Obsidian regisztrációs szerverének, hogy használod, és lekérdezi tőle a megnyitott profilokat; a szerver látja az IP-címedet és a felhasználói azonosítód hash-ét, amelyet bárki ki tud számolni, aki ismeri az azonosítódat. Kikapcsolt állapotban a Discord Obsidian egyáltalán nem veszi fel vele a kapcsolatot.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Más Discord Obsidian-felhasználóknak Discord Obsidian-jelvényt mutat a profilodon, azzal, hogy mióta használod a Discord Obsidianot, és hogy éppen használod-e. A jelvények ebben a buildben ki vannak kapcsolva.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Tevékenységként megjeleníti, mivel játszol, ahogy a Discord asztali alkalmazása is: a számítógépen futó programokat összeveti a Discord észlelhető játékainak listájával és azokkal a játékokkal, amelyeket a Beállítások → Regisztrált játékok alatt adsz hozzá. A böngészős Discord nem látja a futó programokat, ezért észlelt játékot csak a Discord asztali alkalmazása mutat. A Discord Obsidian naponta egyszer letölti a Discord listáját a Discord CDN-jéről – ugyanazt a fájlt, amelyet a Discord alkalmazásai használnak. Amíg ez ki van kapcsolva, semmi sem fut, és semmi sem töltődik le.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Ablakos vagy keret nélküli módban futó játékok fölött mutatja, ki van a hívásodban. Az overlay a Discord Obsidian saját átlátszó ablaka: a játékhoz semmi sem adódik hozzá.",
   "Shuffle: off": "Keverés: ki",
   "Shuffle: on": "Keverés: be",
@@ -3653,5 +3651,6 @@
   "Saved {name}.": "{name} mentve.",
   "Couldn't download {name}: {e}": "Nem sikerült letölteni: {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} egy mappa. Tömörítsd ZIP-be a küldéshez.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nem sikerült megnyitni a mikrofont vagy a hangszórókat ({why}). Még a hívásban vagy, és a Discord Obsidian tovább próbálkozik."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nem sikerült megnyitni a mikrofont vagy a hangszórókat ({why}). Még a hívásban vagy, és a Discord Obsidian tovább próbálkozik.",
+  "Lost the stream's connection. Reconnecting…": "Megszakadt a kapcsolat a közvetítéssel. Újracsatlakozás…"
 }

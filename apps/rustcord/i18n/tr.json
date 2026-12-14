@@ -1066,7 +1066,6 @@
   "Describe yourself like a game character": "Kendini bir oyun karakteri gibi tanımla",
   "Description": "Açıklama",
   "Desert Khaki": "Çöl Hakisi",
-  "Detect Running Games": "Çalışan Oyunları Algıla",
   "Developer": "Geliştirici",
   "Developer Mode": "Geliştirici modu",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Geliştirici Modu Discord API'yi kullanarak uygulamalar yazan insanlar için içerik menüsü öğelerini ortaya çıkarır.",
@@ -2637,7 +2636,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Okunmamış mesajların olduğunda uygulama simgesinde kırmızı bir rozet gösterir: bahsetmelerin ve direkt mesajların sayısı veya diğer okunmamış mesajlar için bir nokta.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Diğer Discord Obsidian kullanıcılarına profilinde bir Discord Obsidian rozeti gösterir; Discord Obsidian'u ne kadar süredir kullandığını ve şu anda kullanıp kullanmadığını (Görünmezken değil) belirtir ve sana da onlarınkini gösterir. Açıkken Discord Obsidian, birkaç dakikada bir Discord Obsidian'un kayıt sunucusuna kullandığını bildirir ve açtığın profilleri ona sorar; sunucu IP adresini ve kullanıcı kimliğinin bir karmasını görür, ki kimliğini bilen herkes bunu hesaplayabilir. Kapalıyken Discord Obsidian onunla hiç iletişim kurmaz.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Diğer Discord Obsidian kullanıcılarına profilinde bir Discord Obsidian rozeti gösterir; Discord Obsidian'u ne kadar süredir kullandığını ve şu anda kullanıp kullanmadığını belirtir. Rozetler bu sürümde kapalıdır.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Oynadığın oyunu, Discord'un masaüstü uygulamasının yaptığı gibi etkinliğin olarak gösterir: Bu bilgisayarda çalışan programlar, Discord'un algılanabilir oyunlar listesiyle ve Ayarlar → Kayıtlı Oyunlar bölümünde eklediğin oyunlarla karşılaştırılır. Tarayıcıdaki Discord çalışan programları göremez, bu yüzden algılanan bir oyunu yalnızca Discord'un masaüstü uygulaması gösterir. Discord Obsidian günde bir kez Discord'un listesini Discord'un CDN'inden indirir; bu, Discord uygulamalarının kullandığı dosyanın aynısıdır. Bu kapalıyken hiçbir şey çalışmaz ve hiçbir şey indirilmez.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Pencereli veya kenarlıksız moddaki oyunların üzerinde aramanda kimlerin olduğunu gösterir. Arayüz, Discord Obsidian'un kendi saydam penceresidir: oyuna hiçbir şey eklenmez.",
   "Shuffle: off": "Karıştır: kapalı",
   "Shuffle: on": "Karıştır: açık",
@@ -3649,5 +3647,6 @@
   "Saved {name}.": "{name} kaydedildi.",
   "Couldn't download {name}: {e}": "{name} indirilemedi: {e}",
   "{name} is a folder. Zip it to send it.": "{name} bir klasör. Göndermek için ZIP'le.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofonun veya hoparlörlerin açılamadı ({why}). Hâlâ aramadasın ve Discord Obsidian denemeye devam ediyor."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofonun veya hoparlörlerin açılamadı ({why}). Hâlâ aramadasın ve Discord Obsidian denemeye devam ediyor.",
+  "Lost the stream's connection. Reconnecting…": "Yayın bağlantısı koptu. Yeniden bağlanılıyor…"
 }

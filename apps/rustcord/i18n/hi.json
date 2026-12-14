@@ -1070,7 +1070,6 @@
   "Describe yourself like a game character": "खुद को ऐसे बताएं जैसे आप गेम कैरेक्टर हों",
   "Description": "डिस्क्रिप्शन",
   "Desert Khaki": "डेज़र्ट खाकी",
-  "Detect Running Games": "चल रहे गेम पहचानें",
   "Developer": "डेवलपर",
   "Developer Mode": "डेवलपर मोड",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "डिवेलपर मोड Discord API का इस्तेमाल करके ऐप्स लिखने वाले लोगों के लिए फ़ायदेमंद कॉंटेक्स्ट मेन्यू आइटम को एक्सपोज़ करता है.",
@@ -2649,7 +2648,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "अनपढ़े मैसेज होने पर ऐप आइकन पर लाल बैज दिखाता है: मेंशन और डायरेक्ट मैसेज की संख्या, या दूसरे अनपढ़े मैसेज के लिए एक बिंदु.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "दूसरे Discord Obsidian यूज़र्स को आपकी प्रोफ़ाइल पर Discord Obsidian बैज दिखाता है, जिसमें आपने Discord Obsidian कितने समय से इस्तेमाल किया और अभी इस्तेमाल कर रहे हैं या नहीं (इनविजिबल रहते नहीं दिखता), और आपको उनके बैज दिखाता है. चालू रहने पर Discord Obsidian हर कुछ मिनट में Discord Obsidian के रजिस्ट्री सर्वर को बताता है कि आप इसे इस्तेमाल कर रहे हैं, और आपकी खोली गई प्रोफ़ाइल के बारे में पूछता है; सर्वर आपका IP पता और आपके यूज़र ID का हैश देखता है, जिसे आपकी ID जानने वाला कोई भी निकाल सकता है. बंद रहने पर Discord Obsidian उससे बिल्कुल संपर्क नहीं करता.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "दूसरे Discord Obsidian यूज़र्स को आपकी प्रोफ़ाइल पर Discord Obsidian बैज दिखाता है, जिसमें आपने Discord Obsidian कितने समय से इस्तेमाल किया और अभी इस्तेमाल कर रहे हैं या नहीं. इस बिल्ड में बैज बंद हैं.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "आप जो गेम खेल रहे हैं उसे आपकी एक्टिविटी के रूप में दिखाता है, जैसे Discord का डेस्कटॉप ऐप करता है: इस कंप्यूटर पर चल रहे प्रोग्राम का मिलान Discord की पहचाने जा सकने वाले गेम की लिस्ट और उन गेम से किया जाता है जिन्हें आप सेटिंग → रज़िस्टर्ड गेम्स में ऐड करते हैं। ब्राउज़र में Discord चल रहे प्रोग्राम नहीं देख सकता, इसलिए सिर्फ़ Discord का डेस्कटॉप ऐप पहचाना गया गेम दिखाता है। दिन में एक बार Discord Obsidian, Discord के CDN से Discord की लिस्ट डाउनलोड करता है, यह वही फ़ाइल है जिसे Discord के ऐप इस्तेमाल करते हैं। जब तक यह बंद है, न कुछ चलता है और न कुछ डाउनलोड होता है।",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "विंडो या बॉर्डरलेस मोड में चल रहे गेम के ऊपर दिखाता है कि आपकी कॉल में कौन है। ओवरले Discord Obsidian की अपनी पारदर्शी विंडो है: गेम में कुछ नहीं जोड़ा जाता।",
   "Shuffle: off": "शफ़ल: बंद",
   "Shuffle: on": "शफ़ल: चालू",
@@ -3663,5 +3661,6 @@
   "Saved {name}.": "{name} सेव हो गई।",
   "Couldn't download {name}: {e}": "{name} डाउनलोड नहीं हो सकी: {e}",
   "{name} is a folder. Zip it to send it.": "{name} एक फ़ोल्डर है। भेजने के लिए इसे ZIP करें।",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "आपका माइक्रोफ़ोन या स्पीकर नहीं खुल सका ({why})। आप अभी भी कॉल में हैं, और Discord Obsidian कोशिश करता रहेगा।"
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "आपका माइक्रोफ़ोन या स्पीकर नहीं खुल सका ({why})। आप अभी भी कॉल में हैं, और Discord Obsidian कोशिश करता रहेगा।",
+  "Lost the stream's connection. Reconnecting…": "स्ट्रीम का कनेक्शन टूट गया। फिर से जोड़ा जा रहा है…"
 }

@@ -1060,7 +1060,6 @@
   "Describe yourself like a game character": "Opiši se kao da si lik u igri",
   "Description": "Opis",
   "Desert Khaki": "Pustinjski kaki",
-  "Detect Running Games": "Prepoznaj pokrenute igre",
   "Developer Mode": "Razvojni način",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Razvojni način prikazuje stavke iz kontekstualnog izbornika, korisne za osobe koje stvaraju aplikacije koristeći Discord API.",
   "Direct Message": "Izravna poruka",
@@ -2624,7 +2623,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Prikazuje crvenu značku na ikoni aplikacije kad imaš nepročitane poruke: broj spominjanja i izravnih poruka ili točku za ostale nepročitane poruke.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Prikazuje drugim korisnicima Discord Obsidiana Discord Obsidian značku na tvom profilu, s time koliko dugo koristiš Discord Obsidian i koristiš li ga sada (ne dok si Nevidljiv), a tebi prikazuje njihove. Kad je uključeno, Discord Obsidian svakih nekoliko minuta javlja Discord Obsidianovu registarskom serveru da ga koristiš i pita ga o profilima koje otvaraš; server vidi tvoju IP adresu i hash tvog ID-a korisnika, koji može izračunati svatko tko zna tvoj ID. Kad je isključeno, Discord Obsidian ga uopće ne kontaktira.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Prikazuje drugim korisnicima Discord Obsidiana Discord Obsidian značku na tvom profilu, s time koliko dugo koristiš Discord Obsidian i koristiš li ga sada. Značke su u ovoj verziji isključene.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Prikazuje igru koju igraš kao tvoju aktivnost, kao što to radi Discordova aplikacija za računalo: programi pokrenuti na ovom računalu uspoređuju se s Discordovim popisom prepoznatljivih igara i s igrama koje dodaš u Postavke → Registrirane igre. Discord u pregledniku ne vidi pokrenute programe, pa prepoznatu igru prikazuje samo Discordova aplikacija za računalo. Jednom dnevno Discord Obsidian preuzima Discordov popis s Discordova CDN-a, istu datoteku koju koriste Discordove aplikacije. Dok je ovo isključeno, ništa se ne pokreće i ništa se ne preuzima.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Prikazuje tko je u tvom pozivu iznad igara u prozorskom načinu ili načinu bez obruba. Preklapanje je prozirni prozor samog Discord Obsidiana: igri se ništa ne dodaje.",
   "Shuffle: off": "Nasumično: isključeno",
   "Shuffle: on": "Nasumično: uključeno",
@@ -3628,5 +3626,6 @@
   "Saved {name}.": "{name} je spremljeno.",
   "Couldn't download {name}: {e}": "Nije moguće preuzeti {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} je mapa. Zapakiraj je u ZIP da bi je poslao.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nije moguće otvoriti mikrofon ili zvučnike ({why}). Još si u pozivu, a Discord Obsidian nastavlja pokušavati."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nije moguće otvoriti mikrofon ili zvučnike ({why}). Još si u pozivu, a Discord Obsidian nastavlja pokušavati.",
+  "Lost the stream's connection. Reconnecting…": "Veza sa streamom je prekinuta. Ponovno povezivanje…"
 }

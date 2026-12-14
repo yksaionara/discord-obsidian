@@ -1,5 +1,4 @@
-//! Settings → Registered Games, listed while Detect Running Games is on
-//! (Settings → Experimental), as in Discord's desktop app: the game detected
+//! Settings → Registered Games, as in Discord's desktop app: the game detected
 //! now, "Add it!" for a running program Discord's list doesn't know, and the
 //! games added or detected here, each with a switch. The detection itself
 //! is `crate::games`.
@@ -17,10 +16,10 @@ use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Sense,
 const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 
 impl RustCord {
-    /// Game detection, each frame: started or stopped with the experiment
+    /// Game detection, each frame: always on, as in Discord's desktop app
     /// (never in the demo), and what its thread found.
     pub fn games_tick(&mut self) {
-        let on = self.prefs.experiments.game_detection && !self.demo;
+        let on = !self.demo;
         if on != self.games.on {
             if on {
                 self.games.start(&self.ctx);
@@ -58,10 +57,6 @@ impl RustCord {
     }
 
     pub(super) fn registered_games_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        if !self.prefs.experiments.game_detection {
-            self.settings_tab = SettingsTab::Experimental;
-            return;
-        }
         heading(ui, t, "Registered Games");
         self.current_game(ui, t);
         ui.add_space(12.0);

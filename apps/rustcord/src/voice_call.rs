@@ -939,6 +939,13 @@ impl RustCord {
         const MAX_GAMES: usize = 4;
         self.sync_detected_game();
         let share = self.discord_setting("show_current_game", true);
+        // (Said once each time it starts hiding something: otherwise a game
+        // that sets its activity shows nowhere and the log says nothing.)
+        static HIDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let hiding = !share && !self.rpc_activities.is_empty();
+        if hiding != HIDING.swap(hiding, std::sync::atomic::Ordering::Relaxed) && hiding {
+            log::info!("rpc: {} game activities not shown: Share my activity is off", self.rpc_activities.len());
+        }
         let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().rev().take(MAX_GAMES).cloned().collect() } else { Vec::new() };
         now.reverse();
         if self.rpc_sent.as_ref() == Some(&now) {

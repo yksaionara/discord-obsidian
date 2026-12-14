@@ -29,6 +29,12 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(25);
 /// How many streams you can watch at once (each is its own video connection
 /// and decoder, so RustCord keeps it to a few).
 pub const MAX_WATCHING: usize = 4;
+/// A watched stream whose connection dropped is asked for again after these
+/// waits (then every last one), while its streamer is still live in your
+/// call, for up to `REWATCH_FOR`: a path to the stream's server that's down
+/// for a while (seen for minutes from the UAE) comes back without a click.
+const REWATCH_WAITS: [Duration; 4] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10), Duration::from_secs(20)];
+const REWATCH_FOR: Duration = Duration::from_secs(300);
 
 /// Stream generations (events of a stopped stream are ignored).
 fn next_gen() -> u64 {
@@ -105,6 +111,8 @@ pub struct Watching {
     pub fullscreen: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
+    /// Asked for again after a dropped connection: (tries so far, since when).
+    retry: Option<(usize, Instant)>,
 }
 
 /// The channel list's "Streaming Now" card.
@@ -199,6 +207,18 @@ pub struct GoLiveUi {
     changing: Option<std::sync::mpsc::Receiver<Result<(voice::ScreenSource, voice::StreamQuality, bool), &'static str>>>,
     /// The call's "Show New Message Previews".
     pub message_previews: MessagePreviews,
+    /// Watched streams whose connection dropped, to be asked for again.
+    rewatch: Vec<Rewatch>,
+}
+
+/// A watched stream to ask for again (`REWATCH_WAITS`).
+struct Rewatch {
+    streamer: Id,
+    channel: Id,
+    at: Instant,
+    /// Tries so far, and when the first connection dropped.
+    tries: usize,
+    since: Instant,
 }
 
 /// Discord's "Show New Message Previews" (its call chat toasts): the newest
@@ -702,6 +722,7 @@ impl RustCord {
     /// otherwise it takes their place, on the stage. Already watching it:
     /// put it on the stage.
     pub fn watch_stream(&mut self, streamer: Id) {
+        self.golive_ui.rewatch.retain(|r| r.streamer != streamer);
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join the voice channel to watch."), true);
             return;
@@ -746,6 +767,7 @@ impl RustCord {
             zoom: Zoom::default(),
             fullscreen: false,
             viewers: Vec::new(),
+            retry: None,
         });
         if !multiple {
             self.focus_stream(Some(streamer));
@@ -770,8 +792,37 @@ impl RustCord {
         w
     }
 
+    /// Whether `streamer` is still live in `channel`, the call you're in.
+    fn still_streaming(&self, streamer: Id, channel: Id) -> bool {
+        self.voice.as_ref().is_some_and(|v| v.channel == channel && v.connected) && self.store.voice_flags_in(channel, streamer).streaming
+    }
+
+    /// A watched stream's connection dropped or never came up: while its
+    /// streamer is still live in your call, close it and ask for it again
+    /// after a wait (`REWATCH_WAITS`), the first time with a notice. False:
+    /// it has had its tries, or the stream is gone; stop watching it.
+    fn rewatch_later(&mut self, streamer: Id) -> bool {
+        let Some(i) = self.watching.iter().position(|w| w.streamer == streamer) else { return false };
+        let channel = self.watching[i].channel;
+        let (tries, since) = self.watching[i].retry.unwrap_or((0, Instant::now()));
+        if since.elapsed() >= REWATCH_FOR || !self.still_streaming(streamer, channel) {
+            return false;
+        }
+        let w = self.drop_watch(i);
+        log::info!("watch: lost {}; asking again in {:?}", w.key, REWATCH_WAITS[tries.min(REWATCH_WAITS.len() - 1)]);
+        self.backend.send(Command::StreamDelete(w.key));
+        let at = Instant::now() + REWATCH_WAITS[tries.min(REWATCH_WAITS.len() - 1)];
+        self.golive_ui.rewatch.retain(|r| r.streamer != streamer);
+        self.golive_ui.rewatch.push(Rewatch { streamer, channel, at, tries: tries + 1, since });
+        if tries == 0 {
+            self.toast(crate::i18n::tr("Lost the stream's connection. Reconnecting…"), false);
+        }
+        true
+    }
+
     /// Stop watching `streamer`'s stream; the others keep going.
     pub fn stop_watch(&mut self, streamer: Id) {
+        self.golive_ui.rewatch.retain(|r| r.streamer != streamer);
         let Some(i) = self.watching.iter().position(|w| w.streamer == streamer) else { return };
         let w = self.drop_watch(i);
         log::info!("watch: stopping {}", w.key);
@@ -948,6 +999,7 @@ impl RustCord {
                 if let Some(w) = self.watching.iter_mut().find(|w| w.gen == gen) {
                     log::info!("watch: connected (stream {gen})");
                     w.connected = true;
+                    w.retry = None;
                 }
             }
             voice::StreamEvent::Ping(_) => {}
@@ -958,8 +1010,10 @@ impl RustCord {
                     self.stop_go_live();
                     self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &r)]), true);
                 } else if let Some(streamer) = watched {
-                    self.stop_watch(streamer);
-                    self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &r)]), true);
+                    if !self.rewatch_later(streamer) {
+                        self.stop_watch(streamer);
+                        self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &r)]), true);
+                    }
                 }
             }
         }
@@ -974,11 +1028,26 @@ impl RustCord {
             self.toast(crate::i18n::tr("Discord didn't set up the stream in time. Try again."), true);
         }
         let late: Vec<Id> = self.watching.iter().filter(|w| !w.connected && now >= w.requested_at + SETUP_TIMEOUT).map(|w| w.streamer).collect();
+        let late: Vec<Id> = late.into_iter().filter(|s| !self.rewatch_later(*s)).collect();
         if !late.is_empty() {
             for s in late {
                 self.stop_watch(s);
             }
             self.toast(crate::i18n::tr("Couldn't connect to the stream. Try again."), true);
+        }
+        // Dropped streams due to be asked for again (`rewatch_later`).
+        if let Some(i) = self.golive_ui.rewatch.iter().position(|r| now >= r.at) {
+            let r = self.golive_ui.rewatch.remove(i);
+            if self.still_streaming(r.streamer, r.channel) && !self.watching.iter().any(|w| w.streamer == r.streamer) {
+                log::info!("watch: asking for {}'s stream again (try {})", r.streamer.0, r.tries);
+                self.watch_stream(r.streamer);
+                if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == r.streamer) {
+                    w.retry = Some((r.tries, r.since));
+                }
+            }
+        }
+        if !self.golive_ui.rewatch.is_empty() {
+            self.ctx.request_repaint_after(Duration::from_millis(500));
         }
         // The call went away: so do its streams.
         if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty()) {

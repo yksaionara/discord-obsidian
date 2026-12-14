@@ -1048,7 +1048,6 @@
   "Describe yourself in three emoji": "Gambarkan dirimu dengan tiga emoji",
   "Describe yourself like a game character": "Gambarkan dirimu seperti karakter game",
   "Description": "Deskripsi",
-  "Detect Running Games": "Deteksi Game yang Berjalan",
   "Developer Mode": "Mode Developer",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Mode Developer menampilkan item menu konteks yang berguna bagi orang yang menulis aplikasi dengan API Discord.",
   "Direct Message": "Pesan Langsung",
@@ -2573,7 +2572,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Menampilkan lencana merah di ikon aplikasi saat kamu punya pesan belum dibaca: jumlah sebutan dan pesan langsung, atau titik untuk pesan belum dibaca lainnya.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Menampilkan lencana Discord Obsidian di profilmu kepada pengguna Discord Obsidian lain, beserta berapa lama kamu memakai Discord Obsidian dan apakah kamu sedang memakainya (tidak saat kamu Tak Terlihat), dan menampilkan milik mereka kepadamu. Saat aktif, Discord Obsidian memberi tahu server registri Discord Obsidian setiap beberapa menit bahwa kamu memakainya, dan menanyakan profil yang kamu buka; server melihat alamat IP-mu dan hash ID penggunamu, yang bisa dihitung oleh siapa pun yang tahu ID-mu. Saat mati, Discord Obsidian tidak menghubunginya sama sekali.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Menampilkan lencana Discord Obsidian di profilmu kepada pengguna Discord Obsidian lain, beserta berapa lama kamu memakai Discord Obsidian dan apakah kamu sedang memakainya. Lencana dimatikan di build ini.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Menampilkan game yang kamu mainkan sebagai aktivitasmu, seperti yang dilakukan aplikasi desktop Discord: program yang berjalan di komputer ini dicocokkan dengan daftar game yang dapat dideteksi milik Discord dan game yang kamu tambahkan di Pengaturan → Game Terdaftar. Discord di browser tidak dapat melihat program yang berjalan, jadi hanya aplikasi desktop Discord yang menampilkan game yang terdeteksi. Sekali sehari Discord Obsidian mengunduh daftar Discord dari CDN Discord, berkas yang sama dengan yang digunakan aplikasi Discord. Tidak ada yang berjalan dan tidak ada yang diunduh selama ini nonaktif.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Menampilkan siapa saja yang ada di panggilanmu di atas game dalam mode jendela atau tanpa bingkai. Overlay ini adalah jendela tembus pandang milik Discord Obsidian sendiri: tidak ada yang ditambahkan ke game.",
   "Shuffle: off": "Acak: mati",
   "Shuffle: on": "Acak: aktif",
@@ -3560,5 +3558,6 @@
   "Saved {name}.": "{name} disimpan.",
   "Couldn't download {name}: {e}": "Tidak dapat mengunduh {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} adalah folder. Jadikan ZIP untuk mengirimnya.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Tidak dapat membuka mikrofon atau speaker kamu ({why}). Kamu masih di panggilan, dan Discord Obsidian terus mencoba."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Tidak dapat membuka mikrofon atau speaker kamu ({why}). Kamu masih di panggilan, dan Discord Obsidian terus mencoba.",
+  "Lost the stream's connection. Reconnecting…": "Koneksi ke siaran terputus. Menyambungkan ulang…"
 }

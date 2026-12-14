@@ -1050,7 +1050,6 @@
   "Describe yourself like a game character": "Beschrijf jezelf als een gamepersonage",
   "Description": "Beschrijving",
   "Desert Khaki": "Woestijnkaki",
-  "Detect Running Games": "Actieve games detecteren",
   "Developer": "Ontwikkelaar",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Developer Mode laat contextmenu-items zien die nuttig zijn voor mensen die apps schrijven met behulp van de Discord API.",
   "Direct Message": "Privébericht",
@@ -2598,7 +2597,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Toont een rode badge op het app-pictogram wanneer je ongelezen berichten hebt: het aantal vermeldingen en privéberichten, of een stipje voor andere ongelezen berichten.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Toont andere Discord Obsidian-gebruikers een Discord Obsidian-badge op je profiel, met hoe lang je Discord Obsidian gebruikt en of je er nu op zit (niet als je Onzichtbaar bent), en toont jou die van hen. Als dit aan staat, meldt Discord Obsidian om de paar minuten aan de registerserver van Discord Obsidian dat je het gebruikt en vraagt het naar de profielen die je opent; de server ziet je IP-adres en een hash van je gebruikers-ID, die iedereen die je ID kent kan berekenen. Als dit uit staat, maakt Discord Obsidian helemaal geen contact met de server.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Toont andere Discord Obsidian-gebruikers een Discord Obsidian-badge op je profiel, met hoe lang je Discord Obsidian gebruikt en of je er nu op zit. Badges staan uit in deze build.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Toont de game die je speelt als je activiteit, zoals de desktop-app van Discord dat doet: de programma's die op deze computer draaien, worden vergeleken met Discords lijst met detecteerbare games en met de games die je toevoegt bij Instellingen → Geregistreerde games. Discord in de browser kan draaiende programma's niet zien, dus alleen de desktop-app van Discord toont een gedetecteerde game. Eén keer per dag downloadt Discord Obsidian de lijst van Discord vanaf Discords CDN, hetzelfde bestand dat de apps van Discord gebruiken. Zolang dit uit staat, draait er niets en wordt er niets gedownload.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Laat boven games in venster- of randloze modus zien wie er in je gesprek zit. De overlay is een doorzichtig venster van Discord Obsidian zelf: er wordt niets aan de game toegevoegd.",
   "Shuffle: off": "Willekeurig: uit",
   "Shuffle: on": "Willekeurig: aan",
@@ -3592,5 +3590,6 @@
   "Saved {name}.": "{name} opgeslagen.",
   "Couldn't download {name}: {e}": "Kan {name} niet downloaden: {e}",
   "{name} is a folder. Zip it to send it.": "{name} is een map. Zip hem om hem te versturen.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Kan je microfoon of speakers niet openen ({why}). Je zit nog in het gesprek en Discord Obsidian blijft het proberen."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Kan je microfoon of speakers niet openen ({why}). Je zit nog in het gesprek en Discord Obsidian blijft het proberen.",
+  "Lost the stream's connection. Reconnecting…": "Verbinding met de stream verloren. Opnieuw verbinden…"
 }

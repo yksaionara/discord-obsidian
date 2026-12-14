@@ -1069,7 +1069,6 @@
   "Describe yourself like a game character": "Apibūdink save kaip žaidimo veikėją",
   "Description": "Aprašas",
   "Desert Khaki": "Smėlinė chaki",
-  "Detect Running Games": "Aptikti veikiančius žaidimus",
   "Developer": "Programuotojui",
   "Developer Mode": "Programuotojo režimas",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Programuotojo režimas atskleidžia kontekstinio meniu elementus, naudingus žmonėms, rašantiems programėles su Discord API.",
@@ -2645,7 +2644,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Rodo raudoną ženklelį programos piktogramoje, kai turi neperskaitytų žinučių: paminėjimų ir asmeninių žinučių skaičių arba tašką kitoms neperskaitytoms žinutėms.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Rodo kitiems Discord Obsidian naudotojams Discord Obsidian ženklelį tavo profilyje, su tuo, kiek laiko naudoji Discord Obsidian ir ar naudoji jį dabar (ne kai esi nematomas), ir rodo tau jų ženklelius. Kai įjungta, Discord Obsidian kas kelias minutes praneša Discord Obsidian registro serveriui, kad ją naudoji, ir klausia jo apie atidarytus profilius; serveris mato tavo IP adresą ir tavo naudotojo ID maišą, kurį gali apskaičiuoti bet kas, žinantis tavo ID. Kai išjungta, Discord Obsidian su juo visai nesisiekia.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Rodo kitiems Discord Obsidian naudotojams Discord Obsidian ženklelį tavo profilyje, su tuo, kiek laiko naudoji Discord Obsidian ir ar naudoji jį dabar. Ženkleliai šioje versijoje išjungti.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Rodo žaidžiamą žaidimą kaip jūsų veiklą, kaip tai daro Discord kompiuterio programa: šiame kompiuteryje veikiančios programos lyginamos su Discord aptinkamų žaidimų sąrašu ir žaidimais, kuriuos pridedate skiltyje Nustatymai → Registruoti žaidimai. Discord naršyklėje nemato veikiančių programų, todėl aptiktą žaidimą rodo tik Discord kompiuterio programa. Kartą per dieną Discord Obsidian atsisiunčia Discord sąrašą iš Discord CDN – tą patį failą, kurį naudoja Discord programos. Kol tai išjungta, niekas neveikia ir niekas neatsisiunčiama.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Rodo, kas yra tavo skambutyje, virš žaidimų, veikiančių lango arba berėmiu režimu. Perdanga yra paties Discord Obsidian permatomas langas: į žaidimą nieko nepridedama.",
   "Shuffle: off": "Maišyti: išjungta",
   "Shuffle: on": "Maišyti: įjungta",
@@ -3658,5 +3656,6 @@
   "Saved {name}.": "{name} įrašytas.",
   "Couldn't download {name}: {e}": "Nepavyko atsisiųsti {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} yra aplankas. Suarchyvuok jį į ZIP, kad išsiųstum.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nepavyko atidaryti mikrofono ar garsiakalbių ({why}). Vis dar esi skambutyje, o Discord Obsidian toliau bando."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nepavyko atidaryti mikrofono ar garsiakalbių ({why}). Vis dar esi skambutyje, o Discord Obsidian toliau bando.",
+  "Lost the stream's connection. Reconnecting…": "Ryšys su transliacija nutrūko. Jungiamasi iš naujo…"
 }

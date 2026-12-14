@@ -1071,7 +1071,6 @@
   "Describe yourself like a game character": "Опишите себя как персонажа игры",
   "Description": "Описание",
   "Desert Khaki": "Пустынный хаки",
-  "Detect Running Games": "Определять запущенные игры",
   "Developer": "Разработчик",
   "Developer Mode": "Режим разработчика",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Режим разработчика раскрывает элементы контекстного меню для создателей приложений, использующих Discord API.",
@@ -2653,7 +2652,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Показывает красный значок на иконке приложения, когда есть непрочитанные сообщения: число упоминаний и личных сообщений или точку для других непрочитанных сообщений.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Показывает другим пользователям Discord Obsidian значок Discord Obsidian в вашем профиле с указанием, как давно вы пользуетесь Discord Obsidian и сидите ли в нём сейчас (не когда вы невидимы), а вам показывает их значки. Пока включено, Discord Obsidian каждые несколько минут сообщает серверу реестра Discord Obsidian, что вы им пользуетесь, и запрашивает у него данные о профилях, которые вы открываете; сервер видит ваш IP-адрес и хеш вашего ID пользователя, который может вычислить любой, кто знает ваш ID. Пока выключено, Discord Obsidian к нему вообще не обращается.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Показывает другим пользователям Discord Obsidian значок Discord Obsidian в вашем профиле с указанием, как давно вы пользуетесь Discord Obsidian и сидите ли в нём сейчас. В этой сборке значки отключены.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Показывает игру, в которую вы играете, как вашу активность — как это делает настольное приложение Discord: запущенные на этом компьютере программы сверяются со списком распознаваемых игр Discord и с играми, которые вы добавили в разделе Настройки → Зарегистрированные игры. Discord в браузере не видит запущенные программы, поэтому обнаруженную игру показывает только настольное приложение Discord. Раз в день Discord Obsidian скачивает список Discord из CDN Discord — тот же файл, который используют приложения Discord. Пока эта функция выключена, ничего не запускается и ничего не скачивается.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Показывает, кто в твоём звонке, поверх игр в оконном режиме или режиме без рамки. Оверлей — это прозрачное окно самого Discord Obsidian: в игру ничего не добавляется.",
   "Shuffle: off": "Перемешивание: выкл.",
   "Shuffle: on": "Перемешивание: вкл.",
@@ -3672,5 +3670,6 @@
   "Saved {name}.": "{name} сохранён.",
   "Couldn't download {name}: {e}": "Не удалось скачать {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} — это папка. Запакуйте её в ZIP, чтобы отправить.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Не удалось открыть микрофон или динамики ({why}). Вы всё ещё в звонке, Discord Obsidian продолжает пытаться."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Не удалось открыть микрофон или динамики ({why}). Вы всё ещё в звонке, Discord Obsidian продолжает пытаться.",
+  "Lost the stream's connection. Reconnecting…": "Соединение с трансляцией потеряно. Переподключение…"
 }

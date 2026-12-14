@@ -1069,7 +1069,6 @@
   "Describe yourself like a game character": "用遊戲人物形容一下自己",
   "Description": "簡介",
   "Desert Khaki": "沙漠卡其",
-  "Detect Running Games": "偵測執行中的遊戲",
   "Developer": "開發人員",
   "Developer Mode": "開發者模式",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "開發者模式可顯示操作功能選單，這對於使用 Discord API 撰寫應用程式的人來說是有幫助的。",
@@ -2649,7 +2648,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "當你有未讀訊息時在應用程式圖示上顯示紅色標記：顯示提及和私人訊息的數量，其他未讀訊息則顯示圓點。",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "向其他 Discord Obsidian 使用者在你的個人檔案上顯示 Discord Obsidian 徽章，包括你使用 Discord Obsidian 的時長以及你目前是否在使用（隱形時除外），同時也向你顯示他們的徽章。開啟期間，Discord Obsidian 每隔幾分鐘會告知 Discord Obsidian 的註冊伺服器你正在使用它，並就你開啟的個人檔案向其查詢；伺服器會看到你的 IP 位址和你使用者 ID 的雜湊值，任何知道你 ID 的人都能推算出該雜湊值。關閉期間，Discord Obsidian 完全不會連接它。",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "向其他 Discord Obsidian 使用者在你的個人檔案上顯示 Discord Obsidian 徽章，包括你使用 Discord Obsidian 的時長以及你目前是否在使用。此版本中徽章已關閉。",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "就像 Discord 桌面應用程式一樣，將你正在玩的遊戲顯示為你的活動：這台電腦上正在執行的程式會與 Discord 的可偵測遊戲清單，以及你在設定 → 已註冊遊戲中新增的遊戲進行比對。網頁版 Discord 無法看到正在執行的程式，因此只有 Discord 桌面應用程式會顯示偵測到的遊戲。Discord Obsidian 每天從 Discord 的 CDN 下載一次 Discord 的清單，與 Discord 各應用程式使用的是同一個檔案。關閉時不會執行任何內容，也不會下載任何內容。",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "在視窗或無邊框模式的遊戲上方顯示誰在你的通話中。覆蓋是 Discord Obsidian 自己的透明視窗：不會在遊戲中加入任何內容。",
   "Shuffle: off": "隨機播放：關",
   "Shuffle: on": "隨機播放：開",
@@ -3668,5 +3666,6 @@
   "Saved {name}.": "已儲存 {name}。",
   "Couldn't download {name}: {e}": "無法下載 {name}：{e}",
   "{name} is a folder. Zip it to send it.": "{name} 是資料夾。請壓縮成 ZIP 後再傳送。",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "無法開啟你的麥克風或喇叭（{why}）。你仍在通話中，Discord Obsidian 會繼續嘗試。"
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "無法開啟你的麥克風或喇叭（{why}）。你仍在通話中，Discord Obsidian 會繼續嘗試。",
+  "Lost the stream's connection. Reconnecting…": "與直播的連線已中斷，正在重新連線…"
 }

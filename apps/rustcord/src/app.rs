@@ -490,7 +490,7 @@ pub struct RustCord {
     /// change held back by that limit is due.
     pub rpc_sends: std::collections::VecDeque<Instant>,
     pub rpc_due: Option<Instant>,
-    /// Detect Running Games (Settings → Experimental) and Registered Games.
+    /// Running game detection and Registered Games.
     pub games: crate::games::Games,
     /// When Spotify was last looked at (for "Listening to Spotify").
     pub spotify_at: Option<Instant>,
@@ -1907,15 +1907,20 @@ impl RustCord {
                 Err(e) => self.theme_status = crate::i18n::trf("Couldn't load {source}: {e}", &[("source", &source), ("e", &e)]),
             },
             Event::DetectablesSaved(result) => {
-                if let Ok(games) = result {
-                    log::info!("games: Discord's list has {games} games for this system");
-                    self.games.list_saved();
+                match result {
+                    Ok(games) => {
+                        log::info!("games: Discord's list has {games} games for this system");
+                        self.games.list_saved();
+                    }
+                    Err(e) => log::warn!("games: couldn't download Discord's list of games: {e}"),
                 }
             }
             Event::Rpc(e) => {
                 match e {
                     crate::rpc::RpcEvent::Activity { socket, client_id, activity: Some(a) } => {
-                        self.rpc_activities.insert(socket, (client_id, a));
+                        if self.rpc_activities.insert(socket, (client_id.clone(), a)).is_none() {
+                            log::info!("rpc: application {client_id} set an activity");
+                        }
                     }
                     crate::rpc::RpcEvent::Activity { socket, activity: None, .. } | crate::rpc::RpcEvent::Closed { socket } => {
                         self.rpc_activities.remove(&socket);

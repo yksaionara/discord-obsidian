@@ -1070,7 +1070,6 @@
   "Describe yourself like a game character": "อธิบายตัวเองเหมือนเป็นตัวละครในเกม",
   "Description": "คำอธิบาย",
   "Desert Khaki": "สีกากีทะเลทราย",
-  "Detect Running Games": "ตรวจจับเกมที่กำลังเล่น",
   "Developer": "นักพัฒนา",
   "Developer Mode": "โหมดผู้พัฒนา",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "โหมดผู้พัฒนาจะแสดงรายการเมนูเฉพาะที่มีประโยชน์กับบุคคลที่ต้องการเขียนแอปโดยใช้ Discord API",
@@ -2647,7 +2646,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "แสดงป้ายสีแดงบนไอคอนแอปเมื่อมีข้อความที่ยังไม่ได้อ่าน: จำนวนการกล่าวถึงและข้อความส่วนตัว หรือจุดสำหรับข้อความที่ยังไม่ได้อ่านอื่น ๆ",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "แสดงป้าย Discord Obsidian บนโปรไฟล์ของคุณให้ผู้ใช้ Discord Obsidian คนอื่นเห็น พร้อมระยะเวลาที่คุณใช้ Discord Obsidian และว่าตอนนี้คุณใช้อยู่หรือไม่ (ไม่แสดงขณะคุณไม่ระบุ) และแสดงป้ายของพวกเขาให้คุณเห็น ขณะเปิดอยู่ Discord Obsidian จะแจ้งเซิร์ฟเวอร์ทะเบียนของ Discord Obsidian ทุกสองสามนาทีว่าคุณกำลังใช้อยู่ และสอบถามเกี่ยวกับโปรไฟล์ที่คุณเปิด เซิร์ฟเวอร์จะเห็นที่อยู่ IP ของคุณและแฮชของ ID ผู้ใช้ ซึ่งใครก็ตามที่รู้ ID ของคุณสามารถคำนวณได้ ขณะปิดอยู่ Discord Obsidian จะไม่ติดต่อเซิร์ฟเวอร์นั้นเลย",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "แสดงป้าย Discord Obsidian บนโปรไฟล์ของคุณให้ผู้ใช้ Discord Obsidian คนอื่นเห็น พร้อมระยะเวลาที่คุณใช้ Discord Obsidian และว่าตอนนี้คุณใช้อยู่หรือไม่ ป้ายถูกปิดในบิลด์นี้",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "แสดงเกมที่คุณกำลังเล่นเป็นกิจกรรมของคุณ เหมือนที่แอปเดสก์ท็อปของ Discord ทำ: โปรแกรมที่กำลังทำงานบนคอมพิวเตอร์เครื่องนี้จะถูกเทียบกับรายการเกมที่ตรวจจับได้ของ Discord และเกมที่คุณเพิ่มใน การตั้งค่า → เกมที่ลงทะเบียน Discord บนเบราว์เซอร์มองไม่เห็นโปรแกรมที่กำลังทำงาน จึงมีเพียงแอปเดสก์ท็อปของ Discord ที่แสดงเกมที่ตรวจพบ วันละครั้ง Discord Obsidian จะดาวน์โหลดรายการของ Discord จาก CDN ของ Discord ซึ่งเป็นไฟล์เดียวกับที่แอปของ Discord ใช้ ขณะที่ปิดอยู่ จะไม่มีอะไรทำงานและไม่มีการดาวน์โหลดใดๆ",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "แสดงว่าใครอยู่ในการโทรของคุณ บนเกมที่เล่นในโหมดหน้าต่างหรือไร้ขอบ โอเวอร์เลย์เป็นหน้าต่างโปร่งใสของ Discord Obsidian เอง: ไม่มีสิ่งใดถูกเพิ่มเข้าไปในเกม",
   "Shuffle: off": "สุ่ม: ปิด",
   "Shuffle: on": "สุ่ม: เปิด",
@@ -3660,5 +3658,6 @@
   "Saved {name}.": "บันทึก {name} แล้ว",
   "Couldn't download {name}: {e}": "ดาวน์โหลด {name} ไม่ได้: {e}",
   "{name} is a folder. Zip it to send it.": "{name} เป็นโฟลเดอร์ บีบอัดเป็น ZIP เพื่อส่ง",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "เปิดไมโครโฟนหรือลำโพงของคุณไม่ได้ ({why}) คุณยังอยู่ในการโทร และ Discord Obsidian จะพยายามต่อไป"
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "เปิดไมโครโฟนหรือลำโพงของคุณไม่ได้ ({why}) คุณยังอยู่ในการโทร และ Discord Obsidian จะพยายามต่อไป",
+  "Lost the stream's connection. Reconnecting…": "การเชื่อมต่อสตรีมขาดหาย กำลังเชื่อมต่อใหม่…"
 }

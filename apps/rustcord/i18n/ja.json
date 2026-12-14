@@ -1069,7 +1069,6 @@
   "Describe yourself like a game character": "ゲームキャラのように自分を説明しよう",
   "Description": "概要",
   "Desert Khaki": "デザートカーキ",
-  "Detect Running Games": "実行中のゲームを検出",
   "Developer": "開発者",
   "Developer Mode": "開発者モード",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "開発者モードをオンにすると、Discord APIを使用したBotを作成するのに役に立つコンテキストメニューが使用可能になります。",
@@ -2649,7 +2648,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "未読メッセージがあるとき、アプリアイコンに赤いバッジを表示します。メンションとダイレクトメッセージの数、またはその他の未読メッセージには点が表示されます。",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "あなたのプロフィールに、Discord Obsidianをどれくらい使っているか、今使っているか（オンライン状態が「オフライン表示」のときを除く）を示すDiscord Obsidianバッジを他のDiscord Obsidianユーザーに表示し、相手のバッジもあなたに表示します。オンの間、Discord Obsidianは数分ごとに、あなたがDiscord Obsidianを使用していることをDiscord Obsidianのレジストリサーバーに通知し、開いたプロフィールについて問い合わせます。サーバーには、あなたのIPアドレスとユーザーIDのハッシュが見えます。ハッシュは、あなたのIDを知っている人なら誰でも算出できます。オフの間は、Discord Obsidianはレジストリサーバーに一切接続しません。",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "あなたのプロフィールに、Discord Obsidianをどれくらい使っているか、今使っているかを示すDiscord Obsidianバッジを他のDiscord Obsidianユーザーに表示します。このビルドではバッジはオフです。",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Discordのデスクトップアプリと同じように、プレイ中のゲームをアクティビティとして表示します。このコンピューターで実行中のプログラムを、Discordの検出可能なゲームのリストと、設定 → 登録済みのゲームで追加したゲームと照合します。ブラウザ版のDiscordは実行中のプログラムを確認できないため、検出したゲームを表示するのはDiscordのデスクトップアプリだけです。Discord Obsidianは1日に1回、Discordのアプリが使うのと同じファイルであるDiscordのリストを、DiscordのCDNからダウンロードします。オフの間は何も実行されず、何もダウンロードされません。",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "ウィンドウモードまたはボーダーレスモードのゲームの上に、通話中のメンバーを表示します。オーバーレイはDiscord Obsidian自身の透明なウィンドウなので、ゲームには何も追加されません。",
   "Shuffle: off": "シャッフル: オフ",
   "Shuffle: on": "シャッフル: オン",
@@ -3664,5 +3662,6 @@
   "Saved {name}.": "{name} を保存しました。",
   "Couldn't download {name}: {e}": "{name} をダウンロードできませんでした: {e}",
   "{name} is a folder. Zip it to send it.": "{name} はフォルダーです。送信するには ZIP にしてください。",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "マイクまたはスピーカーを開けませんでした ({why})。通話には参加したままで、Discord Obsidian は再試行を続けます。"
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "マイクまたはスピーカーを開けませんでした ({why})。通話には参加したままで、Discord Obsidian は再試行を続けます。",
+  "Lost the stream's connection. Reconnecting…": "配信との接続が切れました。再接続しています…"
 }

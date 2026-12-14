@@ -1066,7 +1066,6 @@
   "Describe yourself like a game character": "Popiš se jako herní postava",
   "Description": "Popis",
   "Desert Khaki": "Pouštní khaki",
-  "Detect Running Games": "Rozpoznávat spuštěné hry",
   "Developer": "Vývojář",
   "Developer Mode": "Vývojářský režim",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Vývojářský režim zobrazuje položky kontextové nabídky, které jsou užitečné pro ty, kdo píší aplikace s pomocí Discord API.",
@@ -2638,7 +2637,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Zobrazí na ikoně aplikace červený odznak, když máš nepřečtené zprávy: počet zmínek a přímých zpráv, nebo tečku pro ostatní nepřečtené zprávy.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Ukazuje ostatním uživatelům Discord Obsidianu na tvém profilu odznak Discord Obsidianu s dobou, jak dlouho Discord Obsidian používáš, a zda ho používáš právě teď (ne když jsi Neviditelný), a ukazuje tobě jejich odznaky. Když je zapnuto, Discord Obsidian každých pár minut sděluje registračnímu serveru Discord Obsidianu, že ho používáš, a ptá se ho na profily, které otevřeš; server vidí tvou IP adresu a hash tvého ID uživatele, který dokáže spočítat každý, kdo tvé ID zná. Když je vypnuto, Discord Obsidian ho vůbec nekontaktuje.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Ukazuje ostatním uživatelům Discord Obsidianu na tvém profilu odznak Discord Obsidianu s dobou, jak dlouho Discord Obsidian používáš, a zda ho používáš právě teď. Odznaky jsou v tomto sestavení vypnuty.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Zobrazuje hru, kterou hraješ, jako tvoji aktivitu, stejně jako desktopová aplikace Discordu: programy spuštěné na tomto počítači se porovnávají se seznamem rozpoznatelných her od Discordu a s hrami, které přidáš v Nastavení → Registrované hry. Discord v prohlížeči spuštěné programy nevidí, takže rozpoznanou hru zobrazuje jen desktopová aplikace Discordu. Jednou denně Discord Obsidian stáhne seznam Discordu z CDN Discordu – stejný soubor, jaký používají aplikace Discordu. Když je tato funkce vypnutá, nic neběží a nic se nestahuje.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Zobrazuje, kdo je v tvém hovoru, nad hrami v okně nebo v režimu bez okrajů. Overlay je průhledné okno samotného Discord Obsidianu: do hry se nic nepřidává.",
   "Shuffle: off": "Náhodné pořadí: vypnuto",
   "Shuffle: on": "Náhodné pořadí: zapnuto",
@@ -3643,5 +3641,6 @@
   "Saved {name}.": "{name} uloženo.",
   "Couldn't download {name}: {e}": "{name} se nepodařilo stáhnout: {e}",
   "{name} is a folder. Zip it to send it.": "{name} je složka. Pro odeslání ji zabal do ZIP.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofon nebo reproduktory nešlo otevřít ({why}). Stále jsi v hovoru a Discord Obsidian to dál zkouší."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofon nebo reproduktory nešlo otevřít ({why}). Stále jsi v hovoru a Discord Obsidian to dál zkouší.",
+  "Lost the stream's connection. Reconnecting…": "Spojení se streamem se přerušilo. Připojuji znovu…"
 }

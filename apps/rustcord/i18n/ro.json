@@ -1061,7 +1061,6 @@
   "Describe yourself like a game character": "Descrie-te de parcă ai fi un personaj dintr-un joc",
   "Description": "Descriere",
   "Desert Khaki": "Deșert kaki",
-  "Detect Running Games": "Detectează jocurile care rulează",
   "Developer": "Dezvoltator",
   "Developer Mode": "Mod Dezvoltator",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Modul Dezvoltator afișează articolele din meniul contextual care le-ar putea fi de ajutor celor care programează aplicații folosind API-ul Discord.",
@@ -2618,7 +2617,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Afișează o insignă roșie pe pictograma aplicației când ai mesaje necitite: numărul de mențiuni și mesaje directe sau un punct pentru alte mesaje necitite.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Afișează altor utilizatori Discord Obsidian o insignă Discord Obsidian pe profilul tău, cu cât timp ai folosit Discord Obsidian și dacă ești pe el acum (nu cât timp ești Invizibil), și ți le arată pe ale lor. Cât timp este activat, Discord Obsidian anunță serverul de registru Discord Obsidian la fiecare câteva minute că îl folosești și îl întreabă despre profilurile pe care le deschizi; serverul vede adresa ta IP și un hash al ID-ului tău de utilizator, pe care îl poate calcula oricine îți cunoaște ID-ul. Cât timp este dezactivat, Discord Obsidian nu îl contactează deloc.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Afișează altor utilizatori Discord Obsidian o insignă Discord Obsidian pe profilul tău, cu cât timp ai folosit Discord Obsidian și dacă ești pe el acum. Insignele sunt dezactivate în această versiune.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Afișează jocul pe care îl joci ca activitatea ta, așa cum face aplicația desktop Discord: programele care rulează pe acest computer sunt comparate cu lista Discord de jocuri detectabile și cu jocurile pe care le adaugi în Setări → Jocuri înregistrate. Discord în browser nu poate vedea programele care rulează, așa că doar aplicația desktop Discord afișează un joc detectat. O dată pe zi, Discord Obsidian descarcă lista Discord de pe CDN-ul Discord, același fișier pe care îl folosesc aplicațiile Discord. Cât timp aceasta este dezactivată, nu rulează nimic și nu se descarcă nimic.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Arată cine este în apelul tău peste jocurile în modul fereastră sau fără margini. Suprapunerea este o fereastră transparentă a Discord Obsidian: nu se adaugă nimic în joc.",
   "Shuffle: off": "Amestecare: dezactivată",
   "Shuffle: on": "Amestecare: activată",
@@ -3619,5 +3617,6 @@
   "Saved {name}.": "{name} a fost salvat.",
   "Couldn't download {name}: {e}": "Nu s-a putut descărca {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} este un dosar. Arhivează-l ZIP ca să-l trimiți.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Microfonul sau difuzoarele nu au putut fi deschise ({why}). Ești încă în apel, iar Discord Obsidian continuă să încerce."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Microfonul sau difuzoarele nu au putut fi deschise ({why}). Ești încă în apel, iar Discord Obsidian continuă să încerce.",
+  "Lost the stream's connection. Reconnecting…": "Conexiunea cu streamul s-a pierdut. Se reconectează…"
 }

@@ -355,7 +355,9 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Profile cards and full profiles: banners, badges, pronouns, bios, roles, mutual friends and servers, connections
 - Names in role colours, role icons, server tags, avatar decorations, nameplates
 - Statuses, custom statuses and activities; set your own from the account menu
-- Rich Presence: games that support Discord's RPC show up as your activity
+- Your activity as in Discord's desktop app: the game you're playing (found among the running
+  programs with Discord's list of detectable games, or added in Registered Games), and Rich
+  Presence from games that support Discord's RPC
 - Spotify: see what friends are playing, a Spotify controller and Listen Along
 
 </details>

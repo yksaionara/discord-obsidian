@@ -1068,7 +1068,6 @@
   "Describe yourself like a game character": "Kuvaile itseäsi pelihahmon tapaan",
   "Description": "Kuvaus",
   "Desert Khaki": "Aavikkokhaki",
-  "Detect Running Games": "Tunnista käynnissä olevat pelit",
   "Developer": "Kehittäjä",
   "Developer Mode": "Kehittäjätila",
   "Developer Mode exposes context menu items helpful for people writing apps using the Discord API.": "Kehittäjätila avaa pikavalikoihin lisää toimintoja, jotka ovat käteviä Discordin rajapintaa käyttäviä sovelluksia kirjoittaville.",
@@ -2643,7 +2642,6 @@
   "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.": "Näyttää sovelluskuvakkeessa punaisen merkin, kun sinulla on lukemattomia viestejä: mainintojen ja yksityisviestien määrä tai piste muille lukemattomille viesteille.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Discord Obsidian tells Discord Obsidian's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Discord Obsidian doesn't contact it at all.": "Näyttää muille Discord Obsidian-käyttäjille Discord Obsidian-merkin profiilissasi sekä sen, kuinka kauan olet käyttänyt Discord Obsidiania ja oletko siinä nyt (ei kun olet Näkymätön), ja näyttää sinulle heidän merkkinsä. Kun tämä on päällä, Discord Obsidian kertoo Discord Obsidianin rekisteripalvelimelle muutaman minuutin välein, että käytät sitä, ja kysyy siltä avaamiesi profiilien tietoja; palvelin näkee IP-osoitteesi ja käyttäjätunnuksesi tiivisteen, jonka kuka tahansa tunnuksesi tietävä voi laskea. Kun tämä on pois päältä, Discord Obsidian ei ota siihen yhteyttä lainkaan.",
   "Shows other Discord Obsidian users a Discord Obsidian badge on your profile, with how long you've used Discord Obsidian and whether you're on it now. Badges are off in this build.": "Näyttää muille Discord Obsidian-käyttäjille Discord Obsidian-merkin profiilissasi sekä sen, kuinka kauan olet käyttänyt Discord Obsidiania ja oletko siinä nyt. Merkit ovat pois käytöstä tässä versiossa.",
-  "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of detectable games and the games you add in Settings → Registered Games. Discord web can't see running programs, so only Discord's desktop app shows a detected game. Once a day Discord Obsidian downloads Discord's list from Discord's CDN, the same file Discord's apps use. Nothing runs and nothing is downloaded while this is off.": "Näyttää pelaamasi pelin toimintanasi, kuten Discordin työpöytäsovellus: tällä tietokoneella käynnissä olevia ohjelmia verrataan Discordin tunnistettavien pelien luetteloon ja peleihin, jotka lisäät kohdassa Asetukset → Rekisteröidyt pelit. Selaimessa toimiva Discord ei näe käynnissä olevia ohjelmia, joten vain Discordin työpöytäsovellus näyttää tunnistetun pelin. Kerran päivässä Discord Obsidian lataa Discordin luettelon Discordin CDN:stä – saman tiedoston, jota Discordin sovellukset käyttävät. Kun tämä on pois päältä, mitään ei ajeta eikä mitään ladata.",
   "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.": "Näyttää, kuka on puhelussasi, ikkunoitujen tai reunattomien pelien päällä. Overlay on Discord Obsidianin oma läpinäkyvä ikkuna: peliin ei lisätä mitään.",
   "Shuffle: off": "Sekoitus: pois",
   "Shuffle: on": "Sekoitus: päällä",
@@ -3656,5 +3654,6 @@
   "Saved {name}.": "{name} tallennettu.",
   "Couldn't download {name}: {e}": "Tiedoston {name} lataus epäonnistui: {e}",
   "{name} is a folder. Zip it to send it.": "{name} on kansio. Pakkaa se ZIP-tiedostoksi lähettääksesi sen.",
-  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofonia tai kaiuttimia ei voitu avata ({why}). Olet yhä puhelussa, ja Discord Obsidian yrittää edelleen."
+  "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofonia tai kaiuttimia ei voitu avata ({why}). Olet yhä puhelussa, ja Discord Obsidian yrittää edelleen.",
+  "Lost the stream's connection. Reconnecting…": "Yhteys striimiin katkesi. Yhdistetään uudelleen…"
 }
