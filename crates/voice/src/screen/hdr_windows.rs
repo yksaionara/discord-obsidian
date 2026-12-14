@@ -1,28 +1,21 @@
 //! A screen in HDR turned into the 8-bit BGRA a share sends, on the graphics card.
 //!
 //! With HDR on (Windows' "Use HDR", or a game in full screen showing HDR), Desktop
-//! Duplication hands over the screen as linear scRGB in half floats
-//! (`R16G16B16A16_FLOAT`, 1.0 = 80 nits), whatever format it's asked for. A small shader
-//! draws it into a BGRA picture: the screen's SDR content brightness (Settings, Display, HDR)
-//! becomes white, as SDR apps look on that screen, brighter highlights stay white, and
-//! the sRGB curve is applied. OBS turns an HDR screen into an SDR recording the same way.
+//! Duplication hands over some pictures as linear scRGB in half floats
+//! (`R16G16B16A16_FLOAT`, 1.0 = 80 nits) and the rest in BGRA, whatever format it's asked
+//! for: on a desktop, each picture where only the pointer moved comes in half floats. A small
+//! shader draws them into BGRA exactly as Windows makes its own BGRA pictures of the screen
+//! (each channel clipped at 1.0, then the sRGB curve), so the two kinds match and a share
+//! doesn't flicker between them.
 #![allow(unsafe_code)]
 
 use std::sync::OnceLock;
 use windows::Win32::{
-    Devices::Display::{
-        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
-        DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo,
-        GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
-    },
-    Foundation::ERROR_SUCCESS,
     Graphics::{
         Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Fxc::D3DCompile, ID3DBlob, ID3DInclude},
         Direct3D11::{
-            D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-            D3D11_BUFFER_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-            D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT, ID3D11Buffer, ID3D11DepthStencilView, ID3D11Device,
+            D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
+            D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11DepthStencilView, ID3D11Device,
             ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RenderTargetView,
             ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
         },
@@ -34,20 +27,16 @@ use windows::core::{PCSTR, s};
 /// A full-screen triangle, and each of its pixels from the scRGB picture.
 const SHADER: &str = r"
 Texture2D<float4> picture : register(t0);
-cbuffer Scale : register(b0) { float scale; };
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 at = float2((id << 1) & 2, id & 2);
     return float4(at * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
 }
 float4 ps(float4 position : SV_Position) : SV_Target {
-    float3 light = saturate(picture.Load(int3(position.xy, 0)).rgb * scale);
+    float3 light = saturate(picture.Load(int3(position.xy, 0)).rgb);
     float3 curved = lerp(1.055 * pow(light, 1.0 / 2.4) - 0.055, light * 12.92, step(light, 0.0031308));
     return float4(curved, 1.0);
 }
 ";
-
-/// SDR white where Windows doesn't say: 240 nits, its default for most HDR screens.
-const DEFAULT_WHITE: f32 = 3.0;
 
 /// The shaders, compiled once (d3dcompiler_47.dll comes with Windows 10 and later).
 fn bytecode() -> Option<&'static (Vec<u8>, Vec<u8>)> {
@@ -88,67 +77,10 @@ fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) }
 }
 
-/// How much brighter than 80 nits the screen named `name` (`\\.\DISPLAY1`) shows SDR white.
-pub(super) fn sdr_white(name: &[u16; 32]) -> f32 {
-    let trimmed = |name: &[u16; 32]| name.split(|&c| c == 0).next().unwrap_or(&[]).to_vec();
-    let wanted = trimmed(name);
-    // SAFETY: buffers of the sizes Windows asked for, and request packets whose headers give
-    // their own size.
-    unsafe {
-        let (mut paths, mut modes) = (0u32, 0u32);
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) != ERROR_SUCCESS {
-            return DEFAULT_WHITE;
-        }
-        let mut path_info = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
-        let mut mode_info = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
-        if QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut paths,
-            path_info.as_mut_ptr(),
-            &mut modes,
-            mode_info.as_mut_ptr(),
-            None,
-        ) != ERROR_SUCCESS
-        {
-            return DEFAULT_WHITE;
-        }
-        for path in &path_info[..paths as usize] {
-            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                    size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                    adapterId: path.sourceInfo.adapterId,
-                    id: path.sourceInfo.id,
-                },
-                viewGdiDeviceName: [0; 32],
-            };
-            if DisplayConfigGetDeviceInfo(&mut source.header) != 0 || trimmed(&source.viewGdiDeviceName) != wanted {
-                continue;
-            }
-            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
-                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
-                    size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
-                    adapterId: path.targetInfo.adapterId,
-                    id: path.targetInfo.id,
-                },
-                SDRWhiteLevel: 0,
-            };
-            // In thousandths of 80 nits.
-            if DisplayConfigGetDeviceInfo(&mut white.header) == 0 && white.SDRWhiteLevel > 0 {
-                return white.SDRWhiteLevel as f32 / 1000.0;
-            }
-        }
-    }
-    DEFAULT_WHITE
-}
-
 /// The shader set up on one screen's Direct3D device.
 pub(super) struct Hdr {
     vertex: ID3D11VertexShader,
     pixel: ID3D11PixelShader,
-    /// `1 / SDR white`, for the shader.
-    scale: ID3D11Buffer,
     surfaces: Option<Surfaces>,
 }
 
@@ -162,28 +94,16 @@ struct Surfaces {
 }
 
 impl Hdr {
-    /// `white`: SDR white, in 80 nits (`sdr_white`).
-    pub(super) fn new(device: &ID3D11Device, white: f32) -> Option<Self> {
+    pub(super) fn new(device: &ID3D11Device) -> Option<Self> {
         let (vertex_code, pixel_code) = bytecode()?;
-        let scale = [1.0 / white.max(0.1), 0.0, 0.0, 0.0];
-        // SAFETY: compiled bytecode, and a 16-byte constant buffer filled from `scale`.
+        let (mut vertex, mut pixel) = (None, None);
+        // SAFETY: compiled bytecode, and locals for the shaders.
         unsafe {
-            let mut vertex = None;
             device.CreateVertexShader(vertex_code, None, Some(&mut vertex)).ok()?;
-            let mut pixel = None;
             device.CreatePixelShader(pixel_code, None, Some(&mut pixel)).ok()?;
-            let desc = D3D11_BUFFER_DESC {
-                ByteWidth: size_of_val(&scale) as u32,
-                Usage: D3D11_USAGE_IMMUTABLE,
-                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-                ..Default::default()
-            };
-            let data = D3D11_SUBRESOURCE_DATA { pSysMem: scale.as_ptr().cast(), ..Default::default() };
-            let mut buffer = None;
-            device.CreateBuffer(&desc, Some(&data), Some(&mut buffer)).ok()?;
-            log::info!("Go Live: the screen is in HDR; turning it into SDR with white at {:.0} nits", white * 80.0);
-            Some(Self { vertex: vertex?, pixel: pixel?, scale: buffer?, surfaces: None })
         }
+        log::info!("Go Live: the screen is in HDR; its half-float pictures are turned into BGRA as Windows does");
+        Some(Self { vertex: vertex?, pixel: pixel?, surfaces: None })
     }
 
     /// Draws `picture` (scRGB) as BGRA, into a texture of this converter's that holds it until
@@ -217,7 +137,6 @@ impl Hdr {
             context.VSSetShader(&self.vertex, None);
             context.PSSetShader(&self.pixel, None);
             context.PSSetShaderResources(0, Some(&[Some(surfaces.source_view.clone())]));
-            context.PSSetConstantBuffers(0, Some(&[Some(self.scale.clone())]));
             context.Draw(3, 0);
             context.PSSetShaderResources(0, Some(&[None]));
             context.OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
@@ -267,7 +186,7 @@ mod tests {
             Direct3D::D3D_DRIVER_TYPE_WARP,
             Direct3D11::{
                 D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-                D3D11_SDK_VERSION, D3D11_USAGE_STAGING, D3D11CreateDevice,
+                D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_USAGE_STAGING, D3D11CreateDevice,
             },
             Dxgi::IDXGIAdapter,
         },
@@ -283,13 +202,12 @@ mod tests {
         ((exponent as u32) << 10 | (bits >> 13) & 0x3ff) as u16
     }
 
-    /// Black, half of SDR white, SDR white and twice it, on a screen showing SDR at 200 nits,
-    /// come out as an SDR screen shows them; on Windows' software renderer, so no graphics
-    /// card is needed.
+    /// Black, half of 80 nits, 80 nits and twice it come out as Windows' own BGRA pictures of
+    /// an HDR screen have them (on this PC's: 0.969 as 252, 2.04 as 255); on Windows' software
+    /// renderer, so no graphics card is needed.
     #[test]
-    fn an_hdr_screen_comes_out_as_sdr_apps_look_on_it() {
-        let white = 2.5;
-        let levels = [0.0, 0.5 * white, white, 2.0 * white];
+    fn an_hdr_screen_comes_out_as_windows_shows_it_in_bgra() {
+        let levels = [0.0, 0.5, 1.0, 2.0];
         let pixels: Vec<u16> = levels.iter().flat_map(|&level| [half(level), half(level), half(level), half(1.0)]).collect();
         // SAFETY: a software device, textures made from valid descriptions and data that
         // outlives the calls, and a mapping read within its size and unmapped.
@@ -322,7 +240,7 @@ mod tests {
             let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: 32, SysMemSlicePitch: 0 };
             let mut picture = None;
             device.CreateTexture2D(&desc, Some(&data), Some(&mut picture)).unwrap();
-            let mut hdr = Hdr::new(&device, white).expect("the shader compiles");
+            let mut hdr = Hdr::new(&device).expect("the shader compiles");
             let converted = hdr.convert(&device, &context, &picture.unwrap(), (4, 1)).unwrap();
             let read = D3D11_TEXTURE2D_DESC {
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,

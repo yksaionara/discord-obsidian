@@ -10,8 +10,8 @@
 //! refusal), Windows Graphics Capture shares the screen.
 //!
 //! It always hands over 8-bit BGRA. A screen in HDR (Windows' "Use HDR", or a game in full
-//! screen showing HDR) comes in half floats and is turned into SDR on the graphics card
-//! (hdr_windows.rs); a picture in any other format is treated as the screen being taken away,
+//! screen showing HDR) gives some pictures in half floats, turned into BGRA on the graphics
+//! card as Windows turns the others (hdr_windows.rs); a picture in any other format is treated as the screen being taken away,
 //! never as the end of the share.
 //!
 //! The screen is found by its name (`\\.\DISPLAY1`), as the earlier Discord Obsidian did:
@@ -338,8 +338,7 @@ struct Screen {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
-    /// The screen's name, for its SDR brightness, and the HDR picture's conversion once one came.
-    name: [u16; 32],
+    /// The half-float pictures' conversion, once one came (the screen is in HDR).
     hdr: Option<super::hdr::Hdr>,
     /// Two copies the processor can read, remade when the size changes. A picture is copied
     /// into one while the other, copied a picture earlier, is read: reading the one just
@@ -428,7 +427,6 @@ impl Screen {
                     })?;
                     return Ok(Self {
                         monitor: desc.Monitor,
-                        name: desc.DeviceName,
                         hdr: None,
                         rotation: desc.Rotation,
                         desktop,
@@ -575,10 +573,11 @@ impl Screen {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: `desc` is the description type the call fills in.
         unsafe { picture.GetDesc(&mut desc) };
-        // A screen in HDR, whatever it's asked for: drawn as BGRA first.
+        // A screen in HDR (pictures where only the pointer moved, on a desktop): drawn as BGRA
+        // first, as Windows draws the others.
         if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
             if self.hdr.is_none() {
-                self.hdr = super::hdr::Hdr::new(&self.device, super::hdr::sdr_white(&self.name));
+                self.hdr = super::hdr::Hdr::new(&self.device);
             }
             let hdr = self.hdr.as_mut().ok_or(Error::Lost)?;
             picture = hdr

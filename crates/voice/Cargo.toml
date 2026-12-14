@@ -68,9 +68,8 @@ windows = { version = "=0.61.3", features = [
     # Cameras only DirectShow offers (OBS's virtual camera and the like).
     "Win32_Media_DirectShow",
     "Win32_Graphics_Direct3D",
-    # A screen in HDR turned into SDR by a shader, at SDR content brightness.
+    # A screen in HDR's half-float pictures turned into BGRA by a shader.
     "Win32_Graphics_Direct3D_Fxc",
-    "Win32_Devices_Display",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
