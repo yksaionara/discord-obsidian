@@ -40,7 +40,7 @@ Everything is on the [Releases](https://github.com/yksaionara/discord-obsidian/r
 installs to `%LOCALAPPDATA%\Programs\Discord Obsidian`.
 
 - The installer isn't code-signed, so SmartScreen may warn the first time: **More info → Run anyway**.
-- Discord Obsidian updates itself: a minute after it starts, and every minute after that, it looks
+- Discord Obsidian updates itself: a minute after it starts, and every 5 minutes after that, it looks
   for a newer release here, downloads `Discord-Setup.exe` and checks it against the SHA-256 GitHub
   lists for it. A green button at the top of the server list fills as it downloads; then a card
   says **Update Ready!** (in a call too), and its Restart, the green button or the next start
@@ -509,8 +509,8 @@ are declared with `SettingDef::{bool, text, select}` and Discord Obsidian draws 
   open in the same form. The registry stores no IDs, but anyone who already knows an ID can ask
   whether that person uses Discord Obsidian and when they were last seen.
 - GitHub (api.github.com and its release downloads), for automatic updates: an installed
-  Discord Obsidian on Windows asks for the latest release a minute after it starts and every minute
-  after that (an unchanged answer is a 304), unless you turn them off in Settings → About. It sends nothing about you or your account.
+  Discord Obsidian on Windows asks for the latest release a minute after it starts and every 5
+  minutes after that (an unchanged answer is a 304), unless you turn them off in Settings → About. It sends nothing about you or your account.
 
 </details>
 

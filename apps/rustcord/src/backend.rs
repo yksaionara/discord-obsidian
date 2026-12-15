@@ -40,6 +40,10 @@ pub enum Command {
     /// the token is worth nothing afterwards. `done` hears when Discord has
     /// answered (or couldn't be reached), for a caller about to close the app.
     Logout { done: Option<std::sync::mpsc::Sender<()>> },
+    /// The app is closing: end the call and close the gateway connection
+    /// (what came before this, a last voice state, goes out first). `done`
+    /// hears when the connection has closed, or after 1.2 s at most.
+    Quit { done: std::sync::mpsc::Sender<()> },
     /// Discord's gateway ended the login (4004): what ran for it stops
     /// (presence, the registry's hellos) without a logout call, which would
     /// only be refused.
@@ -857,6 +861,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut em = base.clone();
     let mut http = Http::new(None);
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
+    // The gateway connection's task, to know when it has closed (quitting).
+    let mut gateway_task: Option<JoinHandle<()>> = None;
     let mut registry: Option<JoinHandle<()>> = None;
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
@@ -993,7 +999,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     presence.lock().map(|mut p| p.start(gtx.clone(), move || em.emit(Event::CustomStatusExpired))).unwrap_or_default()
                 };
                 let (em2, http2, presence2, regions2) = (em.clone(), http.clone(), presence.clone(), rtc_regions.clone());
-                tokio::spawn(async move {
+                gateway_task = Some(tokio::spawn(async move {
                     log::info!("gateway: connecting");
                     let emit = move |e: GatewayEvent| {
                         // Discord retires the old login as it hands over the new
@@ -1014,7 +1020,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         em2.emit(Event::Gateway(e));
                     };
                     gateway::run(token, start, grx, emit).await;
-                });
+                }));
                 gateway = Some(gtx);
             }
             Command::Token(token) => http.set_token(token),
@@ -1890,6 +1896,21 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });
             }
             Command::PageRequest { request, wanted, reply } => page_request(request, wanted, reply),
+            Command::Quit { done } => {
+                if let Some(c) = call.take() {
+                    c.disconnect();
+                }
+                if let Some(g) = gateway.take() {
+                    let _ = g.send(GatewayCommand::Shutdown);
+                }
+                let task = gateway_task.take();
+                tokio::spawn(async move {
+                    if let Some(task) = task {
+                        let _ = tokio::time::timeout(std::time::Duration::from_millis(1200), task).await;
+                    }
+                    let _ = done.send(());
+                });
+            }
             Command::Logout { done } => {
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);

@@ -465,6 +465,12 @@ mod os {
     }
 }
 
+/// The program file of process `pid` (Windows).
+#[cfg(windows)]
+pub fn process_path(pid: u32) -> Option<String> {
+    os::path(pid)
+}
+
 #[cfg(target_os = "linux")]
 mod os {
     use super::Process;

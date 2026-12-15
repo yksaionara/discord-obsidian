@@ -260,7 +260,7 @@ enum RailDrop {
 }
 
 struct IconArgs<'a> {
-    /// Home: RustCord's logo (see `home_button.rs`).
+    /// Home: Discord's logo.
     home: bool,
     selected: bool,
     unread: bool,
@@ -271,7 +271,7 @@ struct IconArgs<'a> {
     voice: bool,
 }
 
-/// Discord's grey tile behind Favourites and icon-less servers (Home has its own, see `home_button.rs`).
+/// Discord's grey tile behind Home, Favourites and icon-less servers.
 fn rail_tile() -> Color32 {
     crate::style::rgba(150, 150, 160, 51)
 }
@@ -352,14 +352,14 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     let drawn = a.url.as_deref().is_some_and(|url| paint_rail_picture(ui, icon_rect, url));
     if !drawn {
         super::dock::scaled(ui, rest, icon_rect, |ui| {
-            if a.home {
-                super::home_button::paint(ui, t, rest, icon_rect.width() / rest.width(), hot);
-                return;
-            }
             super::fill_squircle(ui.painter(), rest, if hot { t.accent } else { rail_tile() });
             let color = if hot { Color32::WHITE } else { t.text_normal };
             if a.url.is_some() {
                 // Still loading: just the tile.
+            } else if a.home {
+                // Home: Discord's logo.
+                let rgb = (color.r() as u32) << 16 | (color.g() as u32) << 8 | color.b() as u32;
+                egui::Image::new(super::brand_icons::discord_logo(rgb)).paint_at(ui, Rect::from_center_size(rest.center(), vec2(24.0, 24.0)));
             } else {
                 // Icon-font glyphs (private use area) for things like Favourites.
                 let is_glyph = a.label.chars().next().is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));

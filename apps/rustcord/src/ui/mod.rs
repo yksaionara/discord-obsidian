@@ -47,7 +47,6 @@ mod server;
 mod server_settings;
 pub mod tag_badges;
 pub mod guild_badge;
-mod home_button;
 pub mod favorites;
 pub mod stage;
 pub mod gate;

@@ -1247,6 +1247,26 @@ impl RustCord {
         self.backend.send(Command::VoiceState { guild: v.guild, channel: None, mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
     }
 
+    /// The app is closing: leave the call (no sound: the app is going) and
+    /// close the gateway connection as Discord's own app does when it quits,
+    /// so no one sees you in the call or online after the window is gone.
+    /// Waits for both to reach Discord, but never more than a moment: the
+    /// app may be on a clock (End task, Windows shutting down).
+    pub fn end_session_for_exit(&mut self) {
+        let started = std::time::Instant::now();
+        if let Some(v) = self.voice.take() {
+            if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_none() {
+                log::info!("voice: leaving channel {} (closing)", v.channel);
+                self.backend.send(Command::VoiceDisconnect);
+                self.backend.send(Command::VoiceState { guild: v.guild, channel: None, mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
+            }
+        }
+        let (done, ended) = std::sync::mpsc::channel();
+        self.backend.send(Command::Quit { done });
+        let closed = ended.recv_timeout(std::time::Duration::from_millis(1500)).is_ok();
+        log::info!("gateway: {} in {} ms", if closed { "closed" } else { "still closing as the app exits" }, started.elapsed().as_millis());
+    }
+
     /// Mute / deafen changed in the user panel.
     pub fn voice_mute_changed(&mut self) {
         // Kept for the next start, also outside a call.

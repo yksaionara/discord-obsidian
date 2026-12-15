@@ -3,10 +3,10 @@
 //! app ID and folder (`%LOCALAPPDATA%\Programs\Discord Obsidian`), so this app
 //! arrived as an update to it, and updates the same way.
 //!
-//! A minute after it starts, and every minute after that, it asks GitHub for
-//! the latest release of yksaionara/discord-obsidian. It asks with the answer's
-//! ETag, so an unchanged release is a 304 that GitHub doesn't count against
-//! its limit of 60 requests an hour. A newer version's
+//! A minute after it starts, and every 5 minutes after that, it asks GitHub
+//! for the latest release of yksaionara/discord-obsidian, with the last
+//! answer's ETag (an unchanged release is a short 304, though without a login
+//! GitHub still counts it against its 60 requests an hour). A newer version's
 //! `Discord-Setup.exe` is downloaded into the cache's `update` folder and
 //! checked against the SHA-256 digest GitHub lists for it. A green button at
 //! the top of the server list fills as it downloads, then says "Update
@@ -32,7 +32,12 @@ pub const RELEASES_PAGE: &str = "https://github.com/yksaionara/discord-obsidian/
 /// The project's GitHub page (Settings → About → GitHub).
 pub const REPO_PAGE: &str = "https://github.com/yksaionara/discord-obsidian";
 const FIRST_CHECK: Duration = Duration::from_secs(60);
-const EVERY: Duration = Duration::from_secs(60);
+/// How often GitHub is asked after that. GitHub allows 60 unauthenticated
+/// requests an hour from one IP address, and an unchanged answer (304)
+/// counts too without a login: checking every minute used all of them,
+/// and anything else on the network asking GitHub got the check refused
+/// (403) for the rest of the hour.
+const EVERY: Duration = Duration::from_secs(5 * 60);
 /// The installed program, and Inno Setup's uninstaller beside it.
 const EXE: &str = "Discord Obsidian.exe";
 const UNINSTALLER: &str = "unins000.exe";

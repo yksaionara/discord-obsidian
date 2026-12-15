@@ -1335,8 +1335,18 @@ impl RustCord {
     /// window") hides it instead. Only the tray's Quit, a restart or another
     /// RustCord asking (a second launch, the installer: see
     /// `tray::ask_others_to_quit`) really quits.
+    ///
+    /// A close from outside (Task Manager's End task, `taskkill`: see
+    /// `tray::closed_from_outside`), or one sent to the window while it's
+    /// already in the tray (no one can press Alt+F4 on it there), quits.
     fn close_to_tray(&mut self, ctx: &egui::Context) {
         let asked = ctx.input(|i| i.viewport().close_requested());
+        if asked && !self.quitting && (crate::tray::closed_from_outside() || self.window_hidden) {
+            log::info!("window: closed from outside; quitting");
+            self.quitting = true;
+            crate::tray::set_quitting();
+            return;
+        }
         if asked && !self.quitting && self.prefs.minimize_to_tray && self.tray_available() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if !self.window_hidden {
@@ -5572,6 +5582,7 @@ impl eframe::App for RustCord {
         if self.zoom_unsaved.take().is_some() {
             self.save_prefs();
         }
+        self.end_session_for_exit();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -5584,6 +5595,7 @@ impl eframe::App for RustCord {
             if let Ok(h) = frame.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
                     self.hwnd = w.hwnd.get();
+                    crate::tray::watch_close(w.hwnd.get());
                     crate::tray::round_corners(w.hwnd.get());
                     crate::tray::set_window_icons(w.hwnd.get());
                     // Where it was last closed. Still hidden: eframe shows

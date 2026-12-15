@@ -43,7 +43,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, closed_from_outside, watch_close, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -71,6 +71,12 @@ pub fn is_foreground(_: isize) -> Option<bool> {
 pub fn take_keyboard_focus(_: isize) {}
 #[cfg(not(windows))]
 pub fn set_quitting() {}
+#[cfg(not(windows))]
+pub fn watch_close(_: isize) {}
+#[cfg(not(windows))]
+pub fn closed_from_outside() -> bool {
+    false
+}
 #[cfg(not(windows))]
 pub fn set_window_icons(_: isize) {}
 #[cfg(not(windows))]
@@ -374,10 +380,9 @@ mod win {
     /// What another RustCord program (a second launch, the installer) sends
     /// this window to have RustCord quit as the tray menu's Quit does, with
     /// its settings saved; the answer 1 means it is quitting (versions before
-    /// 0.4.41 answer 0). taskkill's polite close can't do that: it only
-    /// sends the window to the tray ("Minimize RustCord to System Tray"),
-    /// and once it's there it doesn't reach it at all. (The setup sends it
-    /// too.)
+    /// 0.4.41 answer 0). Versions before 0.6.14 turned taskkill's polite
+    /// close into "Minimize to System Tray" (see [`closed_from_outside`]).
+    /// (The setup sends it too.)
     const QUIT_MESSAGE: &str = "DiscordObsidianQuit";
     /// What a second launch sends this window to have RustCord show its
     /// window, as clicking the tray icon does, instead of being replaced
@@ -479,6 +484,67 @@ mod win {
     /// as it quits).
     pub fn others_running() -> bool {
         !other_tray_windows(QUIT_MESSAGE, RUSTCORD_QUIT_MESSAGE).is_empty()
+    }
+
+    /// The window is being closed by its own close command (the title bar's
+    /// X, Alt+F4, the taskbar's "Close window": WM_SYSCOMMAND / SC_CLOSE).
+    static CLOSING_BY_COMMAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// The last close came from outside: see [`closed_from_outside`].
+    static CLOSED_FROM_OUTSIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    const CLOSE_WATCH_ID: usize = 0x0C10;
+
+    /// Watch how the main window is asked to close, for [`closed_from_outside`].
+    pub fn watch_close(hwnd: isize) {
+        use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+        // SAFETY: the window is this thread's (the UI thread's) and outlives
+        // the subclass, which Windows removes with it.
+        if unsafe { SetWindowSubclass(hwnd as HWND, Some(close_watch), CLOSE_WATCH_ID, 0) } == 0 {
+            log::warn!("window: couldn't watch how it is closed; End task hides it to the tray");
+        }
+    }
+
+    /// Whether the close the window was just asked for came from outside it:
+    /// Task Manager's End task, `taskkill` or another program posting
+    /// WM_CLOSE, rather than its own close command. Those are meant to end
+    /// the app, so they aren't turned into "Minimize to System Tray" (the
+    /// app would be killed seconds later, still in its call). Taken once.
+    pub fn closed_from_outside() -> bool {
+        CLOSED_FROM_OUTSIDE.swap(false, Ordering::AcqRel)
+    }
+
+    /// Task Manager is the window in front (its End task sends the close
+    /// command itself on some Windows versions).
+    fn task_manager_in_front() -> bool {
+        let front = unsafe { GetForegroundWindow() };
+        if front.is_null() {
+            return false;
+        }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(front, &mut pid) };
+        pid != 0
+            && pid != std::process::id()
+            && crate::games::process_path(pid).is_some_and(|path| path.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("Taskmgr.exe")))
+    }
+
+    unsafe extern "system" fn close_watch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+        use windows_sys::Win32::UI::Shell::DefSubclassProc;
+        match msg {
+            // (DefWindowProc sends the WM_CLOSE from inside this.)
+            WM_SYSCOMMAND if wparam & 0xFFF0 == SC_CLOSE as usize => {
+                let was = CLOSING_BY_COMMAND.swap(true, Ordering::AcqRel);
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                CLOSING_BY_COMMAND.store(was, Ordering::Release);
+                result
+            }
+            WM_CLOSE => {
+                let by_command = CLOSING_BY_COMMAND.load(Ordering::Acquire);
+                let outside = !by_command || task_manager_in_front();
+                log::info!("window: asked to close ({})", if !by_command { "WM_CLOSE from outside" } else if outside { "close command with Task Manager in front" } else { "its close command" });
+                CLOSED_FROM_OUTSIDE.store(outside, Ordering::Release);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
     }
 
     /// Take the icon away (before exiting, so no "ghost" icon stays behind).
