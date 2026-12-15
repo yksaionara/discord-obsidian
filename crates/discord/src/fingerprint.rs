@@ -45,6 +45,17 @@
 //! sign-in and en-US and UTC a second later looks like a login changing
 //! hands, and Discord ended such logins at once on every non-English PC that
 //! reported it (#153). Until the app sets them: en-US, no zone.
+//!
+//! The login itself comes from RustCord's own connection: what Discord's
+//! login page asks of the API, RustCord asks for it, with this identity
+//! ([`crate::http::page_request`]). Before that, the page's browser engine
+//! signed in and RustCord used the login a second later: another connection,
+//! other cookies, and in the properties another browser (the page's code
+//! names its engine: "Edge" in WebView2, "Safari" in WebKitGTK). Fresh
+//! logins kept being ended right after the hand-over (#153), while saved
+//! ones, never handed over, never were. Now one connection, with one cookie
+//! jar kept in memory as a browser tab keeps it, signs in and then uses the
+//! login, and [`properties`] are written in the web client's order.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -58,8 +69,8 @@ const CHROME_MAJOR: u32 = 156;
 /// [`browser_emulation`] uses there: change both together).
 const SAFARI_VERSION: &str = "18.5";
 /// Build number of the official web client when no newer one has been
-/// looked up (the stable web client's on 2026-12-10).
-pub const CLIENT_BUILD_NUMBER: u64 = 692_354;
+/// looked up (the stable web client's on 2026-12-15).
+pub const CLIENT_BUILD_NUMBER: u64 = 694_462;
 /// What IDENTIFY says this client can read (`capabilities`), as the web
 /// client sends it (2026-11-27). What each bit asks for, and what RustCord
 /// does with it, is listed in [`crate::gateway`].
@@ -286,29 +297,54 @@ fn chrome_brands(major: u32) -> String {
 }
 
 /// Gateway `identify.d.properties`, and the decoded `X-Super-Properties`.
-pub fn properties() -> serde_json::Value {
-    serde_json::json!({
-        "os": os_name(),
-        "browser": browser(),
-        "device": "",
-        "device_model_name": "",
-        "system_locale": system_locale(),
-        "browser_user_agent": user_agent(),
-        "browser_version": browser_version(),
-        "os_version": os_version(),
-        "referrer": "",
-        "referring_domain": "",
-        "referrer_current": "",
-        "referring_domain_current": "",
-        "release_channel": "stable",
-        "client_build_number": client_build_number(),
-        "client_event_source": null,
-    })
+///
+/// The fields are written in the web client's order, the order its code
+/// builds the object in (the device, the browser, where the page was opened
+/// from, then the build). JSON keys sorted any other way, as a map would
+/// write them, make a header no web client sends.
+#[derive(serde::Serialize, Debug, Clone, PartialEq)]
+pub struct Properties {
+    os: &'static str,
+    browser: &'static str,
+    device: &'static str,
+    device_model_name: &'static str,
+    system_locale: String,
+    browser_user_agent: String,
+    browser_version: String,
+    os_version: &'static str,
+    referrer: &'static str,
+    referring_domain: &'static str,
+    referrer_current: &'static str,
+    referring_domain_current: &'static str,
+    release_channel: &'static str,
+    client_build_number: u64,
+    client_event_source: Option<&'static str>,
+}
+
+/// The identity as it is now (see [`Properties`]).
+pub fn properties() -> Properties {
+    Properties {
+        os: os_name(),
+        browser: browser(),
+        device: "",
+        device_model_name: "",
+        system_locale: system_locale(),
+        browser_user_agent: user_agent(),
+        browser_version: browser_version(),
+        os_version: os_version(),
+        referrer: "",
+        referring_domain: "",
+        referrer_current: "",
+        referring_domain_current: "",
+        release_channel: "stable",
+        client_build_number: client_build_number(),
+        client_event_source: None,
+    }
 }
 
 /// `X-Super-Properties` header value: standard base64 of [`properties`].
 pub fn super_properties() -> String {
-    STANDARD.encode(properties().to_string())
+    STANDARD.encode(serde_json::to_string(&properties()).unwrap_or_default())
 }
 
 /// The `Accept-Encoding` of the browser [`user_agent`] names: Safari has no
@@ -376,15 +412,16 @@ pub(crate) fn browser_emulation() -> wreq_util::Emulation {
 /// The current stable web client's build number, read the way a browser
 /// loading Discord gets it: the app page names its scripts, and the small
 /// error-reporting one carries the build number. No token, nothing about
-/// the account; about 80 KB.
+/// the account; about 80 KB. On the run's one connection to discord.com, as
+/// a browser loads the page in the tab it then uses.
 pub async fn fetch_client_build_number() -> anyhow::Result<u64> {
-    let client = wreq::Client::builder()
-        .emulation(browser_emulation())
-        .user_agent(user_agent())
-        .timeout(std::time::Duration::from_secs(20))
-        .build()?;
+    let client = crate::http::discord_client();
     let get = |url: String| {
-        let req = client.get(url).header("accept-language", accept_language());
+        let req = client
+            .get(url)
+            .header("user-agent", user_agent())
+            .header("accept-language", accept_language())
+            .timeout(std::time::Duration::from_secs(20));
         async move { anyhow::Ok(req.send().await?.error_for_status()?.text().await?) }
     };
     let html = get("https://discord.com/app".into()).await?;
@@ -410,17 +447,18 @@ fn build_number_in(js: &str) -> Option<u64> {
     js[start..start + len].parse().ok()
 }
 
+/// The identity's languages and zone are process-wide, and tests run in
+/// parallel: those that change them or compare two snapshots of the
+/// identity (here and in other modules) take turns.
+#[cfg(test)]
+pub(crate) fn identity_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The identity's languages and zone are process-wide, and tests run in
-    /// parallel: those that change them or compare two snapshots of the
-    /// identity take turns.
-    fn identity_turn() -> std::sync::MutexGuard<'static, ()> {
-        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
 
     #[test]
     fn the_connection_is_the_named_browsers() {
@@ -441,7 +479,7 @@ mod tests {
     #[test]
     fn the_identity_is_consistent_with_itself() {
         let _turn = identity_turn();
-        let p = properties();
+        let p = serde_json::to_value(properties()).unwrap();
         // One user agent everywhere, and the version in it is the version claimed.
         assert_eq!(p["browser_user_agent"], user_agent());
         assert!(user_agent().contains(&browser_version()));
@@ -453,6 +491,20 @@ mod tests {
         for forged in ["has_client_mods", "launch_signature", "client_launch_id"] {
             assert!(p.get(forged).is_none(), "{forged}");
         }
+    }
+
+    #[test]
+    fn the_properties_are_written_in_the_web_clients_order() {
+        let _turn = identity_turn();
+        let header = String::from_utf8(STANDARD.decode(super_properties()).unwrap()).unwrap();
+        // The order web's code builds them in (web build 693686, 2026-12-13).
+        let order = [
+            "os", "browser", "device", "device_model_name", "system_locale", "browser_user_agent", "browser_version", "os_version", "referrer", "referring_domain",
+            "referrer_current", "referring_domain_current", "release_channel", "client_build_number", "client_event_source",
+        ];
+        let at: Vec<usize> = order.iter().map(|k| header.find(&format!("\"{k}\":")).unwrap_or_else(|| panic!("{k} missing"))).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{header}");
+        assert!(header.starts_with("{\"os\":") && header.ends_with("\"client_event_source\":null}"));
     }
 
     #[test]
@@ -485,7 +537,7 @@ mod tests {
         let langs: Vec<String> = ["pt-BR", "pt", "en-US", "en"].map(String::from).to_vec();
         assert!(set_languages(&langs) && set_timezone("America/Sao_Paulo"));
         assert_eq!(accept_language(), "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7");
-        assert_eq!(properties()["system_locale"], "pt-BR");
+        assert_eq!(properties().system_locale, "pt-BR");
         assert_eq!((discord_locale(), timezone().as_deref()), ("pt-BR", Some("America/Sao_Paulo")));
         // Back to the defaults for the other tests.
         LANGUAGES.write().unwrap_or_else(std::sync::PoisonError::into_inner).clear();

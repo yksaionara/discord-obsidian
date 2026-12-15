@@ -83,7 +83,7 @@ mod tests {
         let settings = PluginSettings::new(AnonymiseFileNames.settings(), values);
         let cx = Cx { me: None, settings: &settings };
         let mut msg = OutgoingMessage {
-            uploads: names.iter().map(|n| Upload { filename: n.to_string(), data: UploadData::Memory(std::sync::Arc::from(&b"x"[..])) }).collect(),
+            uploads: names.iter().map(|n| Upload { filename: n.to_string(), description: None, data: UploadData::Memory(std::sync::Arc::from(&b"x"[..])) }).collect(),
             ..Default::default()
         };
         assert!(AnonymiseFileNames.before_send(&cx, &mut msg));

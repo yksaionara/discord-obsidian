@@ -2,21 +2,18 @@
 //! small dialogs they open.
 
 use crate::app::RustCord;
+use super::button::{Alert, Button, Size};
 use super::guild_menu::GuildAct;
 use crate::backend::Command;
 use crate::i18n::{tr, trf};
 use crate::features::ServerDialog;
-use crate::style::{bold, icon, icon_font, overlay};
+use crate::style::{bold, bold_font, icon, icon_font, overlay, POPOUT_SHADOW};
 use discord::model::{channel_kind, permissions, Id};
 use eframe::egui::{
-    self, epaint::Shadow, pos2, vec2, Align2, Button, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense,
+    self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense,
     Stroke, TextEdit, Ui,
 };
 use serde_json::json;
-
-fn shadow() -> Shadow {
-    Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) }
-}
 
 /// Slowmode choices, like Discord's slider stops.
 const SLOWMODE: &[(u32, &str)] = &[
@@ -70,55 +67,35 @@ impl RustCord {
         // Security Actions / Report Raid: Community servers, moderators.
         let moderator = community && has(super::guild_menu::INCIDENT_PERMS);
         let lurking = self.store.lurking.contains(&guild);
+        let dev = self.developer_mode();
         let mut picked: Option<GuildAct> = None;
         let mut tag_page = false;
         let medium14 = crate::style::medium(14.0);
 
+        // Discord web's GuildHeaderPopout (measured 2026-12-14): a 220 px menu
+        // centred under the header, 4 px below it, with the usual menu rows
+        // (36 px, a 20 px icon 8 px in, the label in 14/18 medium) and a
+        // lighter edge than the right-click menus (mod 12 %).
+        const MENU_W: f32 = 220.0;
         let area = egui::Area::new(egui::Id::new("server_menu"))
             .order(Order::Foreground)
-            .fixed_pos(pos2(anchor.left() + 8.0, anchor.bottom() + 4.0))
+            .fixed_pos(pos2((anchor.center().x - MENU_W / 2.0).round(), anchor.bottom() + 4.0))
             .constrain(true)
             .show(ctx, |ui| {
-                Frame::none()
-                    .fill(t.bg_floating)
-                    .rounding(8.0)
-                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                    .shadow(shadow())
-                    .inner_margin(Margin::symmetric(6.0, 6.0))
+                super::ctx_menu_frame(&t)
+                    .stroke(Stroke::new(1.0_f32, overlay(0.12)))
                     .show(ui, |ui| {
-                        ui.set_width(anchor.width() - 28.0);
+                        ui.set_width(MENU_W - 2.0 - 16.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
                         // glyph, label, danger?, checkbox state; true when clicked
-                        let row = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, check: Option<bool>| -> bool {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                            let color = if danger { t.danger } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
-                            if resp.hovered() {
-                                ui.painter().rect_filled(r, 4.0, if danger { t.danger.gamma_multiply(0.15) } else { overlay(0.16) });
-                            }
-                            super::paint_icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), vec2(18.0, 18.0)), glyph, color);
-                            // Long labels end in "…" before the checkbox, as Discord's do.
-                            let room = if check.is_some() { 44.0 } else { 12.0 };
-                            let mut job = egui::text::LayoutJob::simple_singleline(tr(label).to_owned(), medium14.clone(), color);
-                            job.wrap = egui::text::TextWrapping { max_width: (r.width() - 32.0 - room).max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-                            let g = ui.painter().layout_job(job);
-                            ui.painter().galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, color);
+                        let row = |ui: &mut Ui, glyph: &'static str, label: &str, danger: bool, check: Option<bool>| -> bool {
+                            let resp = super::ctx_row(ui, &t, Some(glyph), label, check.map(|_| super::CTX_CONTROL), danger, true);
                             if let Some(on) = check {
-                                let b = Rect::from_center_size(r.right_center() - vec2(16.0, 0.0), vec2(18.0, 18.0));
-                                if on {
-                                    ui.painter().rect_filled(b, 4.0, t.accent);
-                                    ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), Color32::WHITE);
-                                } else {
-                                    ui.painter().rect_stroke(b, 4.0, Stroke::new(1.5_f32, t.interactive_normal));
-                                }
+                                super::guild_menu::paint_check(ui, &t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), on);
                             }
-                            resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                            resp.clicked()
                         };
-                        let sep = |ui: &mut Ui| {
-                            ui.add_space(4.0);
-                            let y = ui.cursor().top();
-                            ui.painter().hline(ui.max_rect().x_range().shrink(6.0), y, Stroke::new(1.0_f32, t.border_subtle));
-                            ui.add_space(4.0);
-                        };
+                        let sep = |ui: &mut Ui| super::ctx_separator(ui, &t);
                         let mut pick = |on: bool, act: GuildAct| {
                             if on {
                                 picked = Some(act);
@@ -128,18 +105,20 @@ impl RustCord {
                         // offers Leave Server alone there (and the ID).
                         if lurking {
                             pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
-                            sep(ui);
-                            pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                            if dev {
+                                sep(ui);
+                                pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                            }
                             return;
                         }
 
                         pick(row(ui, icon::BOOST, "Server Boost", false, None), GuildAct::Boost);
                         // The tag's chip in front of "Server Tag".
                         if let Some((tag, badge)) = &tag {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                            let color = if resp.hovered() { t.header_primary } else { t.interactive_normal };
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(36.0)), Sense::click());
+                            let color = t.header_primary;
                             if resp.hovered() {
-                                ui.painter().rect_filled(r, 4.0, overlay(0.16));
+                                ui.painter().rect_filled(r, 4.0, t.bg_hover);
                             }
                             let p = ui.painter();
                             let chip_w = super::tag_adopt::tag_chip(ui, p, &t, pos2(r.left() + 8.0, r.center().y - 9.0), tag, badge.as_deref(), 16.0, 12.0);
@@ -187,8 +166,11 @@ impl RustCord {
                         if !owner {
                             pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
                         }
-                        sep(ui);
-                        pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                        // (Copy Server ID only with Developer Mode, as on Discord.)
+                        if dev {
+                            sep(ui);
+                            pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                        }
                     });
             });
 
@@ -260,32 +242,41 @@ impl RustCord {
                         ui.add(TextEdit::multiline(topic).desired_width(f32::INFINITY).desired_rows(3).char_limit(1024).hint_text(tr("Let everyone know how to use this channel!")));
                         ui.add_space(10.0);
                         field(ui, &t, "SLOWMODE");
-                        ui.horizontal_wrapped(|ui| {
+                        // (A value set elsewhere that isn't one of the stops shows as seconds.)
+                        let now = SLOWMODE.iter().find(|(secs, _)| *secs == *slowmode).map_or_else(|| format!("{slowmode}s"), |(_, label)| tr(label).to_owned());
+                        super::select::Select::from_id_salt("channel_slowmode").width(ui.available_width()).selected_text(now).show_ui(ui, |ui| {
                             for (secs, label) in SLOWMODE {
-                                if ui.selectable_label(*slowmode == *secs, tr(label)).clicked() {
-                                    *slowmode = *secs;
-                                }
+                                super::select::option_value(ui, slowmode, *secs, tr(label));
                             }
                         });
                         ui.add_space(10.0);
                         ui.checkbox(nsfw, tr("Age-Restricted Channel"));
                     }
                     ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        if *confirm_delete {
+                    if *confirm_delete {
+                        // Its own row: the footer's buttons leave no room beside them.
+                        ui.horizontal(|ui| {
                             ui.label(RichText::new(tr("Delete this channel for good?")).color(t.danger));
-                            if ui.add(Button::new(bold(tr("Delete")).color(Color32::WHITE)).fill(t.danger)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                self.backend.send(Command::DeleteChannel(channel));
-                                done = true;
-                            }
-                            if ui.button(tr("Keep it")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                *confirm_delete = false;
-                            }
-                        } else if ui.add(Button::new(RichText::new(tr("Delete Channel")).color(t.danger)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if Button::secondary("Keep it").size(Size::Sm).show(ui, &t).clicked() {
+                                    *confirm_delete = false;
+                                }
+                                if Button::critical("Delete").size(Size::Sm).show(ui, &t).clicked() {
+                                    self.backend.send(Command::DeleteChannel(channel));
+                                    done = true;
+                                }
+                            });
+                        });
+                        ui.add_space(12.0);
+                    }
+                    ui.horizontal(|ui| {
+                        if !*confirm_delete && super::button::text_button(ui, "Delete Channel", 14.0, t.danger).clicked() {
                             *confirm_delete = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(Button::new(bold(tr("Save Changes")).color(Color32::WHITE)).fill(t.accent).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if Button::primary("Save Changes").show(ui, &t).clicked() {
                                 let mut patch = json!({ "name": name.trim() });
                                 if is_text {
                                     patch["topic"] = json!(topic.trim());
@@ -295,7 +286,7 @@ impl RustCord {
                                 self.backend.send(Command::EditChannel { channel, patch });
                                 done = true;
                             }
-                            if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if Button::secondary("Cancel").show(ui, &t).clicked() {
                                 done = true;
                             }
                         });
@@ -303,20 +294,32 @@ impl RustCord {
                 });
                 done |= off && unchanged;
             }
-            ServerDialog::CreateChannel { guild, parent, name, kind, private, category } => {
+            ServerDialog::CreateChannel { guild, parent, name, kind, private, category, clone } => {
                 let (guild, parent, category) = (*guild, *parent, *category);
                 let parent_name = parent.and_then(|p| self.store.channels.get(&p)).and_then(|c| c.name.clone());
                 let me = self.store.me_id();
                 let admin = self.store.has_perm(guild, permissions::ADMINISTRATOR);
+                let source = clone.and_then(|c| self.store.channels.get(&c)).cloned();
                 let mut create = false;
-                done |= create_channel_dialog(ctx, &t, category, parent_name.as_deref(), name, kind, private, &mut create);
+                let duplicate = source.as_ref().map(crate::store::Store::channel_label);
+                done |= create_channel_dialog(ctx, &t, category, parent_name.as_deref(), duplicate.as_deref(), name, kind, private, &mut create);
                 if create {
                     let k = if category { 4 } else { *kind };
                     let mut body = json!({ "name": name.trim(), "type": k });
                     if let Some(p) = parent.filter(|_| !category) {
                         body["parent_id"] = json!(p.to_string());
                     }
-                    if *private {
+                    if let Some(c) = &source {
+                        // Duplicate Channel: Discord sends the original's
+                        // overwrites, bitrate and user limit with it.
+                        body["permission_overwrites"] = serde_json::to_value(&c.permission_overwrites).unwrap_or_default();
+                        if let Some(b) = c.bitrate {
+                            body["bitrate"] = json!(b);
+                        }
+                        if channel_kind::is_voice(c.kind) {
+                            body["user_limit"] = json!(c.user_limit);
+                        }
+                    } else if *private {
                         // Hidden from @everyone; you keep access if you aren't an admin.
                         let mut ows = vec![json!({ "id": guild.to_string(), "type": 0, "allow": "0", "deny": permissions::VIEW_CHANNEL.to_string() })];
                         if let (false, Some(me)) = (admin, me) {
@@ -331,44 +334,29 @@ impl RustCord {
             ServerDialog::LeaveServer { guild } => {
                 let guild = *guild;
                 let name = self.store.guilds.get(&guild).map(|g| g.guild.name.clone()).unwrap_or_default();
-                let off = modal(ctx, &t, &trf("Leave '{name}'", &[("name", &name)]), |ui| {
-                    ui.label(RichText::new(tr("You won't be able to rejoin this server unless you are re-invited.")).color(t.text_normal));
-                    ui.add_space(16.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold(tr("Leave Server")).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            // (A server you're previewing is left as Discord's client leaves it.)
-                            if self.store.lurking.contains(&guild) {
-                                self.stop_lurking(guild);
-                            } else {
-                                self.backend.send(Command::LeaveGuild(guild));
-                            }
-                            done = true;
-                        }
-                        if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            done = true;
-                        }
-                    });
-                });
-                done |= off;
+                let title = trf("Leave '{name}'", &[("name", &name)]);
+                let alert = Alert::new("server_dialog", &title, Button::critical("Leave Server")).subtitle(tr("You won't be able to rejoin this server unless you are re-invited.")).order(Order::Tooltip);
+                let answer = alert.show(ctx, &t, |_| {});
+                if answer.confirm {
+                    // (A server you're previewing is left as Discord's client leaves it.)
+                    if self.store.lurking.contains(&guild) {
+                        self.stop_lurking(guild);
+                    } else {
+                        self.backend.send(Command::LeaveGuild(guild));
+                    }
+                }
+                done |= answer.confirm || answer.cancel;
             }
             ServerDialog::DeleteChannel { channel, category } => {
                 let (channel, category) = (*channel, *category);
                 let Some(name) = self.store.channels.get(&channel).map(crate::store::Store::channel_label) else { return };
                 let (title, what) = if category { ("Delete Category", name) } else { ("Delete Channel", format!("#{name}")) };
-                let off = modal(ctx, &t, title, |ui| {
-                    ui.label(RichText::new(trf("Are you sure you want to delete {what}? This cannot be undone.", &[("what", &what)])).color(t.text_normal));
-                    ui.add_space(16.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold(tr(title)).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            self.backend.send(Command::DeleteChannel(channel));
-                            done = true;
-                        }
-                        if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            done = true;
-                        }
-                    });
-                });
-                done |= off;
+                let sure = trf("Are you sure you want to delete {what}? This cannot be undone.", &[("what", &what)]);
+                let answer = Alert::new("server_dialog", tr(title), Button::critical(title)).subtitle(&sure).order(Order::Tooltip).show(ctx, &t, |_| {});
+                if answer.confirm {
+                    self.backend.send(Command::DeleteChannel(channel));
+                }
+                done |= answer.confirm || answer.cancel;
             }
         }
         if !done {
@@ -385,12 +373,12 @@ fn create_channel_dialog(
     t: &crate::style::Theme,
     category: bool,
     parent: Option<&str>,
+    duplicate: Option<&str>,
     name: &mut String,
     kind: &mut u8,
     private: &mut bool,
     create: &mut bool,
 ) -> bool {
-    let strong = |s: f32| FontId::new(s, egui::FontFamily::Name(crate::style::BOLD.into()));
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     dim(ctx, 170);
     // Clicking off closes it only while no name is typed.
@@ -400,14 +388,21 @@ fn create_channel_dialog(
             .fill(t.bg_secondary)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .shadow(shadow())
+            .shadow(POPOUT_SHADOW)
             .inner_margin(Margin::same(24.0))
             .show(ui, |ui| {
                 ui.set_width(412.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // Title, "in <category>", close.
                 let top = ui.cursor().min;
-                ui.label(RichText::new(if category { tr("Create Category") } else { tr("Create Channel") }).font(strong(20.0)).color(t.header_primary));
+                let title = if category {
+                    tr("Create Category")
+                } else if duplicate.is_some() {
+                    tr("Duplicate Channel")
+                } else {
+                    tr("Create Channel")
+                };
+                ui.label(RichText::new(title).font(bold_font(20.0)).color(t.header_primary));
                 if let Some(p) = parent.filter(|_| !category) {
                     ui.add_space(6.0);
                     ui.label(RichText::new(trf("in {p}", &[("p", &p)])).size(14.0).color(t.text_muted));
@@ -418,8 +413,9 @@ fn create_channel_dialog(
                 close |= xr.clicked();
                 ui.add_space(24.0);
 
-                if !category {
-                    ui.label(RichText::new(tr("Channel Type")).font(strong(16.0)).color(t.header_primary));
+                // (A duplicate keeps the original's type.)
+                if !category && duplicate.is_none() {
+                    ui.label(RichText::new(tr("Channel Type")).font(bold_font(16.0)).color(t.header_primary));
                     ui.add_space(12.0);
                     for (k, title, desc) in [
                         (0u8, "Text", "Send messages, images, GIFs, emoji, opinions and puns"),
@@ -441,7 +437,7 @@ fn create_channel_dialog(
                             0 => super::paint_hashtag(ui.painter(), glyph_rect, fg),
                             k => super::paint_icon(ui.painter(), glyph_rect, super::channel_icon(k), fg),
                         }
-                        ui.painter().text(pos2(ix + 14.0, c.y), Align2::LEFT_CENTER, tr(title), strong(16.0), fg);
+                        ui.painter().text(pos2(ix + 14.0, c.y), Align2::LEFT_CENTER, tr(title), bold_font(16.0), fg);
                         ui.painter().text(pos2(row.left() + 32.0, c.y + 23.0), Align2::LEFT_CENTER, tr(desc), FontId::proportional(14.0), t.text_muted);
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             *kind = k;
@@ -450,7 +446,7 @@ fn create_channel_dialog(
                     ui.add_space(10.0);
                 }
 
-                ui.label(RichText::new(if category { tr("Category Name") } else { tr("Channel Name") }).font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new(if category { tr("Category Name") } else { tr("Channel Name") }).font(bold_font(16.0)).color(t.header_primary));
                 ui.add_space(10.0);
                 let id = egui::Id::new("create_channel_name");
                 let focused = ui.memory(|m| m.has_focus(id));
@@ -489,35 +485,39 @@ fn create_channel_dialog(
                     });
                 ui.add_space(20.0);
 
-                // Private toggle.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("\u{E72E}").font(icon_font(14.0)).color(t.header_primary));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(if category { tr("Private Category") } else { tr("Private Channel") }).font(strong(15.0)).color(t.header_primary));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        super::toggle_switch(ui, private, t);
-                    });
-                });
-                ui.add_space(6.0);
-                let desc = if category {
-                    "By making a category private, only selected members and roles will be able to view this category. Synced channels in this category will automatically match to this setting."
+                if let Some(original) = duplicate {
+                    // Discord's note instead of the private switch.
+                    let prefix = if *kind == 0 || *kind == 5 || *kind == 15 { "#" } else { "" };
+                    let note = trf("A new channel will be created with the same permissions, user limit and bitrate as {channel}.", &[("channel", &format!("{prefix}{original}"))]);
+                    ui.add(egui::Label::new(RichText::new(note).size(14.0).color(t.text_muted)).wrap());
+                    ui.add_space(24.0);
                 } else {
-                    "Only selected members and roles will be able to view this channel."
-                };
-                ui.add(egui::Label::new(RichText::new(tr(desc)).size(13.0).color(t.text_muted)).wrap());
-                ui.add_space(24.0);
+                    // Private toggle.
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("\u{E72E}").font(icon_font(14.0)).color(t.header_primary));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(if category { tr("Private Category") } else { tr("Private Channel") }).font(bold_font(15.0)).color(t.header_primary));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            super::toggle_switch(ui, private, t);
+                        });
+                    });
+                    ui.add_space(6.0);
+                    let desc = if category {
+                        "By making a category private, only selected members and roles will be able to view this category. Synced channels in this category will automatically match to this setting."
+                    } else {
+                        "Only selected members and roles will be able to view this channel."
+                    };
+                    ui.add(egui::Label::new(RichText::new(tr(desc)).size(13.0).color(t.text_muted)).wrap());
+                    ui.add_space(24.0);
+                }
 
                 // Cancel / Create.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let w = (412.0 - 8.0) / 2.0;
-                    let cancel = Button::new(RichText::new(tr("Cancel")).font(strong(15.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(w, 40.0));
-                    close |= ui.add(cancel).clicked();
-                    let ok = !name.trim().is_empty();
-                    let fill = if ok { t.accent } else { t.accent.gamma_multiply(0.5) };
-                    let label = if category { tr("Create Category") } else { tr("Create Channel") };
-                    let b = Button::new(RichText::new(label).font(strong(15.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(w, 40.0));
-                    *create |= ui.add_enabled(ok, b).clicked();
+                    close |= Button::secondary("Cancel").width(w).show(ui, t).clicked();
+                    let label = if category { "Create Category" } else { "Create Channel" };
+                    *create |= Button::primary(label).width(w).enabled(!name.trim().is_empty()).show(ui, t).clicked();
                 });
             });
     });
@@ -550,7 +550,7 @@ fn modal(ctx: &egui::Context, t: &crate::style::Theme, title: &str, body: impl F
             .fill(t.surface_high)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, super::modal_border(t)))
-            .shadow(shadow())
+            .shadow(POPOUT_SHADOW)
             .inner_margin(Margin::symmetric(20.0, 18.0))
             .show(ui, |ui| {
                 ui.set_width(440.0);

@@ -21,7 +21,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # browser RustCord names (BoringSSL, as in Chrome), with wreq-util's profile of
 # them. Building it needs CMake, libclang (LLVM) and, on Windows, NASM; see
 # the README.
-wreq = { version = "0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "json", "multipart", "gzip", "deflate", "brotli", "zstd", "ws"] }
+wreq = { version = "0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "json", "multipart", "gzip", "deflate", "brotli", "zstd", "ws", "cookies", "stream"] }
 wreq-util = { version = "0.2.1", default-features = false, features = ["emulation"] }
 # Upload bodies read from disk while they are sent.
 bytes = "1.9"
@@ -30,3 +30,8 @@ serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "sync", "fs", "io-util"] }
 # Gateway zlib-stream: READY for a big account is several times smaller.
 flate2 = "1"
+
+[dev-dependencies]
+# A gateway on this PC for the tests (the version wreq's WebSockets already use).
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tokio = { version = "1", features = ["net"] }

@@ -7,7 +7,7 @@
 use super::{paint_avatar, paint_cover, paint_text_emoji, HEADER};
 use crate::app::RustCord;
 use crate::golive::Stage;
-use crate::style::{icon, icon_font, overlay, rgba, Theme};
+use crate::style::{bold_font, icon, icon_font, overlay, rgb, rgba, Theme};
 use crate::voice_call::{HANG_UP, VOICE_GREEN};
 use discord::model::{permissions, Id, User};
 use std::rc::Rc;
@@ -126,10 +126,6 @@ fn tile_click(screen: bool, watched: bool, me: bool, picture: bool) -> TileClick
     }
 }
 
-fn rgb(c: u32) -> Color32 {
-    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
-}
-
 /// "12:34" or "1:02:03".
 fn elapsed(d: std::time::Duration) -> String {
     let s = d.as_secs();
@@ -235,9 +231,9 @@ impl RustCord {
         let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER));
         let cy = header.center().y;
         let p = ui.painter_at(header);
-        p.text(pos2(header.left() + 24.0, cy), Align2::CENTER_CENTER, icon::SPEAK, icon_font(18.0), t.interactive_normal);
-        let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
-        let title = paint_text_emoji(ui, &p, pos2(header.left() + 42.0, cy), &name, bold(16.0), t.header_primary);
+        let stage = self.is_stage(channel);
+        p.text(pos2(header.left() + 24.0, cy), Align2::CENTER_CENTER, if stage { icon::STAGE } else { icon::SPEAK }, icon_font(18.0), t.interactive_normal);
+        let title = paint_text_emoji(ui, &p, pos2(header.left() + 42.0, cy), &name, bold_font(16.0), t.header_primary);
         let watching = self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
         let mut right = header.right() - 12.0;
         let mut header_button = |ui: &mut Ui, id: &str, glyph: &str, on: bool, tip: &str| -> bool {
@@ -272,7 +268,11 @@ impl RustCord {
                 ),
             };
             p.circle_filled(pos2(title.right() + 12.0, cy), 2.0, t.text_muted);
-            p.text(pos2(title.right() + 22.0, cy), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
+            let timer = p.text(pos2(title.right() + 22.0, cy), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
+            // A live Stage's topic follows.
+            if stage {
+                self.stage_header_topic(ui, &t, timer.right(), cy, right - 8.0, channel);
+            }
         }
         ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
 
@@ -281,9 +281,23 @@ impl RustCord {
         let chat_w = if self.golive_ui.chat_open { (full.width() * 0.34).clamp(300.0, 420.0) } else { 0.0 };
         let main_right = full.right() - chat_w;
         let body = Rect::from_min_max(pos2(full.left() + 16.0, header.bottom() + 16.0), pos2(main_right - 16.0, full.bottom() - bar_h.max(16.0)));
-        if in_call {
+        if in_call && stage && !self.store.stage_instances.contains_key(&channel) {
+            self.stage_waiting(ui, &t, body, channel);
+            self.call_controls(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), can_invite);
+            self.stage_tray(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), channel);
+        } else if in_call {
+            // A Stage: the audience along the bottom, the speakers' tiles above.
+            let body = if stage {
+                let used = self.stage_audience(ui, &t, body, channel);
+                body.with_max_y(body.bottom() - if used > 0.0 { used + 12.0 } else { 0.0 })
+            } else {
+                body
+            };
             invite |= self.stage_and_tiles(ui, &t, body, channel, gid, can_invite && watching.is_none(), watching.is_some());
             self.call_controls(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), can_invite);
+            if stage {
+                self.stage_tray(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), channel);
+            }
             if chat_w == 0.0 {
                 let area = Rect::from_min_max(pos2(full.left() + 16.0, body.top()), pos2(main_right - 16.0, full.bottom() - bar_h - 8.0));
                 if self.message_previews_ui(ui, area, channel) {
@@ -309,11 +323,10 @@ impl RustCord {
     /// Streamer name, activity, viewer faces, quality badge and LIVE pill for a watched stream.
     #[allow(clippy::too_many_arguments)]
     fn paint_watching_header(&self, ui: &mut Ui, p: &egui::Painter, t: &Theme, channel: Id, gid: Option<Id>, streamer: Id, viewers: &[Id], left_start: f32, right_start: f32, cy: f32, show_chevron: bool) {
-        let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
         let mut right = right_start;
         let stats = self.watching_stats();
         // LIVE, then the quality ("1440p 60FPS").
-        let pg = p.layout_no_wrap(crate::i18n::tr("LIVE").into(), bold(11.0), Color32::WHITE);
+        let pg = p.layout_no_wrap(crate::i18n::tr("LIVE").into(), bold_font(11.0), Color32::WHITE);
         let live = Rect::from_min_max(pos2(right - pg.size().x - 12.0, cy - 10.0), pos2(right - 2.0, cy + 10.0));
         p.rect_filled(live, Rounding { nw: 0.0, sw: 0.0, ne: 6.0, se: 6.0 }, crate::golive::LIVE_RED);
         p.galley(live.center() - pg.size() / 2.0, pg, Color32::WHITE);
@@ -332,7 +345,7 @@ impl RustCord {
             right -= 10.0;
             let extra = viewers.len().saturating_sub(4);
             if extra > 0 {
-                let g = p.layout_no_wrap(format!("+{extra}"), bold(12.0), t.header_primary);
+                let g = p.layout_no_wrap(format!("+{extra}"), bold_font(12.0), t.header_primary);
                 let r = Rect::from_center_size(pos2(right - 13.0, cy), vec2(26.0, 22.0));
                 p.rect_filled(r, 11.0, overlay(0.2));
                 p.galley(r.center() - g.size() / 2.0, g, t.header_primary);
@@ -363,7 +376,7 @@ impl RustCord {
         let nick = self.store.nick_in(gid, Some(channel), streamer);
         let shown = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_default();
         let handle = user.as_ref().map(|u| format!(" (@{})", u.username)).unwrap_or_default();
-        let r = paint_text_emoji(ui, &left_clip, pos2(x, cy), &format!("{shown}{handle}"), bold(14.5), t.header_primary);
+        let r = paint_text_emoji(ui, &left_clip, pos2(x, cy), &format!("{shown}{handle}"), bold_font(14.5), t.header_primary);
         x = r.right();
         if let Some((verb, what, _, _)) = self.stream_activity(streamer) {
             left_clip.text(pos2(x + 6.0, cy), Align2::LEFT_CENTER, format!("{verb} {what}"), FontId::proportional(14.0), t.text_muted);
@@ -375,8 +388,12 @@ impl RustCord {
         let me = self.store.me_id();
         let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
         let mut ids = self.store.voice.get(&channel).cloned().unwrap_or_default();
+        // A Stage's tiles are its speakers (the audience is listed below them).
+        if self.is_stage(channel) {
+            ids.retain(|u| !self.store.voice_flags_in(channel, *u).suppress);
+        }
         if let Some(me) = me {
-            if in_call {
+            if in_call && (!self.is_stage(channel) || ids.contains(&me)) {
                 ids.retain(|u| *u != me);
                 ids.insert(0, me);
             }
@@ -416,6 +433,32 @@ impl RustCord {
         // The streams first, then the people, as in Discord.
         tiles.sort_by_key(|t| !t.screen);
         tiles
+    }
+
+    /// "Focus This Person" on someone without a camera picture: their tile, big,
+    /// on the stage (they keep their small tile in the strip). Click it to
+    /// unfocus, right-click for their menu. False once they've left the call.
+    pub(crate) fn person_stage(&mut self, ui: &mut Ui, stage: Rect, user: Id) -> bool {
+        let Some(channel) = self.voice.as_ref().map(|v| v.channel) else { return false };
+        let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        let Some(tile) = self.call_tile_data(channel, gid).into_iter().find(|t| t.id == user && !t.screen && !t.ringing) else { return false };
+        let t = self.theme.clone();
+        let (resp, _) = paint_tile(ui, &t, stage, &tile, false, false);
+        if resp.clicked() {
+            self.camera.focused = None;
+        }
+        if resp.secondary_clicked() {
+            let at = resp.interact_pointer_pos().unwrap_or(stage.center());
+            self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(user, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
+        }
+        true
+    }
+
+    /// Someone in `channel` has their camera on (Discord's "has video": what
+    /// "Focus This Person" needs).
+    pub(crate) fn call_has_camera(&self, channel: Id) -> bool {
+        let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
+        (in_call && self.camera.on.is_some()) || self.store.voice.get(&channel).is_some_and(|users| users.iter().any(|id| self.store.voice_flags_in(channel, *id).video))
     }
 
     /// The stage (a watched stream, else a focused camera) with one row of the
@@ -504,12 +547,12 @@ impl RustCord {
                 return false;
             }
             let c = area.center();
-            ui.painter().text(c - vec2(0.0, 22.0), Align2::CENTER_CENTER, crate::i18n::tr("No one is sharing video"), FontId::new(18.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+            ui.painter().text(c - vec2(0.0, 22.0), Align2::CENTER_CENTER, crate::i18n::tr("No one is sharing video"), bold_font(18.0), t.header_primary);
             ui.painter().text(c + vec2(0.0, 4.0), Align2::CENTER_CENTER, crate::i18n::trf(if hidden == 1 { "{n} non-video participant hidden" } else { "{n} non-video participants hidden" }, &[("n", &hidden)]), FontId::proportional(14.0), t.text_muted);
             let b = Rect::from_center_size(c + vec2(0.0, 44.0), vec2(150.0, 36.0));
             let r = ui.interact(b, egui::Id::new("call_show_all"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().rect_filled(b, 8.0, if r.hovered() { overlay(0.24) } else { overlay(0.16) });
-            ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Show Everyone"), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Show Everyone"), bold_font(14.0), t.header_primary);
             if r.clicked() {
                 self.voice_ui.prefs.show_non_video = true;
                 self.voice_ui.changed();
@@ -739,7 +782,7 @@ impl RustCord {
             let text_h = text.size().y;
             let (r, _) = ui.allocate_exact_size(vec2(W, 24.0 + 24.0 + 8.0 + text_h + 24.0 + 40.0 + 24.0), Sense::hover());
             let left = r.left() + 24.0;
-            ui.painter().text(pos2(left, r.top() + 36.0), Align2::LEFT_CENTER, crate::i18n::tr("Are you sure?"), super::guild_pages::strong(20.0), t.header_primary);
+            ui.painter().text(pos2(left, r.top() + 36.0), Align2::LEFT_CENTER, crate::i18n::tr("Are you sure?"), bold_font(20.0), t.header_primary);
             ui.painter().galley(pos2(left, r.top() + 56.0), text, t.header_secondary);
             let row = r.top() + 56.0 + text_h + 24.0;
             // "Don't ask again", left; Cancel and Okay, right.
@@ -790,7 +833,7 @@ impl RustCord {
         let ring = pos2(c.x, c.y - 96.0);
         p.circle_filled(ring, 38.0, overlay(0.14));
         p.text(ring, Align2::CENTER_CENTER, icon::SPEAK, icon_font(30.0), t.header_primary);
-        let font = FontId::new(24.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let font = bold_font(24.0);
         let w = p.layout_no_wrap(name.to_string(), font.clone(), t.header_primary).size().x;
         paint_text_emoji(ui, &p, pos2(c.x - w / 2.0, c.y - 32.0), name, font, t.header_primary);
         let sub = match users.len() {
@@ -823,7 +866,7 @@ impl RustCord {
         let r = ui.interact(b, egui::Id::new("call_join"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let fill = if r.hovered() { VOICE_GREEN.lerp_to_gamma(Color32::WHITE, 0.1) } else { VOICE_GREEN };
         ui.painter().rect_filled(b, 10.0, fill);
-        ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Join Voice"), FontId::new(15.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr(if self.is_stage(channel) { "Join Stage" } else { "Join Voice" }), bold_font(15.0), Color32::WHITE);
         if let Some(other) = self.voice.as_ref().map(|v| v.channel).filter(|c| *c != channel) {
             let other = self.store.channels.get(&other).and_then(|c| c.name.clone()).unwrap_or_default();
             p.text(pos2(c.x, b.bottom() + 16.0), Align2::CENTER_CENTER, crate::i18n::trf("You'll leave {other}.", &[("other", &other)]), FontId::proportional(13.0), t.text_muted);
@@ -946,7 +989,7 @@ impl RustCord {
             if round_button(ui, end, egui::Id::new("call_stop_watching"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), crate::style::icon::CLOSE, 18.0, Color32::WHITE, "Stop Watching").clicked() {
                 self.stop_watching();
             }
-        } else if round_button(ui, end, egui::Id::new("call_hang_up"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), HANG_UP, 22.0, Color32::WHITE, "Disconnect").clicked() {
+        } else if round_button(ui, end, egui::Id::new("call_hang_up"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), HANG_UP, 22.0, Color32::WHITE, "Disconnect").clicked() && !self.stage_disconnect_prompt() {
             self.leave_voice();
         }
 
@@ -1511,7 +1554,7 @@ impl RustCord {
         } else {
             // Join Call (and Decline while it rings you).
             let rings_me = me.is_some_and(|m| ringing.contains(&m)) && !self.dismissed_calls.contains(&channel);
-            let bold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+            let bold = bold_font(14.0);
             let (w, h, gap) = (112.0, 38.0, 12.0);
             let total = if rings_me { w * 2.0 + gap } else { w };
             let join = Rect::from_min_size(pos2(bar.center().x - total / 2.0, bar.center().y - h / 2.0), vec2(w, h));
@@ -1563,10 +1606,9 @@ impl RustCord {
                     let av = Rect::from_center_size(pos2(rect.center().x, rect.top() + 80.0), vec2(80.0, 80.0));
                     paint_ringing(ui, &p, av.center(), 40.0);
                     paint_avatar(ui, av, caller.as_ref().map(|u| u.avatar_or_default(256)), &name);
-                    let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
                     let clip = ui.painter_at(rect.shrink2(vec2(12.0, 0.0)));
-                    let w = clip.layout_no_wrap(name.clone(), bold(20.0), t.header_primary).size().x.min(rect.width() - 24.0);
-                    paint_text_emoji(ui, &clip, pos2(rect.center().x - w / 2.0, av.bottom() + 34.0), &name, bold(20.0), t.header_primary);
+                    let w = clip.layout_no_wrap(name.clone(), bold_font(20.0), t.header_primary).size().x.min(rect.width() - 24.0);
+                    paint_text_emoji(ui, &clip, pos2(rect.center().x - w / 2.0, av.bottom() + 34.0), &name, bold_font(20.0), t.header_primary);
                     p.text(pos2(rect.center().x, av.bottom() + 60.0), Align2::CENTER_CENTER, crate::i18n::tr("Incoming Call…"), FontId::proportional(14.0), t.text_muted);
                     let y = rect.bottom() - 48.0;
                     let red = Color32::from_rgb(210, 45, 57);
@@ -1582,6 +1624,8 @@ impl RustCord {
                     accept = yr.on_hover_text(crate::i18n::tr("Join Call")).clicked();
                 });
         });
+        // Discord's Esc declines (and Ctrl + Enter answers, in shortcuts.rs).
+        decline |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if accept {
             self.accept_call(channel);
         } else if decline {

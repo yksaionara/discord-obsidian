@@ -32,6 +32,11 @@ pub fn read() -> Option<Clip> {
     cb.get_text().ok().filter(|t| !t.is_empty()).map(|t| Clip::Text(t.replace("\r\n", "\n")))
 }
 
+/// Read only the plain text flavour, even when the clipboard also has a picture.
+pub fn read_text() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok().filter(|t| !t.is_empty()).map(|t| t.replace("\r\n", "\n"))
+}
+
 /// Just the attachments (files / a picture), or None for text or nothing.
 pub fn read_attachments() -> Option<Clip> {
     read().filter(|c| !matches!(c, Clip::Text(_)))
@@ -44,25 +49,28 @@ fn encode_png(width: usize, height: usize, rgba: Vec<u8>) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// Ctrl+V (or Shift+Insert) went down since the last call. Call once a frame.
+/// An attachment paste went down since the last call. Track Ctrl+Shift+V
+/// until release too, so releasing Shift first cannot attach a picture.
 pub fn paste_pressed() -> bool {
     static WAS_DOWN: AtomicBool = AtomicBool::new(false);
-    let down = paste_keys_down();
+    let (down, plain) = paste_keys_down();
     let was = WAS_DOWN.swap(down, Ordering::Relaxed);
-    down && !was
+    down && !plain && !was
 }
 
 #[cfg(windows)]
-fn paste_keys_down() -> bool {
+fn paste_keys_down() -> (bool, bool) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_INSERT, VK_MENU, VK_SHIFT};
     // SAFETY: GetAsyncKeyState only reads the keyboard state.
     let down = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
-    (down(VK_CONTROL) && !down(VK_MENU) && down(b'V' as u16)) || (down(VK_SHIFT) && down(VK_INSERT))
+    let paste = down(VK_CONTROL) && !down(VK_MENU) && down(b'V' as u16);
+    let shift = down(VK_SHIFT);
+    (paste || (shift && down(VK_INSERT)), paste && shift)
 }
 
 #[cfg(not(windows))]
-fn paste_keys_down() -> bool {
-    false
+fn paste_keys_down() -> (bool, bool) {
+    (false, false)
 }
 
 #[cfg(test)]

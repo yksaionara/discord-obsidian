@@ -3,8 +3,12 @@
 //! new group). Measured on Discord web, 2026-12-03.
 
 use super::{paint_avatar, paint_status_dot};
+use super::button::{Alert, Button, Size};
+use super::guild_menu::{draw_menu, item, Row};
+use super::profile_editor::{pick_picture, Picture};
+use crate::i18n::{tr, trf};
 use crate::app::RustCord;
-use crate::style::{icon, icon_font, medium, overlay, rgba};
+use crate::style::{bold_font, icon, icon_font, medium, overlay, rgba};
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Margin, Modifiers, Rect, ScrollArea, Sense, Stroke, TextEdit, Ui};
 use serde_json::json;
@@ -19,6 +23,35 @@ const CRITICAL_HOVER: Color32 = Color32::from_rgb(0xa9, 0x23, 0x2e);
 const DIALOG_W: f32 = 478.0;
 const LEAVE_W: f32 = 440.0;
 const CREATE_TAG: &str = "group-dm-create";
+const ADMIN_TAG: &str = "group-dm-admin";
+
+pub enum GroupAdmin {
+    Edit { channel: Id, original: String, name: String, icon: Option<Option<Picture>>, focus: bool, discard: bool },
+    Member { channel: Id, user: Id, at: egui::Pos2, opened: u64, action: Option<MemberAction> },
+}
+
+#[derive(Clone, Copy)]
+pub enum MemberAction {
+    Remove,
+    Transfer,
+}
+
+fn forget_preview(ctx: &egui::Context, icon: &mut Option<Option<Picture>>) {
+    if let Some(Some(picture)) = icon.take() {
+        ctx.forget_image(&picture.uri);
+    }
+}
+
+fn group_changes(original: &str, name: &str, icon: &Option<Option<Picture>>) -> serde_json::Value {
+    let mut body = json!({});
+    if name != original {
+        body["name"] = json!(name);
+    }
+    if let Some(picture) = icon {
+        body["icon"] = json!(picture.as_ref().map(|p| p.data.as_ref()));
+    }
+    body
+}
 
 /// The "Leave '<group>'" confirmation dialog while it is up.
 pub struct LeaveGroup {
@@ -106,7 +139,7 @@ impl RustCord {
                     egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
                 }
                 if !dim {
-                    paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, &status, if resp.hovered() { t.bg_hover } else { t.bg_primary });
+                    paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, &status, if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary });
                 }
                 let painter = ui.painter_at(inner.with_max_x(inner.right() - 4.0));
                 let font = super::name_font(user, medium(16.0));
@@ -137,6 +170,11 @@ impl RustCord {
                 ui.set_opacity(opacity);
                 if resp.clicked() {
                     open = Some((user.clone(), rect.left_top()));
+                } else if resp.secondary_clicked() && owner == me && me.is_some() && Some(user.id) != me {
+                    self.group_admin = Some(GroupAdmin::Member {
+                        channel: ch, user: user.id, at: resp.interact_pointer_pos().unwrap_or(rect.left_bottom()),
+                        opened: ui.ctx().cumulative_pass_nr(), action: None,
+                    });
                 }
             }
             // Discord: 16 px under the list, 16 px in from the left, 8 from
@@ -162,6 +200,147 @@ impl RustCord {
         if invite {
             self.open_group_invite(ch);
         }
+    }
+
+    pub(super) fn open_group_edit(&mut self, channel: Id) {
+        let Some(c) = self.store.channels.get(&channel).filter(|c| c.kind == channel_kind::GROUP_DM) else { return };
+        let original = c.name.clone().unwrap_or_default();
+        self.group_admin = Some(GroupAdmin::Edit { channel, name: original.clone(), original, icon: None, focus: true, discard: false });
+    }
+
+    pub(super) fn group_admin_ui(&mut self, ctx: &egui::Context) {
+        if let Some(Err(e)) = self.api_take(ADMIN_TAG) {
+            self.toast(e, true);
+        }
+        let Some(mut dialog) = self.group_admin.take() else { return };
+        let channel = match &dialog {
+            GroupAdmin::Edit { channel, .. } | GroupAdmin::Member { channel, .. } => *channel,
+        };
+        let Some(c) = self.store.channels.get(&channel).filter(|c| c.kind == channel_kind::GROUP_DM) else {
+            if let GroupAdmin::Edit { icon, .. } = &mut dialog {
+                forget_preview(ctx, icon);
+            }
+            return;
+        };
+        let busy = self.api_busy(ADMIN_TAG);
+        let t = &self.theme;
+        match &mut dialog {
+            GroupAdmin::Edit { discard, icon, .. } if *discard => {
+                let answer = Alert::new("group_discard", tr("Discard unsaved changes?"), Button::critical("Discard"))
+                    .cancel("Keep Editing").show(ctx, t, |_| {});
+                if answer.confirm {
+                    forget_preview(ctx, icon);
+                    return;
+                }
+                if answer.cancel {
+                    *discard = false;
+                }
+            }
+            GroupAdmin::Edit { original, name, icon, focus, discard, .. } => {
+                let has_icon = c.icon.as_ref().is_some_and(|h| !h.is_empty());
+                let changed = name != original || icon.is_some();
+                let mut enter = false;
+                let answer = Alert::new("group_edit", tr("Edit Group"), Button::primary("Save").enabled(changed && !busy)).show(ctx, t, |ui| {
+                    ui.vertical_centered(|ui| {
+                        let (rect, pick) = ui.allocate_exact_size(vec2(80.0, 80.0), Sense::click());
+                        let preview = match icon.as_ref() {
+                            Some(picture) => picture.as_ref().map(|p| p.uri.clone()),
+                            None => has_icon.then(|| super::group_dm_icon(ctx, c, 120)),
+                        };
+                        let remove = preview.is_some();
+                        if remove {
+                            paint_avatar(ui, rect, preview, name);
+                        } else {
+                            ui.painter().circle_filled(rect.center(), 40.0, t.bg_secondary);
+                            super::paint_icon(ui.painter(), rect.shrink(8.0), icon::PEOPLE, t.text_muted);
+                        }
+                        let pencil = rect.right_top() + vec2(-8.0, 8.0);
+                        ui.painter().circle_filled(pencil, 13.0, t.header_primary);
+                        ui.painter().text(pencil, Align2::CENTER_CENTER, icon::EDIT, icon_font(14.0), t.bg_primary);
+                        if pick.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Edit Group Icon")).clicked() {
+                            if let Some(picture) = pick_picture(ctx) {
+                                forget_preview(ctx, icon);
+                                *icon = Some(Some(picture));
+                            }
+                        }
+                        ui.add_space(8.0);
+                        if remove && Button::critical("Remove Icon").size(Size::Sm).show(ui, t).clicked() {
+                            forget_preview(ctx, icon);
+                            *icon = has_icon.then_some(None);
+                        }
+                    });
+                    ui.add_space(16.0);
+                    let hint = c.recipients.iter().map(|u| self.store.name_in(None, Some(channel), u)).collect::<Vec<_>>().join(", ");
+                    let field = ui.add(TextEdit::singleline(name).char_limit(100).desired_width(ui.available_width()).hint_text(hint));
+                    super::a11y(&field, egui::WidgetType::TextEdit, tr("Group Name"));
+                    if std::mem::take(focus) {
+                        field.request_focus();
+                    }
+                    enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                });
+                if !busy && (answer.confirm || enter) && (name != original || icon.is_some()) {
+                    self.api(ADMIN_TAG, reqwest::Method::PATCH, format!("/channels/{channel}"), Some(group_changes(original, name, icon)));
+                    forget_preview(ctx, icon);
+                    return;
+                }
+                if answer.cancel {
+                    if name == original && icon.is_none() {
+                        return;
+                    }
+                    *discard = true;
+                }
+            }
+            GroupAdmin::Member { user, at, opened, action, .. } => {
+                let Some(me) = self.store.me_id() else { return };
+                if c.owner_id != Some(me) || *user == me {
+                    return;
+                }
+                let Some(person) = c.recipients.iter().find(|u| u.id == *user) else { return };
+                if let Some(act) = *action {
+                    let name = self.store.name_in(None, Some(channel), person);
+                    let (title, body, button) = match act {
+                        MemberAction::Transfer if person.bot => return,
+                        MemberAction::Transfer => (
+                            tr("Transfer Group Ownership").to_owned(),
+                            trf("Transfer ownership of this group to {usernameHook}?", &[("usernameHook", &name)]),
+                            Button::critical("Transfer"),
+                        ),
+                        MemberAction::Remove => (
+                            trf("Remove {username}?", &[("username", &name)]),
+                            trf("Are you sure you want to remove {username} from this group?", &[("username", &name)]),
+                            Button::critical("Remove"),
+                        ),
+                    };
+                    let answer = Alert::new("group_member_confirm", &title, button.enabled(!busy)).subtitle(&body).show(ctx, t, |_| {});
+                    if answer.confirm && !busy {
+                        match act {
+                            MemberAction::Transfer => self.api(ADMIN_TAG, reqwest::Method::PATCH, format!("/channels/{channel}"), Some(json!({"owner": user.to_string()}))),
+                            MemberAction::Remove => self.api(ADMIN_TAG, reqwest::Method::DELETE, format!("/channels/{channel}/recipients/{user}"), None),
+                        }
+                        return;
+                    }
+                    if answer.cancel {
+                        return;
+                    }
+                } else {
+                    let mut rows = Vec::new();
+                    if !person.bot {
+                        rows.push(item(Some(icon::CROWN), tr("Make Group Owner"), MemberAction::Transfer));
+                    }
+                    rows.push(Row::Item {
+                        glyph: None, label: tr("Remove From Group").into(), sub: None, act: MemberAction::Remove, danger: true, enabled: true,
+                    });
+                    let mut rects = Vec::new();
+                    draw_menu(ctx, t, egui::Id::new("group_member_menu"), *at, &rows, 0, action, &mut rects);
+                    let outside = ctx.cumulative_pass_nr() > *opened + 1
+                        && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r| r.contains(p))));
+                    if outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                        return;
+                    }
+                }
+            }
+        }
+        self.group_admin = Some(dialog);
     }
 
     /// The header's "Invite to Group DM" / "Add Friends to DM" button.
@@ -271,7 +450,7 @@ impl RustCord {
                 (Some(_), true) => "Invite to Group DM",
                 (Some(_), false) => "Add Friends to DM",
             });
-            ui.painter().text(pos2(left, head.top() + 36.0), Align2::LEFT_CENTER, title, super::guild_pages::strong(20.0), t.header_primary);
+            ui.painter().text(pos2(left, head.top() + 36.0), Align2::LEFT_CENTER, title, bold_font(20.0), t.header_primary);
             let x = Rect::from_min_size(pos2(head.right() - 8.0 - 40.0, head.top() + 8.0), vec2(40.0, 40.0));
             let xr = ui.interact(x, egui::Id::new("group_invite_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if xr.hovered() {
@@ -384,13 +563,14 @@ impl RustCord {
                     let on = dialog.picked.contains(&user.id);
                     let can = on || dialog.picked.len() < room;
                     let resp = ui.interact(r, egui::Id::new(("group_invite_row", user.id.0)), if can { Sense::click() } else { Sense::hover() });
+                    let highlight = rgba(79, 80, 90, 77);
                     if resp.hovered() && can {
-                        ui.painter().rect_filled(r, 8.0, rgba(79, 80, 90, 77));
+                        ui.painter().rect_filled(r, 8.0, highlight);
                     }
                     let av = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 16.0), vec2(32.0, 32.0));
                     let name = self.store.friend_nickname(user.id).map(String::from).unwrap_or_else(|| user.display_name().to_string());
                     paint_avatar(ui, av, Some(super::avatar_uri(user, 64, false)), &name);
-                    paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, self.store.dot_status(user.id), if resp.hovered() && can { t.bg_hover } else { t.surface_high });
+                    paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, self.store.dot_status(user.id), if resp.hovered() && can { super::over(t.surface_high, highlight) } else { t.surface_high });
                     let painter = ui.painter_at(r.with_max_x(r.right() - 40.0));
                     painter.text(pos2(av.right() + 8.0, r.top() + 16.0), Align2::LEFT_CENTER, &name, medium(16.0), t.header_primary);
                     painter.text(pos2(av.right() + 8.0, r.top() + 34.0), Align2::LEFT_CENTER, &user.username, FontId::proportional(12.0), rgba(129, 130, 138, 255));
@@ -511,7 +691,7 @@ impl RustCord {
                 ..Default::default()
             };
             let bold_fmt = egui::TextFormat {
-                font_id: FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())),
+                font_id: bold_font(16.0),
                 ..plain.clone()
             };
             let mut job = egui::text::LayoutJob::default();
@@ -530,7 +710,7 @@ impl RustCord {
             let (r, _) = ui.allocate_exact_size(vec2(LEAVE_W, h), Sense::hover());
             let left = r.left() + 24.0;
 
-            let title_font = super::guild_pages::strong(20.0);
+            let title_font = bold_font(20.0);
             let title_text = leave_group_title(&name);
             let title_elided = super::elide_text_emoji(ui, &title_text, &title_font, LEAVE_W - 24.0 - 56.0);
             super::paint_text_emoji(ui, ui.painter(), pos2(left, r.top() + 36.0), &title_elided, title_font, t.header_primary);
@@ -588,6 +768,13 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_only_sends_changed_fields() {
+        assert_eq!(group_changes("Old", "", &None), json!({"name": ""}));
+        assert_eq!(group_changes("Old", "Old", &Some(None)), json!({"icon": null}));
+        assert_eq!(group_changes("", "New", &Some(None)), json!({"name":"New","icon":null}));
+    }
 
     #[test]
     fn leave_title_quotes_group_name() {

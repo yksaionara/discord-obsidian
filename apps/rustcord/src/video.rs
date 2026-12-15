@@ -661,6 +661,12 @@ pub fn install(ctx: &egui::Context) {
         let _ = std::thread::Builder::new().name(format!("rustcord-anim-{i}")).spawn(move || loop {
             let job = rx.lock().ok().and_then(|r| r.recv().ok());
             let Some((key, bytes)) = job else { return };
+            // Forgotten while it waited (its picker or popout closed, the
+            // memory flush): not decoded at all.
+            let wanted = LOADER.get().and_then(|l| l.clips.lock().ok()).is_some_and(|c| matches!(c.get(&key), Some(State::Decoding | State::Released(_, true))));
+            if !wanted {
+                continue;
+            }
             let file = key.clone();
             let result = crate::net_images::survive_panic("animation", || {
                 if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {

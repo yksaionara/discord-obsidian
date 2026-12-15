@@ -482,6 +482,8 @@ impl Worker {
                 shared.ready.store(false, Ordering::Release);
                 if let Err(reason) = result {
                     let _ = worker_failure.set(reason);
+                    // No picture will wake the application any more: this tells it to look.
+                    (shared.preview.wake)();
                 }
                 // Closing the frame queue tells the transport capture ended.
                 drop(send);
@@ -1321,6 +1323,10 @@ pub(crate) fn encoder(
         .usage_type(UsageType::ScreenContentRealTime)
         .rate_control_mode(RateControlMode::Bitrate)
         .complexity(Complexity::Low)
+        // RustCord: under a tight bitrate (Discord caps streams without Nitro near 4 Mbit/s)
+        // OpenH264 kept the picture sharp by skipping frames, so 1080p60 fell to about 17 fps.
+        // The frame rate asked for is kept; the picture is coarser instead.
+        .skip_frames(false)
         .num_threads(encoder_threads())
         .intra_frame_period(IntraFramePeriod::from_num_frames(
             settings.fps * KEYFRAME_SECONDS,

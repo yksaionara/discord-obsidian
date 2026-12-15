@@ -6,7 +6,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
-use crate::style::{icon_font, rgba, Theme};
+use crate::style::{bold_font, icon_font, rgba, Theme};
 use crate::ui::SizedOffScreen;
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
@@ -919,9 +919,16 @@ impl RustCord {
         }
         let Some(user) = self.store.me_id() else { return };
         self.spotify_at = Some(Instant::now());
-        let share = self.discord_setting("show_current_game", true);
+        let share = self.sharing_activity();
         let fresh = std::mem::take(&mut self.spotify_fresh);
         self.backend.send(Command::SpotifyPoll { share, user, fresh });
+    }
+
+    /// Discord's "Share my activity" is on, as far as is known: not until the
+    /// account's settings have arrived (READY doesn't carry them), so a game
+    /// already running at start-up isn't shown while the answer is on its way.
+    pub fn sharing_activity(&self) -> bool {
+        matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
     }
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
@@ -938,7 +945,7 @@ impl RustCord {
         const RPC_WINDOW: Duration = Duration::from_secs(20);
         const MAX_GAMES: usize = 4;
         self.sync_detected_game();
-        let share = self.discord_setting("show_current_game", true);
+        let share = self.sharing_activity();
         // (Said once each time it starts hiding something: otherwise a game
         // that sets its activity shows nowhere and the log says nothing.)
         static HIDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -977,6 +984,11 @@ impl RustCord {
     pub fn rpc_tick(&mut self) {
         if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
             self.sync_rpc_presence();
+        }
+        // Your settings didn't load (see `sharing_activity`): ask again. (The
+        // answer sets the next try, or clears it.)
+        if self.conn == crate::app::ConnState::Online && self.settings_retry.is_some_and(|(at, _)| at <= Instant::now()) && !self.api_busy("us:settings") {
+            self.api("us:settings", reqwest::Method::GET, "/users/@me/settings", None);
         }
     }
 
@@ -1017,6 +1029,7 @@ impl RustCord {
         if !self.voice_ui.prefs.disabled_videos.remove(&user.0) {
             self.voice_ui.prefs.disabled_videos.insert(user.0);
         }
+        self.camera.set_hidden(&self.voice_ui.prefs.disabled_videos);
         self.voice_ui.changed();
     }
 
@@ -1028,12 +1041,24 @@ impl RustCord {
             log::info!("voice: RUSTCORD_DEV_CALL is set; not joining {channel}");
             return;
         }
+        // People you blocked or ignored are there: Discord asks first (not in
+        // a server you're only previewing, which can't be joined anyway).
+        let previewing = self.store.channels.get(&channel).and_then(|c| c.guild_id).is_some_and(|g| self.store.lurking.contains(&g));
+        if !previewing && self.voice_warning_stops(channel) {
+            return;
+        }
         if self.demo {
             self.toast(crate::i18n::tr("Voice needs a real account (this is the demo)."), true);
             return;
         }
+        // Rules screening first: Discord web opens the form instead.
+        if self.screening_stops(self.store.channels.get(&channel).and_then(|c| c.guild_id)) {
+            return;
+        }
         // (Picking a voice channel is using Discord, for being away.)
         crate::presence::active();
+        // (A Stage's audience sends nothing from the mic, from the start.)
+        self.stage_ui_joining(channel);
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         // A server you're previewing can't be talked in (Discord's client
         // allows a lurker no Connect).
@@ -1073,6 +1098,8 @@ impl RustCord {
             gateway_session: self.store.session_id.clone(),
             bitrate_sent: None,
         });
+        // Who's there already isn't news to a "Leave voice?".
+        self.voice_warning_watch();
         // The call's server sends its voice changes one by one from here on,
         // whichever server is open.
         if let Some(guild) = guild {
@@ -1102,7 +1129,7 @@ impl RustCord {
     /// suppresses noise with RNNoise. Closes on a click outside or Esc.
     fn noise_suppression_popout(&mut self, ctx: &egui::Context, button: Rect) {
         let t = self.theme.clone();
-        let strong = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let strong = bold_font(14.0);
         let mut on = self.voice_ui.prefs.voice_isolation;
         // Like Discord's, a test in the call deafens you. Undeafening ends
         // the test; a test that ends by itself undeafens you.
@@ -1132,12 +1159,7 @@ impl RustCord {
                     ui.label(RichText::new(crate::i18n::tr(NOISE_TEXT)).size(14.0).color(t.text_normal));
                     ui.label(RichText::new(crate::i18n::tr("Mic Test")).font(strong.clone()).color(t.header_primary));
                     ui.horizontal(|ui| {
-                        let label = crate::i18n::tr(if testing { "Stop" } else { "Test" });
-                        let b = egui::Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary))
-                            .fill(crate::style::overlay(0.12))
-                            .rounding(8.0)
-                            .min_size(vec2(60.0, 32.0));
-                        let mut r = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let mut r = crate::ui::button::Button::secondary(if testing { "Stop" } else { "Test" }).size(crate::ui::button::Size::Sm).show(ui, &t);
                         if !testing && self.voice.is_some() {
                             r = r.on_hover_text(crate::i18n::tr("You'll be muted and deafened in your voice session during Mic Testing."));
                         }
@@ -1201,6 +1223,7 @@ impl RustCord {
     }
 
     pub fn leave_voice(&mut self) {
+        self.stage_ui_joining_none();
         // The Noise Suppression popout and its mic test go with the call
         // (you stay deafened if the test deafened you, as in Discord).
         if self.noise_popout_open() || self.voice_ui.test_deafened {
@@ -1212,6 +1235,7 @@ impl RustCord {
         self.camera_when_connected = None;
         self.end_streams();
         let Some(v) = self.voice.take() else { return };
+        self.voice_warning_watch();
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
             return;
         }
@@ -1517,6 +1541,7 @@ impl RustCord {
                 v.up_since = Some(Instant::now());
                 if first {
                     self.voice_cue(crate::audio::Cue::Join);
+                    self.entrance_sound();
                 }
             }
             voice::VoiceEvent::Speaking { user_id, speaking } => {
@@ -1727,7 +1752,7 @@ impl RustCord {
         } else {
             (crate::i18n::tr("RTC Connecting…"), VOICE_YELLOW)
         };
-        let bold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let bold = bold_font(14.0);
         let label_w = ui.painter().layout_no_wrap(label.into(), bold.clone(), color).size().x;
         let status = Rect::from_min_size(pos2(rect.left(), rect.top() + 1.0), vec2(label_w + 30.0, 22.0));
         let sresp = ui.interact(status, egui::Id::new("voice_status"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1837,6 +1862,8 @@ impl RustCord {
         ui.painter().rect_stroke(sb, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
         ui.painter().text(sb.center(), Align2::CENTER_CENTER, crate::ui::soundboard::SOUNDBOARD, icon_font(18.0), t.header_primary);
         self.soundboard_anchor(sb);
+        // (Where Ctrl + Shift + B opens it.)
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(crate::ui::soundboard::BUTTON_RECT), sb));
         if br.on_hover_text(crate::i18n::tr("Open Soundboard")).clicked() {
             self.toggle_soundboard(sb);
         }
@@ -1904,7 +1931,7 @@ impl RustCord {
                         ping_graph(ui, t, &pings);
                         ui.add_space(10.0);
                         let title = server.unwrap_or_else(|| crate::i18n::tr("Voice server").into());
-                        ui.label(RichText::new(title).font(FontId::new(15.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                        ui.label(RichText::new(title).font(bold_font(15.0)).color(t.header_primary));
                         ui.add_space(2.0);
                         let ms = |v: Option<u64>| v.map_or_else(|| "–".to_string(), |v| format!("{v} ms"));
                         for (name, value) in [(crate::i18n::tr("Average ping"), ms(average)), (crate::i18n::tr("Last ping"), ms(last.map(u64::from)))] {

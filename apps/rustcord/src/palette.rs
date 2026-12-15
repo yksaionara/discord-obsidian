@@ -3,6 +3,9 @@
 //! pixel (skipping see-through and near-white ones), median-cut quantised to
 //! 5 colours (the "quantize" / Color Thief MMCQ algorithm), then the colour of
 //! the box with the largest pixel count × volume.
+//!
+//! Game and Spotify invites in chat are shaded with the first two colours of
+//! their picture the same way, darkened until white text reads on them.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -216,8 +219,9 @@ fn quantize(pixels: &[[u8; 3]], max_colors: usize) -> Vec<[u8; 3]> {
     boxes.iter().rev().map(|v| v.avg(&histo)).collect()
 }
 
-/// The dominant colour of an RGBA image (Discord's avatar palette, first colour).
-pub fn dominant(rgba: &[u8], width: usize, height: usize) -> Option<[u8; 3]> {
+/// The colours of an RGBA image, largest first: every 10th pixel that isn't
+/// see-through or near white, quantised to 5.
+fn colours(rgba: &[u8], width: usize, height: usize) -> Vec<[u8; 3]> {
     let total = width * height;
     let mut px = Vec::with_capacity(total / 10 + 1);
     let mut i = 0;
@@ -231,30 +235,144 @@ pub fn dominant(rgba: &[u8], width: usize, height: usize) -> Option<[u8; 3]> {
         }
         i += 10;
     }
-    quantize(&px, 5).first().copied()
+    quantize(&px, 5)
 }
 
-/// Dominant colours of decoded avatars, by image address.
-fn store() -> &'static Mutex<HashMap<String, [u8; 3]>> {
-    static S: std::sync::OnceLock<Mutex<HashMap<String, [u8; 3]>>> = std::sync::OnceLock::new();
+/// The dominant colour of an RGBA image (Discord's avatar palette, first colour).
+#[cfg(test)]
+fn dominant(rgba: &[u8], width: usize, height: usize) -> Option<[u8; 3]> {
+    colours(rgba, width, height).first().copied()
+}
+
+/// An image's first two colours, as Discord's palette gives them: when it
+/// has only one (or none: black), the second is made from the first.
+pub fn pair(rgba: &[u8], width: usize, height: usize) -> [[u8; 3]; 2] {
+    let c = colours(rgba, width, height);
+    match c.as_slice() {
+        [] => [[0, 0, 0], derived([0, 0, 0])],
+        [one] => [*one, derived(*one)],
+        [a, b, ..] => [*a, *b],
+    }
+}
+
+/// The first of the three colours Discord makes from one (its hue turned a
+/// quarter back, saturation at least 30 %, lightness kept off the ends).
+fn derived(c: [u8; 3]) -> [u8; 3] {
+    let (r, g, b) = (c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let mut h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / d) % 6.0
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h = (60.0 * h).round();
+    if h < 0.0 {
+        h += 360.0;
+    }
+    let l = (max + min) / 2.0;
+    let mut s = (100.0 * if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) } * 10.0).round() / 10.0;
+    let mut l = (100.0 * l * 10.0).round() / 10.0;
+    if s < 30.0 {
+        s += 30.0;
+    }
+    if l > 80.0 {
+        l -= 40.0;
+    }
+    if l < 20.0 {
+        l += 15.0;
+    }
+    h -= 90.0;
+    if h < 0.0 {
+        h += 360.0;
+    }
+    let l = l / 100.0;
+    let a = s * l.min(1.0 - l) / 100.0;
+    let f = |n: f64| {
+        let k = (n + h / 30.0) % 12.0;
+        (255.0 * (l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0))).round().clamp(0.0, 255.0) as u8
+    };
+    [f(0.0), f(8.0), f(4.0)]
+}
+
+/// A card colour that white text reads on: darkened (CIE Lab lightness, 9
+/// at a time, at most 7 times) until its brightness is 27.5 % or less.
+pub fn for_white_text(mut c: [u8; 3]) -> [u8; 3] {
+    let dark = |c: [u8; 3]| 1.0 - (0.299 * c[0] as f64 + 0.587 * c[1] as f64 + 0.114 * c[2] as f64) / 255.0;
+    for _ in 1..8 {
+        if dark(c) >= 0.725 {
+            break;
+        }
+        let [l, a, b] = to_lab(c);
+        c = from_lab([l - 9.0, a, b]);
+    }
+    c
+}
+
+const WHITE: [f64; 3] = [0.95047, 1.0, 1.08883];
+
+fn to_lab(c: [u8; 3]) -> [f64; 3] {
+    let lin = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = (lin(c[0]), lin(c[1]), lin(c[2]));
+    let f = |t: f64| if t > 0.008856452 { t.cbrt() } else { t / 0.12841855 + 0.137931034 };
+    let x = f((0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / WHITE[0]);
+    let y = f((0.2126729 * r + 0.7151522 * g + 0.072175 * b) / WHITE[1]);
+    let z = f((0.0193339 * r + 0.119192 * g + 0.9503041 * b) / WHITE[2]);
+    [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+}
+
+fn from_lab([l, a, b]: [f64; 3]) -> [u8; 3] {
+    let y = (l + 16.0) / 116.0;
+    let (x, z) = (y + a / 500.0, y - b / 200.0);
+    let f = |t: f64| if t > 0.206896552 { t * t * t } else { 0.12841855 * (t - 0.137931034) };
+    let (x, y, z) = (WHITE[0] * f(x), WHITE[1] * f(y), WHITE[2] * f(z));
+    let gamma = |v: f64| {
+        let v = if v <= 0.00304 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (255.0 * v).round().clamp(0.0, 255.0) as u8
+    };
+    [
+        gamma(3.2404542 * x - 1.5371385 * y - 0.4985314 * z),
+        gamma(-0.969266 * x + 1.8760108 * y + 0.041556 * z),
+        gamma(0.0556434 * x - 0.2040259 * y + 1.0572252 * z),
+    ]
+}
+
+/// The two colours of decoded avatars and invite pictures, by image address.
+fn store() -> &'static Mutex<HashMap<String, [[u8; 3]; 2]>> {
+    static S: std::sync::OnceLock<Mutex<HashMap<String, [[u8; 3]; 2]>>> = std::sync::OnceLock::new();
     S.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Is this an avatar (whose colour profiles may want)?
+/// Is this an avatar (whose colour profiles may want), a picture an invite
+/// card may be shaded with (album art, a game's icon or asset), or a
+/// server's splash (an application's page is shaded with its colour)?
 pub fn wants(uri: &str) -> bool {
-    uri.contains("/avatars/") || uri.contains("/embed/avatars/")
+    uri.contains("/avatars/") || uri.starts_with("https://cdn.discordapp.com/splashes/") || uri.contains("/embed/avatars/") || uri.starts_with("https://i.scdn.co/image/") || uri.contains("/app-icons/") || uri.contains("/app-assets/")
 }
 
-pub fn remember(uri: &str, color: [u8; 3]) {
+pub fn remember(uri: &str, colours: [[u8; 3]; 2]) {
     if let Ok(mut s) = store().lock() {
         if s.len() > 512 {
             s.clear();
         }
-        s.insert(uri.to_string(), color);
+        s.insert(uri.to_string(), colours);
     }
 }
 
+/// An avatar's dominant colour.
 pub fn get(uri: &str) -> Option<[u8; 3]> {
+    get_pair(uri).map(|p| p[0])
+}
+
+/// A picture's first two colours.
+pub fn get_pair(uri: &str) -> Option<[[u8; 3]; 2]> {
     store().lock().ok().and_then(|s| s.get(uri).copied())
 }
 
@@ -292,5 +410,23 @@ mod tests {
         }
         let c = dominant(&img, 50, 50).unwrap();
         assert!(c[1] > 150 && c[0] < 60, "{c:?}");
+    }
+
+    #[test]
+    fn a_picture_with_no_colour_shades_as_discord_does() {
+        // All white: nothing sampled, so black and Discord's dark purple.
+        let img = [255u8; 4 * 20 * 20];
+        assert_eq!(pair(&img, 20, 20), [[0, 0, 0], [38, 27, 50]]);
+    }
+
+    #[test]
+    fn light_colours_are_darkened_for_white_text() {
+        let c = for_white_text([250, 200, 120]);
+        let luma = 0.299 * c[0] as f64 + 0.587 * c[1] as f64 + 0.114 * c[2] as f64;
+        assert!(luma <= 0.275 * 255.0, "{c:?}");
+        // Dark ones stay as they are.
+        assert_eq!(for_white_text([20, 30, 40]), [20, 30, 40]);
+        // Lab there and back is the same colour.
+        assert_eq!(from_lab(to_lab([120, 64, 200])), [120, 64, 200]);
     }
 }

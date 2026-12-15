@@ -87,6 +87,53 @@ fn is_discord_gateway(url: &str) -> bool {
     host == "discord.gg" || host.ends_with(".discord.gg")
 }
 
+/// A payload's text as Discord web writes it: `{"op":…,"d":…}`, with the
+/// fields of what it sends in the order its code lists them. (serde_json
+/// sorts an object's keys, which would put `"d"` before `"op"`: no web
+/// client writes that.)
+fn payload_text(op: u64, d: &Value) -> String {
+    let first: &[&str] = match op {
+        3 => PRESENCE_FIELDS,
+        4 => &["guild_id", "channel_id", "self_mute", "self_deaf", "self_video", "flags"],
+        6 => &["token", "session_id", "seq"],
+        _ => &[],
+    };
+    serde_json::to_string(&Outgoing { op, d: Ordered(d, first) }).unwrap_or_default()
+}
+
+/// How long a session stays up before its 4003 counts as a first one again
+/// (see the 4003 close in `session`).
+const HEALTHY_SESSION: Duration = Duration::from_secs(60);
+
+/// A presence's fields in web's order (its `presenceUpdate`).
+const PRESENCE_FIELDS: &[&str] = &["status", "since", "activities", "afk"];
+
+#[derive(serde::Serialize)]
+struct Outgoing<D> {
+    op: u64,
+    d: D,
+}
+
+/// An object written with `first`'s keys in that order, the rest after them.
+struct Ordered<'a>(&'a Value, &'a [&'a str]);
+
+impl serde::Serialize for Ordered<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let Value::Object(map) = self.0 else { return self.0.serialize(s) };
+        let mut out = s.serialize_map(Some(map.len()))?;
+        for key in self.1 {
+            if let Some(v) = map.get(*key) {
+                out.serialize_entry(key, v)?;
+            }
+        }
+        for (k, v) in map.iter().filter(|(k, _)| !self.1.contains(&k.as_str())) {
+            out.serialize_entry(k, v)?;
+        }
+        out.end()
+    }
+}
+
 /// Op 3s allowed per [`PRESENCE_WINDOW`], as Discord web limits itself.
 const PRESENCE_LIMIT: usize = 5;
 const PRESENCE_WINDOW: Duration = Duration::from_secs(20);
@@ -173,6 +220,12 @@ struct SessionState {
     /// Discord asked for the reconnect (op 7): it goes at once, as Discord's
     /// client does, instead of after the backoff.
     reconnect_now: bool,
+    /// Sessions Discord closed as not authenticated (4003): each waits longer
+    /// before the next IDENTIFY.
+    unauthenticated: u32,
+    /// When the current session came up (READY or RESUMED). One that stays
+    /// up a while ends a run of 4003s, however it ends.
+    up_since: Option<Instant>,
     /// Payloads to send as soon as a session is up (see [`MAX_PENDING`]).
     pending: Vec<Value>,
     /// What the app sent last (op, size, start of it), to name the culprit
@@ -188,8 +241,8 @@ impl SessionState {
     /// Note an app payload going out; returns its text, or None (with a
     /// warning) if it's too big for Discord, which would end the session.
     fn outgoing(&mut self, v: &Value) -> Option<String> {
-        let text = v.to_string();
         let op = v["op"].as_u64().unwrap_or(0);
+        let text = payload_text(op, &v["d"]);
         if text.len() > MAX_PAYLOAD {
             log::warn!("gateway: not sending op {op}: {} bytes is over Discord's {MAX_PAYLOAD}-byte limit", text.len());
             return None;
@@ -298,23 +351,35 @@ fn capabilities(classic: bool) -> Option<u64> {
     (!classic && c != 0).then_some(c)
 }
 
+/// IDENTIFY's fields, in the order Discord web's `_doIdentify` writes them.
+#[derive(serde::Serialize)]
+struct Identify<'a> {
+    token: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<u64>,
+    properties: crate::fingerprint::Properties,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    presence: Option<Ordered<'a>>,
+    compress: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_state: Option<Value>,
+}
+
 /// IDENTIFY like Discord's web client: same properties as the REST
 /// X-Super-Properties, the app's presence (on a fresh start its status is
 /// "unknown", and Discord keeps the account's own), and its capabilities
-/// (see the module's table).
-fn identify(token: &str, presence: &Value, capabilities: Option<u64>) -> Value {
-    let mut d = json!({
-        "token": token,
-        "properties": crate::fingerprint::properties(),
-        "presence": presence,
-        "compress": false,
-    });
-    if let Some(capabilities) = capabilities {
-        d["capabilities"] = json!(capabilities);
+/// (see the module's table). Its text, as it goes out.
+fn identify(token: &str, presence: &Value, capabilities: Option<u64>) -> String {
+    let d = Identify {
+        token,
+        capabilities,
+        properties: crate::fingerprint::properties(),
+        presence: (!presence.is_null()).then_some(Ordered(presence, PRESENCE_FIELDS)),
+        compress: false,
         // Nothing is kept from an earlier session: everything comes in full.
-        d["client_state"] = json!({ "guild_versions": {} });
-    }
-    json!({ "op": 2, "d": d })
+        client_state: capabilities.map(|_| json!({ "guild_versions": {} })),
+    };
+    serde_json::to_string(&Outgoing { op: 2, d }).unwrap_or_default()
 }
 
 /// Is this READY in the form the capabilities ask for: everyone listed once,
@@ -489,6 +554,8 @@ mod ready_lite {
             "user", "private_channels", "users", "relationships", "read_state", "user_guild_settings", "user_settings",
             "user_settings_proto", "merged_members", "merged_presences", "presences", "sessions", "session_id",
             "resume_gateway_url", "auth_token",
+            // The account's experiment variants (what the Nitro Home shows).
+            "apex_experiments",
         ],
         nested: &[("guilds", &GUILD)],
         as_text: &[],
@@ -622,6 +689,23 @@ async fn session<F>(
 where
     F: Fn(GatewayEvent) + Send + Sync,
 {
+    let end = run_session(url, st, cmds, emit).await;
+    // (A 4003 has counted itself already, and taken `up_since`.)
+    if st.up_since.take().is_some_and(|t| t.elapsed() >= HEALTHY_SESSION) {
+        st.unauthenticated = 0;
+    }
+    end
+}
+
+async fn run_session<F>(
+    url: &str,
+    st: &mut SessionState,
+    cmds: &mut UnboundedReceiver<GatewayCommand>,
+    emit: &F,
+) -> SessionEnd
+where
+    F: Fn(GatewayEvent) + Send + Sync,
+{
     // Opened like the web client's socket: over the browser's TLS handshake,
     // with the same user agent and origin as every REST request, and with
     // the headers in the browser's order, not a bare handshake that no
@@ -651,23 +735,6 @@ where
     let mut zlib = flate2::Decompress::new(true);
     let mut zbuf: Vec<u8> = Vec::new();
 
-    // Op 10 Hello.
-    let interval = loop {
-        match tokio::time::timeout(Duration::from_secs(20), rx.next()).await {
-            Ok(Some(Ok(msg))) => match message_text(msg, &mut zlib, &mut zbuf) {
-                Ok(Some(t)) => {
-                    let v: Value = serde_json::from_str(&t).unwrap_or_default();
-                    if v["op"].as_u64() == Some(10) {
-                        break v["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250);
-                    }
-                }
-                Ok(None) => continue,
-                Err(e) => return SessionEnd::Reconnect(e),
-            },
-            _ => return SessionEnd::Reconnect("no hello from gateway".into()),
-        }
-    };
-
     // What the app asked for while this connected (IDENTIFY carries the
     // presence as it is now).
     while let Ok(cmd) = cmds.try_recv() {
@@ -680,30 +747,34 @@ where
         }
     }
 
+    // IDENTIFY (or RESUME) goes out as soon as the socket is open, as Discord
+    // web's socket sends it: web doesn't wait for the gateway's HELLO first,
+    // the way bot libraries do.
     // (Set when this connection identifies with capabilities: its READY is checked.)
     let mut compact = false;
-    let hello_reply = match (&st.session_id, st.seq) {
-        (Some(sid), Some(seq)) => json!({
-            "op": 6,
-            "d": { "token": st.token, "session_id": sid, "seq": seq }
-        }),
+    let (hello_reply, resuming) = match (&st.session_id, st.seq) {
+        (Some(sid), Some(seq)) => (payload_text(6, &json!({ "token": st.token, "session_id": sid, "seq": seq })), true),
         _ => {
             let capabilities = capabilities(st.classic);
             compact = capabilities.is_some();
-            identify(&st.token, &st.presence.local, capabilities)
+            (identify(&st.token, &st.presence.local, capabilities), false)
         }
     };
-    if tx.send(WsMessage::text(hello_reply.to_string())).await.is_err() {
+    if tx.send(WsMessage::text(hello_reply)).await.is_err() {
         return SessionEnd::Reconnect("failed to identify".into());
     }
     // (When a login is refused, the log shows how long after this Discord answered.)
-    log::info!("gateway: sent {}", if hello_reply["op"] == 6 { "RESUME" } else { "IDENTIFY" });
+    log::info!("gateway: sent {}", if resuming { "RESUME" } else { "IDENTIFY" });
 
-    let mut next_heartbeat = Instant::now() + Duration::from_millis(jitter(interval));
+    // Heartbeats start with HELLO (op 10), which says how often to send
+    // them. Until it comes, the heartbeat's time is the time to give up.
+    let mut interval: Option<u64> = None;
+    let mut next_heartbeat = Instant::now() + Duration::from_secs(20);
     let mut acked = true;
     // Nothing but heartbeats goes out before READY / RESUMED: the app's
     // requests wait in `st.pending` until the session is up.
     let mut connected = false;
+    st.up_since = None;
 
     loop {
         let held = st.presence.held.as_ref().map(|(at, _)| *at);
@@ -775,6 +846,7 @@ where
                             if name == "READY" || name == "RESUMED" {
                                 st.backoff = 1;
                                 connected = true;
+                                st.up_since = Some(Instant::now());
                                 emit(GatewayEvent::Connected);
                                 // (After READY the app says what your presence is now.)
                                 if name == "RESUMED" {
@@ -791,8 +863,14 @@ where
                             emit(GatewayEvent::Dispatch { name, data });
                         }
                         1 => {
-                            let hb = json!({ "op": 1, "d": st.seq });
-                            let _ = tx.send(WsMessage::text(hb.to_string())).await;
+                            let _ = tx.send(WsMessage::text(payload_text(1, &json!(st.seq)))).await;
+                        }
+                        // HELLO: the first heartbeat goes at a random point of
+                        // the first interval, as the gateway asks.
+                        10 if interval.is_none() => {
+                            let every = p.data["heartbeat_interval"].as_u64().unwrap_or(41_250);
+                            interval = Some(every);
+                            next_heartbeat = Instant::now() + Duration::from_millis(jitter(every));
                         }
                         7 => {
                             // Only a session that came up: a loop of them still backs off.
@@ -829,6 +907,25 @@ where
                     st.recent.clear();
                     return match code {
                         4004 => SessionEnd::AuthFailed,
+                        // Not authenticated: Discord ended the session, as a
+                        // rule along with its login (a session that is up has
+                        // sent nothing out of turn). There is nothing to
+                        // resume, and identifying again at once with a login
+                        // that may be dead is what a token checker does: the
+                        // next IDENTIFY waits 5 s, then longer each time. A
+                        // request Discord refuses meanwhile ends the login
+                        // before then (`Http::login_refused`, #153).
+                        4003 => {
+                            st.session_id = None;
+                            st.seq = None;
+                            st.resume_url = None;
+                            if st.up_since.take().is_some_and(|t| t.elapsed() >= HEALTHY_SESSION) {
+                                st.unauthenticated = 0;
+                            }
+                            st.backoff = (5u64 << st.unauthenticated.min(4)).min(60);
+                            st.unauthenticated = st.unauthenticated.saturating_add(1);
+                            SessionEnd::Reconnect("session not authenticated (4003)".into())
+                        }
                         4010..=4014 => SessionEnd::Fatal(format!("gateway closed with code {code}")),
                         4007 | 4009 => {
                             st.session_id = None;
@@ -844,12 +941,14 @@ where
             },
 
             _ = tokio::time::sleep_until(next_heartbeat) => {
+                let Some(interval) = interval else {
+                    return SessionEnd::Reconnect("no hello from gateway".into());
+                };
                 if !acked {
                     return SessionEnd::Reconnect("heartbeat not acknowledged".into());
                 }
                 acked = false;
-                let hb = json!({ "op": 1, "d": st.seq });
-                if tx.send(WsMessage::text(hb.to_string())).await.is_err() {
+                if tx.send(WsMessage::text(payload_text(1, &json!(st.seq)))).await.is_err() {
                     return SessionEnd::Reconnect("failed to send heartbeat".into());
                 }
                 next_heartbeat = Instant::now() + Duration::from_millis(interval);
@@ -894,14 +993,18 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    fn identify_value(token: &str, presence: &Value, capabilities: Option<u64>) -> Value {
+        serde_json::from_str(&identify(token, presence, capabilities)).unwrap()
+    }
+
     #[test]
     fn identify_asks_for_the_compact_ready_unless_told_not_to() {
         let presence = json!({ "status": "online" });
-        let with = identify("t", &presence, capabilities(false));
+        let with = identify_value("t", &presence, capabilities(false));
         assert_eq!(with["d"]["capabilities"], crate::fingerprint::CAPABILITIES);
         assert_eq!(with["d"]["client_state"], json!({ "guild_versions": {} }));
         // After a READY that couldn't be read: the classic one, with neither.
-        let without = identify("t", &presence, capabilities(true));
+        let without = identify_value("t", &presence, capabilities(true));
         assert!(without["d"].get("capabilities").is_none() && without["d"].get("client_state").is_none());
         assert_eq!(without["d"]["token"], "t");
     }
@@ -909,7 +1012,99 @@ mod tests {
     #[test]
     fn identify_carries_the_apps_presence() {
         let fresh = json!({ "status": "unknown", "since": 0, "activities": [], "afk": false });
-        assert_eq!(identify("t", &fresh, None)["d"]["presence"], fresh);
+        assert_eq!(identify_value("t", &fresh, None)["d"]["presence"], fresh);
+        // None known yet: no presence at all, as web's fast connect sends.
+        assert!(identify_value("t", &Value::Null, None)["d"].get("presence").is_none());
+    }
+
+    /// Where each of `keys` is in `text`, which must be in that order.
+    fn in_order(text: &str, keys: &[&str]) {
+        let at: Vec<usize> = keys.iter().map(|k| text.find(&format!("\"{k}\":")).unwrap_or_else(|| panic!("{k} missing in {text}"))).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{text}");
+    }
+
+    #[test]
+    fn payloads_are_written_as_web_writes_them() {
+        // `{"op":…,"d":…}`, not the sorted `{"d":…,"op":…}`.
+        assert_eq!(payload_text(1, &json!(42)), r#"{"op":1,"d":42}"#);
+        assert_eq!(payload_text(1, &Value::Null), r#"{"op":1,"d":null}"#);
+        let fresh = json!({ "afk": false, "activities": [], "since": 0, "status": "unknown" });
+        let text = identify("t", &fresh, capabilities(false));
+        assert!(text.starts_with(r#"{"op":2,"d":{"token":"t","capabilities":"#), "{text}");
+        // Web's _doIdentify order, the properties' own, and its presence's.
+        in_order(&text, &["token", "capabilities", "properties", "os", "client_event_source", "presence", "status", "since", "activities", "afk", "compress", "client_state"]);
+        in_order(&payload_text(3, &fresh), &["op", "d", "status", "since", "activities", "afk"]);
+        let voice = json!({ "channel_id": null, "guild_id": null, "self_deaf": false, "self_mute": true, "self_video": false });
+        in_order(&payload_text(4, &voice), &["guild_id", "channel_id", "self_mute", "self_deaf", "self_video"]);
+        in_order(&payload_text(6, &json!({ "seq": 3, "session_id": "s", "token": "t" })), &["token", "session_id", "seq"]);
+        // Fields web doesn't list come after, and nothing is lost.
+        let extra: Value = serde_json::from_str(&payload_text(3, &json!({ "status": "idle", "broadcast": null }))).unwrap();
+        assert_eq!(extra, json!({ "op": 3, "d": { "status": "idle", "broadcast": null } }));
+    }
+
+    /// A gateway on this PC: it waits for the client's first payload before
+    /// it says HELLO (web's socket identifies without waiting for it), then
+    /// sends READY and closes with `close`. What the client sent comes back.
+    async fn local_gateway(close: u16) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut sent = Vec::new();
+            let first = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("the client waited for HELLO");
+            sent.push(first.unwrap().unwrap().into_text().unwrap().to_string());
+            ws.send(Message::text(r#"{"op":10,"d":{"heartbeat_interval":41250}}"#)).await.unwrap();
+            let ready = r#"{"op":0,"t":"READY","s":1,"d":{"users":[],"guilds":[],"merged_members":[],"session_id":"s1","resume_gateway_url":"wss://gateway.discord.gg"}}"#;
+            ws.send(Message::text(ready)).await.unwrap();
+            let frame = CloseFrame { code: CloseCode::from(close), reason: "Not authenticated.".into() };
+            ws.send(Message::Close(Some(frame))).await.unwrap();
+            while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+                if let Message::Text(t) = m {
+                    sent.push(t.to_string());
+                }
+            }
+            sent
+        });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn identifies_on_open_and_a_4003_is_not_resumed() {
+        let (url, server) = local_gateway(4003).await;
+        let mut st = SessionState { token: "tok".into(), backoff: 1, ..Default::default() };
+        st.presence.local = presence("unknown");
+        let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+        let events = std::sync::Mutex::new(Vec::new());
+        let emit = |e: GatewayEvent| events.lock().unwrap().push(format!("{e:?}"));
+        let end = session(&url, &mut st, &mut cmds, &emit).await;
+        let sent = server.await.unwrap();
+        // IDENTIFY before any HELLO, written as web writes it.
+        assert!(sent[0].starts_with(r#"{"op":2,"d":{"token":"tok","#), "{}", sent[0]);
+        assert!(events.lock().unwrap().iter().any(|e| e == "Connected"));
+        // The session can't be resumed, and the next IDENTIFY waits.
+        assert!(matches!(end, SessionEnd::Reconnect(ref why) if why.contains("4003")));
+        assert_eq!((&st.session_id, st.seq, &st.resume_url), (&None, None, &None));
+        assert_eq!((st.backoff, st.unauthenticated), (5, 1));
+        // Again, moments after READY: longer (one that stays up a minute
+        // starts over).
+        let (url, server) = local_gateway(4003).await;
+        let _ = session(&url, &mut st, &mut cmds, &emit).await;
+        server.await.unwrap();
+        assert_eq!(st.backoff, 10);
+    }
+
+    #[tokio::test]
+    async fn other_closes_keep_the_session_to_resume() {
+        let (url, server) = local_gateway(4000).await;
+        let mut st = SessionState { token: "tok".into(), backoff: 1, ..Default::default() };
+        let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+        let end = session(&url, &mut st, &mut cmds, &|_| {}).await;
+        server.await.unwrap();
+        assert!(matches!(end, SessionEnd::Reconnect(_)));
+        assert_eq!((st.session_id.as_deref(), st.seq, st.backoff), (Some("s1"), Some(1), 1));
     }
 
     fn presence(status: &str) -> Value {
@@ -1012,6 +1207,7 @@ mod tests {
         let text = r#"{"t":"READY","s":1,"op":0,"d":{
             "user":{"id":"1","username":"me"},
             "experiments":[[1,2,3],[4,5,6]],
+            "apex_experiments":{"assignments":{"1":{"1":{"assignments":[[1066661833,1,2,3,1,null]]}}}},
             "guilds":[{"id":"10","name":"g","data_mode":"full","roles":[{"id":"10"}],"joined_at":"x","presences":[],"guild_scheduled_events":[{"id":"9","name":"Movie night","privacy_level":2}]}],
             "read_state":{"entries":[{"id":"5","mention_count":2}]},
             "notification_settings":{"flags":0},
@@ -1023,6 +1219,7 @@ mod tests {
         assert_eq!(p.name.as_deref(), Some("READY"));
         assert_eq!(p.data["user"]["username"], "me");
         assert!(p.data.get("experiments").is_none());
+        assert_eq!(p.data["apex_experiments"]["assignments"]["1"]["1"]["assignments"][0][0], 1066661833);
         assert!(p.data.get("notification_settings").is_none());
         assert_eq!(p.data["session_id"], "abc");
         assert_eq!(p.data["read_state"]["entries"][0]["mention_count"], 2);

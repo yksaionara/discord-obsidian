@@ -20,6 +20,8 @@ pub enum Inline {
     User(Id),
     Channel(Id),
     Role(Id),
+    /// `<@$id>`: a game.
+    Game(Id),
     Emoji { name: String, id: Id, animated: bool },
     /// A Unicode emoji sequence, drawn as a Twemoji image.
     Unicode { seq: String, style: Style },
@@ -29,6 +31,40 @@ pub enum Inline {
     Command(String),
     /// `<id:customize>` etc: server navigation shortcuts.
     Nav(&'static str),
+    /// A link to a channel or a message (`https://discord.com/channels/…`),
+    /// which Discord shows as a mention: `guild` None for `@me` (a DM).
+    ChannelLink { guild: Option<Id>, channel: Id, message: Option<Id>, url: String },
+}
+
+/// The server (None: `@me`), channel and message a Discord link points at,
+/// as Discord web's channel-or-message URL rule reads one: discord.com
+/// (or discordapp.com, canary or ptb), `/channels/`, a server or `@me`, a
+/// channel and maybe a message, all numbers, and maybe a query. A link to
+/// a server alone, or with anything else in it, stays a link.
+pub fn channel_link(url: &str) -> Option<(Option<Id>, Id, Option<Id>)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, rest) = rest.split_once('/')?;
+    let host = host.strip_prefix("canary.").or_else(|| host.strip_prefix("ptb.")).unwrap_or(host);
+    if host != "discord.com" && host != "discordapp.com" {
+        return None;
+    }
+    let rest = rest.strip_prefix("channels/")?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if !query.chars().all(|c| c.is_alphanumeric() || "_%=&+-".contains(c)) {
+        return None;
+    }
+    let number = |s: &str| (!s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok().map(Id)).flatten();
+    let mut parts = path.split('/');
+    let guild = match parts.next()? {
+        "@me" => None,
+        g => Some(number(g)?),
+    };
+    let channel = number(parts.next()?)?;
+    let message = match parts.next() {
+        None => None,
+        Some(m) => Some(number(m)?),
+    };
+    parts.next().is_none().then_some((guild, channel, message))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -227,6 +263,8 @@ fn parse_angle(chars: &[char]) -> Option<(Inline, usize)> {
         })
     } else if let Some(r) = inner.strip_prefix("@&") {
         Inline::Role(digits(r)?)
+    } else if let Some(g) = inner.strip_prefix("@$") {
+        Inline::Game(digits(g)?)
     } else if let Some(u) = inner.strip_prefix("@!").or_else(|| inner.strip_prefix('@')) {
         Inline::User(digits(u)?)
     } else if let Some(c) = inner.strip_prefix('#') {
@@ -364,7 +402,10 @@ pub fn parse_inline(s: &str, spoilers: &mut usize) -> Vec<Inline> {
             }
             flush!();
             let url: String = chars[i..j].iter().collect();
-            out.push(Inline::Link { text: url.clone(), url, style: st.clone() });
+            match channel_link(&url) {
+                Some((guild, channel, message)) => out.push(Inline::ChannelLink { guild, channel, message, url }),
+                None => out.push(Inline::Link { text: url.clone(), url, style: st.clone() }),
+            }
             i = j;
             continue;
         }
@@ -428,6 +469,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn discord_links_are_read_as_discord_web_reads_them() {
+        assert_eq!(channel_link("https://discord.com/channels/1/2/3"), Some((Some(Id(1)), Id(2), Some(Id(3)))));
+        assert_eq!(channel_link("https://canary.discordapp.com/channels/@me/2"), Some((None, Id(2), None)));
+        assert_eq!(channel_link("https://discord.com/channels/1/2?foo=bar"), Some((Some(Id(1)), Id(2), None)));
+        // A server alone, a page name, more after it, or another site: links.
+        for url in ["https://discord.com/channels/1", "https://discord.com/channels/1/browse", "https://discord.com/channels/1/2/3/4", "https://example.com/channels/1/2", "http://discord.com/channels/1/2"] {
+            assert_eq!(channel_link(url), None, "{url}");
+        }
+        let v = parse_inline("see https://discord.com/channels/1/2/3.", &mut 0);
+        assert!(v.iter().any(|i| matches!(i, Inline::ChannelLink { guild: Some(Id(1)), channel: Id(2), message: Some(Id(3)), .. })));
+        // A masked link stays a link.
+        let v = parse_inline("[here](https://discord.com/channels/1/2/3)", &mut 0);
+        assert!(v.iter().any(|i| matches!(i, Inline::Link { .. })));
+    }
+
+    #[test]
     fn unicode_emoji_split_out() {
         let mut n = 0;
         let v = parse_inline("hi 🦀🦀", &mut n);
@@ -474,8 +531,9 @@ mod tests {
     #[test]
     fn mentions_links_emoji() {
         let mut n = 0;
-        let v = parse_inline("hi <@123> see https://x.com/a. <:wave:456>", &mut n);
+        let v = parse_inline("hi <@123> see https://x.com/a. <:wave:456> <@$789>", &mut n);
         assert!(v.contains(&Inline::User(Id(123))));
+        assert!(v.contains(&Inline::Game(Id(789))));
         assert!(v.iter().any(|i| matches!(i, Inline::Link { url, .. } if url == "https://x.com/a")));
         assert!(v.iter().any(|i| matches!(i, Inline::Emoji { id, .. } if *id == Id(456))));
     }

@@ -28,7 +28,7 @@ impl RustCord {
             changed = true;
         }
 
-        let desc = "Tells Discord which emoji you send and react with, so Frequently Used is the same in Discord Obsidian and in Discord's apps (Discord Obsidian always reads Discord's list; this also writes to it). Sent half a minute after your last emoji, the way Discord's app sends it.";
+        let desc = "Tells Discord which emoji you send and react with and which app commands you run, so Frequently Used is the same in Discord Obsidian and in Discord's apps (Discord Obsidian always reads Discord's lists; this also writes to them). Sent half a minute after your last use, the way Discord's app sends it.";
         if let Some(v) = super::settings::toggle_row(ui, t, "Sync Frequently Used emoji", desc, ex.emoji_sync) {
             self.prefs.experiments.emoji_sync = v;
             changed = true;

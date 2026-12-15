@@ -248,7 +248,7 @@ fn header(ui: &mut Ui, t: &crate::style::Theme, f: &Follow) {
         Some(u) => egui::Image::new(u).rounding(16.0).paint_at(ui, icon),
         None => {
             ui.painter().rect_filled(icon, 16.0, overlay(0.16));
-            ui.painter().text(icon.center(), Align2::CENTER_CENTER, super::acronym(&f.guild_name), FontId::proportional(16.0), t.text_normal);
+            ui.painter().with_clip_rect(icon).text(icon.center(), Align2::CENTER_CENTER, super::acronym(&f.guild_name), FontId::proportional(16.0), t.text_normal);
         }
     }
     let pill = Rect::from_min_size(pos2(icon.right() + 12.0, row.center().y - pill.y / 2.0), pill);

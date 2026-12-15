@@ -40,7 +40,7 @@ fn columns(left: f32, w: f32) -> [f32; 4] {
 }
 
 /// How they joined (`join_source_type`), as (what, detail).
-fn join_method(e: &Value) -> (&str, &'static str) {
+pub(super) fn join_method(e: &Value) -> (&str, &'static str) {
     let code = vstr(e, "source_invite_code");
     match e["join_source_type"].as_u64().unwrap_or(0) {
         1 => ("Bot", "Added by an app"),
@@ -82,6 +82,7 @@ impl RustCord {
         }
 
         title(ui, t, "Server Members");
+        self.ss_members_in_channel_list(ui, t, acts, g);
         // "Recent Members", Prune on the right (Discord: Kick Members and Manage Server).
         let can_prune = self.store.has_perm(g, KICK_MEMBERS) && self.store.has_perm(g, MANAGE_GUILD);
         ui.horizontal(|ui| {
@@ -167,6 +168,8 @@ impl RustCord {
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0_f32, t.border_subtle));
 
         let mut menu: Option<(User, Pos2)> = None;
+        let mut mod_view: Option<User> = None;
+        let can_mod_view = self.can_mod_view(g);
         for e in list {
             let (row, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -181,7 +184,8 @@ impl RustCord {
             }
             ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0_f32, t.border_subtle));
             let y = row.center().y;
-            let col = |i: usize| Rect::from_min_max(pos2(cols[i], row.top()), pos2(cols.get(i + 1).map_or(row.right() - 40.0, |x| *x) - 8.0, row.bottom()));
+            let buttons = if can_mod_view { 76.0 } else { 40.0 };
+            let col = |i: usize| Rect::from_min_max(pos2(cols[i], row.top()), pos2(cols.get(i + 1).map_or(row.right() - buttons, |x| *x) - 8.0, row.bottom()));
 
             // Name: avatar, server nickname (or display name), username.
             let nick = vstr(m, "nick");
@@ -235,6 +239,18 @@ impl RustCord {
                 ui.painter().rect_filled(more, 6.0, overlay(0.12));
             }
             ui.painter().text(more.center(), Align2::CENTER_CENTER, icon::MORE, icon_font(16.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
+            // Open Mod View: beside More Options.
+            if can_mod_view {
+                let open = Rect::from_center_size(pos2(row.right() - 56.0, y), vec2(32.0, 32.0));
+                let o = ui.interact(open, egui::Id::new(("ss_member_mod_view", g.0, user.id.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Open Mod View"));
+                if o.hovered() {
+                    ui.painter().rect_filled(open, 6.0, overlay(0.12));
+                }
+                ui.painter().text(open.center(), Align2::CENTER_CENTER, icon::SHIELD, icon_font(16.0), if o.hovered() { t.interactive_hover } else { t.interactive_normal });
+                if o.clicked() {
+                    mod_view = Some(user.clone());
+                }
+            }
             if b.clicked() {
                 menu = Some((user, pos2(more.right() - 220.0, more.bottom() + 4.0)));
             } else if resp.secondary_clicked() {
@@ -244,6 +260,32 @@ impl RustCord {
         if let Some((user, at)) = menu {
             acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.open_member_menu(g, user, at))));
         }
+        // Discord closes the settings and opens the panel beside the server's chat.
+        if let Some(user) = mod_view {
+            acts.push(Act::Close);
+            acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.open_mod_view(g, user))));
+        }
+    }
+
+    /// "Show Members In Channel List": a server that isn't a Community one
+    /// gets the Members page (and Mod View's place beside it) when it's on.
+    fn ss_members_in_channel_list(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id) {
+        use super::safety_pages::{features_with, has_feature, patch_guild};
+        const FEATURE: &str = "ENABLED_MODERATION_EXPERIENCE_FOR_NON_COMMUNITY";
+        let Some(Ok(v)) = self.api_result(&super::tag_guild(g)) else { return };
+        if has_feature(v, "COMMUNITY") {
+            return;
+        }
+        let mut on = has_feature(v, FEATURE);
+        let can = self.store.has_perm(g, MANAGE_GUILD) && !self.guild_saving(g);
+        let desc = tr("Enabling this will show the members page in the channel list, allowing you to quickly see who's recently joined your server, and find any users flagged for unusual activity.");
+        ui.add_enabled_ui(can, |ui| {
+            if super::switch_row(ui, t, tr("Show Members In Channel List"), Some(desc), &mut on) {
+                let features = if on { features_with(v, &[FEATURE], &[]) } else { features_with(v, &[], &[FEATURE]) };
+                patch_guild(acts, g, json!({ "features": features }));
+            }
+        });
+        ui.add_space(20.0);
     }
 
     /// Discord's member search, newest first; `query` matches usernames.

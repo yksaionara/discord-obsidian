@@ -370,10 +370,30 @@ pub mod idle {
     /// otherwise wait for the next idle release, a minute or more away.
     const CALL_ENDED_SECS: u64 = 3;
 
+    /// After a menu, popout or player closed (see `decompress`): a trim at
+    /// most this often. A trim brings what is still in use back in with page
+    /// faults, so a burst of closes is one trim, at the end of the gap.
+    const STOPPED_GAP_SECS: u64 = 8;
+
     static LAST_INPUT: AtomicU64 = AtomicU64::new(0);
     static FOREGROUND: AtomicBool = AtomicBool::new(true);
     static BUSY: AtomicBool = AtomicBool::new(false);
     static IN_CALL: AtomicBool = AtomicBool::new(false);
+    /// MB the working set grew while what just closed was open (0: nothing
+    /// to hand back), for the idle thread's next look.
+    static STOPPED_MB: AtomicU64 = AtomicU64::new(0);
+
+    /// From the UI thread: something heavy closed and its pictures were
+    /// dropped (`decompress`). Its pages are handed back on the next look,
+    /// within a second.
+    pub fn stopped(grew_mb: u64) {
+        STOPPED_MB.fetch_max(grew_mb.max(1), Relaxed);
+    }
+
+    /// Whether a trim asked for by [`stopped`] may run now.
+    fn stopped_due(now: u64, last: u64, busy: bool) -> bool {
+        !busy && (last == 0 || now >= last + STOPPED_GAP_SECS)
+    }
 
     fn now() -> u64 {
         (super::ms_since_start() / 1000) as u64
@@ -556,6 +576,15 @@ pub mod idle {
         assert!(!end.due(210, true));
     }
 
+    #[cfg(test)]
+    #[test]
+    fn a_burst_of_closes_is_one_trim() {
+        assert!(stopped_due(100, 0, false), "nothing released yet");
+        assert!(!stopped_due(100, 95, false), "five seconds after the last");
+        assert!(stopped_due(103, 95, false));
+        assert!(!stopped_due(200, 0, true), "not while a sound plays or a picker is open");
+    }
+
     /// Start watching (once, at start-up).
     pub fn start() {
         let _ = std::thread::Builder::new().name("idle-memory".into()).spawn(|| {
@@ -563,6 +592,8 @@ pub mod idle {
             let (mut released_at, mut settled) = (0u64, 0u64);
             let mut call: Option<CallReleases> = None;
             let mut call_end = CallEnd::default();
+            // When the last trim after a close ran (see `stopped`).
+            let mut stopped_at = 0u64;
             #[cfg(windows)]
             let mut page_ins = PageIns::default();
             let mut tick = 0u64;
@@ -579,6 +610,20 @@ pub mod idle {
                 // to do may not for a long time. This is that call, and costs
                 // next to nothing when there is nothing to hand back.
                 unsafe { libmimalloc_sys::mi_collect(false) };
+                if STOPPED_MB.load(Relaxed) > 0 && stopped_due(now(), stopped_at, BUSY.load(Relaxed)) {
+                    let grew = STOPPED_MB.swap(0, Relaxed);
+                    let size = super::working_set_mb();
+                    super::release_unused_memory();
+                    super::compact_system_heap();
+                    super::trim_working_set();
+                    log::info!("memory: closed something that took {grew} MB, {size} MB in RAM, unused pages handed back to the system");
+                    stopped_at = now();
+                    (released_at, settled) = (stopped_at, 0);
+                    if let Some(call) = call.as_mut() {
+                        call.released(now());
+                    }
+                    continue;
+                }
                 if call_end.due(now(), IN_CALL.load(Relaxed)) {
                     let size = super::working_set_mb();
                     super::release_unused_memory();
@@ -664,6 +709,9 @@ pub struct ProcessInfo {
     pub handles: u32,
     /// Processor time used since it started, in seconds.
     pub cpu_seconds: f64,
+    /// An embedded browser process's command line (WebView2's say what each
+    /// one does and whose profile it serves); `None` for anything else.
+    pub command_line: Option<String>,
 }
 
 /// RustCord's process and every process under it (the embedded browser
@@ -723,6 +771,7 @@ mod mac_proc {
             committed: usage.ri_phys_footprint,
             handles: std::fs::read_dir("/dev/fd").map(|d| d.count() as u32).unwrap_or(0),
             cpu_seconds: seconds(own.ru_utime) + seconds(own.ru_stime),
+            command_line: None,
         })
     }
 }
@@ -772,6 +821,7 @@ mod linux_proc {
             committed: kb("VmData:").unwrap_or(0),
             handles: std::fs::read_dir(dir.join("fd")).map(|d| d.count() as u32).unwrap_or(0),
             cpu_seconds: (field(11) + field(12)) as f64 / TICKS,
+            command_line: None,
         })
     }
 
@@ -834,6 +884,11 @@ mod win_mem {
         fn K32QueryWorkingSet(process: isize, info: *mut usize, cb: u32) -> i32;
     }
 
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(process: isize, class: u32, info: *mut u8, len: u32, returned: *mut u32) -> i32;
+    }
+
     /// Bytes of the working set no other process shares (what Task Manager
     /// lists as a process's memory): the pages not flagged Shared.
     fn private_working_set(process: isize, working_set: usize) -> Option<u64> {
@@ -865,6 +920,42 @@ mod win_mem {
             }
             GetProcessHandleCount(process, &mut info.handles);
         }
+    }
+
+    /// A process's command line (ProcessCommandLineInformation, which needs
+    /// only the limited query right): a UNICODE_STRING whose text follows it
+    /// in the same buffer.
+    fn command_line(process: isize) -> Option<String> {
+        const CLASS: u32 = 60;
+        let mut needed = 0u32;
+        // SAFETY: a size query (no buffer); `needed` is a live local.
+        unsafe { NtQueryInformationProcess(process, CLASS, std::ptr::null_mut(), 0, &mut needed) };
+        if !(16..=1 << 20).contains(&needed) {
+            return None;
+        }
+        // (u64s: the UNICODE_STRING at its start wants pointer alignment.)
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        // SAFETY: `buf` holds `needed` bytes, as the call was told.
+        if unsafe { NtQueryInformationProcess(process, CLASS, buf.as_mut_ptr().cast(), needed, &mut needed) } < 0 {
+            return None;
+        }
+        #[repr(C)]
+        struct UnicodeString {
+            bytes: u16,
+            _max: u16,
+            text: *const u16,
+        }
+        // SAFETY: the call filled the buffer, which starts with a
+        // UNICODE_STRING and is at least as big (checked above).
+        let s = unsafe { buf.as_ptr().cast::<UnicodeString>().read() };
+        let (start, end) = (buf.as_ptr() as usize, buf.as_ptr() as usize + buf.len() * 8);
+        let len = s.bytes as usize / 2;
+        // Its text must lie inside this same buffer.
+        if s.text.is_null() || (s.text as usize) < start || s.text as usize + len * 2 > end {
+            return None;
+        }
+        // SAFETY: `len` u16s at `text`, inside `buf` (checked just above).
+        Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(s.text, len) }))
     }
 
     /// RustCord's own working set and commit, in bytes.
@@ -919,6 +1010,9 @@ mod win_mem {
                 }
                 if h != 0 {
                     fill(p, h);
+                    if p.name.eq_ignore_ascii_case("msedgewebview2.exe") {
+                        p.command_line = command_line(h);
+                    }
                     CloseHandle(h);
                 }
             }

@@ -58,12 +58,31 @@ fn moved_below(list: &[(Id, i64)], first: usize, from: usize, to: usize) -> Vec<
 #[derive(Clone, Copy)]
 enum RoleAct {
     Edit,
+    Duplicate,
     Members,
     ViewAs,
     Up,
     Down,
     CopyId,
     Delete,
+}
+
+/// Only writable role fields. A custom icon hash isn't an upload.
+pub(super) fn duplicate_role(role: &Value) -> Value {
+    let name = role["name"].as_str().unwrap_or_default();
+    let mut body = serde_json::json!({
+        "name": trf("{name} copy", &[("name", &name)]).chars().take(100).collect::<String>(),
+        "permissions": role["permissions"],
+        "color": role["color"],
+        "hoist": role["hoist"],
+        "mentionable": role["mentionable"],
+    });
+    for key in ["colors", "unicode_emoji"] {
+        if !role[key].is_null() {
+            body[key] = role[key].clone();
+        }
+    }
+    body
 }
 
 /// The open role menu: (role, where, the frame it opened on).
@@ -141,6 +160,12 @@ impl RustCord {
             item(Some(icon::PEOPLE), tr("Manage Members"), RoleAct::Members),
             item(None, tr("View Server As Role"), RoleAct::ViewAs),
         ];
+        if self.ss_can_edit_role(g, role) {
+            menu.push(Row::Item {
+                glyph: Some(icon::COPY), label: tr("Duplicate Role").into(), sub: None,
+                act: RoleAct::Duplicate, danger: false, enabled: !st.busy(|p| matches!(p, super::Pending::CreateRole)),
+            });
+        }
         if movable(from) {
             menu.push(Row::Sep);
             if from > first {
@@ -169,6 +194,7 @@ impl RustCord {
                 st.role_tab = if matches!(a, RoleAct::Members) { TAB_MEMBERS } else { TAB_DISPLAY };
             }
             Some(RoleAct::ViewAs) => acts.push(Act::ViewAs(id)),
+            Some(RoleAct::Duplicate) => acts.push(Act::DuplicateRole(id)),
             Some(RoleAct::Up) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from - 1))),
             Some(RoleAct::Down) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from + 1))),
             Some(RoleAct::CopyId) => ctx.copy_text(id.to_string()),
@@ -336,14 +362,14 @@ impl RustCord {
         let Some((g, role)) = self.store.view_as.filter(|(g, _)| self.current_guild == Some(*g)) else { return };
         let name = self.store.role_name(Some(g), role).unwrap_or_else(|| "@everyone".into());
         let (bg, fg) = self.theme.notice_positive;
+        let hover = self.theme.bg_hover;
         let mut leave = false;
         TopBottomPanel::top("view_as_notice").exact_height(36.0).show_separator_line(false).frame(Frame::none().fill(bg)).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.add_space(12.0);
                 ui.label(egui::RichText::new(trf("You are currently viewing the server as the role {name}", &[("name", &name)])).color(fg));
                 ui.add_space(10.0);
-                let label = egui::RichText::new(tr("Stop Viewing")).color(fg);
-                leave = ui.add(egui::Button::new(label).fill(egui::Color32::TRANSPARENT).stroke(Stroke::new(1.0_f32, fg))).clicked();
+                leave = crate::ui::button::notice_button(ui, "Stop Viewing", fg, hover).clicked();
             });
         });
         if leave {
@@ -360,6 +386,19 @@ mod tests {
     /// Roles highest first, as the page lists them.
     fn list() -> Vec<(Id, i64)> {
         vec![(Id(4), 4), (Id(3), 3), (Id(2), 2), (Id(1), 1)]
+    }
+
+    #[test]
+    fn copy_preserves_permissions_and_colours_but_leaves_identity_to_discord() {
+        let role = serde_json::json!({
+            "name": "Mods", "id": "42", "managed": false, "position": 7, "icon": "hash",
+            "permissions": "9007199254740993", "color": 23, "hoist": true, "mentionable": false,
+            "colors": { "primary_color": 23, "secondary_color": 13, "tertiary_color": null }
+        });
+        assert_eq!(duplicate_role(&role), serde_json::json!({
+            "name": "Mods copy", "permissions": "9007199254740993", "color": 23,
+            "hoist": true, "mentionable": false, "colors": role["colors"]
+        }));
     }
 
     #[test]

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use crate::app::RustCord;
 use crate::diagnostics::ProcessInfo;
-use crate::style::{medium, overlay, Theme};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Rect, RichText, Sense, Shape, Stroke, Ui};
+use crate::style::{bold_font, medium, overlay, Theme};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Shape, Stroke, Ui};
 
 /// How much history the graphs show: a sample a second.
 const HISTORY: usize = 60;
@@ -33,10 +33,6 @@ const MONITOR: &str = if cfg!(windows) {
 } else {
     "your system monitor"
 };
-
-fn strong(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(crate::style::BOLD.into()))
-}
 
 #[derive(Default)]
 pub struct ProcessViewer {
@@ -79,10 +75,85 @@ fn percent(v: f32) -> String {
     }
 }
 
-/// What a helper process is, from its program's name.
-fn describe(p: &ProcessInfo, main: bool) -> String {
+/// What RustCord's embedded browsers are showing right now: the embed
+/// player (its own profile folder) and the page one (login or captcha).
+struct WebPurposes {
+    player: Option<String>,
+    page: Option<String>,
+}
+
+impl WebPurposes {
+    /// The only one open, for helpers that don't say which they serve.
+    fn only(&self) -> Option<&String> {
+        match (&self.player, &self.page) {
+            (Some(p), None) | (None, Some(p)) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+/// A WebView2 process's job, from its command line: no `--type` is the one
+/// that runs the others.
+fn webview2_role(cmd: &str) -> &'static str {
+    let arg = |name: &str| cmd.split_whitespace().find_map(|a| a.strip_prefix(name)).map(|v| v.trim_matches('"'));
+    match arg("--type=") {
+        None => "main",
+        Some("renderer") => "page",
+        Some("gpu-process") => "graphics",
+        Some("crashpad-handler") => "crash reporter",
+        Some("utility") => match arg("--utility-sub-type=").unwrap_or("") {
+            s if s.starts_with("network.") => "network",
+            s if s.starts_with("storage.") => "storage",
+            s if s.starts_with("audio.") => "audio",
+            s if s.starts_with("video_capture.") => "camera",
+            _ => "helper",
+        },
+        Some(_) => "helper",
+    }
+}
+
+/// A WebKitGTK process's job, from its name (Linux trims names to 15 chars).
+fn webkit_role(name: &str) -> Option<&'static str> {
+    let n = name.strip_prefix("WebKit")?;
+    Some(if n.starts_with("WebProc") {
+        "page"
+    } else if n.starts_with("NetworkPr") {
+        "network"
+    } else if n.starts_with("GPUProc") {
+        "graphics"
+    } else {
+        "helper"
+    })
+}
+
+/// What a process is: RustCord, or a helper named for what it serves (a
+/// YouTube player, the login page) and its job there (page, network…).
+fn describe(p: &ProcessInfo, main: bool, all: &[ProcessInfo], web: &WebPurposes) -> String {
     if main {
         return crate::APP_NAME.into();
+    }
+    // Whose profile a WebView2 process serves: its own command line says, or
+    // the one of the WebView2 process that started it.
+    let profile = |p: &ProcessInfo| p.command_line.as_deref().filter(|c| c.contains("--user-data-dir")).map(|c| c.contains("embed-player"));
+    let purpose = |player: Option<bool>| {
+        match player {
+            Some(true) => web.player.clone(),
+            Some(false) => web.page.clone(),
+            None => web.only().cloned(),
+        }
+        .unwrap_or_else(|| crate::i18n::tr("Embedded browser").into())
+    };
+    if p.name.eq_ignore_ascii_case("msedgewebview2.exe") {
+        let player = profile(p).or_else(|| all.iter().find(|q| q.pid == p.parent).and_then(profile));
+        let purpose = purpose(player);
+        return match p.command_line.as_deref().map(webview2_role) {
+            Some("main") => format!("{purpose} (WebView2)"),
+            Some(role) => format!("{purpose}: {}", crate::i18n::tr(role)),
+            None => format!("{purpose} (WebView2)"),
+        };
+    }
+    if let Some(role) = webkit_role(&p.name) {
+        return format!("{}: {}", purpose(None), crate::i18n::tr(role));
     }
     match p.name.to_ascii_lowercase().as_str() {
         "msedgewebview2.exe" => crate::i18n::tr("Embedded browser (WebView2)").into(),
@@ -124,7 +195,7 @@ impl ProcessViewer {
 /// A figure with its label under it, in a tile.
 fn tile(ui: &mut Ui, t: &Theme, rect: Rect, value: &str, label: &str, hint: &str) {
     ui.painter().rect(rect, 8.0, overlay(0.06), Stroke::new(1.0_f32, t.border_subtle));
-    ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 26.0), Align2::LEFT_CENTER, value, strong(22.0), t.header_primary);
+    ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 26.0), Align2::LEFT_CENTER, value, bold_font(22.0), t.header_primary);
     ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 52.0), Align2::LEFT_CENTER, crate::i18n::tr(label), medium(13.0), t.text_muted);
     ui.interact(rect, ui.id().with(("pv_tile", label)), Sense::hover()).on_hover_text(crate::i18n::tr(hint));
 }
@@ -161,15 +232,46 @@ fn ceiling_for(peak: f32, steps: &[f32]) -> f32 {
 }
 
 impl RustCord {
+    /// What the embedded browsers are for right now, for the process list.
+    fn web_purposes(&self) -> WebPurposes {
+        let player = self.embed_view.as_ref().map(|v| match v.playing {
+            Some(((msg, index), ch)) => {
+                let provider = self
+                    .store
+                    .messages
+                    .get(&ch)
+                    .and_then(|cm| cm.list.iter().find(|m| m.id == msg))
+                    .and_then(|m| m.embeds.get(index))
+                    .and_then(|e| e.provider.as_ref())
+                    .map(|p| p.name.clone())
+                    .filter(|n| !n.trim().is_empty());
+                match provider {
+                    Some(name) => crate::i18n::trf("{provider} player", &[("provider", &name)]),
+                    None => crate::i18n::tr("Video player").into(),
+                }
+            }
+            None => crate::i18n::tr("Video player (ready)").into(),
+        });
+        let page = if self.login_view.is_some() {
+            Some(crate::i18n::tr("Login page").into())
+        } else if self.captcha.as_ref().is_some_and(|c| c.view.is_some()) {
+            Some(crate::i18n::tr("Captcha").into())
+        } else {
+            None
+        };
+        WebPurposes { player, page }
+    }
+
     pub(super) fn process_viewer_tab(&mut self, ui: &mut Ui, t: &Theme) {
         // A fresh sample every second while the page is open.
         if self.process_viewer.sampled.is_none_or(|at| at.elapsed() >= SAMPLE_EVERY) {
             self.process_viewer.sample();
         }
         ui.ctx().request_repaint_after(SAMPLE_EVERY);
+        let web = self.web_purposes();
         let pv = &self.process_viewer;
 
-        ui.label(RichText::new(crate::i18n::tr("Process Viewer")).font(strong(20.0)).color(t.header_primary));
+        ui.label(RichText::new(crate::i18n::tr("Process Viewer")).font(bold_font(20.0)).color(t.header_primary));
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(crate::i18n::tr("What Discord Obsidian is using right now: its own process and any helpers it has started. Updated every second while this page is open.")).size(14.0).color(t.text_muted)).wrap());
         ui.add_space(16.0);
@@ -208,17 +310,17 @@ impl RustCord {
         ui.add_space(20.0);
 
         // ---- the processes ----
-        ui.label(RichText::new(crate::i18n::tr("Processes")).font(strong(16.0)).color(t.header_primary));
+        ui.label(RichText::new(crate::i18n::tr("Processes")).font(bold_font(16.0)).color(t.header_primary));
         ui.add_space(8.0);
         // Columns: name (the rest), then right-aligned figures.
         let columns = [("PID", 70.0), ("Processor", 86.0), ("Memory", 92.0), ("Threads", 72.0)];
         let figures: f32 = columns.iter().map(|c| c.1).sum();
         let (head, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
-        ui.painter().text(pos2(head.left() + 12.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Name"), strong(12.0), t.text_muted);
+        ui.painter().text(pos2(head.left() + 12.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Name"), bold_font(12.0), t.text_muted);
         let mut x = head.right() - 12.0 - figures;
         for (label, w) in columns {
             x += w;
-            ui.painter().text(pos2(x, head.center().y), Align2::RIGHT_CENTER, crate::i18n::tr(label), strong(12.0), t.text_muted);
+            ui.painter().text(pos2(x, head.center().y), Align2::RIGHT_CENTER, crate::i18n::tr(label), bold_font(12.0), t.text_muted);
         }
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         for (i, p) in pv.processes.iter().enumerate() {
@@ -228,7 +330,7 @@ impl RustCord {
             }
             // Helpers sit a step in under RustCord.
             let indent = if i == 0 { 0.0 } else { 18.0 };
-            let name = describe(p, i == 0);
+            let name = describe(p, i == 0, &pv.processes, &web);
             let clip = ui.painter_at(Rect::from_min_max(r.min, pos2(r.right() - 12.0 - figures - 8.0, r.bottom())));
             clip.text(pos2(r.left() + 12.0 + indent, r.center().y), Align2::LEFT_CENTER, &name, medium(15.0), if i == 0 { t.header_primary } else { t.text_normal });
             let cells = [p.pid.to_string(), pv.cpu.get(&p.pid).map_or_else(|| "–".to_string(), |c| percent(*c)), mb(memory(p)), p.threads.to_string()];
@@ -248,7 +350,7 @@ impl RustCord {
 
         // ---- RustCord itself, in more detail ----
         if let Some(me) = pv.processes.first() {
-            ui.label(RichText::new(crate::i18n::tr("Discord Obsidian in detail")).font(strong(16.0)).color(t.header_primary));
+            ui.label(RichText::new(crate::i18n::tr("Discord Obsidian in detail")).font(bold_font(16.0)).color(t.header_primary));
             ui.add_space(8.0);
             let up = ui.input(|i| i.time) as u64;
             let uptime = if up >= 3600 {
@@ -280,9 +382,7 @@ impl RustCord {
         // ---- hand memory back ----
         let mut free = false;
         ui.horizontal(|ui| {
-            ui.spacing_mut().button_padding = vec2(14.0, 4.0);
-            let button =egui::Button::new(RichText::new(crate::i18n::tr("Free unused memory")).font(medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(0.0, 32.0));
-            free = ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            free = super::button::Button::secondary("Free unused memory").size(super::button::Size::Sm).show(ui, t).clicked();
             ui.add_space(8.0);
             if let Some((freed, _)) = pv.freed.filter(|(_, at)| at.elapsed() < Duration::from_secs(8)) {
                 let text = if freed > 0 { crate::i18n::trf("Handed {freed} MB back to {system}.", &[("freed", &freed), ("system", &crate::i18n::tr(SYSTEM))]) } else { crate::i18n::tr("Nothing more to hand back.").to_string() };

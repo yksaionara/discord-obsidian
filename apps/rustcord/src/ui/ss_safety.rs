@@ -13,10 +13,10 @@ use super::{
 };
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
-use crate::style::{bold, icon, icon_font, overlay};
+use crate::style::{bold, icon, icon_font, overlay, POPOUT_SHADOW};
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{
-    self, epaint::Shadow, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, LayerId, Layout,
+    self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, LayerId, Layout,
     Margin, Order, Rect, Response, RichText, Rounding, Sense, Stroke, TextFormat, Ui, WidgetText,
 };
 use reqwest::Method;
@@ -149,7 +149,7 @@ pub(super) fn dialog(ui: &Ui, t: &Theme, key: &str, width: f32, body: impl FnOnc
             .fill(t.bg_primary)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .shadow(Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+            .shadow(POPOUT_SHADOW)
             .show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -653,15 +653,8 @@ impl RustCord {
             };
             ui.painter().rect_filled(Rect::from_min_size(row.min, vec2(4.0, row.height())), Rounding { nw: 8.0, sw: if open { 0.0 } else { 8.0 }, ne: 0.0, se: 0.0 }, tone);
 
-            // AutoMod's own actions read "AutoMod blocked a message by …".
-            let actor = vid(e, "user_id").filter(|_| !(143..=145).contains(&vu64(e, "action_type")));
             let av = Rect::from_center_size(pos2(row.left() + 32.0, row.center().y), vec2(32.0, 32.0));
-            let user = actor.and_then(|a| find(log, "users", a)).and_then(|u| User::deserialize(u).ok());
-            let actor_name = match actor {
-                Some(a) => self.ss_user_name(log["users"].as_array().map(Vec::as_slice).unwrap_or(&[]), a),
-                None if (143..=145).contains(&vu64(e, "action_type")) => "AutoMod".to_string(),
-                None => tr("Someone").to_string(),
-            };
+            let (user, actor_name) = self.ss_audit_actor(log, e);
             super::super::paint_avatar(ui, av, user.map(|u| u.avatar_or_default(64)), &actor_name);
 
             let mut parts = vec![(actor_name, true)];
@@ -728,6 +721,28 @@ impl RustCord {
             });
         }
         ui.add_space(8.0);
+    }
+
+    /// Who did what an entry records, and their name. AutoMod's own actions
+    /// read "AutoMod blocked a message by …".
+    fn ss_audit_actor(&self, log: &Value, e: &Value) -> (Option<User>, String) {
+        let automod = (143..=145).contains(&vu64(e, "action_type"));
+        let actor = vid(e, "user_id").filter(|_| !automod);
+        let user = actor.and_then(|a| find(log, "users", a)).and_then(|u| User::deserialize(u).ok());
+        let name = match actor {
+            Some(a) => self.ss_user_name(log["users"].as_array().map(Vec::as_slice).unwrap_or(&[]), a),
+            None if automod => "AutoMod".to_string(),
+            None => tr("Someone").to_string(),
+        };
+        (user, name)
+    }
+
+    /// An audit log entry as one sentence of (text, bold?) runs: "Mod
+    /// timed out Someone" (Mod View's list).
+    pub(super) fn audit_sentence(&self, g: Id, log: &Value, e: &Value) -> Vec<(String, bool)> {
+        let mut parts = vec![(self.ss_audit_actor(log, e).1, true)];
+        parts.extend(self.ss_audit_says(g, log, e).0);
+        parts
     }
 
     /// A user's name from a list Discord sent (else the store).
@@ -1046,7 +1061,10 @@ fn show_value(v: &Value) -> String {
 
 // ---- AutoMod -----------------------------------------------------------------------------------
 
-/// Discord's four AutoMod cards: (trigger_type, title, description).
+/// AutoMod's Members card (Community servers only): (trigger_type, title, description).
+const AUTOMOD_MEMBER_CARDS: &[(u8, &str, &str)] = &[(6, "Block Words in Member Profile Names", "Block specific language in your member's usernames.")];
+
+/// Discord's AutoMod Content cards: (trigger_type, title, description).
 const AUTOMOD_CARDS: &[(u8, &str, &str)] = &[
     (5, "Block Mention Spam", "Block messages with an excessive # of role and user mentions"),
     (3, "Block Suspected Spam Content", "Monitor messages, Forum posts and threads for potentially spammy content or activity. (Support for English only)"),
@@ -1103,7 +1121,8 @@ impl RuleDraft {
             regex: String::new(),
             allow: String::new(),
             presets: [false; 3],
-            block: true,
+            // A member-profile rule blocks the member, not a message.
+            block: trigger != 6,
             message: String::new(),
             alert: false,
             alert_channel: None,
@@ -1146,6 +1165,7 @@ impl RuleDraft {
                     d.timeout = true;
                     d.timeout_secs = meta["duration_seconds"].as_u64().unwrap_or(60) as u32;
                 }
+                // "Block member interactions": a member-profile rule always has it.
                 _ => {}
             }
         }
@@ -1163,7 +1183,7 @@ impl RuleDraft {
     fn body(&self) -> Result<Value, &'static str> {
         let list = |s: &str| s.split(',').map(str::trim).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
         let meta = match self.trigger {
-            1 => {
+            1 | 6 => {
                 let words = list(&self.keywords);
                 let regex: Vec<&str> = self.regex.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
                 if words.is_empty() && regex.is_empty() {
@@ -1185,7 +1205,10 @@ impl RuleDraft {
             _ => json!({}),
         };
         let mut actions = Vec::new();
-        if self.block {
+        if self.trigger == 6 {
+            // Discord: "Block member interactions" (quarantine) can't be turned off here.
+            actions.push(json!({ "type": 4, "metadata": {} }));
+        } else if self.block {
             let msg = self.message.trim();
             actions.push(if msg.is_empty() { json!({ "type": 1, "metadata": {} }) } else { json!({ "type": 1, "metadata": { "custom_message": msg } }) });
         }
@@ -1202,12 +1225,13 @@ impl RuleDraft {
         let ids = |v: &[Id]| v.iter().map(|i| i.to_string()).collect::<Vec<_>>();
         let mut body = Map::new();
         body.insert("name".into(), json!(self.name.trim()));
-        body.insert("event_type".into(), json!(1));
+        // Member-profile rules run as members join or change their profile.
+        body.insert("event_type".into(), json!(if self.trigger == 6 { 2 } else { 1 }));
         body.insert("trigger_metadata".into(), meta);
         body.insert("actions".into(), json!(actions));
         body.insert("enabled".into(), json!(self.enabled));
         body.insert("exempt_roles".into(), json!(ids(&self.exempt_roles)));
-        body.insert("exempt_channels".into(), json!(ids(&self.exempt_channels)));
+        body.insert("exempt_channels".into(), json!(if self.trigger == 6 { Vec::new() } else { ids(&self.exempt_channels) }));
         // The trigger can only be set when the rule is made.
         if self.id.is_none() {
             body.insert("trigger_type".into(), json!(self.trigger));
@@ -1246,6 +1270,7 @@ fn rule_summary(v: &Value) -> String {
             Some(1) => Some(tr("Block message")),
             Some(2) => Some(tr("Send alert")),
             Some(3) => Some(tr("Time out member")),
+            Some(4) => Some(tr("Block member interactions")),
             _ => None,
         })
         .collect();
@@ -1276,8 +1301,16 @@ impl RustCord {
         self.ss_automod_answers(acts, g, &st);
         if let Some(rules) = self.ss_loaded(ui, t, &tag, &path, acts) {
             let rules: &[Value] = rules.as_array().map(Vec::as_slice).unwrap_or(&[]);
-            for &(trigger, name, desc) in AUTOMOD_CARDS {
-                self.ss_automod_card(ui, t, acts, g, &mut st, rules, trigger, name, desc);
+            // Discord's two groups; Members only on a Community server.
+            let community = self.store.guilds.get(&g).is_some_and(|gs| gs.guild.has_feature("COMMUNITY"));
+            let groups: [(&str, &[(u8, &str, &str)]); 2] = [("Members", if community { AUTOMOD_MEMBER_CARDS } else { &[] }), ("Content", AUTOMOD_CARDS)];
+            for (heading, cards) in groups.into_iter().filter(|(_, c)| !c.is_empty()) {
+                ui.label(RichText::new(tr(heading)).size(18.0).color(t.header_primary));
+                ui.add_space(12.0);
+                for &(trigger, name, desc) in cards {
+                    self.ss_automod_card(ui, t, acts, g, &mut st, rules, trigger, name, desc);
+                    ui.add_space(12.0);
+                }
                 ui.add_space(12.0);
             }
         }
@@ -1404,7 +1437,7 @@ impl RustCord {
                     switch_row(ui, t, tr(label), None, &mut d.presets[i]);
                 }
             }
-            1 => {
+            1 | 6 => {
                 section(ui, t, tr("BLOCK WORDS"));
                 help(ui, t, tr("Separate words with commas. Use * at the start or end of a word to match parts of words."));
                 ui.add_space(8.0);
@@ -1417,7 +1450,7 @@ impl RustCord {
             }
             _ => help(ui, t, tr("Discord detects the spam: there's nothing to set up.")),
         }
-        if matches!(d.trigger, 1 | 4) {
+        if matches!(d.trigger, 1 | 4 | 6) {
             ui.add_space(12.0);
             section(ui, t, tr("ALLOW WORDS OR PHRASES"));
             help(ui, t, tr("Separate with commas. These never trigger the rule."));
@@ -1427,8 +1460,14 @@ impl RustCord {
 
         super::thin_rule(ui, t);
         section(ui, t, tr("RESPONSES"));
-        switch_row(ui, t, tr("Block message"), Some(tr("Stops the message from being sent. Members see a notice in the channel.")), &mut d.block);
-        if d.block {
+        if d.trigger == 6 {
+            // Always on for this rule, as on Discord.
+            let mut on = true;
+            ui.add_enabled_ui(false, |ui| switch_row(ui, t, tr("Block member interactions"), Some(tr("Prevents a member from using text, voice, or other interactions.")), &mut on));
+        } else {
+            switch_row(ui, t, tr("Block message"), Some(tr("Stops the message from being sent. Members see a notice in the channel.")), &mut d.block);
+        }
+        if d.block && d.trigger != 6 {
             input(ui, t, egui::Id::new(("ss_rule_message", key)), &mut d.message, tr("Custom message (optional)"), 1, 150, w);
             ui.add_space(12.0);
         }
@@ -1471,21 +1510,24 @@ impl RustCord {
         if let Some(id) = add.filter(|_| d.exempt_roles.len() < 20) {
             d.exempt_roles.push(id);
         }
-        ui.add_space(12.0);
-        section(ui, t, tr("EXEMPT CHANNELS"));
-        let channels = self.ss_guild_channels(g, |k| !channel_kind::is_thread(k));
-        let channel_name = |id: Id| channels.iter().find(|c| c.id == id).map_or_else(|| tr("deleted channel").to_string(), |c| c.name.clone());
-        id_chips(ui, t, &mut d.exempt_channels, channel_name);
-        let mut add = None;
-        combo(ui, "ss_rule_add_channel", 220.0, WidgetText::from(tr("Add a channel")), |ui| {
-            for c in channels.iter().filter(|c| !d.exempt_channels.contains(&c.id)) {
-                if crate::ui::select::option(ui, false, &c.name).clicked() {
-                    add = Some(c.id);
+        // A member-profile rule isn't about channels: no channel exemptions.
+        if d.trigger != 6 {
+            ui.add_space(12.0);
+            section(ui, t, tr("EXEMPT CHANNELS"));
+            let channels = self.ss_guild_channels(g, |k| !channel_kind::is_thread(k));
+            let channel_name = |id: Id| channels.iter().find(|c| c.id == id).map_or_else(|| tr("deleted channel").to_string(), |c| c.name.clone());
+            id_chips(ui, t, &mut d.exempt_channels, channel_name);
+            let mut add = None;
+            combo(ui, "ss_rule_add_channel", 220.0, WidgetText::from(tr("Add a channel")), |ui| {
+                for c in channels.iter().filter(|c| !d.exempt_channels.contains(&c.id)) {
+                    if crate::ui::select::option(ui, false, &c.name).clicked() {
+                        add = Some(c.id);
+                    }
                 }
+            });
+            if let Some(id) = add.filter(|_| d.exempt_channels.len() < 50) {
+                d.exempt_channels.push(id);
             }
-        });
-        if let Some(id) = add.filter(|_| d.exempt_channels.len() < 50) {
-            d.exempt_channels.push(id);
         }
 
         super::thin_rule(ui, t);
@@ -1494,13 +1536,13 @@ impl RustCord {
             if let Some(id) = d.id {
                 if st.confirm_delete {
                     ui.label(RichText::new(tr("Delete this rule?")).size(14.0).color(t.text_normal));
-                    if btn(ui, t, Btn::Danger, tr("Delete"), !saving).clicked() {
+                    if btn(ui, t, Btn::Critical, tr("Delete"), !saving).clicked() {
                         acts.push(run(move |app| app.api(&tag_automod_delete(g), Method::DELETE, format!("/guilds/{g}/auto-moderation/rules/{id}"), None)));
                     }
                     if link(ui, tr("Keep"), t.text_normal).clicked() {
                         st.confirm_delete = false;
                     }
-                } else if btn(ui, t, Btn::Danger, tr("Delete Rule"), !saving).clicked() {
+                } else if btn(ui, t, Btn::Critical, tr("Delete Rule"), !saving).clicked() {
                     st.confirm_delete = true;
                 }
             }
@@ -1599,5 +1641,24 @@ mod tests {
         assert!(d.body().is_err());
         d.timeout = true;
         assert!(d.body().unwrap().get("trigger_type").is_none());
+    }
+
+    /// A member-profile rule: words like Custom Words, run on join or
+    /// update, always "Block member interactions", never channel exemptions.
+    #[test]
+    fn a_member_profile_rule_quarantines_on_join_or_update() {
+        let mut d = RuleDraft::new(6, "Block Words in Member Profile Names".into());
+        assert!(!d.block);
+        assert!(d.body().is_err());
+        d.keywords = "bad, *worse*".into();
+        d.exempt_channels = vec![Id(9)];
+        let body = d.body().unwrap();
+        assert_eq!(body["event_type"], json!(2));
+        assert_eq!(body["trigger_type"], json!(6));
+        assert_eq!(body["actions"], json!([{ "type": 4, "metadata": {} }]));
+        assert_eq!(body["trigger_metadata"]["keyword_filter"], json!(["bad", "*worse*"]));
+        assert_eq!(body["exempt_channels"], json!([]));
+        let back = RuleDraft::from_rule(&json!({ "id": "5", "name": "n", "trigger_type": 6, "trigger_metadata": { "keyword_filter": ["bad"] }, "actions": [{ "type": 4, "metadata": {} }] }));
+        assert!(!back.block && !back.alert);
     }
 }

@@ -81,7 +81,19 @@ fn entry_name(id: Id) -> String {
 
 /// The saved token of this account.
 pub fn token(id: Id) -> Option<String> {
-    entry(&entry_name(id))?.get_password().ok()
+    read_token(id).ok().flatten()
+}
+
+/// The saved token of this account: `Ok(None)` when the credential store
+/// has none, `Err` when it couldn't be read just now (locked, or its service
+/// not answering), which says nothing about whether the login is still there.
+pub fn read_token(id: Id) -> Result<Option<String>, keyring::Error> {
+    let entry = keyring::Entry::new(SERVICE, &entry_name(id))?;
+    match entry.get_password() {
+        Ok(token) => Ok(Some(token)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Keep this account's token for next time; false (and logged) when the OS

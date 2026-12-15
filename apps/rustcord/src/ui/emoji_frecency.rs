@@ -7,7 +7,9 @@
 //! RustCord counts your uses on top of what Discord sent (as Discord's
 //! client does with its pending uses), and, with Settings → Experimental →
 //! "Sync Frequently Used emoji", sends them back half a minute after the
-//! last one.
+//! last one. The apps' commands you run are counted the same way (Discord's
+//! `applicationCommandFrecency`): the Frequently Used commands at the top of
+//! the command list and of a message's Apps menu.
 
 use crate::app::RustCord;
 use discord::model::Id;
@@ -20,15 +22,54 @@ use std::time::{Duration, Instant};
 /// one request for a burst of uses.
 const SYNC_AFTER: Duration = Duration::from_secs(30);
 
-/// An emoji use Discord hasn't been told about yet.
+/// Which of Discord's lists a use counts in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseList {
+    /// Emoji you send.
+    Emoji,
+    /// Emoji you react with (counted apart from those you send).
+    Reaction,
+    /// Commands you run.
+    Command,
+}
+
+/// A use Discord hasn't been told about yet.
 #[derive(Clone, Debug)]
 pub struct PendingUse {
-    /// Discord's key: a server emoji's ID, a Unicode emoji's name.
+    /// Discord's key: a server emoji's ID, a Unicode emoji's name, a
+    /// command's key (see [`command_key`]).
     pub key: String,
-    /// A reaction (counted apart from emoji you send).
-    pub reaction: bool,
+    pub list: UseList,
     /// When, in milliseconds since 1970.
     pub at: u64,
+}
+
+/// `list`'s uses in `f`.
+fn list_mut(f: &mut discord::settings_proto::Frecency, list: UseList) -> &mut std::collections::BTreeMap<String, discord::settings_proto::Uses> {
+    match list {
+        UseList::Emoji => &mut f.emoji,
+        UseList::Reaction => &mut f.reaction_emoji,
+        UseList::Command => &mut f.commands,
+    }
+}
+
+/// Discord's key for a command run `in_guild` (its frecency store, module
+/// 26909): a built-in command's negative ID as it is, a server's own command
+/// as "id:server", any other by its ID; a subcommand adds "\0group\0sub"
+/// to the ID (module 151596 `Ez`).
+pub fn command_key(cmd: &serde_json::Value, path: &[String], in_guild: Option<Id>) -> Option<String> {
+    let mut id = cmd["id"].as_str()?.to_string();
+    if id.starts_with('-') {
+        return Some(id);
+    }
+    for p in path {
+        id.push('\0');
+        id.push_str(p);
+    }
+    Some(match in_guild {
+        Some(g) if cmd["guild_id"].is_string() => format!("{id}:{g}"),
+        _ => id,
+    })
 }
 
 /// The skin tone modifiers, light (1) to dark (5).
@@ -105,10 +146,6 @@ pub fn keys_in_text(text: &str) -> Vec<String> {
     keys
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
 impl RustCord {
     /// You used these emoji (sent them, or reacted with them): count them
     /// now, and tell Discord after a while.
@@ -116,16 +153,41 @@ impl RustCord {
         if keys.is_empty() {
             return;
         }
-        let at = now_ms();
+        let at = crate::app::now_ms();
         for key in keys {
-            if let Some(f) = self.compose.frecency.as_mut() {
-                let map = if reaction { &mut f.reaction_emoji } else { &mut f.emoji };
-                map.entry(key.clone()).or_default().track(at);
-            }
-            self.compose.emoji_pending.push(PendingUse { key, reaction, at });
+            self.track_use(key, if reaction { UseList::Reaction } else { UseList::Emoji }, at);
         }
-        self.compose.emoji_sync_at = Some(Instant::now() + SYNC_AFTER);
         self.want_frecency();
+    }
+
+    /// You ran `cmd` (`path`: the subcommand) in `channel`.
+    pub fn track_command(&mut self, cmd: &serde_json::Value, path: &[String], channel: Id) {
+        let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        if let Some(key) = command_key(cmd, path, guild) {
+            self.track_use(key, UseList::Command, crate::app::now_ms());
+        }
+    }
+
+    /// The command keys you use most `in_guild`, best first: Discord's list
+    /// with your newer uses on top (just those before it has arrived).
+    pub fn frequent_commands(&self, in_guild: Option<Id>) -> Vec<String> {
+        let (now, guild) = (crate::app::now_ms(), in_guild.map(|g| g.0));
+        if let Some(f) = &self.compose.frecency {
+            return f.frequent_commands(now, guild);
+        }
+        let mut local = discord::settings_proto::Frecency::default();
+        for p in self.compose.emoji_pending.iter().filter(|p| p.list == UseList::Command) {
+            local.commands.entry(p.key.clone()).or_default().track(p.at);
+        }
+        local.frequent_commands(now, guild)
+    }
+
+    fn track_use(&mut self, key: String, list: UseList, at: u64) {
+        if let Some(f) = self.compose.frecency.as_mut() {
+            list_mut(f, list).entry(key.clone()).or_default().track(at);
+        }
+        self.compose.emoji_pending.push(PendingUse { key, list, at });
+        self.compose.emoji_sync_at = Some(Instant::now() + SYNC_AFTER);
     }
 
     /// You reacted with `emoji` (counted apart from emoji you send).
@@ -143,8 +205,7 @@ impl RustCord {
     pub(super) fn replay_pending_emoji(&mut self) {
         let Some(f) = self.compose.frecency.as_mut() else { return };
         for p in &self.compose.emoji_pending {
-            let map = if p.reaction { &mut f.reaction_emoji } else { &mut f.emoji };
-            map.entry(p.key.clone()).or_default().track(p.at);
+            list_mut(f, p.list).entry(p.key.clone()).or_default().track(p.at);
         }
     }
 
@@ -186,8 +247,8 @@ impl RustCord {
         let Some(f) = self.compose.frecency.as_ref() else { return };
         self.compose.emoji_sync_at = None;
         // Only the lists that changed.
-        let (sent, reacted) = (self.compose.emoji_pending.iter().any(|p| !p.reaction), self.compose.emoji_pending.iter().any(|p| p.reaction));
-        let patch = encode_emoji_frecency_patch(sent.then_some(&f.emoji), reacted.then_some(&f.reaction_emoji));
+        let changed = |list: UseList| self.compose.emoji_pending.iter().any(|p| p.list == list);
+        let patch = encode_emoji_frecency_patch(changed(UseList::Emoji).then_some(&f.emoji), changed(UseList::Reaction).then_some(&f.reaction_emoji), changed(UseList::Command).then_some(&f.commands));
         let version = f.version;
         self.compose.emoji_sent = self.compose.emoji_pending.len();
         self.api("expr:emoji-sync", Method::PATCH, "/users/@me/settings-proto/2", Some(json!({ "settings": patch, "required_data_version": version })));
@@ -222,7 +283,7 @@ impl RustCord {
     /// local list.
     pub fn quick_reactions(&self, n: usize) -> Vec<String> {
         if let Some(f) = &self.compose.frecency {
-            let list: Vec<String> = f.frequent_reactions(now_ms()).iter().filter_map(|k| unicode_from_key(k)).take(n).collect();
+            let list: Vec<String> = f.frequent_reactions(crate::app::now_ms()).iter().filter_map(|k| unicode_from_key(k)).take(n).collect();
             if list.len() >= n {
                 return list;
             }

@@ -4,15 +4,16 @@
 //! Shop in place of the chat, and the Events popup with Discord's Create
 //! Event flow.
 
+use super::button::Look;
 use super::paint_avatar;
 use crate::app::RustCord;
 use crate::store::{ScheduledEvent, Store};
-use crate::style::{icon, icon_font, overlay, Theme};
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
+use crate::style::{bold_font, icon, icon_font, overlay, rgb, POPOUT_SHADOW, Theme};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
 use discord::model::{channel_kind, permissions, Guild, Id, Role, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, Response,
-    RichText, Rounding, ScrollArea, Sense, Shadow, Stroke, TextEdit, TopBottomPanel, Ui,
+    RichText, Rounding, ScrollArea, Sense, Stroke, TextEdit, TopBottomPanel, Ui,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -57,6 +58,9 @@ pub enum GuildPage {
     Members,
     Boosts,
     Shop,
+    Customize,
+    Browse,
+    Guide,
 }
 
 #[derive(Default)]
@@ -68,6 +72,7 @@ pub struct GuildPages {
     pub members: Option<MembersPage>,
     /// The Server Boosts page (what Discord sent for it, the perks pop-up).
     pub boosts: super::boosts::BoostsState,
+    pub(super) onboarding: super::onboarding::State,
     /// Positions before a drag-and-drop reorder, put back if Discord refuses it.
     pub reorder_undo: Vec<(Id, i32, Option<Id>)>,
     /// Happening Now notices closed in the channel list (this session).
@@ -108,6 +113,8 @@ pub struct EventsPopup {
     copied: Option<(Id, f64)>,
     /// Starting (true) or ending an event, waiting for Discord's "are you sure".
     confirm: Option<(Id, bool)>,
+    /// Cancel Event, waiting for its "are you sure".
+    cancel: Option<Id>,
     /// The cards, the server's name and icon, and the (events version, day)
     /// they were made for.
     cards: Vec<EventCard>,
@@ -128,6 +135,7 @@ impl EventsPopup {
             menu: None,
             copied: None,
             confirm: None,
+            cancel: None,
             cards: Vec::new(),
             guild_info: (String::new(), None),
             cards_for: None,
@@ -150,6 +158,182 @@ pub struct EventDraft {
     pub description: String,
     /// What Discord said when creating failed.
     pub error: Option<String>,
+    /// Edit Event: the event being changed (PATCHed instead of created).
+    pub editing: Option<Id>,
+    /// Event Frequency.
+    pub repeat: Repeat,
+    pub cover: Cover,
+    /// Edit Event: the event's cover as it is.
+    pub cover_url: Option<String>,
+}
+
+impl EventDraft {
+    /// The cover the form shows: a picked one, else the event's own.
+    fn cover_shown(&self) -> Option<&str> {
+        match &self.cover {
+            Cover::New { uri, .. } => Some(uri),
+            Cover::Keep => self.cover_url.as_deref(),
+            Cover::Removed => None,
+        }
+    }
+}
+
+/// A picked cover's picture leaves egui's memory with the form.
+fn forget_cover(ctx: &egui::Context, d: &EventDraft) {
+    if let Cover::New { uri, .. } = &d.cover {
+        ctx.forget_image(uri);
+    }
+}
+
+/// Discord's Event Frequency choices.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Repeat {
+    #[default]
+    None,
+    Weekly,
+    /// Every other week.
+    Biweekly,
+    /// On the start's nth weekday of each month.
+    Monthly,
+    Yearly,
+    Daily,
+    /// Monday to Friday.
+    Weekdays,
+}
+
+/// rrule's weekday numbers (Monday 0 … Sunday 6), of the local and the UTC day.
+fn rrule_days(start: DateTime<Local>) -> (u32, u32) {
+    (start.weekday().num_days_from_monday(), start.with_timezone(&Utc).weekday().num_days_from_monday())
+}
+
+/// "Monday to Friday" as rrule weekdays in UTC, the way Discord web shifts
+/// them when the UTC day differs from the local one (its sign test, as is).
+fn weekdays_rule(start: DateTime<Local>) -> [u32; 5] {
+    let (local, utc) = rrule_days(start);
+    match utc as i32 - local as i32 {
+        d if d > 0 => [1, 2, 3, 4, 5],
+        d if d < 0 => [6, 0, 1, 2, 3],
+        _ => [0, 1, 2, 3, 4],
+    }
+}
+
+/// "Monthly on the second Tuesday" (`repeats`: "Repeats monthly on the …"):
+/// one text per week of the month, as Discord words each.
+fn monthly(repeats: bool, nth: u32, weekday: &str) -> String {
+    let template = match (repeats, nth) {
+        (false, 1) => "Monthly on the first {weekday}",
+        (false, 2) => "Monthly on the second {weekday}",
+        (false, 3) => "Monthly on the third {weekday}",
+        (false, 4) => "Monthly on the fourth {weekday}",
+        (false, _) => "Monthly on the fifth {weekday}",
+        (true, 1) => "Repeats monthly on the first {weekday}",
+        (true, 2) => "Repeats monthly on the second {weekday}",
+        (true, 3) => "Repeats monthly on the third {weekday}",
+        (true, 4) => "Repeats monthly on the fourth {weekday}",
+        (true, _) => "Repeats monthly on the fifth {weekday}",
+    };
+    crate::i18n::trf(template, &[("weekday", &weekday)])
+}
+
+impl Repeat {
+    /// The choices for an event starting at `start`, in Discord's order, with
+    /// its labels ("Every weekday" only for a start on a weekday).
+    fn options(start: DateTime<Local>) -> Vec<(Repeat, String)> {
+        let weekday = crate::dates::weekday(&start);
+        let nth = start.day().div_ceil(7);
+        let date = crate::dates::format(&start, crate::dates::Format::ShortMonthDay);
+        let mut out = vec![
+            (Repeat::None, crate::i18n::tr("Does not repeat").to_string()),
+            (Repeat::Weekly, crate::i18n::trf("Weekly on {weekday}", &[("weekday", &weekday)])),
+            (Repeat::Biweekly, crate::i18n::trf("Every other {weekday}", &[("weekday", &weekday)])),
+            (Repeat::Monthly, monthly(false, nth, weekday)),
+            (Repeat::Yearly, crate::i18n::trf("Annually on {date}", &[("date", &date)])),
+            (Repeat::Daily, crate::i18n::tr("Every day").to_string()),
+        ];
+        if start.weekday().num_days_from_monday() < 5 {
+            out.push((Repeat::Weekdays, crate::i18n::tr("Every weekday (Monday to Friday)").to_string()));
+        }
+        out
+    }
+
+    /// The `recurrence_rule` Discord web sends for this choice: rrule.js's
+    /// options once it has filled them in (UTC days, as it counts them).
+    fn rule(self, start: DateTime<Local>) -> Value {
+        let utc = start.with_timezone(&Utc);
+        let utc_day = utc.weekday().num_days_from_monday();
+        let mut rule = json!({
+            "start": utc.with_nanosecond(0).unwrap_or(utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "frequency": 3,
+            "interval": 1,
+            "by_weekday": null,
+            "by_month": null,
+            "by_month_day": null,
+            "by_year_day": null,
+            "count": null,
+        });
+        match self {
+            Repeat::None => return Value::Null,
+            Repeat::Weekly | Repeat::Biweekly => {
+                rule["frequency"] = json!(2);
+                rule["interval"] = json!(if self == Repeat::Biweekly { 2 } else { 1 });
+                rule["by_weekday"] = json!([utc_day]);
+            }
+            Repeat::Monthly => {
+                rule["frequency"] = json!(1);
+                rule["by_n_weekday"] = json!([{ "n": utc.day().div_ceil(7), "day": utc_day }]);
+            }
+            Repeat::Yearly => {
+                rule["frequency"] = json!(0);
+                rule["by_month"] = json!([utc.month()]);
+                rule["by_month_day"] = json!([utc.day()]);
+            }
+            Repeat::Daily => {}
+            Repeat::Weekdays => rule["by_weekday"] = json!(weekdays_rule(start)),
+        }
+        rule
+    }
+
+    /// The line under an event's time: "Repeats every Tuesday" (none for a
+    /// one-off).
+    fn repeats(self, start: DateTime<Local>) -> Option<String> {
+        let weekday = crate::dates::weekday(&start);
+        Some(match self {
+            Repeat::None => return None,
+            Repeat::Weekly => crate::i18n::trf("Repeats every {weekday}", &[("weekday", &weekday)]),
+            Repeat::Biweekly => crate::i18n::trf("Repeats every other {weekday}", &[("weekday", &weekday)]),
+            Repeat::Monthly => monthly(true, start.day().div_ceil(7), weekday),
+            Repeat::Yearly => crate::i18n::trf("Repeats every {date}", &[("date", &crate::dates::format(&start, crate::dates::Format::ShortMonthDay))]),
+            Repeat::Daily => crate::i18n::tr("Repeats every day").to_string(),
+            Repeat::Weekdays => crate::i18n::tr("Repeats every weekday (Monday to Friday)").to_string(),
+        })
+    }
+
+    /// Which choice an event's rule is (Discord web's reading of it; a rule
+    /// none of them makes reads as "Does not repeat").
+    fn of(rule: &Value, start: DateTime<Local>) -> Repeat {
+        let days: Vec<u32> = rule["by_weekday"].as_array().into_iter().flatten().filter_map(|d| d.as_u64()).map(|d| d as u32).collect();
+        match (rule["frequency"].as_u64(), rule["interval"].as_u64().unwrap_or(1)) {
+            (Some(2), 1) => Repeat::Weekly,
+            (Some(2), 2) => Repeat::Biweekly,
+            (Some(0), _) => Repeat::Yearly,
+            (Some(1), _) => Repeat::Monthly,
+            (Some(3), _) if days.is_empty() => Repeat::Daily,
+            (Some(3), _) if days == weekdays_rule(start) => Repeat::Weekdays,
+            _ => Repeat::None,
+        }
+    }
+}
+
+/// The event's cover in the Create / Edit Event form.
+#[derive(Default)]
+pub enum Cover {
+    /// None yet, or the event's own cover, kept.
+    #[default]
+    Keep,
+    /// Picked from disk: sent as a data URI, shown from `uri`.
+    New { data_uri: String, uri: String },
+    /// The event's cover taken off.
+    Removed,
 }
 
 impl EventDraft {
@@ -169,7 +353,35 @@ impl EventDraft {
             end_min: end.hour() * 60,
             description: String::new(),
             error: None,
+            editing: None,
+            repeat: Repeat::None,
+            cover: Cover::Keep,
+            cover_url: None,
         }
+    }
+
+    /// Edit Event's draft: the event as it is.
+    fn of(e: &ScheduledEvent) -> Self {
+        let mut d = EventDraft::new(e.entity_type, e.channel_id);
+        d.location = e.location.clone();
+        d.name = e.name.clone();
+        d.description = e.description.clone();
+        let at = |t: DateTime<Utc>| {
+            let l = t.with_timezone(&Local);
+            (l.date_naive(), l.hour() * 60 + l.minute())
+        };
+        if let Some(s) = e.start {
+            (d.start_date, d.start_min) = at(s);
+        }
+        if let Some(end) = e.end {
+            (d.end_date, d.end_min) = at(end);
+        }
+        if let (Some(rule), Some(start)) = (&e.recurrence, d.start()) {
+            d.repeat = Repeat::of(rule, start);
+        }
+        d.cover_url = e.image.as_ref().map(|h| format!("https://cdn.discordapp.com/guild-events/{}/{h}.png?size=1024", e.id));
+        d.editing = Some(e.id);
+        d
     }
 
     fn start(&self) -> Option<DateTime<Local>> {
@@ -223,6 +435,13 @@ impl EventDraft {
         } else {
             body["channel_id"] = json!(self.channel?.to_string());
         }
+        match &self.cover {
+            Cover::New { data_uri, .. } => body["image"] = json!(data_uri),
+            Cover::Removed => body["image"] = Value::Null,
+            Cover::Keep => {}
+        }
+        // (Always there, null when it doesn't repeat, as Discord web sends it.)
+        body["recurrence_rule"] = self.repeat.rule(self.start()?);
         Some(body)
     }
 }
@@ -309,24 +528,17 @@ struct EventCard {
     place_glyph: &'static str,
     place: String,
     interested: Option<u64>,
+    /// Whether you're interested (None: no Interested button, e.g. while
+    /// it's on or in a server you only preview).
+    rsvp: Option<bool>,
     image: Option<String>,
     /// Who made it, their name here, and their role colour.
     creator: Option<(User, String, Option<Color32>)>,
+    /// "Repeats every Tuesday", under the time, for a recurring event.
+    repeats: Option<String>,
 }
 
 // ---- small helpers ------------------------------------------------------
-
-pub(super) fn strong(s: f32) -> FontId {
-    FontId::new(s, egui::FontFamily::Name(crate::style::BOLD.into()))
-}
-
-pub(super) fn rgb(c: u32) -> Color32 {
-    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
-}
-
-fn shadow() -> Shadow {
-    Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) }
-}
 
 fn parse_time(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
@@ -365,7 +577,7 @@ fn event_when(start: DateTime<Utc>) -> String {
 }
 
 pub(super) fn has_feature(g: &Guild, f: &str) -> bool {
-    g.features.as_ref().is_some_and(|v| v.iter().any(|x| x == f))
+    g.has_feature(f)
 }
 
 /// Boost level and count (the level from Discord when it says, else from the count).
@@ -431,17 +643,9 @@ fn paint_sparkle(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
     p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
-/// A flat rounded button. Returns its response.
-fn button(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, size: egui::Vec2, enabled: bool) -> Response {
-    let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    let fill = if !enabled { fill.gamma_multiply(0.5) } else if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.12) } else { fill };
-    ui.painter().rect_filled(r, 8.0, fill);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), strong(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
-    if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    }
+/// Discord's medium button (40 px, a 16 px label).
+fn button(ui: &mut Ui, t: &Theme, look: Look, label: &str, enabled: bool) -> Response {
+    super::button::Button::new(look, label).enabled(enabled).show(ui, t)
 }
 
 /// Buttons and combo boxes styled as Discord's form inputs.
@@ -488,16 +692,16 @@ fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize,
 fn field_label(ui: &mut Ui, t: &Theme, text: &str, required: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.label(RichText::new(crate::i18n::tr(text)).font(strong(13.0)).color(t.header_secondary));
+        ui.label(RichText::new(crate::i18n::tr(text)).font(bold_font(13.0)).color(t.header_secondary));
         if required {
-            ui.label(RichText::new("*").font(strong(13.0)).color(t.danger));
+            ui.label(RichText::new("*").font(bold_font(13.0)).color(t.danger));
         }
     });
     ui.add_space(6.0);
 }
 
 /// The 48px page header: icon, title, bottom border.
-fn page_header(ui: &mut Ui, t: &Theme, id: &str, title: &str, glyph: Option<&str>, right: impl FnOnce(&mut Ui)) {
+pub(super) fn page_header(ui: &mut Ui, t: &Theme, id: &str, title: &str, glyph: Option<&str>, right: impl FnOnce(&mut Ui)) {
     TopBottomPanel::top(egui::Id::new(id))
         .exact_height(super::HEADER)
         .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(16.0, 0.0)))
@@ -511,9 +715,9 @@ fn page_header(ui: &mut Ui, t: &Theme, id: &str, title: &str, glyph: Option<&str
                     Some(g) => {
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, g, icon_font(19.0), t.text_muted);
                     }
-                    None => paint_boost_gem(ui.painter(), r.center(), 18.0, t.text_muted),
+                    None => super::onboarding::paint_icon(ui, title, r.center(), t.text_muted),
                 }
-                ui.label(RichText::new(crate::i18n::tr(title)).font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(16.0)).color(t.header_primary));
                 right(ui);
             });
         });
@@ -559,9 +763,9 @@ pub(super) fn paint_sidebar_banner(ui: &Ui, area: Rect, url: &str, scroll: f32) 
             )
         };
         let mut mesh = egui::Mesh::with_texture(texture.id);
-        mesh.vertices.push(egui::epaint::Vertex { pos: shown.center(), uv: uv_at(shown.center()), color: tint });
+        mesh.vertices.push(egui::epaint::Vertex::new(shown.center(), uv_at(shown.center()), tint));
         for q in &outline {
-            mesh.vertices.push(egui::epaint::Vertex { pos: *q, uv: uv_at(*q), color: tint });
+            mesh.vertices.push(egui::epaint::Vertex::new(*q, uv_at(*q), tint));
         }
         let n = outline.len() as u32;
         for i in 0..n {
@@ -626,9 +830,9 @@ fn paint_boost_bar(ui: &Ui, bar: Rect, goal: u32, boosts: u32, hovered: bool, t:
         gradient_rrect(p, fill, fill.height() / 2.0, pink(0.1), pink(0.4));
     }
     let text = t.text_normal;
-    super::paint_text_emoji(ui, p, pos2(bar.left() + 8.0, bar.center().y), &label, strong(12.0), text);
+    super::paint_text_emoji(ui, p, pos2(bar.left() + 8.0, bar.center().y), &label, bold_font(12.0), text);
     p.text(pos2(bar.right() - 14.0, bar.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(9.0), text);
-    p.text(pos2(bar.right() - 22.0, bar.center().y), Align2::RIGHT_CENTER, right, strong(12.0), text);
+    p.text(pos2(bar.right() - 22.0, bar.center().y), Align2::RIGHT_CENTER, right, bold_font(12.0), text);
 }
 
 /// One fixed row under the banner (Events, Server Shop, …).
@@ -651,9 +855,9 @@ fn header_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, selected
         Some(g) => {
             ui.painter().text(c, Align2::CENTER_CENTER, g, icon_font(20.0), fg);
         }
-        None => paint_boost_gem(ui.painter(), c, 20.0, fg),
+        None => super::onboarding::paint_icon(ui, label, c, fg),
     }
-    let font = if selected { strong(16.0) } else { crate::style::medium(16.0) };
+    let font = if selected { bold_font(16.0) } else { crate::style::medium(16.0) };
     ui.painter().text(pos2(inner.left() + 36.0, inner.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), font, fg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -702,11 +906,42 @@ fn event_cards(store: &Store, guild: Id) -> Vec<EventCard> {
                 place_glyph,
                 place,
                 interested: store.event_counts.get(&e.id).copied(),
+                rsvp: (!e.live() && !store.lurking.contains(&guild)).then(|| store.my_rsvps.contains(&e.id)),
                 image: e.image.as_ref().map(|h| format!("https://cdn.discordapp.com/guild-events/{}/{h}.png?size=512", e.id)),
                 creator,
+                repeats: e.recurrence.as_ref().zip(e.start).and_then(|(rule, s)| {
+                    let s = s.with_timezone(&Local);
+                    Repeat::of(rule, s).repeats(s)
+                }),
             }
         })
         .collect()
+}
+
+/// An ICS file with one event (what Discord web's "Download ICS file" saves).
+fn event_ics(e: &ScheduledEvent, start: DateTime<Utc>, end: DateTime<Utc>, location: &str) -> String {
+    // RFC 5545 text: backslash, semicolon, comma and new lines escaped.
+    let text = |s: &str| {
+        let bs = char::from(92).to_string();
+        s.replace(&bs, &(bs.clone() + &bs)).replace(';', &(bs.clone() + ";")).replace(',', &(bs.clone() + ",")).replace('\n', &(bs.clone() + "n"))
+    };
+    let at = |t: DateTime<Utc>| t.format("%Y%m%dT%H%M%SZ").to_string();
+    let lines = [
+        "BEGIN:VCALENDAR".to_string(),
+        "VERSION:2.0".to_string(),
+        "PRODID:-//RustCord//Events//EN".to_string(),
+        "BEGIN:VEVENT".to_string(),
+        format!("UID:{}@discord.com", e.id),
+        format!("DTSTAMP:{}", at(Utc::now())),
+        format!("DTSTART:{}", at(start)),
+        format!("DTEND:{}", at(end)),
+        format!("SUMMARY:{}", text(&e.name)),
+        format!("DESCRIPTION:{}", text(&e.description)),
+        format!("LOCATION:{}", text(location)),
+        "END:VEVENT".to_string(),
+        "END:VCALENDAR".to_string(),
+    ];
+    lines.join("\r\n") + "\r\n"
 }
 
 /// Discord web shows an event only if you can see its channel (one
@@ -753,13 +988,13 @@ fn live_event_notice(ui: &mut Ui, t: &Theme, name: &str, place: &str) -> Option<
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             let (r, _) = ui.allocate_exact_size(vec2(iw, 20.0), Sense::hover());
             ui.painter().circle_filled(pos2(r.left() + 4.0, r.center().y), 4.0, GREEN);
-            ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Happening Now"), strong(12.0), GREEN);
+            ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Happening Now"), bold_font(12.0), GREEN);
             if close_button(ui, t, pos2(r.right() - 10.0, r.center().y), "live_event_notice") {
                 out = Some(false);
             }
             ui.add_space(4.0);
             let (r, _) = ui.allocate_exact_size(vec2(iw, 22.0), Sense::hover());
-            let font = strong(16.0);
+            let font = bold_font(16.0);
             let shown = super::elide_text_emoji(ui, name, &font, iw);
             ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, shown, font, t.header_primary);
             if !place.is_empty() {
@@ -791,11 +1026,18 @@ enum CardAct {
     Details(Id),
     /// The "…" menu, opening at this point.
     More(Id, Pos2),
+    /// Interested (true) or not any more.
+    Rsvp(Id, bool),
 }
 
 /// The "…" menu's rows.
 #[derive(Clone, Copy)]
 enum EventMenuAct {
+    /// Add to Calendar: 0 Google, 1 an ICS file, 2 Yahoo, 3 Outlook.
+    Calendar(u8),
+    Edit,
+    End,
+    Cancel,
     Start,
     CopyLink,
     CopyId,
@@ -848,6 +1090,15 @@ fn event_buttons(ui: &mut Ui, t: &Theme, e: &EventCard, id: Id, right: f32, cy: 
         let (next, resp) = card_button(ui, t, right, cy, h, None, label, primary, egui::Id::new(("event_status", id, h as u32)));
         if resp.clicked() {
             *act = Some(CardAct::Confirm(id, !e.live));
+        }
+        right = next;
+    }
+    // Discord: Interested (a bell; a tick and filled in once you are).
+    if let Some(on) = e.rsvp {
+        let glyph = if on { icon::CHECK } else { icon::BELL };
+        let (next, resp) = card_button(ui, t, right, cy, h, Some(glyph), "Interested", on, egui::Id::new(("event_rsvp", id, h as u32)));
+        if resp.clicked() {
+            *act = Some(CardAct::Rsvp(id, !on));
         }
         right = next;
     }
@@ -909,10 +1160,14 @@ fn event_card(ui: &mut Ui, t: &Theme, e: &EventCard, width: f32, manage: bool, c
                     let (r, _) = ui.allocate_exact_size(vec2(iw, 20.0), Sense::hover());
                     let (text, c) = if e.live { (live_label(e.kind), GREEN) } else { (e.when.as_str(), t.text_muted) };
                     ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(16.0), c);
-                    ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, text, strong(13.0), c);
+                    ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, text, bold_font(13.0), c);
+                    if let Some(repeats) = &e.repeats {
+                        ui.painter().text(pos2(r.left() + 26.0, r.bottom() + 8.0), Align2::LEFT_CENTER, repeats, FontId::proportional(12.0), t.text_normal);
+                        ui.add_space(16.0);
+                    }
                     let mut x = r.right();
                     if let Some(n) = e.interested {
-                        let g = ui.painter().layout_no_wrap(n.to_string(), strong(12.5), t.text_normal);
+                        let g = ui.painter().layout_no_wrap(n.to_string(), bold_font(12.5), t.text_normal);
                         let pill = Rect::from_min_max(pos2(x - g.size().x - 30.0, r.top()), pos2(x, r.bottom()));
                         ui.painter().rect_filled(pill, 10.0, Color32::from_black_alpha(80));
                         ui.painter().text(pos2(pill.left() + 12.0, r.center().y), Align2::CENTER_CENTER, icon::PEOPLE, icon_font(12.0), t.text_normal);
@@ -964,48 +1219,20 @@ fn event_card(ui: &mut Ui, t: &Theme, e: &EventCard, width: f32, manage: bool, c
 /// Discord's "are you sure" before starting (`start`) or ending an event:
 /// Some(true) when confirmed, Some(false) when not.
 fn confirm_event(ctx: &egui::Context, t: &Theme, start: bool, name: &str) -> Option<bool> {
-    let mut out = None;
-    let screen = ctx.screen_rect();
-    let dim = egui::Area::new(egui::Id::new("event_confirm_dim")).order(Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
-        let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(120));
-        r.clicked()
-    });
-    let area = egui::Area::new(egui::Id::new("event_confirm")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-        Frame::none()
-            .fill(t.surface_high)
-            .rounding(12.0)
-            .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .shadow(shadow())
-            .inner_margin(Margin::same(24.0))
-            .show(ui, |ui| {
-                ui.set_width(392.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let title = if start { "Start Event" } else { "End Event" };
-                ui.label(RichText::new(crate::i18n::tr(title)).font(strong(20.0)).color(t.header_primary));
-                ui.add_space(8.0);
-                let body = if start { name } else { crate::i18n::tr("Are you sure you want to end the event?") };
-                ui.add(egui::Label::new(RichText::new(body).size(16.0).color(t.text_normal)).wrap());
-                ui.add_space(24.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    // Discord: a green Start Event, a red "Yes, end the event".
-                    let (label, fill) = if start { ("Start Event", GREEN) } else { ("Yes, end the event", t.danger) };
-                    let w = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), strong(14.0), Color32::WHITE).size().x + 32.0;
-                    if button(ui, label, fill, Color32::WHITE, vec2(w.max(96.0), 38.0), true).clicked() {
-                        out = Some(true);
-                    }
-                    if button(ui, "Cancel", overlay(0.12), t.header_primary, vec2(90.0, 38.0), true).clicked() {
-                        out = Some(false);
-                    }
-                });
-            });
-    });
-    ctx.set_sublayer(dim.response.layer_id, area.response.layer_id);
-    if out.is_none() && (dim.inner || ctx.input(|i| i.key_pressed(Key::Escape))) {
-        out = Some(false);
+    // Discord: a green Start Event, a red "Yes, end the event".
+    let (title, action, body) = if start {
+        ("Start Event", super::button::Button::new(super::button::Look::Positive, "Start Event"), name)
+    } else {
+        ("End Event", super::button::Button::critical("Yes, end the event"), crate::i18n::tr("Are you sure you want to end the event?"))
+    };
+    let answer = super::button::Alert::new("event_confirm", crate::i18n::tr(title), action).subtitle(body).order(Order::Tooltip).show(ctx, t, |_| {});
+    if answer.confirm {
+        Some(true)
+    } else if answer.cancel {
+        Some(false)
+    } else {
+        None
     }
-    out
 }
 
 /// Body of POST /guilds/{id}/members-search (see the report for what is
@@ -1108,18 +1335,23 @@ fn parse_products(v: &Value) -> Vec<Product> {
 /// its own drop-downs can still open on top. Returns whether the dim was
 /// clicked.
 pub(super) fn modal_frame(ctx: &egui::Context, t: &Theme, id: &str, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
+    modal_frame_on(ctx, t, id, Order::Foreground, width, body)
+}
+
+/// [`modal_frame`] on layer level `order` (above Server Settings, say).
+pub(super) fn modal_frame_on(ctx: &egui::Context, t: &Theme, id: &str, order: Order, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
     let screen = ctx.screen_rect();
-    let dim = egui::Area::new(egui::Id::new((id, "dim"))).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+    let dim = egui::Area::new(egui::Id::new((id, "dim"))).order(order).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
         r.clicked()
     });
-    let area = egui::Area::new(egui::Id::new(id)).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+    let area = egui::Area::new(egui::Id::new(id)).order(order).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         Frame::none()
             .fill(t.surface_high)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .shadow(shadow())
+            .shadow(POPOUT_SHADOW)
             .show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -1149,7 +1381,7 @@ enum MembersAction {
 }
 
 impl RustCord {
-    /// A Members / Server Boosts / Server Shop page is showing.
+    /// A server page is showing in place of the chat.
     pub fn guild_page_active(&self) -> bool {
         matches!(self.guild_pages.open, Some((g, _, ch)) if Some(g) == self.current_guild && ch == self.current_channel)
     }
@@ -1174,6 +1406,7 @@ impl RustCord {
         self.guild_pages.open = Some((guild, page, self.current_channel));
         self.server_menu = None;
         match page {
+            GuildPage::Customize | GuildPage::Browse | GuildPage::Guide => self.onboarding_open(guild, page),
             GuildPage::Boosts => self.boosts_open(guild),
             GuildPage::Shop => {
                 let tag = format!("gp:shop:{guild}");
@@ -1195,6 +1428,17 @@ impl RustCord {
         let draft = (create && can_create).then(|| self.new_event_draft(guild));
         self.guild_pages.events = Some(EventsPopup::new(guild, self.ctx.cumulative_pass_nr(), draft));
         self.server_menu = None;
+        self.ask_my_rsvps(guild);
+    }
+
+    /// Which of a server's events you're interested in (Discord web's
+    /// getGuildEventsForCurrentUser: once per server and connection, only
+    /// when it has events).
+    fn ask_my_rsvps(&mut self, guild: Id) {
+        if self.demo || self.store.guild_events(guild).is_empty() || !self.store.rsvps_asked.insert(guild) {
+            return;
+        }
+        self.api(&format!("gp:my-rsvps:{guild}"), Method::GET, format!("/users/@me/scheduled-events?guild_ids={guild}"), None);
     }
 
     /// Event Details for one event (from the channel list's notice).
@@ -1303,8 +1547,9 @@ impl RustCord {
         let bar = gs.guild.premium_progress_bar_enabled.unwrap_or(false);
         let perms = self.store.guild_perms(gid);
         let shop = shows_shop(&gs.guild, perms);
-        // Discord's Members page is a Community server tool.
-        let members = has_feature(&gs.guild, "COMMUNITY") && can_see_members(perms);
+        // Discord's Members page: Community servers, ones approving members by
+        // hand, and others that switched "Show Members In Channel List" on.
+        let members = ["COMMUNITY", "MEMBER_VERIFICATION_MANUAL_APPROVAL", "ENABLED_MODERATION_EXPERIENCE_FOR_NON_COMMUNITY"].iter().any(|f| has_feature(&gs.guild, f)) && can_see_members(perms);
         if banner.is_some() {
             // The banner itself is painted behind the header and the list
             // (`paint_sidebar_banner`); here Discord's spacer keeps the first
@@ -1342,11 +1587,22 @@ impl RustCord {
             ui.add_space(13.0);
         }
         let shown = self.guild_pages.open.filter(|_| self.guild_page_active()).map(|(_, p, _)| p);
+        let (guide, channels) = super::onboarding::sidebar(&self.store, gid);
+        if guide && header_row(ui, t, None, "Server Guide", shown == Some(GuildPage::Guide)).clicked() {
+            open = Some(Some(GuildPage::Guide));
+        }
         let events_open = self.guild_pages.events.as_ref().is_some_and(|e| e.guild == gid);
         if header_row(ui, t, Some(G_CALENDAR), &events.label, events_open).clicked() {
             open = Some(None);
         }
         self.guild_pages.header_events = Some(events);
+        if let Some(page) = channels {
+            let selected = matches!(shown, Some(GuildPage::Customize | GuildPage::Browse));
+            let title = if page == GuildPage::Customize { "Channels & Roles" } else { "Browse Channels" };
+            if header_row(ui, t, None, title, selected).clicked() {
+                open = Some(Some(page));
+            }
+        }
         if shop && header_row(ui, t, Some(icon::SHOP), "Server Shop", shown == Some(GuildPage::Shop)).clicked() {
             open = Some(Some(GuildPage::Shop));
         }
@@ -1376,6 +1632,7 @@ impl RustCord {
     pub fn guild_page_ui(&mut self, ui: &mut Ui) {
         let Some((gid, page, _)) = self.guild_pages.open else { return };
         match page {
+            GuildPage::Customize | GuildPage::Browse | GuildPage::Guide => self.onboarding_ui(ui, gid, page),
             GuildPage::Boosts => self.boosts_page_ui(ui, gid),
             GuildPage::Members => self.members_page_ui(ui, gid),
             GuildPage::Shop => self.shop_page_ui(ui, gid),
@@ -1510,6 +1767,19 @@ impl RustCord {
         }
         self.members_poll(ui.ctx());
         page_header(ui, &t, "gp_members_header", "Members", Some(icon::PEOPLE), |_| {});
+        // A member's Mod View, beside the table (Discord's sidebar).
+        if self.mod_view_shown() {
+            egui::SidePanel::right("gp_mod_view")
+                .exact_width(super::server_settings::MOD_VIEW_WIDTH)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::none().fill(t.page(t.bg_primary)))
+                .show_inside(ui, |ui| {
+                    let r = ui.max_rect();
+                    ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                    self.mod_view_ui(ui);
+                });
+        }
         let mut action = MembersAction::None;
         let now = Utc::now();
         {
@@ -1530,10 +1800,10 @@ impl RustCord {
                     ui.allocate_ui_with_layout(vec2(full, 60.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(32.0);
                         let title = if m.query.is_empty() && m.sort == 1 { "Recent Members" } else { "Members" };
-                        ui.label(RichText::new(crate::i18n::tr(title)).font(strong(16.0)).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(16.0)).color(t.header_primary));
                         if let Some(n) = m.total {
                             ui.add_space(6.0);
-                            ui.label(RichText::new(format!("{n}")).font(strong(13.0)).color(t.text_muted));
+                            ui.label(RichText::new(format!("{n}")).font(bold_font(13.0)).color(t.text_muted));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(32.0);
@@ -1602,7 +1872,7 @@ impl RustCord {
                     let col = |i: usize| inner_l + inner_w * fr[i];
                     let (hr, _) = ui.allocate_exact_size(vec2(full, 36.0), Sense::hover());
                     for (i, label) in ["Name", "Member Since", "Joined Discord", "Join Method", "Roles"].iter().enumerate() {
-                        ui.painter().text(pos2(col(i) + if i == 0 { 8.0 } else { 0.0 }, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), strong(12.5), t.header_secondary);
+                        ui.painter().text(pos2(col(i) + if i == 0 { 8.0 } else { 0.0 }, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), bold_font(12.5), t.header_secondary);
                     }
                     ui.painter().hline(inner_l..=(inner_l + inner_w), hr.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
 
@@ -1616,7 +1886,7 @@ impl RustCord {
                             ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_muted);
                         } else {
                             let text = crate::i18n::tr(if m.query.is_empty() { "No members to show." } else { "No members match that search." });
-                            ui.painter().text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, strong(15.0), t.header_primary);
+                            ui.painter().text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, bold_font(15.0), t.header_primary);
                             ui.painter().text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, crate::i18n::tr("Search by username, display name or user ID."), FontId::proportional(13.0), t.text_muted);
                         }
                     }
@@ -1638,7 +1908,7 @@ impl RustCord {
                         paint_avatar(ui, av, Some(row.user.avatar_or_default(64)), &display);
                         let color = roles.iter().filter(|r| r.color != 0 && row.roles.contains(&r.id)).max_by_key(|r| r.position).map(|r| rgb(r.color)).unwrap_or(t.header_primary);
                         let np = ui.painter_at(Rect::from_x_y_ranges((av.right() + 8.0)..=(col(1) - 10.0), r.y_range()));
-                        let nr = np.text(pos2(av.right() + 10.0, cy - 8.0), Align2::LEFT_CENTER, &display, strong(14.0), color);
+                        let nr = np.text(pos2(av.right() + 10.0, cy - 8.0), Align2::LEFT_CENTER, &display, bold_font(14.0), color);
                         super::paint_bot_badge(&np, nr.right() + 4.0, cy - 8.0, &row.user, &t);
                         np.text(pos2(av.right() + 10.0, cy + 10.0), Align2::LEFT_CENTER, &row.user.username, FontId::proportional(12.0), t.text_muted);
                         // Member since / joined Discord (full date on hover).
@@ -1681,7 +1951,7 @@ impl RustCord {
                         let cp = ui.painter_at(cell);
                         let mut x = cell.left();
                         if let Some(top) = mine.first() {
-                            let g = cp.layout_no_wrap(top.name.clone(), strong(12.0), t.header_primary);
+                            let g = cp.layout_no_wrap(top.name.clone(), bold_font(12.0), t.header_primary);
                             let chip = Rect::from_min_size(pos2(x, cy - 12.0), vec2((g.size().x + 30.0).min(cell.width() - 40.0), 24.0));
                             cp.rect_filled(chip, 6.0, overlay(0.12));
                             cp.circle_filled(pos2(chip.left() + 12.0, cy), 5.0, if top.color != 0 { rgb(top.color) } else { t.interactive_muted });
@@ -1692,7 +1962,7 @@ impl RustCord {
                         }
                         if mine.len() > 1 {
                             let more = format!("+{}", mine.len() - 1);
-                            let g = cp.layout_no_wrap(more, strong(12.0), t.interactive_normal);
+                            let g = cp.layout_no_wrap(more, bold_font(12.0), t.interactive_normal);
                             let chip = Rect::from_min_size(pos2(x, cy - 12.0), vec2(g.size().x + 14.0, 24.0));
                             cp.rect_filled(chip, 6.0, overlay(0.08));
                             cp.galley(pos2(chip.left() + 7.0, cy - g.size().y / 2.0), g, t.interactive_normal);
@@ -1725,7 +1995,7 @@ impl RustCord {
                         });
                         ui.add_space(6.0);
                         let of = match m.total {
-                            Some(n) => crate::i18n::trf("members of {n}", &[("n", &group_digits(n))]),
+                            Some(n) => crate::i18n::trf("members of {n}", &[("n", &super::popups::group_digits(n))]),
                             None => crate::i18n::tr("members").to_string(),
                         };
                         ui.label(RichText::new(of).size(14.0).color(t.text_muted));
@@ -1739,7 +2009,7 @@ impl RustCord {
                             let mut go: Option<usize> = None;
                             let nav = |ui: &mut Ui, label: &str, glyph: &str, left_glyph: bool, enabled: bool| -> bool {
                                 let label = crate::i18n::tr(label);
-                                let g = ui.painter().layout_no_wrap(label.to_string(), strong(14.0), t.header_primary);
+                                let g = ui.painter().layout_no_wrap(label.to_string(), bold_font(14.0), t.header_primary);
                                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
                                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 let c = if !enabled { t.interactive_muted } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
@@ -1748,7 +2018,7 @@ impl RustCord {
                                 }
                                 let (gx, tx) = if left_glyph { (r.left() + 9.0, r.left() + 20.0) } else { (r.right() - 9.0, r.left() + 8.0) };
                                 ui.painter().text(pos2(gx, r.center().y), Align2::CENTER_CENTER, glyph, icon_font(9.0), c);
-                                ui.painter().text(pos2(tx, r.center().y), Align2::LEFT_CENTER, label, strong(14.0), c);
+                                ui.painter().text(pos2(tx, r.center().y), Align2::LEFT_CENTER, label, bold_font(14.0), c);
                                 enabled && resp.clicked()
                             };
                             if nav(ui, "Next", icon::CHEVRON, false, m.page + 1 < pages) {
@@ -1781,7 +2051,7 @@ impl RustCord {
                                         } else if resp.hovered() {
                                             ui.painter().circle_filled(r.center(), 13.0, t.bg_hover);
                                         }
-                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, (p + 1).to_string(), strong(13.5), if cur { Color32::WHITE } else { t.interactive_normal });
+                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, (p + 1).to_string(), bold_font(13.5), if cur { Color32::WHITE } else { t.interactive_normal });
                                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                             go = Some(*p);
                                         }
@@ -1835,6 +2105,8 @@ impl RustCord {
             MembersAction::None => {}
             MembersAction::Refetch => self.members_fetch(false),
             MembersAction::More => self.members_fetch(true),
+            // Discord: a row opens the member's Mod View when you may, else their profile.
+            MembersAction::Open(u, _) if self.can_mod_view(gid) => self.open_mod_view(gid, *u),
             MembersAction::Open(u, at) => self.open_profile(*u, Some(gid), at),
         }
     }
@@ -1889,7 +2161,7 @@ impl RustCord {
                     paint_sparkle(p, pos2(hero.left() + hero.width() * dx, hero.top() + hero.height() * dy), r, Color32::WHITE.gamma_multiply(0.8));
                 }
                 p.text(hero.center() - vec2(0.0, 20.0), Align2::CENTER_CENTER, icon::SHOP, icon_font(34.0), Color32::WHITE);
-                p.text(hero.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, crate::i18n::tr("Server Shop"), strong(28.0), Color32::WHITE);
+                p.text(hero.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, crate::i18n::tr("Server Shop"), bold_font(28.0), Color32::WHITE);
                 ui.add_space(16.0);
 
                 // Welcome card.
@@ -1920,7 +2192,7 @@ impl RustCord {
                         crate::i18n::tr("Check back later!").to_string(),
                     ),
                 };
-                tp.text(pos2(card.left() + 88.0, card.top() + 26.0), Align2::LEFT_CENTER, title, strong(20.0), t.header_primary);
+                tp.text(pos2(card.left() + 88.0, card.top() + 26.0), Align2::LEFT_CENTER, title, bold_font(20.0), t.header_primary);
                 tp.text(pos2(card.left() + 88.0, card.top() + 52.0), Align2::LEFT_CENTER, line1, FontId::proportional(14.0), t.text_normal);
                 tp.text(pos2(card.left() + 88.0, card.top() + 72.0), Align2::LEFT_CENTER, line2, FontId::proportional(13.0), t.text_muted);
                 ui.add_space(20.0);
@@ -1948,20 +2220,20 @@ impl RustCord {
                                 gradient_rrect(p, art, 8.0, Color32::from_rgb(0x4e, 0x5d, 0xe8), Color32::from_rgb(0xa8, 0x5c, 0xe6));
                                 p.text(art.center(), Align2::CENTER_CENTER, if prod.role { G_CONTACT } else { G_DOWNLOAD }, icon_font(34.0), Color32::WHITE);
                                 let kind = if prod.role { "ROLE" } else { "DOWNLOAD" };
-                                let g = p.layout_no_wrap(crate::i18n::tr(kind).to_string(), strong(10.5), Color32::WHITE);
+                                let g = p.layout_no_wrap(crate::i18n::tr(kind).to_string(), bold_font(10.5), Color32::WHITE);
                                 let chip = Rect::from_min_size(art.min + vec2(8.0, 8.0), g.size() + vec2(12.0, 6.0));
                                 p.rect_filled(chip, 4.0, Color32::from_black_alpha(110));
                                 p.galley(chip.min + vec2(6.0, 3.0), g, Color32::WHITE);
                                 let tp = ui.painter_at(r.shrink(12.0));
-                                tp.text(pos2(r.left() + 14.0, art.bottom() + 20.0), Align2::LEFT_CENTER, &prod.name, strong(16.0), t.header_primary);
+                                tp.text(pos2(r.left() + 14.0, art.bottom() + 20.0), Align2::LEFT_CENTER, &prod.name, bold_font(16.0), t.header_primary);
                                 let desc = tp.layout(prod.description.chars().take(140).collect(), FontId::proportional(13.0), t.text_muted, cw - 28.0);
                                 tp.galley(pos2(r.left() + 14.0, art.bottom() + 34.0), desc, t.text_muted);
                                 if let Some(price) = &prod.price {
-                                    tp.text(pos2(r.left() + 14.0, r.bottom() - 22.0), Align2::LEFT_CENTER, price, strong(15.0), t.header_primary);
+                                    tp.text(pos2(r.left() + 14.0, r.bottom() - 22.0), Align2::LEFT_CENTER, price, bold_font(15.0), t.header_primary);
                                 }
                                 let b = Rect::from_min_size(pos2(r.right() - 84.0, r.bottom() - 36.0), vec2(72.0, 28.0));
                                 p.rect_filled(b, 6.0, if resp.hovered() { t.accent.lerp_to_gamma(Color32::BLACK, 0.12) } else { t.accent });
-                                p.text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("View"), strong(13.0), Color32::WHITE);
+                                p.text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("View"), bold_font(13.0), Color32::WHITE);
                                 if resp.on_hover_text(crate::i18n::tr("Opens the shop on discord.com")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     open_web = true;
                                 }
@@ -1995,7 +2267,7 @@ impl RustCord {
                                 }
                                 p.text(art.center(), Align2::CENTER_CENTER, *glyph, icon_font(38.0), Color32::WHITE);
                                 let tp = ui.painter_at(r.shrink(8.0));
-                                tp.text(pos2(r.left() + 16.0, art.bottom() + 24.0), Align2::LEFT_CENTER, crate::i18n::tr(title), strong(16.0), t.header_primary);
+                                tp.text(pos2(r.left() + 16.0, art.bottom() + 24.0), Align2::LEFT_CENTER, crate::i18n::tr(title), bold_font(16.0), t.header_primary);
                                 tp.text(pos2(r.left() + 16.0, art.bottom() + 50.0), Align2::LEFT_CENTER, crate::i18n::tr(l1), FontId::proportional(13.0), t.text_muted);
                                 tp.text(pos2(r.left() + 16.0, art.bottom() + 68.0), Align2::LEFT_CENTER, crate::i18n::tr(l2), FontId::proportional(13.0), t.text_muted);
                             }
@@ -2004,7 +2276,7 @@ impl RustCord {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_space(left - ui.max_rect().left());
-                            if button(ui, "Set Up on discord.com", t.accent, Color32::WHITE, vec2(200.0, 38.0), true).clicked() {
+                            if button(ui, &t, Look::Primary, "Set Up on discord.com", true).clicked() {
                                 open_web = true;
                             }
                         });
@@ -2030,8 +2302,14 @@ impl RustCord {
         if let Some(result) = self.api_take("gp:event-create") {
             match result {
                 Ok(v) => {
+                    let edited = pop.create.as_ref().is_some_and(|d| d.editing.is_some());
+                    if let Some(d) = &pop.create {
+                        forget_cover(ctx, d);
+                    }
                     pop.create = None;
-                    self.toast(crate::i18n::tr("Event created."), false);
+                    if !edited {
+                        self.toast(crate::i18n::tr("Event created."), false);
+                    }
                     self.store.scheduled_event_upsert(&v);
                 }
                 Err(e) => {
@@ -2041,9 +2319,24 @@ impl RustCord {
                 }
             }
         }
+        // Your own RSVPs in this server, asked once per connection.
+        if let Some(Ok(v)) = self.api_take(&format!("gp:my-rsvps:{gid}")) {
+            for r in v.as_array().into_iter().flatten().filter(|r| r["guild_scheduled_event_exception_id"].is_null() && r["response"].as_u64() == Some(1)) {
+                if let Some(e) = Id::from_value(&r["guild_scheduled_event_id"]) {
+                    self.store.my_rsvps.insert(e);
+                }
+            }
+            self.store.events_version += 1;
+        }
+        if let Some(Err(e)) = self.api_take("gp:event-rsvp") {
+            self.toast(crate::i18n::trf("Couldn't change the event: {e}", &[("e", &e)]), true);
+            self.store.rsvps_asked.remove(&gid);
+            self.ask_my_rsvps(gid);
+        }
         if let Some(result) = self.api_take("gp:event-status") {
             match result {
-                Ok(v) => self.store.scheduled_event_upsert(&v),
+                Ok(v) if v.is_object() => self.store.scheduled_event_upsert(&v),
+                Ok(_) => {}
                 Err(e) => self.toast(crate::i18n::trf("Couldn't change the event: {e}", &[("e", &e)]), true),
             }
         }
@@ -2077,8 +2370,10 @@ impl RustCord {
         let may_manage = |e: &EventCard| manage_all || (create_own && e.creator.as_ref().map(|c| c.0.id) == me);
         let chans = if pop.create.is_some() { self.event_channels(gid) } else { Vec::new() };
         let default_draft = if can_create && pop.create.is_none() { Some(self.new_event_draft(gid)) } else { None };
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) && pop.menu.is_none() && pop.confirm.is_none();
+        let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) && pop.menu.is_none() && pop.confirm.is_none() && pop.cancel.is_none();
         let mut submit: Option<Value> = None;
+        // Cover Image: pick one (true) or take it off (false).
+        let mut cover_act: Option<bool> = None;
         let mut open_settings = false;
         let mut card_act: Option<CardAct> = None;
         let mut show_interested = false;
@@ -2100,7 +2395,7 @@ impl RustCord {
                 let iw = width - 48.0;
                 // Title: the event's name; close.
                 let (bar, _) = ui.allocate_exact_size(vec2(width, 64.0), Sense::hover());
-                let font = strong(18.0);
+                let font = bold_font(18.0);
                 let name = super::elide_text_emoji(ui, &e.name, &font, iw - 40.0);
                 ui.painter().text(pos2(bar.left() + 24.0, bar.top() + 36.0), Align2::LEFT_CENTER, name, font, t.header_primary);
                 if close_button(ui, &t, pos2(bar.right() - 28.0, bar.top() + 32.0), "events_popup") {
@@ -2154,14 +2449,18 @@ impl RustCord {
                                 let mut x = r.left() + 28.0;
                                 for (text, c) in [(pre, t.header_primary), (lead, GREEN), (post, t.header_primary)] {
                                     if !text.is_empty() {
-                                        x = ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, strong(13.0), c).right();
+                                        x = ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, bold_font(13.0), c).right();
                                     }
                                 }
                             } else {
-                                ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, lead, strong(13.0), c);
+                                ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, lead, bold_font(13.0), c);
+                            }
+                            if let Some(repeats) = &e.repeats {
+                                let (r, _) = ui.allocate_exact_size(vec2(iw, 16.0), Sense::hover());
+                                ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, repeats, FontId::proportional(12.0), t.text_normal);
                             }
                             ui.add_space(16.0);
-                            let g = ui.painter().layout(e.name.clone(), strong(18.0), t.header_primary, iw);
+                            let g = ui.painter().layout(e.name.clone(), bold_font(18.0), t.header_primary, iw);
                             let (r, _) = ui.allocate_exact_size(vec2(iw, g.size().y), Sense::hover());
                             ui.painter().galley(r.min, g, t.header_primary);
                             ui.add_space(11.0);
@@ -2233,7 +2532,7 @@ impl RustCord {
                                 }
                                 Some(Ok(list)) if list.is_empty() => {
                                     let (r, _) = ui.allocate_exact_size(vec2(iw, 80.0), Sense::hover());
-                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("No one's interested in this event yet."), strong(16.0), t.header_primary);
+                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("No one's interested in this event yet."), bold_font(16.0), t.header_primary);
                                 }
                                 Some(Ok(list)) => {
                                     ScrollArea::vertical().id_salt("event_interested").max_height(260.0).min_scrolled_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -2241,7 +2540,7 @@ impl RustCord {
                                         for (u, name) in list {
                                             let (r, _) = ui.allocate_exact_size(vec2(iw, 48.0), Sense::hover());
                                             paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(32.0, 32.0)), Some(u.avatar_or_default(64)), name);
-                                            let g = ui.painter().text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, name, strong(15.0), t.header_primary);
+                                            let g = ui.painter().text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, name, bold_font(15.0), t.header_primary);
                                             ui.painter().text(pos2(g.right() + 6.0, r.center().y), Align2::LEFT_CENTER, &u.username, FontId::proportional(13.0), t.text_muted);
                                         }
                                     });
@@ -2259,14 +2558,14 @@ impl RustCord {
                 // Header: "N Events" | Create Event, close.
                 let (bar, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
                 ui.painter().text(pos2(bar.left() + 28.0, bar.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(18.0), t.header_primary);
-                let title = ui.painter().text(pos2(bar.left() + 44.0, bar.center().y), Align2::LEFT_CENTER, header, strong(16.0), t.header_primary);
+                let title = ui.painter().text(pos2(bar.left() + 44.0, bar.center().y), Align2::LEFT_CENTER, header, bold_font(16.0), t.header_primary);
                 if can_create {
                     let x = title.right() + 14.0;
                     ui.painter().vline(x, (bar.center().y - 10.0)..=(bar.center().y + 10.0), Stroke::new(1.0_f32, t.border_subtle));
                     let b = Rect::from_min_size(pos2(x + 14.0, bar.center().y - 15.0), vec2(112.0, 30.0));
                     let br = ui.interact(b, egui::Id::new("events_create_btn"), Sense::click());
                     ui.painter().rect_filled(b, 8.0, if br.hovered() { t.accent.lerp_to_gamma(Color32::BLACK, 0.12) } else { t.accent });
-                    ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Create Event"), strong(13.5), Color32::WHITE);
+                    ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Create Event"), bold_font(13.5), Color32::WHITE);
                     if br.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         pop.create = default_draft;
                     }
@@ -2280,7 +2579,7 @@ impl RustCord {
                     if pop.cards.is_empty() {
                         let (r, _) = ui.allocate_exact_size(vec2(width, 230.0), Sense::hover());
                         let c = r.center();
-                        ui.painter().text(c - vec2(0.0, 26.0), Align2::CENTER_CENTER, crate::i18n::tr("There are no upcoming events."), strong(20.0), t.header_primary);
+                        ui.painter().text(c - vec2(0.0, 26.0), Align2::CENTER_CENTER, crate::i18n::tr("There are no upcoming events."), bold_font(20.0), t.header_primary);
                         ui.painter().text(c + vec2(0.0, 6.0), Align2::CENTER_CENTER, crate::i18n::tr("Schedule an event for any planned activity in your server."), FontId::proportional(14.0), t.text_normal);
                         if can_roles {
                             let pre = crate::i18n::tr("You can give other people permission to create events in ");
@@ -2330,7 +2629,7 @@ impl RustCord {
                     ui.set_width(width - 32.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let heading = |ui: &mut Ui, title: &str, sub: &str| {
-                        ui.label(RichText::new(crate::i18n::tr(title)).font(strong(20.0)).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(20.0)).color(t.header_primary));
                         ui.add_space(4.0);
                         ui.label(RichText::new(crate::i18n::tr(sub)).size(14.0).color(t.text_muted));
                         ui.add_space(18.0);
@@ -2360,7 +2659,7 @@ impl RustCord {
                                 }
                                 let fg = if enabled { t.header_primary } else { t.interactive_muted };
                                 ui.painter().text(pos2(row.left() + 46.0, c.y), Align2::CENTER_CENTER, glyph, icon_font(15.0), fg);
-                                ui.painter().text(pos2(row.left() + 60.0, c.y), Align2::LEFT_CENTER, crate::i18n::tr(title), strong(15.0), fg);
+                                ui.painter().text(pos2(row.left() + 60.0, c.y), Align2::LEFT_CENTER, crate::i18n::tr(title), bold_font(15.0), fg);
                                 let desc = crate::i18n::tr(if enabled { desc } else { "There are no available channels." });
                                 ui.painter_at(row).text(pos2(row.left() + 38.0, c.y + 21.0), Align2::LEFT_CENTER, desc, FontId::proportional(13.0), t.text_muted);
                                 if enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && d.kind != k {
@@ -2426,9 +2725,51 @@ impl RustCord {
                                 ui.add_space(14.0);
                                 date_time(ui, "End Date", "End Time", &mut d.end_date, &mut d.end_min, "event_end");
                             }
+                            // Event Frequency: its labels follow the start ("Weekly on Tuesday"),
+                            // and a start moved to a weekend drops "Every weekday".
+                            if let Some(start) = d.start() {
+                                let options = Repeat::options(start);
+                                if !options.iter().any(|(r, _)| *r == d.repeat) {
+                                    d.repeat = Repeat::None;
+                                }
+                                ui.add_space(14.0);
+                                field_label(ui, &t, "Event Frequency", true);
+                                let current = options.iter().find(|(r, _)| *r == d.repeat).map(|(_, l)| l.clone()).unwrap_or_default();
+                                ui.scope(|ui| {
+                                    input_look(ui, &t);
+                                    crate::ui::select::Select::from_id_salt("event_repeat").width(width - 56.0).height(300.0).selected_text(RichText::new(current).size(14.5)).show_ui(ui, |ui| {
+                                        for (r, label) in &options {
+                                            crate::ui::select::option_value(ui, &mut d.repeat, *r, label.as_str());
+                                        }
+                                    });
+                                });
+                            }
                             ui.add_space(16.0);
                             field_label(ui, &t, "Description", false);
                             form_input(ui, &t, &mut d.description, "Tell people a little more about your event. Markdown, new lines and links work.", 1000, egui::Id::new("event_desc"), true);
+                            // Cover Image: Discord's 2.5 : 1 banner.
+                            ui.add_space(16.0);
+                            field_label(ui, &t, "Cover Image", false);
+                            ui.add(egui::Label::new(RichText::new(crate::i18n::tr("We recommend an image that\u{2019}s at least 800px wide and 320px tall.")).size(13.0).color(t.text_muted)).wrap());
+                            ui.add_space(8.0);
+                            if let Some(url) = d.cover_shown().map(String::from) {
+                                let w = ui.available_width();
+                                let (r, _) = ui.allocate_exact_size(vec2(w, w / 2.5), Sense::hover());
+                                ui.painter().rect_filled(r, 8.0, overlay(0.08));
+                                super::paint_cover(ui, r, &url, Rounding::same(8.0));
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if button(ui, &t, Look::Primary, "Change Image", true).clicked() {
+                                        cover_act = Some(true);
+                                    }
+                                    if button(ui, &t, Look::Secondary, "Remove Image", true).clicked() {
+                                        cover_act = Some(false);
+                                    }
+                                });
+                            } else if button(ui, &t, Look::Primary, "Upload Cover Image", true).clicked() {
+                                cover_act = Some(true);
+                            }
                         }
                         _ => {
                             heading(ui, "Here's a preview of your event.", "Check it over, then create it.");
@@ -2446,6 +2787,8 @@ impl RustCord {
                                 place_glyph: place.0,
                                 place: place.1,
                                 interested: Some(1),
+                                image: d.cover_shown().map(String::from),
+                                repeats: d.start().and_then(|s| d.repeat.repeats(s)),
                                 ..EventCard::default()
                             };
                             event_card(ui, &t, &card, width - 32.0, false, false);
@@ -2463,14 +2806,20 @@ impl RustCord {
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if d.step > 0 && button(ui, "Back", overlay(0.12), t.header_primary, vec2(80.0, 38.0), !creating).clicked() {
+                        if d.step > 0 && button(ui, &t, Look::Secondary, "Back", !creating).clicked() {
                             d.step -= 1;
                             d.error = None;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let last = d.step == 2;
-                            let label = if last && creating { "Creating…" } else if last { "Create Event" } else { "Next" };
-                            if button(ui, label, t.accent, Color32::WHITE, vec2(if last { 130.0 } else { 96.0 }, 38.0), problem.is_none() && !creating).clicked() {
+                            let label = match (last, creating, d.editing.is_some()) {
+                                (true, true, true) => "Saving…",
+                                (true, true, false) => "Creating…",
+                                (true, false, true) => "Save Event",
+                                (true, false, false) => "Create Event",
+                                _ => "Next",
+                            };
+                            if button(ui, &t, Look::Primary, label, problem.is_none() && !creating).clicked() {
                                 if last {
                                     d.error = None;
                                     submit = d.body();
@@ -2478,7 +2827,7 @@ impl RustCord {
                                     d.step += 1;
                                 }
                             }
-                            if button(ui, "Cancel", overlay(0.12), t.header_primary, vec2(90.0, 38.0), true).clicked() {
+                            if button(ui, &t, Look::Secondary, "Cancel", true).clicked() {
                                 close = true;
                             }
                         });
@@ -2502,6 +2851,18 @@ impl RustCord {
                 pop.interested_tab = false;
                 self.fetch_event_counts(gid, Some(id));
             }
+            Some(CardAct::Rsvp(id, on)) => {
+                // Discord web's create / deleteRsvpForGuildEvent (shown at once;
+                // the gateway's USER_ADD / _REMOVE moves the count).
+                if on {
+                    self.store.my_rsvps.insert(id);
+                    self.api("gp:event-rsvp", Method::PUT, format!("/guilds/{gid}/scheduled-events/{id}/users/@me"), Some(json!({ "response": 1 })));
+                } else {
+                    self.store.my_rsvps.remove(&id);
+                    self.api("gp:event-rsvp", Method::DELETE, format!("/guilds/{gid}/scheduled-events/{id}/users/@me"), None);
+                }
+                self.store.events_version += 1;
+            }
             Some(CardAct::More(id, at)) => {
                 let again = pop.menu.is_some_and(|(m, ..)| m == id);
                 pop.menu = (!again).then_some((id, at, ctx.cumulative_pass_nr()));
@@ -2522,7 +2883,21 @@ impl RustCord {
                 None => {}
             }
         }
-        if dim && pop.create.is_none() && pop.confirm.is_none() && ctx.cumulative_pass_nr() > pop.opened_frame + 1 {
+        if let Some(id) = pop.cancel {
+            let answer = super::button::Alert::new("event_cancel", crate::i18n::tr("Cancel Event?"), super::button::Button::critical("Cancel Event"))
+                .subtitle(crate::i18n::tr("Are you sure you want to cancel this event?"))
+                .cancel("Never Mind")
+                .order(egui::Order::Tooltip)
+                .show(ctx, &t, |_| {});
+            if answer.confirm {
+                // Discord web's deleteGuildEvent; GUILD_SCHEDULED_EVENT_DELETE follows.
+                self.api("gp:event-status", Method::DELETE, format!("/guilds/{gid}/scheduled-events/{id}"), None);
+            }
+            if answer.confirm || answer.cancel {
+                pop.cancel = None;
+            }
+        }
+        if dim && pop.create.is_none() && pop.confirm.is_none() && pop.cancel.is_none() && ctx.cumulative_pass_nr() > pop.opened_frame + 1 {
             close = true;
         }
         // Event Details opened from the list closes back to it.
@@ -2532,14 +2907,45 @@ impl RustCord {
             pop.interested = None;
             pop.interested_tab = false;
         }
+        if let (Some(pick), Some(d)) = (cover_act, pop.create.as_mut()) {
+            if pick {
+                if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload Cover Image")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
+                    match super::server_settings::prepare_image(&path, 1920, 10 << 20) {
+                        Ok(img) => {
+                            forget_cover(ctx, d);
+                            let uri = format!("bytes://event-cover-{}", super::server_settings::next_seq());
+                            ctx.include_bytes(uri.clone(), img.bytes);
+                            d.cover = Cover::New { data_uri: img.data_uri, uri };
+                        }
+                        Err(e) => self.toast(e, true),
+                    }
+                }
+            } else {
+                forget_cover(ctx, d);
+                d.cover = if d.cover_url.is_some() { Cover::Removed } else { Cover::Keep };
+            }
+        }
         if let Some(body) = submit {
-            self.api("gp:event-create", Method::POST, format!("/guilds/{gid}/scheduled-events"), Some(body));
+            match pop.create.as_ref().and_then(|d| d.editing) {
+                // Discord web's saveEvent: the same fields, PATCHed.
+                Some(id) => {
+                    let mut body = body;
+                    if body.get("description").is_none() {
+                        body["description"] = json!("");
+                    }
+                    self.api("gp:event-create", Method::PATCH, format!("/guilds/{gid}/scheduled-events/{id}"), Some(body));
+                }
+                None => self.api("gp:event-create", Method::POST, format!("/guilds/{gid}/scheduled-events"), Some(body)),
+            }
         }
         if open_settings {
             self.open_server_settings(gid);
             close = true;
         }
         if close {
+            if let Some(d) = &pop.create {
+                forget_cover(ctx, d);
+            }
             self.api_results.retain(|tag, _| !tag.starts_with(EVENT_USERS_TAG));
         } else {
             self.guild_pages.events = Some(pop);
@@ -2556,9 +2962,11 @@ impl RustCord {
         self.api(&format!("{EVENT_USERS_TAG}{id}"), Method::GET, format!("/guilds/{gid}/scheduled-events/{id}/users?limit=100&with_member=true"), None);
     }
 
-    /// A card's "…" menu: Start Event (for whoever may), Copy Event Link and
-    /// Copy Event ID.
+    /// A card's "…" menu, as Discord web's: Add to Calendar ▸, Start Event,
+    /// Edit Event, End Event, Cancel Event (for whoever may manage it), Copy
+    /// Event Link | Copy Event ID.
     fn event_menu_ui(&mut self, ctx: &egui::Context, t: &Theme, pop: &mut EventsPopup) {
+        use super::guild_menu::{item, Row};
         let Some((id, at, opened)) = pop.menu else { return };
         let Some(e) = pop.cards.iter().find(|c| c.id == Some(id)) else {
             pop.menu = None;
@@ -2567,12 +2975,27 @@ impl RustCord {
         let manage = self.store.has_perm(pop.guild, MANAGE_EVENTS)
             || (self.store.has_perm(pop.guild, CREATE_EVENTS) && e.creator.as_ref().map(|c| c.0.id) == self.store.me_id());
         let mut rows = Vec::new();
-        if manage && e.kind == 3 && !e.live {
-            rows.push(super::guild_menu::item(None, "Start Event", EventMenuAct::Start));
+        if !e.live {
+            let sub = vec![item(None, "Add to Google Calendar", EventMenuAct::Calendar(0)), item(None, "Download ICS file", EventMenuAct::Calendar(1)), item(None, "Add to Yahoo", EventMenuAct::Calendar(2)), item(None, "Add to Outlook", EventMenuAct::Calendar(3))];
+            rows.push(Row::Sub { glyph: None, label: "Add to Calendar".into(), sub: None, rows: sub });
         }
-        rows.push(super::guild_menu::item(Some(icon::LINK), "Copy Event Link", EventMenuAct::CopyLink));
-        rows.push(super::guild_menu::Row::Sep);
-        rows.push(super::guild_menu::item(Some(icon::ID), "Copy Event ID", EventMenuAct::CopyId));
+        if manage && e.kind != 1 && !e.live && may_start(e) {
+            rows.push(item(None, "Start Event", EventMenuAct::Start));
+        }
+        if manage {
+            rows.push(item(None, "Edit Event", EventMenuAct::Edit));
+        }
+        // (Ending one somewhere else is the card's End Event; a stage ends
+        // with its stage.)
+        if manage && e.live && e.kind == 2 {
+            rows.push(Row::Item { glyph: None, label: "End Event".into(), sub: None, act: EventMenuAct::End, danger: true, enabled: true });
+        }
+        if manage && !e.live {
+            rows.push(Row::Item { glyph: None, label: "Cancel Event".into(), sub: None, act: EventMenuAct::Cancel, danger: true, enabled: true });
+        }
+        rows.push(item(Some(icon::LINK), "Copy Event Link", EventMenuAct::CopyLink));
+        rows.push(Row::Sep);
+        rows.push(item(Some(icon::ID), "Copy Event ID", EventMenuAct::CopyId));
         let mut picked = None;
         let mut rects = Vec::new();
         super::guild_menu::draw_menu(ctx, t, egui::Id::new("event_more_menu"), at, &rows, 0, &mut picked, &mut rects);
@@ -2581,8 +3004,22 @@ impl RustCord {
         if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
             pop.menu = None;
         }
+        let event = self.store.guild_events(pop.guild).iter().find(|e| e.id == id).cloned();
         match picked {
             Some(EventMenuAct::Start) => pop.confirm = Some((id, true)),
+            Some(EventMenuAct::End) => pop.confirm = Some((id, false)),
+            Some(EventMenuAct::Cancel) => pop.cancel = Some(id),
+            Some(EventMenuAct::Edit) => {
+                if let Some(e) = &event {
+                    pop.detail = None;
+                    pop.create = Some(EventDraft::of(e));
+                }
+            }
+            Some(EventMenuAct::Calendar(which)) => {
+                if let Some(e) = &event {
+                    self.add_event_to_calendar(pop.guild, e, which);
+                }
+            }
             Some(EventMenuAct::CopyLink) => {
                 self.ctx.copy_text(format!("https://discord.com/events/{}/{id}", pop.guild));
                 self.toast(crate::i18n::tr("Link Copied!"), false);
@@ -2591,17 +3028,84 @@ impl RustCord {
             None => {}
         }
     }
+
+    /// Add to Calendar, as Discord web: Google's, Yahoo's or Outlook's "new
+    /// event" page in the browser with the event filled in, or an ICS file
+    /// saved where you pick.
+    fn add_event_to_calendar(&mut self, guild: Id, e: &ScheduledEvent, which: u8) {
+        let Some(start) = e.start else { return };
+        let end = e.end.unwrap_or(start);
+        let location = if e.entity_type == 3 {
+            e.location.clone()
+        } else {
+            match (e.channel_id.and_then(|c| self.store.channels.get(&c)), self.store.guilds.get(&guild)) {
+                (Some(c), Some(g)) => crate::i18n::trf("Discord: {guildName} server, {channelName}", &[("guildName", &g.guild.name), ("channelName", &Store::channel_label(c))]),
+                _ => crate::i18n::tr("Discord").to_string(),
+            }
+        };
+        let enc = discord::http::url_encode;
+        // (Discord web writes local times without a zone; UTC is the same
+        // moment for every calendar.)
+        let compact = |t: DateTime<Utc>| t.format("%Y%m%dT%H%M%SZ").to_string();
+        let dashed = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let url = match which {
+            0 => format!("https://calendar.google.com/calendar/render?text={}&dates={}%2F{}&details={}&action=TEMPLATE&location={}", enc(&e.name), compact(start), compact(end), enc(&e.description), enc(&location)),
+            2 => format!("https://calendar.yahoo.com/?v=60&title={}&st={}&et={}&desc={}&in_loc={}", enc(&e.name), compact(start), compact(end), enc(&e.description), enc(&location)),
+            3 => format!(
+                "https://outlook.live.com/calendar/0/deeplink/compose?path=%2Fcalendar%2Faction%2Fcompose&rru=addevent&startdt={}&enddt={}&subject={}&body={}&location={}&allday=false",
+                enc(&dashed(start)),
+                enc(&dashed(end)),
+                enc(&e.name),
+                enc(&e.description),
+                enc(&location)
+            ),
+            _ => {
+                let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Download ICS file")).set_file_name("discord-event.ics").save_file() else { return };
+                if let Err(err) = std::fs::write(&path, event_ics(e, start, end, &location)) {
+                    self.toast(crate::i18n::trf("Couldn't save the file: {error}", &[("error", &err)]), true);
+                }
+                return;
+            }
+        };
+        self.ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
 }
 
-/// 1024 → "1,024".
-fn group_digits(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_event_frequency_reads_back_as_itself() {
+        // A Tuesday and a Saturday, at noon local time.
+        for day in [15, 19] {
+            let start = Local.with_ymd_and_hms(2026, 12, day, 12, 0, 0).single().expect("a local noon");
+            for (repeat, _) in Repeat::options(start) {
+                let rule = repeat.rule(start);
+                assert_eq!(Repeat::of(&rule, start), repeat, "{repeat:?} on the {day}th: {rule}");
+            }
         }
-        out.push(c);
     }
-    out
+
+    #[test]
+    fn a_rule_is_shaped_as_discord_web_sends_it() {
+        let start = Local.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).single().expect("a local noon");
+        let utc = start.with_timezone(&Utc);
+        let day = utc.weekday().num_days_from_monday();
+        assert_eq!(Repeat::None.rule(start), Value::Null);
+        let weekly = Repeat::Weekly.rule(start);
+        assert_eq!((weekly["frequency"].as_u64(), weekly["interval"].as_u64()), (Some(2), Some(1)));
+        assert_eq!(weekly["by_weekday"], json!([day]));
+        assert!(weekly.get("by_n_weekday").is_none() && weekly.get("end").is_none());
+        assert!(weekly["start"].as_str().is_some_and(|s| s.ends_with(":00.000Z")));
+        let monthly = Repeat::Monthly.rule(start);
+        assert_eq!(monthly["by_weekday"], Value::Null);
+        assert_eq!(monthly["by_n_weekday"], json!([{ "n": utc.day().div_ceil(7), "day": day }]));
+        let yearly = Repeat::Yearly.rule(start);
+        assert_eq!((yearly["by_month"].clone(), yearly["by_month_day"].clone()), (json!([utc.month()]), json!([utc.day()])));
+        // Saturday: no "Every weekday".
+        let saturday = Local.with_ymd_and_hms(2026, 12, 19, 12, 0, 0).single().expect("a local noon");
+        assert!(!Repeat::options(saturday).iter().any(|(r, _)| *r == Repeat::Weekdays));
+    }
 }

@@ -24,9 +24,10 @@ use wry::{WebContext, WebView, WebViewBuilder};
 const ORIGIN: &str = "https://rustcord.localhost";
 /// The iframe's host page, as Twitch wants it named (`parent=`).
 pub const PARENT_HOST: &str = "rustcord.localhost";
-/// How long a webview nobody plays in is kept (hidden) for the next play:
-/// building one is the slow part of starting a player, but it holds memory.
-pub const KEEP_WARM: Duration = Duration::from_secs(120);
+/// How long a webview nobody plays in (or points at a play button for) is
+/// kept, hidden, for the next play: building one is the slow part of
+/// starting a player, but it holds memory and its WebView2 processes.
+pub const KEEP_WARM: Duration = Duration::from_secs(15);
 
 /// What the chat asked to play: (message, embed index).
 pub type Key = (Id, usize);
@@ -49,6 +50,8 @@ pub struct EmbedView {
     /// What is playing and in which channel; `None` while the webview only
     /// waits (hidden, on a blank page) for the next play.
     pub playing: Option<(Key, Id)>,
+    /// The channel it was made or last played in: it goes when you leave.
+    pub channel: Id,
     idle_since: Instant,
     events: Receiver<Event>,
     pub fullscreen: bool,
@@ -112,7 +115,7 @@ fn is_wrapper(url: &str) -> bool {
 
 impl EmbedView {
     /// A hidden webview showing `html`, at `b` (physical pixels).
-    fn create(parent: &impl HasWindowHandle, html: String, bg: egui::Color32, b: [i32; 4]) -> Result<Self, String> {
+    fn create(parent: &impl HasWindowHandle, channel: Id, html: String, bg: egui::Color32, b: [i32; 4]) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
         crate::linux::web_pages_available()?;
         let (send, events) = sync_channel(8);
@@ -166,12 +169,20 @@ impl EmbedView {
             builder.with_https_scheme(true)
         };
         let view = builder.build_as_child(parent).map_err(|e| crate::i18n::trf("Couldn't open the player: {e}", &[("e", &e)]))?;
-        Ok(Self { view, _context: context, html, loads: 0, playing: None, idle_since: Instant::now(), events, fullscreen: false, visible: false, placed: None })
+        Ok(Self { view, _context: context, html, loads: 0, playing: None, channel, idle_since: Instant::now(), events, fullscreen: false, visible: false, placed: None })
     }
 
-    /// A hidden webview on the blank page, made ahead of a likely click.
-    pub fn warm(parent: &impl HasWindowHandle) -> Result<Self, String> {
-        Self::create(parent, blank(), egui::Color32::BLACK, [0, 0, 640, 360])
+    /// A hidden webview on the blank page, made ahead of a likely click in
+    /// `channel`.
+    pub fn warm(parent: &impl HasWindowHandle, channel: Id) -> Result<Self, String> {
+        Self::create(parent, channel, blank(), egui::Color32::BLACK, [0, 0, 640, 360])
+    }
+
+    /// The pointer is on a play button again: keep the idle webview longer.
+    pub fn keep_warm(&mut self) {
+        if self.playing.is_none() {
+            self.idle_since = Instant::now();
+        }
     }
 
     /// Open a player for `src` (an https iframe URL), to be put over `rect`.
@@ -179,7 +190,7 @@ impl EmbedView {
         if !src.starts_with("https://") {
             return Err("This player's address isn't secure (https).".into());
         }
-        let mut v = Self::create(parent, page(src, bg), bg, physical(rect, ppp))?;
+        let mut v = Self::create(parent, channel, page(src, bg), bg, physical(rect, ppp))?;
         v.playing = Some((key, channel));
         Ok(v)
     }
@@ -192,6 +203,7 @@ impl EmbedView {
         let _ = self.view.set_background_color((bg.r(), bg.g(), bg.b(), 255));
         self.load(page(src, bg));
         self.playing = Some((key, channel));
+        self.channel = channel;
         Ok(())
     }
 

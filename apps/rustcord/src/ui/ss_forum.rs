@@ -14,7 +14,7 @@ use crate::features::{EmojiSlot, PickedEmoji, PickerTarget};
 use discord::model::{Channel, ForumTag};
 
 /// "Hide After Inactivity", in minutes.
-const ARCHIVE_CHOICES: &[(u32, &str)] = &[(60, "1 Hour"), (1440, "24 Hours"), (4320, "3 Days"), (10080, "1 Week")];
+pub(in crate::ui) const ARCHIVE_CHOICES: &[(u32, &str)] = &[(60, "1 Hour"), (1440, "24 Hours"), (4320, "3 Days"), (10080, "1 Week")];
 
 /// Tags a forum may have.
 const MAX_TAGS: usize = 20;
@@ -134,7 +134,7 @@ fn vis_radio(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: bool) -> bool 
 }
 
 /// A labelled dropdown over `choices`; `other` names a value not among them.
-pub(super) fn choice<V: PartialEq + Copy>(ui: &mut Ui, salt: &str, value: &mut V, choices: &[(V, &str)], other: impl Fn(V) -> String) {
+pub(in crate::ui) fn choice<V: PartialEq + Copy>(ui: &mut Ui, salt: &str, value: &mut V, choices: &[(V, &str)], other: impl Fn(V) -> String) {
     let shown = choices.iter().find(|(v, _)| v == value).map_or_else(|| other(*value), |(_, l)| crate::i18n::tr(l).to_string());
     crate::ui::select::Select::from_id_salt(salt).width(ui.available_width()).height(320.0).selected_text(shown).show_ui(ui, |ui| {
         for (v, l) in choices {
@@ -154,44 +154,6 @@ fn small_help(ui: &mut Ui, t: &Theme, text: &str) {
     ui.label(RichText::new(crate::i18n::tr(text)).size(12.0).color(t.text_muted));
 }
 
-/// Wraps the guidelines' selection in Markdown `marker`s (a quote marks
-/// its lines instead), as Discord's formatting bar does.
-fn format_selection(ctx: &egui::Context, text: &mut String, marker: &str, limit: usize) {
-    let id = egui::Id::new(GUIDELINES_ID);
-    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-    let chars = text.chars().count();
-    let (a, b) = state.cursor.char_range().map_or((chars, chars), |r| {
-        let (x, y) = (r.primary.index.min(chars), r.secondary.index.min(chars));
-        (x.min(y), x.max(y))
-    });
-    let byte = |s: &str, i: usize| s.char_indices().nth(i).map_or(s.len(), |(b, _)| b);
-    let (start, end) = if marker == "> " {
-        // Every line the selection touches.
-        let first = text[..byte(text, a)].rfind('\n').map_or(0, |i| i + 1);
-        let mut starts = vec![first];
-        let stop = byte(text, b);
-        starts.extend(text[first..stop].match_indices('\n').map(|(i, _)| first + i + 1));
-        if text.chars().count() + 2 * starts.len() > limit {
-            return;
-        }
-        for s in starts.iter().rev() {
-            text.insert_str(*s, "> ");
-        }
-        (a + 2, b + 2 * starts.len())
-    } else {
-        let m = marker.chars().count();
-        if chars + 2 * m > limit {
-            return;
-        }
-        text.insert_str(byte(text, b), marker);
-        text.insert_str(byte(text, a), marker);
-        (a + m, b + m)
-    };
-    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start), egui::text::CCursor::new(end))));
-    state.store(ctx, id);
-    ctx.memory_mut(|m| m.request_focus(id));
-}
-
 /// Puts `insert` at the guidelines' caret.
 fn insert_at_caret(ctx: &egui::Context, text: &mut String, insert: &str, limit: usize) {
     if text.chars().count() + insert.chars().count() > limit {
@@ -205,81 +167,6 @@ fn insert_at_caret(ctx: &egui::Context, text: &mut String, insert: &str, limit: 
     text.insert_str(byte, insert);
     state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + insert.chars().count()))));
     state.store(ctx, id);
-}
-
-/// One button of the formatting bar.
-#[derive(Clone, Copy)]
-enum Fmt {
-    Bold,
-    Italic,
-    Underline,
-    Strike,
-    Quote,
-    Code,
-    Spoiler,
-}
-
-impl Fmt {
-    fn marker(self) -> &'static str {
-        match self {
-            Fmt::Bold => "**",
-            Fmt::Italic => "*",
-            Fmt::Underline => "__",
-            Fmt::Strike => "~~",
-            Fmt::Quote => "> ",
-            Fmt::Code => "`",
-            Fmt::Spoiler => "||",
-        }
-    }
-
-    fn tip(self) -> &'static str {
-        match self {
-            Fmt::Bold => "Bold",
-            Fmt::Italic => "Italic",
-            Fmt::Underline => "Underline",
-            Fmt::Strike => "Strikethrough",
-            Fmt::Quote => "Quote",
-            Fmt::Code => "Code",
-            Fmt::Spoiler => "Spoiler",
-        }
-    }
-
-    /// Its icon, drawn into the 20 px box around `c`.
-    fn paint(self, p: &egui::Painter, c: egui::Pos2, color: Color32) {
-        let letter = |s: &str, font: FontId| p.text(c, Align2::CENTER_CENTER, s, font, color);
-        match self {
-            Fmt::Bold => {
-                letter("B", bold_font(17.0));
-            }
-            Fmt::Italic => {
-                let s = Stroke::new(2.0_f32, color);
-                p.line_segment([c + vec2(2.5, -7.0), c + vec2(-2.5, 7.0)], s);
-                p.line_segment([c + vec2(-0.5, -7.0), c + vec2(5.5, -7.0)], s);
-                p.line_segment([c + vec2(-5.5, 7.0), c + vec2(0.5, 7.0)], s);
-            }
-            Fmt::Underline => {
-                letter("U", bold_font(15.0));
-                p.line_segment([c + vec2(-6.0, 9.0), c + vec2(6.0, 9.0)], Stroke::new(2.0_f32, color));
-            }
-            Fmt::Strike => {
-                letter("S", bold_font(16.0));
-                p.line_segment([c + vec2(-7.0, 0.5), c + vec2(7.0, 0.5)], Stroke::new(2.0_f32, color));
-            }
-            Fmt::Quote => {
-                letter("\u{201C}", bold_font(26.0));
-            }
-            Fmt::Code => {
-                let s = Stroke::new(2.0_f32, color);
-                p.line_segment([c + vec2(-3.0, -5.0), c + vec2(-8.0, 0.0)], s);
-                p.line_segment([c + vec2(-8.0, 0.0), c + vec2(-3.0, 5.0)], s);
-                p.line_segment([c + vec2(3.0, -5.0), c + vec2(8.0, 0.0)], s);
-                p.line_segment([c + vec2(8.0, 0.0), c + vec2(3.0, 5.0)], s);
-            }
-            Fmt::Spoiler => {
-                super::super::paint_icon(p, Rect::from_center_size(c, vec2(20.0, 20.0)), icon::EYE_SLASH, color);
-            }
-        }
-    }
 }
 
 /// Discord's Default Reaction preview: a post card in outline with the
@@ -357,7 +244,7 @@ impl RustCord {
         let bar = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover()).0;
         ui.painter().rect_filled(bar, egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, overlay(0.2));
         let mut x = bar.left();
-        for (i, f) in [Fmt::Bold, Fmt::Italic, Fmt::Underline, Fmt::Strike, Fmt::Quote, Fmt::Code, Fmt::Spoiler].into_iter().enumerate() {
+        for (i, f) in crate::ui::format_bar::ALL.into_iter().enumerate() {
             if i == 4 {
                 // The gap between the text styles and the blocks.
                 ui.painter().vline(x + 7.0, bar.center().y - 8.0..=bar.center().y + 8.0, Stroke::new(1.0_f32, overlay(0.3)));
@@ -368,9 +255,9 @@ impl RustCord {
             if resp.hovered() {
                 ui.painter().rect_filled(r.shrink(2.0), 4.0, overlay(0.16));
             }
-            f.paint(ui.painter(), r.center(), if resp.hovered() { t.header_primary } else { t.interactive_normal });
+            super::super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), f.glyph(), if resp.hovered() { t.header_primary } else { t.interactive_normal });
             if resp.clicked() {
-                format_selection(&ctx, &mut d.topic, f.marker(), limit);
+                crate::ui::format_bar::apply(&ctx, egui::Id::new(GUIDELINES_ID), &mut d.topic, f, limit);
             }
             x += 32.0;
         }
@@ -549,7 +436,7 @@ impl RustCord {
                 .fill(t.surface_high)
                 .rounding(12.0)
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                .shadow(Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+                .shadow(crate::style::POPOUT_SHADOW)
                 .inner_margin(Margin { left: 22.0, right: 22.0, top: 22.0, bottom: 22.0 })
                 .show(ui, |ui| {
                     let w = 387.0;

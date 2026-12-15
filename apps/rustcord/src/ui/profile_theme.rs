@@ -2,12 +2,37 @@
 //! (web client module 543699, which uses chroma.js; read 2026-12-01).
 
 use eframe::egui::Color32;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+/// Appearance → "Apply theme to other users' profiles" (Discord's
+/// syncProfileThemeWithUserTheme).
+pub static SYNCED: AtomicBool = AtomicBool::new(false);
 
 /// A profile theme is drawn on Discord's dark theme when its primary colour
 /// is dark, else on the light one, whatever theme the app itself uses.
 pub fn is_dark(primary: u32) -> bool {
     let [r, g, b] = channels(primary);
     1.0 - (0.299 * r + 0.587 * g + 0.114 * b) / 255.0 > 0.5
+}
+
+/// Whether a themed profile is drawn dark: as its primary colour says, or,
+/// with "Apply theme to other users' profiles", as the app's theme is.
+pub fn draws_dark(primary: u32, app_light: bool) -> bool {
+    if SYNCED.load(Relaxed) {
+        !app_light
+    } else {
+        is_dark(primary)
+    }
+}
+
+/// Discord's --profile-gradient-overlay-color strength: 60 % black (white
+/// when light), 80 % when the profile follows your theme.
+pub fn overlay_alpha() -> f32 {
+    if SYNCED.load(Relaxed) {
+        0.8
+    } else {
+        0.6
+    }
 }
 
 /// The full profile's window colour: the two colours mixed halfway in Lab,
@@ -50,12 +75,12 @@ pub fn base_color(primary: u32, dark: bool) -> Color32 {
 /// window colour. Its gradient runs from share 0.8 at the top to 0.2 at
 /// 300 px.
 pub fn modal_shade(window: Color32, dark: bool, share: f32) -> Color32 {
-    const OVERLAY_ALPHA: f32 = 0.6;
+    let overlay = overlay_alpha();
     let bg = [window.r() as f32, window.g() as f32, window.b() as f32];
     let over = rgb_to_oklab(if dark { [0.0; 3] } else { [255.0; 3] });
     let under = rgb_to_oklab(bg);
     // CSS mixes premultiplied: each colour counts by its share and its alpha.
-    let (w_over, w_under) = (OVERLAY_ALPHA * share, 1.0 - share);
+    let (w_over, w_under) = (overlay * share, 1.0 - share);
     let alpha = w_over + w_under;
     let mixed = oklab_to_rgb(std::array::from_fn(|i| (over[i] * w_over + under[i] * w_under) / alpha));
     // Then laid over the window colour, as the browser blends: in sRGB.

@@ -9,15 +9,17 @@
 //! to know about the member (roles, timeout) comes from the store, the
 //! Members page's search results or, once per member, `GET …/members/{id}`.
 
+use super::button::Look as Btn;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::store::Store;
-use crate::style::{bold, icon, icon_font, medium, overlay, Theme};
+use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, POPOUT_SHADOW, Theme};
 use discord::model::{channel_kind, permissions, Channel, Id, User};
 use eframe::egui::{
-    self, epaint::Shadow, pos2, vec2, Align, Align2, Color32, CursorIcon, FontFamily, FontId, Frame, Key, Label, Layout, Margin, Modifiers, Order, Pos2, Rect, Response,
+    self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, Label, Layout, Margin, Modifiers, Order, Pos2, Rect, Response,
     RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
 };
+use eframe::egui::text::{LayoutJob, TextFormat};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -68,10 +70,46 @@ pub struct ModState {
     timeouts: HashMap<(Id, Id), i64>,
     /// Members already looked up this session.
     fetched: HashSet<(Id, Id)>,
+    /// Mod View, when open (mod_view.rs).
+    pub view: Option<ModView>,
+}
+
+/// Mod View: one member as a moderator sees them, beside the chat (Discord's
+/// member mod view sidebar). Drawn by mod_view.rs; what it shows comes with
+/// it as it opens and on Refresh.
+pub struct ModView {
+    pub guild: Id,
+    pub user: User,
+    /// The overview, every permission they hold, or their audit log.
+    pub panel: ModPanel,
+    /// Their member object: None until it comes, and once they've left
+    /// (`gone`).
+    pub member: Option<Value>,
+    pub gone: bool,
+    /// How they joined (`/members/supplemental`).
+    pub join: Option<Value>,
+    /// Messages, links and media they sent here (None while counting).
+    pub counts: Option<[u64; 3]>,
+    /// The search is still indexing: ask again at this time (tries so far).
+    pub recount: Option<(f64, u8)>,
+    /// Audit log entries about them (None while loading).
+    pub audit: Option<Result<Value, String>>,
+    /// Refresh's spinner turns until this time.
+    pub refreshing_until: f64,
+    /// The permissions page's search box.
+    pub perm_search: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ModPanel {
+    Info,
+    Permissions,
+    AuditLog,
 }
 
 struct Menu {
     guild: Id,
+    thread: Option<Id>,
     user: User,
     pos: Pos2,
     /// Frame it opened (the opening click doesn't close it).
@@ -84,6 +122,8 @@ struct Menu {
 enum Sub {
     Roles,
     MoveTo,
+    /// Apps' user commands.
+    Apps,
 }
 
 enum Dialog {
@@ -94,6 +134,15 @@ enum Dialog {
     Ban { guild: Id, user: User, reason: Option<usize>, other: String, history: u32, history_open: bool, error: bool },
     /// `count`: how many would go, for `days` (None while counting).
     Prune { guild: Id, days: u32, count: Option<Result<u64, String>> },
+    /// Transfer Ownership; `ack` is Discord's "I acknowledge…" box.
+    Transfer { guild: Id, user: User, ack: bool },
+    /// The code Discord emailed you to confirm the transfer (an owner
+    /// without two-factor).
+    TransferCode { guild: Id, user: User, code: String, error: Option<String> },
+    /// Discord's "verify it's you" for the transfer (an owner with
+    /// two-factor): the ticket, the ways RustCord can answer, the one picked
+    /// and what was typed. `code` is the emailed one, when there was one.
+    TransferMfa { guild: Id, user: User, code: Option<String>, ticket: String, methods: Vec<String>, kind: String, typed: String, error: Option<String> },
 }
 
 /// A request in flight and what its answer changes.
@@ -110,11 +159,16 @@ enum Op {
     Quiet(&'static str),
     PruneCount { guild: Id, days: u32 },
     Prune { guild: Id, count: u64 },
+    /// The server handed to `user` (with the emailed `code`, if any).
+    Transfer { guild: Id, user: User, code: Option<String> },
+    /// The email with the code for that (sent again with `resend`).
+    TransferCode { guild: Id, user: User, resend: bool },
 }
 
 /// A menu row that was clicked (carried out after drawing).
 #[derive(Clone, Copy)]
 enum Pick {
+    RemoveFromThread(Id),
     Profile,
     Mention,
     Message,
@@ -138,6 +192,8 @@ enum Pick {
     Kick,
     Ban,
     CopyId,
+    ModView,
+    Transfer,
 }
 
 /// The menu's rows in groups, with Discord's separators between the groups
@@ -229,7 +285,7 @@ pub(super) fn channel_pick_row(ui: &mut Ui, t: &Theme, name: &str) -> Response {
 
 /// A menu row with Discord's checkbox on the right (and, for roles, the
 /// role's colour as a dot before the label).
-fn check_row(ui: &mut Ui, t: &Theme, dot: Option<Color32>, label: &str, checked: bool, enabled: bool) -> Response {
+pub(crate) fn check_row(ui: &mut Ui, t: &Theme, dot: Option<Color32>, label: &str, checked: bool, enabled: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(34.0)), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && resp.hovered();
     if hovered {
@@ -259,36 +315,9 @@ fn check_row(ui: &mut Ui, t: &Theme, dot: Option<Color32>, label: &str, checked:
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Btn {
-    Primary,
-    Secondary,
-    Danger,
-}
-
-fn bold_font(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(crate::style::BOLD.into()))
-}
-
-/// Discord's modal button: 38 px, 8 px corners, bold label.
+/// Discord's medium button (40 px, a 16 px label).
 fn button(ui: &mut Ui, t: &Theme, kind: Btn, text: &str, enabled: bool) -> Response {
-    let fg = if kind == Btn::Secondary { t.header_primary } else { Color32::WHITE };
-    let galley = ui.painter().layout_no_wrap(tr(text).to_string(), bold_font(14.0), fg);
-    let (r, resp) = ui.allocate_exact_size(vec2((galley.size().x + 32.0).max(96.0), 38.0), if enabled { Sense::click() } else { Sense::hover() });
-    let hot = enabled && resp.hovered();
-    let fill = match kind {
-        Btn::Primary => t.accent,
-        Btn::Secondary => overlay(if hot { 0.2 } else { 0.12 }),
-        Btn::Danger => t.danger,
-    };
-    let fill = if hot && kind != Btn::Secondary { fill.gamma_multiply(0.85) } else { fill };
-    ui.painter().rect_filled(r, 8.0, if enabled { fill } else { fill.gamma_multiply(0.5) });
-    ui.painter().galley(r.center() - galley.size() / 2.0, galley, fg);
-    if enabled {
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        resp
-    }
+    super::button::Button::new(kind, text).enabled(enabled).show(ui, t)
 }
 
 /// A form label above a field ("Reason for Kick").
@@ -381,7 +410,7 @@ fn modal(ctx: &egui::Context, t: &Theme, title: &str, action: (&str, Btn, bool),
             .fill(t.surface_high)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, super::modal_border(t)))
-            .shadow(Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+            .shadow(POPOUT_SHADOW)
             .show(ui, |ui| {
                 ui.set_width(440.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -405,6 +434,162 @@ fn modal(ctx: &egui::Context, t: &Theme, title: &str, action: (&str, Btn, bool),
     ctx.move_to_top(card.response.layer_id);
     answer.cancel |= dim.inner;
     answer
+}
+
+/// Discord's help article linked from Transfer Ownership on a server with
+/// Server Monetization.
+const MONETIZED_TRANSFER_ARTICLE: &str = "https://creator-support.discord.com/hc/en-us/articles/12653663868823";
+
+/// `template` (English, translated here) laid out with each `{key}` of
+/// `parts` in its own format. Returns the job and, per part, the char index
+/// where it starts (to paint over it, or to know what was clicked).
+fn styled_sentence(template: &str, base: &TextFormat, parts: &[(&str, &str, TextFormat)], wrap: f32) -> (LayoutJob, Vec<usize>) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+    let mut starts = vec![0; parts.len()];
+    let mut rest = tr(template);
+    let mut chars = 0;
+    loop {
+        let next = parts.iter().enumerate().filter_map(|(i, (key, ..))| rest.find(&format!("{{{key}}}")).map(|at| (at, i))).min();
+        let Some((at, i)) = next else { break };
+        job.append(&rest[..at], 0.0, base.clone());
+        chars += rest[..at].chars().count();
+        starts[i] = chars;
+        let (key, text, format) = &parts[i];
+        job.append(text, 0.0, format.clone());
+        chars += text.chars().count();
+        rest = &rest[at + key.len() + 2..];
+    }
+    job.append(rest, 0.0, base.clone());
+    (job, starts)
+}
+
+/// "This will transfer ownership of [icon] Server to user. This cannot be
+/// undone!", with Discord's AKA tag and nickname when they have one here.
+fn transfer_sentence(ui: &mut Ui, t: &Theme, guild: &str, icon_url: Option<String>, tag: &str, nick: Option<&str>) {
+    let base = TextFormat { font_id: FontId::proportional(14.0), color: t.text_normal, line_height: Some(18.0), ..Default::default() };
+    let strong = TextFormat { font_id: bold_font(14.0), color: t.header_primary, ..base.clone() };
+    // A space widened for the server's 16 px icon, before its name.
+    let gap = TextFormat { extra_letter_spacing: 16.0, ..base.clone() };
+    let aka = TextFormat { font_id: bold_font(12.0), color: t.header_primary, background: overlay(0.12), ..base.clone() };
+    let guild_text = format!(" {guild}");
+    let mut parts = vec![("guild", guild_text.as_str(), strong.clone()), ("user", tag, strong.clone())];
+    let nick_text = nick.map(|n| format!(" {} {n}", tr("AKA")));
+    let template = match &nick_text {
+        Some(n) => {
+            parts.push(("nick", n.as_str(), base.clone()));
+            "This will transfer ownership of {guild} to {user}, {nick}. This cannot be undone!"
+        }
+        None => "This will transfer ownership of {guild} to {user}. This cannot be undone!",
+    };
+    let (mut job, starts) = styled_sentence(template, &base, &parts, ui.available_width());
+    // The icon's gap is the guild part's first char; the AKA tag the nick's first word.
+    let byte_of = |job: &LayoutJob, ch: usize| job.text.char_indices().nth(ch).map_or(job.text.len(), |(b, _)| b);
+    let gap_at = byte_of(&job, starts[0]);
+    split_section(&mut job, gap_at, gap_at + 1, gap);
+    if let Some(n) = &nick_text {
+        let at = byte_of(&job, starts[2]) + 1;
+        split_section(&mut job, at, at + n.len() - 1 - n.split_whitespace().last().map_or(0, |w| w.len() + 1), aka);
+    }
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    let p = galley.pos_from_ccursor(egui::text::CCursor::new(starts[0]));
+    let icon = Rect::from_min_size(pos2(r.left() + p.min.x + 2.0, r.top() + p.center().y - 8.0), vec2(16.0, 16.0));
+    ui.painter().galley(r.min, galley, t.text_normal);
+    super::paint_avatar(ui, icon, icon_url, guild);
+}
+
+/// Give `job.text[from..to]` its own format (it must lie inside one section).
+fn split_section(job: &mut LayoutJob, from: usize, to: usize, format: TextFormat) {
+    let Some(i) = job.sections.iter().position(|s| s.byte_range.start <= from && to <= s.byte_range.end) else { return };
+    let s = job.sections.remove(i);
+    let mut put = Vec::new();
+    if s.byte_range.start < from {
+        put.push(egui::text::LayoutSection { byte_range: s.byte_range.start..from, ..s.clone() });
+    }
+    put.push(egui::text::LayoutSection { leading_space: 0.0, byte_range: from..to, format });
+    if to < s.byte_range.end {
+        put.push(egui::text::LayoutSection { leading_space: 0.0, byte_range: to..s.byte_range.end, ..s });
+    }
+    for (k, p) in put.into_iter().enumerate() {
+        job.sections.insert(i + k, p);
+    }
+}
+
+/// Discord's checkbox with "I acknowledge that by transferring ownership of
+/// this server to user, it officially belongs to them." Returns a click.
+fn acknowledge_row(ui: &mut Ui, t: &Theme, tag: &str, on: bool, enabled: bool) -> bool {
+    let base = TextFormat { font_id: FontId::proportional(14.0), color: if enabled { t.text_normal } else { t.text_muted }, line_height: Some(18.0), ..Default::default() };
+    let strong = TextFormat { font_id: bold_font(14.0), ..base.clone() };
+    let template = "I acknowledge that by transferring ownership of this server to {user}, it officially belongs to them.";
+    let (job, _) = styled_sentence(template, &base, &[("user", tag, strong)], ui.available_width() - 32.0);
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let height = galley.size().y.max(20.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), if enabled { Sense::click() } else { Sense::hover() });
+    let b = Rect::from_min_size(pos2(r.left(), r.top() + (18.0 - 20.0f32).max(0.0)), vec2(20.0, 20.0));
+    let brand = if enabled { t.accent } else { t.accent.gamma_multiply(0.5) };
+    if on {
+        ui.painter().rect_filled(b, 4.0, brand);
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), Color32::WHITE);
+    } else {
+        let edge = if enabled && resp.hovered() { t.header_primary } else { t.interactive_normal };
+        ui.painter().rect_stroke(b.shrink(0.75), 4.0, Stroke::new(1.5_f32, if enabled { edge } else { t.text_muted }));
+    }
+    ui.painter().galley(pos2(r.left() + 32.0, r.top() + 1.0), galley, t.text_normal);
+    enabled && resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Discord's inline notice (info blue, or warning yellow) with one link in
+/// its text: `template` has `{link}` where `link` goes, opening `url`.
+fn transfer_notice(ui: &mut Ui, t: &Theme, warning: bool, template: &str, link: &str, url: &str) {
+    let (r, g, b) = if warning { (240, 178, 50) } else { (88, 101, 242) };
+    Frame::none()
+        .fill(crate::style::rgba(r, g, b, 20))
+        .stroke(Stroke::new(1.0_f32, crate::style::rgba(r, g, b, 82)))
+        .rounding(8.0)
+        .inner_margin(Margin { left: 12.0 + 16.0 + 12.0, right: 12.0, top: 12.0, bottom: 12.0 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let base = TextFormat { font_id: FontId::proportional(14.0), color: t.header_primary, line_height: Some(18.0), ..Default::default() };
+            let linked = TextFormat { color: t.text_link, ..base.clone() };
+            let link_text = tr(link);
+            let (job, starts) = styled_sentence(template, &base, &[("link", link_text, linked)], ui.available_width());
+            let galley = ui.fonts(|f| f.layout_job(job));
+            let (area, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+            // The icon in the margin, on the first line.
+            let c = pos2(area.left() - 20.0, area.top() + 9.0);
+            let colour = Color32::from_rgb(r, g, b);
+            if warning {
+                let tri = vec![pos2(c.x, c.y - 7.0), pos2(c.x + 8.0, c.y + 6.5), pos2(c.x - 8.0, c.y + 6.5)];
+                ui.painter().add(egui::Shape::convex_polygon(tri, colour, Stroke::NONE));
+                ui.painter().text(pos2(c.x, c.y + 1.5), Align2::CENTER_CENTER, "!", bold_font(10.0), Color32::from_rgb(40, 30, 0));
+            } else {
+                ui.painter().circle_filled(c, 8.0, colour);
+                ui.painter().text(c, Align2::CENTER_CENTER, "i", bold_font(11.0), Color32::WHITE);
+            }
+            let range = starts[0]..starts[0] + link_text.chars().count();
+            let at = resp.hover_pos().map(|p| galley.cursor_from_pos(p - area.min).ccursor.index);
+            let on_link = at.is_some_and(|i| range.contains(&i));
+            ui.painter().galley(area.min, galley, t.header_primary);
+            if on_link {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                if resp.clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+        });
+}
+
+/// [`text_box`]'s look for one line that may be a password.
+fn secret_box(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, secret: bool) -> Response {
+    let focused = ui.memory(|m| m.has_focus(id));
+    Frame::none()
+        .fill(t.input_bg)
+        .rounding(8.0)
+        .stroke(Stroke::new(1.0_f32, if focused { t.text_link } else { overlay(0.2) }))
+        .inner_margin(Margin::symmetric(12.0, 10.0))
+        .show(ui, |ui| ui.add(TextEdit::singleline(text).id(id).password(secret).frame(false).char_limit(128).desired_width(ui.available_width()).font(FontId::proportional(15.0)).text_color(t.text_normal)))
+        .inner
 }
 
 /// Unix seconds from Discord's ISO-8601 time (None for null / unparsable).
@@ -437,7 +622,14 @@ impl RustCord {
         }
         self.context_menu = None;
         self.voice_ui.menu = None;
-        self.moderation.menu = Some(Menu { guild, user, pos, opened: self.ctx.cumulative_pass_nr(), sub: None });
+        self.moderation.menu = Some(Menu { guild, user, pos, thread: None, opened: self.ctx.cumulative_pass_nr(), sub: None });
+    }
+
+    pub(super) fn thread_member_menu(&mut self, guild: Id, thread: Id, user: User, pos: Pos2) {
+        self.open_member_menu(guild, user, pos);
+        if let Some(menu) = &mut self.moderation.menu {
+            menu.thread = Some(thread);
+        }
     }
 
     /// Chat: a right-click on a server message's author (avatar or name)
@@ -453,6 +645,29 @@ impl RustCord {
         let days = 7;
         self.moderation.dialog = Some(Dialog::Prune { guild, days, count: None });
         self.mod_send(Op::PruneCount { guild, days }, Method::GET, format!("/guilds/{guild}/prune?days={days}"), None, "");
+    }
+
+    /// /kick, /ban and /timeout: the same requests as their dialogs,
+    /// answered the same way (`delete_seconds` of their messages go with a
+    /// ban; `secs` is the timeout's length).
+    pub fn mod_command(&mut self, guild: Id, user: Id, cmd: &str, secs: i64, reason: &str) {
+        let name = self.store.users.get(&user).map_or_else(|| user.to_string(), |u| u.display_name().to_string());
+        let member = format!("/guilds/{guild}/members/{user}");
+        match cmd {
+            "kick" => self.mod_send(Op::Kick { guild, user, name }, Method::DELETE, member, None, reason),
+            "ban" => self.mod_send(Op::Ban { guild, user, name }, Method::PUT, format!("/guilds/{guild}/bans/{user}"), Some(json!({ "delete_message_seconds": secs })), reason),
+            "timeout" => {
+                let until = now_unix() + secs;
+                let iso = chrono::DateTime::from_timestamp(until, 0).map(|d| d.to_rfc3339()).unwrap_or_default();
+                self.mod_send(Op::Timeout { guild, user, until: Some(until), name }, Method::PATCH, member, Some(json!({ "communication_disabled_until": iso })), reason);
+            }
+            _ => {}
+        }
+    }
+
+    /// A moderation dialog (kick, ban, timeout…) is up.
+    pub(crate) fn mod_dialog_open(&self) -> bool {
+        self.moderation.dialog.is_some()
     }
 
     /// The member menu and the open dialog (called once per frame).
@@ -475,6 +690,35 @@ impl RustCord {
         let tag = format!("mod:{}", self.moderation.seq);
         self.api_reason(&tag, method, path, body, reason);
         self.moderation.pending.push((tag, op));
+    }
+
+    /// [`Self::mod_send`] for a change Discord may want verified first.
+    fn mod_send_verified(&mut self, op: Op, method: Method, path: String, body: Option<Value>, mfa: Option<(String, String, String)>) {
+        self.moderation.seq += 1;
+        let tag = format!("mod:{}", self.moderation.seq);
+        self.api_verified(&tag, method, path, body, mfa);
+        self.moderation.pending.push((tag, op));
+    }
+
+    /// Transfer Ownership as Discord web does it: with two-factor (or no
+    /// email to send a code to) the PATCH goes at once, and Discord asks for
+    /// the second factor; otherwise an emailed code comes first.
+    fn mod_transfer(&mut self, guild: Id, user: User) {
+        if self.store.account_mfa || self.store.account_email.is_none() {
+            self.mod_transfer_send(guild, user, None, None);
+        } else {
+            self.mod_send_verified(Op::TransferCode { guild, user, resend: false }, Method::PUT, format!("/guilds/{guild}/pincode"), None, None);
+        }
+    }
+
+    fn mod_transfer_send(&mut self, guild: Id, user: User, code: Option<String>, mfa: Option<(String, String, String)>) {
+        let body = json!({ "owner_id": user.id.to_string(), "code": code });
+        self.mod_send_verified(Op::Transfer { guild, user, code }, Method::PATCH, format!("/guilds/{guild}"), Some(body), mfa);
+    }
+
+    /// A transfer request is on its way (the dialog's button waits).
+    fn mod_transfer_busy(&self) -> bool {
+        self.moderation.pending.iter().any(|(_, op)| matches!(op, Op::Transfer { .. } | Op::TransferCode { .. }))
     }
 
     fn mod_poll(&mut self) {
@@ -521,10 +765,12 @@ impl RustCord {
                 self.toast(text, false);
             }
             Op::Kick { guild, user, name } => {
+                self.mod_view_left(guild, user);
                 self.mod_drop_from_search(guild, user);
                 self.toast(trf("Kicked {name}", &[("name", &name)]), false);
             }
             Op::Ban { guild, user, name } => {
+                self.mod_view_left(guild, user);
                 self.mod_drop_from_search(guild, user);
                 // Bans page: fetched again when it next shows.
                 self.api_results.remove(&format!("ss:bans:{guild}"));
@@ -543,12 +789,44 @@ impl RustCord {
                 self.api_results.remove(&member_search_tag(guild));
                 self.toast(trf(if count == 1 { "Pruned {count} member" } else { "Pruned {count} members" }, &[("count", &count)]), false);
             }
+            Op::Transfer { guild, user, code } => {
+                if let Some(mfa) = v.get("__mfa") {
+                    // The ways RustCord can answer (a security key or a texted code needs discord.com).
+                    let methods: Vec<String> = mfa["methods"].as_array().into_iter().flatten().filter_map(|m| m["type"].as_str()).filter(|k| matches!(*k, "totp" | "password" | "backup")).map(String::from).collect();
+                    let Some(kind) = methods.first().cloned() else {
+                        self.moderation.dialog = None;
+                        self.toast(tr("Discord wants a security key or a texted code for this, which Discord Obsidian can't do: make this change on discord.com."), true);
+                        return;
+                    };
+                    let ticket = mfa["ticket"].as_str().unwrap_or_default().to_string();
+                    self.moderation.dialog = Some(Dialog::TransferMfa { guild, user, code, ticket, methods, kind, typed: String::new(), error: None });
+                    return;
+                }
+                // Discord closes the dialogs and Server Settings; the crown
+                // moves now (GUILD_UPDATE says the same a moment later).
+                self.moderation.dialog = None;
+                if let Some(gs) = self.store.guilds.get_mut(&guild) {
+                    gs.guild.owner_id = Some(user.id);
+                }
+                self.close_server_settings();
+            }
+            Op::TransferCode { guild, user, resend } => {
+                if resend {
+                    self.toast(tr("Verification code sent."), false);
+                } else {
+                    self.moderation.dialog = Some(Dialog::TransferCode { guild, user, code: String::new(), error: None });
+                }
+            }
         }
     }
 
     fn mod_failed(&mut self, op: Op, e: String) {
         let what = match op {
-            Op::Fetch { .. } => {
+            Op::Fetch { guild } => {
+                // Mod View: no member object, so they aren't in the server.
+                if let Some(v) = self.moderation.view.as_mut().filter(|v| v.guild == guild && v.member.is_none()) {
+                    v.gone = true;
+                }
                 log::debug!("member lookup failed: {e}");
                 return;
             }
@@ -581,6 +859,24 @@ impl RustCord {
                 return;
             }
             Op::Prune { .. } => "prune members",
+            Op::Transfer { .. } => match self.moderation.dialog.as_mut() {
+                // Told in the dialog that asked; a refused verification needs a fresh one.
+                Some(Dialog::TransferCode { error, .. }) => {
+                    *error = Some(e);
+                    return;
+                }
+                Some(Dialog::TransferMfa { error, typed, .. }) => {
+                    *error = Some(e);
+                    typed.clear();
+                    return;
+                }
+                _ => "transfer ownership",
+            },
+            Op::TransferCode { resend: true, .. } => {
+                self.toast(e, true);
+                return;
+            }
+            Op::TransferCode { .. } => "send the verification code",
         };
         self.toast(trf("Couldn't {what}: {e}", &[("what", &tr(what)), ("e", &e)]), true);
     }
@@ -589,6 +885,9 @@ impl RustCord {
     fn mod_remember(&mut self, guild: Id, m: &Value) {
         let Some(user) = Id::from_value(&m["user"]["id"]) else { return };
         self.store.remember_member(guild, m);
+        if let Some(v) = self.moderation.view.as_mut().filter(|v| v.guild == guild && v.user.id == user) {
+            v.member = Some(m.clone());
+        }
         match unix_of(&m["communication_disabled_until"]) {
             Some(t) => self.moderation.timeouts.insert((guild, user), t),
             None => self.moderation.timeouts.remove(&(guild, user)),
@@ -596,9 +895,81 @@ impl RustCord {
     }
 
     /// Someone's member object in the Members page's search results.
-    fn member_search_hit(&self, guild: Id, user: Id) -> Option<&Value> {
+    pub(crate) fn member_search_hit(&self, guild: Id, user: Id) -> Option<&Value> {
         let Some(Ok(v)) = self.api_result(&member_search_tag(guild)) else { return None };
         v["members"].as_array()?.iter().map(|e| &e["member"]).find(|m| Id::from_value(&m["user"]["id"]) == Some(user))
+    }
+
+    /// Kicked or banned while Mod View shows them: its member parts go, as
+    /// Discord's do.
+    fn mod_view_left(&mut self, guild: Id, user: Id) {
+        if let Some(v) = self.moderation.view.as_mut().filter(|v| v.guild == guild && v.user.id == user) {
+            v.member = None;
+            v.gone = true;
+        }
+    }
+
+    /// Mod View: ask for the member object (their roles, timeout, join date).
+    pub(crate) fn mod_view_fetch(&mut self, guild: Id, user: Id) {
+        self.moderation.fetched.insert((guild, user));
+        self.mod_send(Op::Fetch { guild }, Method::GET, format!("/guilds/{guild}/members/{user}"), None, "");
+    }
+
+    /// What you may do to `user` in `guild`: (kick, ban, time out, timed out
+    /// now), by the same rules as the member menu.
+    pub(crate) fn mod_abilities(&self, guild: Id, user: &User) -> (bool, bool, bool, bool) {
+        let perms = self.store.guild_perms(guild);
+        let outranks = self.mod_outranks(guild, user.id);
+        let timed_out = self.moderation.timeouts.get(&(guild, user.id)).is_some_and(|until| *until > now_unix());
+        (
+            perms & KICK_MEMBERS != 0 && outranks,
+            perms & BAN_MEMBERS != 0 && outranks && !user.bot,
+            perms & MODERATE_MEMBERS != 0 && outranks && !self.mod_is_admin(guild, user.id),
+            timed_out,
+        )
+    }
+
+    /// When `user`'s timeout in `guild` ends (unix seconds), if they're in one.
+    pub(crate) fn mod_timeout_until(&self, guild: Id, user: Id) -> Option<i64> {
+        self.moderation.timeouts.get(&(guild, user)).copied().filter(|until| *until > now_unix())
+    }
+
+    /// Mod View's Kick, Ban and Timeout buttons: the member menu's dialogs
+    /// (Remove Timeout straight away, as the menu's row does).
+    pub(crate) fn mod_view_action(&mut self, guild: Id, user: User, action: &str) {
+        let uid = user.id;
+        match action {
+            "kick" => self.moderation.dialog = Some(Dialog::Kick { guild, user, reason: String::new() }),
+            "ban" => self.moderation.dialog = Some(Dialog::Ban { guild, user, reason: None, other: String::new(), history: 3600, history_open: false, error: false }),
+            "timeout" => self.moderation.dialog = Some(Dialog::Timeout { guild, user, secs: 60, reason: String::new() }),
+            "untimeout" => {
+                let op = Op::Timeout { guild, user: uid, until: None, name: user.display_name().to_string() };
+                self.mod_send(op, Method::PATCH, format!("/guilds/{guild}/members/{uid}"), Some(json!({ "communication_disabled_until": null })), "");
+            }
+            _ => {}
+        }
+    }
+
+    /// Give `user` a role (or take it), shown at once and put back if Discord
+    /// says no: the member menu's Roles rows.
+    pub(crate) fn mod_set_role(&mut self, guild: Id, user: Id, role: Id, add: bool) {
+        // Shown at once; put back if Discord says no. (Only on a member
+        // RustCord has: a made-up one with just this role would hide
+        // their nick and other roles until Discord sends them.)
+        if let Some(m) = self.store.members.get_mut(&(guild, user)) {
+            m.roles.retain(|r| *r != role);
+            if add {
+                m.roles.push(role);
+            }
+        }
+        let method = if add { Method::PUT } else { Method::DELETE };
+        self.mod_send(Op::Role { guild, user, role, add }, method, format!("/guilds/{guild}/members/{user}/roles/{role}"), None, "");
+    }
+
+    /// Whether the role hierarchy lets you hand out `role` (managed roles and
+    /// ones not below your highest never).
+    pub(crate) fn mod_can_give(&self, guild: Id, role: &discord::model::Role) -> bool {
+        role.id != guild && !role.managed && (role.position as i64) < self.store.my_top_role(guild) && self.store.has_perm(guild, permissions::MANAGE_ROLES)
     }
 
     /// Change someone's member object in the Members page's search results.
@@ -660,6 +1031,7 @@ impl RustCord {
 
     fn member_menu_ui(&mut self, ctx: &egui::Context) {
         let Some(menu) = self.moderation.menu.as_ref() else { return };
+        let thread = menu.thread;
         let (g, user, pos, opened, open_sub) = (menu.guild, menu.user.clone(), menu.pos, menu.opened, menu.sub);
         if !self.store.guilds.contains_key(&g) {
             self.moderation.menu = None;
@@ -695,6 +1067,8 @@ impl RustCord {
         let deaf = self.self_deaf;
         let gs = &self.store.guilds[&g];
         let has_roles = gs.guild.roles.iter().any(|r| r.id != g);
+        // Discord: only the owner, to anyone but a bot.
+        let can_transfer = me.is_some() && gs.guild.owner_id == me && !is_me && !user.bot;
         // The Roles submenu: every role but @everyone, highest first; the ones
         // you can't hand out (managed, or not below your top role) greyed.
         let role_rows: Vec<(Id, String, u32, bool, bool)> = if open_sub.is_some_and(|(s, _)| s == Sub::Roles) {
@@ -707,9 +1081,13 @@ impl RustCord {
             Vec::new()
         };
 
+        // "Apps" ▸ runs an app's user command in the chat you're in.
+        let apps_channel = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|c| c.guild_id == Some(g) && channel_kind::is_text(c.kind) && c.kind != channel_kind::GUILD_MEDIA));
+        let app_commands = (apps_channel.is_some() && open_sub.is_some_and(|(s, _)| s == Sub::Apps)).then(|| self.context_commands(apps_channel.unwrap_or(g), super::context_apps::USER_COMMAND));
         let mut rows = Rows { t: &t, pick: None, other_hovered: false, any: false, new_group: false };
         let mut roles_row: Option<Response> = None;
         let mut move_to_row: Option<Response> = None;
+        let mut apps_row: Option<Response> = None;
         let area = egui::Area::new(egui::Id::new("member_menu")).order(Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
             super::ctx_menu_frame(&t).show(ui, |ui| {
                 ui.set_width(MENU_W - 16.0);
@@ -752,6 +1130,9 @@ impl RustCord {
                     }
                 }
                 rows.group();
+                if apps_channel.is_some() {
+                    apps_row = Some(rows.submenu(ui, "Apps", open_sub.is_some_and(|(s, _)| s == Sub::Apps)));
+                }
                 if can_nick {
                     rows.item(ui, None, "Change Nickname", false, Pick::Nickname);
                 }
@@ -778,6 +1159,12 @@ impl RustCord {
                     }
                 }
                 rows.group();
+                if self.can_mod_view(g) {
+                    rows.item(ui, None, "Open in Mod View", false, Pick::ModView);
+                }
+                if let Some(ch) = thread.filter(|&ch| self.can_remove_thread_member(ch, uid)) {
+                    rows.item(ui, None, if self.is_post(ch) { "Remove from Post" } else { "Remove from Thread" }, true, Pick::RemoveFromThread(ch));
+                }
                 if can_timeout {
                     if timed_out {
                         rows.item(ui, None, &trf("Remove timeout from {name}", &[("name", &name)]), true, Pick::RemoveTimeout);
@@ -792,6 +1179,10 @@ impl RustCord {
                 if has(BAN_MEMBERS) && outranks && !user.bot {
                     rows.item(ui, None, &trf("Ban {name}", &[("name", &name)]), true, Pick::Ban);
                 }
+                if can_transfer {
+                    rows.group();
+                    rows.item(ui, None, "Transfer Ownership", true, Pick::Transfer);
+                }
                 rows.group();
                 rows.item(ui, Some(icon::ID), "Copy User ID", false, Pick::CopyId);
             });
@@ -802,7 +1193,7 @@ impl RustCord {
 
         // A submenu opens on hover and stays until another row is.
         let mut sub_at = open_sub;
-        for (which, row) in [(Sub::Roles, &roles_row), (Sub::MoveTo, &move_to_row)] {
+        for (which, row) in [(Sub::Roles, &roles_row), (Sub::MoveTo, &move_to_row), (Sub::Apps, &apps_row)] {
             if let Some(r) = row.as_ref().filter(|r| r.hovered() || r.clicked()) {
                 sub_at = Some((which, r.rect.top()));
             }
@@ -818,8 +1209,22 @@ impl RustCord {
         let filled = |s: Sub| match s {
             Sub::Roles => !role_rows.is_empty(),
             Sub::MoveTo => !move_rows.is_empty(),
+            Sub::Apps => app_commands.is_some(),
         };
-        if let Some((which, top)) = sub_at.filter(|(s, _)| filled(*s)) {
+        // Apps: Discord's own menus (an app's commands in a submenu of its own).
+        let mut apps_rects = Vec::new();
+        let mut app_command = None;
+        if let (Some((Sub::Apps, top)), Some(commands)) = (sub_at, app_commands.as_ref()) {
+            // Opening now: no app's submenu is open yet.
+            if open_sub.is_none_or(|(s, _)| s != Sub::Apps) {
+                ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
+            }
+            let at = pos2(main_rect.right() + 8.0, top - 9.0);
+            app_command = super::context_apps::apps_menu(ctx, &t, egui::Id::new("member_menu_apps"), at, commands, &mut apps_rects);
+        } else if open_sub.is_some_and(|(s, _)| s == Sub::Apps) {
+            ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
+        }
+        if let Some((which, top)) = sub_at.filter(|(s, _)| *s != Sub::Apps && filled(*s)) {
             let right = main_rect.right() - 4.0 + SUB_W <= ctx.screen_rect().right();
             let (pivot, at) = if right { (Align2::LEFT_TOP, pos2(main_rect.right() - 4.0, top - 9.0)) } else { (Align2::RIGHT_TOP, pos2(main_rect.left() + 4.0, top - 9.0)) };
             let sub = egui::Area::new(egui::Id::new(("member_menu_sub", which == Sub::Roles))).order(Order::Foreground).pivot(pivot).fixed_pos(at).constrain(true).show(ctx, |ui| {
@@ -851,7 +1256,7 @@ impl RustCord {
 
         // Click elsewhere or Escape closes it.
         let frame = ctx.cumulative_pass_nr();
-        let inside = |p: Pos2| main_rect.contains(p) || sub_rect.is_some_and(|r| r.contains(p));
+        let inside = |p: Pos2| main_rect.contains(p) || sub_rect.is_some_and(|r| r.contains(p)) || apps_rects.iter().any(|r| r.contains(p));
         let outside = frame > opened && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !inside(p)));
         let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if let Some(m) = self.moderation.menu.as_mut() {
@@ -859,8 +1264,12 @@ impl RustCord {
         }
         // Volume, mute and role ticks keep the menu open, like Discord's.
         let keep = matches!(pick, Some(Pick::Volume(..) | Pick::StreamVolume(..) | Pick::LocalMute | Pick::SoundboardMute | Pick::DisableVideo | Pick::Role(..) | Pick::ServerMute(_) | Pick::ServerDeaf(_) | Pick::SelfDeafen));
-        if outside || escape || (pick.is_some() && !keep) {
+        if outside || escape || (pick.is_some() && !keep) || app_command.is_some() {
             self.moderation.menu = None;
+        }
+        if let (Some(cmd), Some(ch)) = (app_command, apps_channel) {
+            ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
+            self.run_context_command(ch, &cmd, uid);
         }
         if let Some(p) = pick {
             self.mod_pick(p, g, user, pos);
@@ -924,16 +1333,7 @@ impl RustCord {
                 self.moderation.dialog = Some(Dialog::Nickname { guild: g, user, nick });
             }
             Pick::Block(on) => self.set_blocked(uid, on),
-            Pick::Role(role, add) => {
-                // Shown at once; put back if Discord says no.
-                let m = self.store.members.entry((g, uid)).or_default();
-                m.roles.retain(|r| *r != role);
-                if add {
-                    m.roles.push(role);
-                }
-                let method = if add { Method::PUT } else { Method::DELETE };
-                self.mod_send(Op::Role { guild: g, user: uid, role, add }, method, format!("{member}/roles/{role}"), None, "");
-            }
+            Pick::Role(role, add) => self.mod_set_role(g, uid, role, add),
             Pick::ServerMute(on) => self.mod_send(Op::Quiet("change their server mute"), Method::PATCH, member, Some(json!({ "mute": on })), ""),
             Pick::ServerDeaf(on) => self.mod_send(Op::Quiet("change their server deafen"), Method::PATCH, member, Some(json!({ "deaf": on })), ""),
             Pick::Disconnect => {
@@ -949,9 +1349,12 @@ impl RustCord {
                 let op = Op::Timeout { guild: g, user: uid, until: None, name };
                 self.mod_send(op, Method::PATCH, member, Some(json!({ "communication_disabled_until": null })), "");
             }
+            Pick::RemoveFromThread(ch) => self.remove_thread_member(ch, uid),
             Pick::Kick => self.moderation.dialog = Some(Dialog::Kick { guild: g, user, reason: String::new() }),
             Pick::Ban => self.moderation.dialog = Some(Dialog::Ban { guild: g, user, reason: None, other: String::new(), history: 3600, history_open: false, error: false }),
             Pick::CopyId => self.ctx.copy_text(uid.to_string()),
+            Pick::ModView => self.open_mod_view(g, user),
+            Pick::Transfer => self.moderation.dialog = Some(Dialog::Transfer { guild: g, user, ack: false }),
         }
     }
 
@@ -965,6 +1368,11 @@ impl RustCord {
         // What the action button sends: (op, method, path, body, audit-log reason).
         let mut send: Option<(Op, Method, String, Option<Value>, String)> = None;
         let mut recount: Option<(Id, u32)> = None;
+        // Transfer Ownership: start it, send it (code, verification), or email the code again.
+        let mut transfer_start: Option<(Id, User)> = None;
+        let mut transfer_send: Option<(Id, User, Option<String>, Option<(String, String, String)>)> = None;
+        let mut transfer_resend: Option<(Id, User)> = None;
+        let busy = self.mod_transfer_busy();
         match &mut dialog {
             Dialog::Nickname { guild, user, nick } => {
                 let (g, uid) = (*guild, user.id);
@@ -994,7 +1402,7 @@ impl RustCord {
             Dialog::Timeout { guild, user, secs, reason } => {
                 let (g, uid) = (*guild, user.id);
                 let name = user.display_name().to_string();
-                let a = modal(ctx, &t, &trf("Timeout {name}", &[("name", &name)]), ("Timeout", Btn::Danger, true), |ui| {
+                let a = modal(ctx, &t, &trf("Timeout {name}", &[("name", &name)]), ("Timeout", Btn::Critical, true), |ui| {
                     let text = tr("Members in timeout can't send messages, react or join voice and Stage channels until it ends.");
                     ui.add(Label::new(RichText::new(text).size(15.0).color(t.text_normal)).wrap());
                     ui.add_space(20.0);
@@ -1017,7 +1425,7 @@ impl RustCord {
             Dialog::Kick { guild, user, reason } => {
                 let (g, uid) = (*guild, user.id);
                 let name = user.display_name().to_string();
-                let a = modal(ctx, &t, &trf("Kick {name} from Server", &[("name", &name)]), ("Kick", Btn::Danger, true), |ui| {
+                let a = modal(ctx, &t, &trf("Kick {name} from Server", &[("name", &name)]), ("Kick", Btn::Critical, true), |ui| {
                     let text = trf("Are you sure you want to kick {name} from the server? They will be able to re-join again with a new invite.", &[("name", &name)]);
                     ui.add(Label::new(RichText::new(text).size(15.0).color(t.text_normal)).wrap());
                     ui.add_space(20.0);
@@ -1032,7 +1440,7 @@ impl RustCord {
             Dialog::Ban { guild, user, reason, other, history, history_open, error } => {
                 let (g, uid) = (*guild, user.id);
                 let mut field: Option<Rect> = None;
-                let a = modal(ctx, &t, &trf("Ban @{name}?", &[("name", &user.username)]), ("Ban", Btn::Danger, true), |ui| {
+                let a = modal(ctx, &t, &trf("Ban @{name}?", &[("name", &user.username)]), ("Ban", Btn::Critical, true), |ui| {
                     label(ui, &t, "Reason for Ban");
                     for (i, text) in BAN_REASONS.iter().enumerate() {
                         if radio_row(ui, &t, text, *reason == Some(i)) {
@@ -1106,7 +1514,7 @@ impl RustCord {
                     Some(Ok(n)) => Some(*n),
                     _ => None,
                 };
-                let a = modal(ctx, &t, "Prune Members", ("Prune", Btn::Danger, n.is_some_and(|n| n > 0)), |ui| {
+                let a = modal(ctx, &t, "Prune Members", ("Prune", Btn::Critical, n.is_some_and(|n| n > 0)), |ui| {
                     label(ui, &t, "Last seen");
                     let choices = PRUNE_DAYS.map(|d| (d, if d == 1 { "1 day" } else if d == 7 { "7 days" } else { "30 days" }));
                     if let Some(d) = pills(ui, &t, &choices, *days) {
@@ -1136,6 +1544,134 @@ impl RustCord {
                     send = Some((Op::Prune { guild: g, count: n }, Method::POST, format!("/guilds/{g}/prune"), Some(body), String::new()));
                 }
             }
+            Dialog::Transfer { guild, user, ack } => match self.store.guilds.get(guild) {
+                None => close = true,
+                Some(gs) => {
+                    let g = *guild;
+                    let name = gs.guild.name.clone();
+                    let icon_url = gs.guild.icon_url(32);
+                    // Discord: Partnered and Verified servers go through support (the box stays off).
+                    let programme = gs.guild.has_feature("VERIFIED") || gs.guild.has_feature("PARTNERED");
+                    let monetized = gs.guild.has_feature("CREATOR_MONETIZABLE") || gs.guild.has_feature("CREATOR_MONETIZABLE_PROVISIONAL");
+                    let nick = self.store.nick_in(Some(g), None, user.id);
+                    let me = self.store.me.clone();
+                    let tag = super::mentions::user_tag(user);
+                    let a = modal(ctx, &t, "Transfer Ownership", ("Transfer Ownership", Btn::Critical, *ack && !programme), |ui| {
+                        transfer_sentence(ui, &t, &name, icon_url, &tag, nick.as_deref());
+                        ui.add_space(16.0);
+                        // Your avatar and theirs, side by side, an arrow between.
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
+                        let from = Rect::from_center_size(pos2(r.center().x - 64.0, r.center().y), vec2(80.0, 80.0));
+                        let to = Rect::from_center_size(pos2(r.center().x + 64.0, r.center().y), vec2(80.0, 80.0));
+                        if let Some(me) = &me {
+                            super::paint_avatar(ui, from, Some(me.avatar_or_default(160)), me.display_name());
+                        }
+                        super::paint_avatar(ui, to, Some(user.avatar_or_default(160)), user.display_name());
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::ARROW_RIGHT, icon_font(20.0), t.interactive_normal);
+                        ui.add_space(16.0);
+                        if monetized {
+                            transfer_notice(ui, &t, false, "You are transferring a server with Server Monetization enabled. Please also read our {link}.", "Support Article", MONETIZED_TRANSFER_ARTICLE);
+                            ui.add_space(16.0);
+                        }
+                        if acknowledge_row(ui, &t, &tag, *ack, !programme) {
+                            *ack = !*ack;
+                        }
+                        if programme {
+                            ui.add_space(16.0);
+                            let url = format!("https://support.discord.com/hc/{}/requests/new?ticket_form_id=360000168511", crate::i18n::locale().to_lowercase());
+                            transfer_notice(ui, &t, true, "Partnered or Verified servers must reach out to the {link} for ownership transfer requests. However, our Partner and Verified Server Programs are currently paused and not able to handle any requests.", "Community team", &url);
+                        }
+                    });
+                    close |= a.cancel;
+                    if a.go {
+                        // Discord closes this dialog as the request goes.
+                        transfer_start = Some((g, user.clone()));
+                        close = true;
+                    }
+                }
+            },
+            Dialog::TransferCode { guild, user, code, error } => {
+                let (g, uid) = (*guild, user.id);
+                let mut enter = false;
+                let mut resend = false;
+                let a = modal(ctx, &t, "Transfer Ownership", ("Transfer Ownership", Btn::Critical, !busy), |ui| {
+                    let text = tr("Check your email: we sent you a verification code. Enter it here to verify you’re really you.");
+                    ui.add(Label::new(RichText::new(text).size(15.0).color(t.text_normal)).wrap());
+                    ui.add_space(20.0);
+                    label(ui, &t, "Verification Code");
+                    let r = text_box(ui, &t, egui::Id::new(("mod_transfer_code", uid.0)), code, "", 1, 64);
+                    if ui.memory(|m| m.focused().is_none()) {
+                        r.request_focus();
+                    }
+                    enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if let Some(e) = error.as_deref() {
+                        ui.add_space(6.0);
+                        ui.add(Label::new(RichText::new(e).size(13.0).color(t.danger)).wrap());
+                    }
+                    ui.add_space(8.0);
+                    let link = ui.add(Label::new(RichText::new(tr("Didn’t receive a code or it expired? Resend it.")).size(14.0).color(t.text_link)).sense(Sense::click()));
+                    resend = link.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                });
+                // Discord's Cancel waits while the code is being checked.
+                close = (close || a.cancel) && !busy;
+                if (a.go || enter) && !busy {
+                    *error = None;
+                    transfer_send = Some((g, user.clone(), Some(code.trim().to_string()), None));
+                }
+                if resend && !busy {
+                    transfer_resend = Some((g, user.clone()));
+                }
+            }
+            Dialog::TransferMfa { guild, user, code, ticket, methods, kind, typed, error } => {
+                let (g, uid) = (*guild, user.id);
+                let mut enter = false;
+                let a = modal(ctx, &t, "Verify it's you", ("Confirm", Btn::Primary, !busy && !typed.trim().is_empty()), |ui| {
+                    if methods.len() > 1 {
+                        for m in methods.iter() {
+                            let title = match m.as_str() {
+                                "totp" => "Authenticator app code",
+                                "backup" => "Backup code",
+                                _ => "Password",
+                            };
+                            if radio_row(ui, &t, title, kind == m) && kind != m {
+                                *kind = m.clone();
+                                typed.clear();
+                            }
+                        }
+                        ui.add_space(12.0);
+                    }
+                    let (title, secret) = match kind.as_str() {
+                        "totp" => ("6-DIGIT CODE FROM YOUR AUTHENTICATOR APP", false),
+                        "backup" => ("8-DIGIT BACKUP CODE", false),
+                        _ => ("PASSWORD", true),
+                    };
+                    label(ui, &t, title);
+                    let r = secret_box(ui, &t, egui::Id::new(("mod_transfer_mfa", uid.0)), typed, secret);
+                    if ui.memory(|m| m.focused().is_none()) {
+                        r.request_focus();
+                    }
+                    enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if let Some(e) = error.as_deref() {
+                        ui.add_space(6.0);
+                        ui.add(Label::new(RichText::new(e).size(13.0).color(t.danger)).wrap());
+                    }
+                });
+                close = (close || a.cancel) && !busy;
+                if (a.go || enter) && !busy && !typed.trim().is_empty() {
+                    *error = None;
+                    let answer = super::settings::mfa_answer(kind, typed);
+                    transfer_send = Some((g, user.clone(), code.clone(), Some((ticket.clone(), kind.clone(), answer))));
+                }
+            }
+        }
+        if let Some((g, user)) = transfer_start {
+            self.mod_transfer(g, user);
+        }
+        if let Some((g, user, code, mfa)) = transfer_send {
+            self.mod_transfer_send(g, user, code, mfa);
+        }
+        if let Some((g, user)) = transfer_resend {
+            self.mod_send_verified(Op::TransferCode { guild: g, user, resend: true }, Method::PUT, format!("/guilds/{g}/pincode"), None, None);
         }
         if let Some((g, days)) = recount {
             self.mod_send(Op::PruneCount { guild: g, days }, Method::GET, format!("/guilds/{g}/prune?days={days}"), None, "");

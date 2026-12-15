@@ -22,6 +22,9 @@ impl std::error::Error for DecodeError {}
 
 const MAX_STATUS_BYTES: usize = 64 * 1024;
 
+/// The channel id Discord's Inbox files a server's events card under.
+pub const INBOX_EVENTS_CHANNEL: Id = Id(1539033557786173450);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Folder {
     /// `None` for a standalone server (not really a folder).
@@ -613,6 +616,8 @@ pub enum Leaf {
     StringValue(String),
     /// A plain `float` (left out when 0).
     Float(f32),
+    /// A plain `bytes` field (left out when empty).
+    Bytes(Vec<u8>),
 }
 
 /// The account's settings, section by section, undecoded.
@@ -680,8 +685,249 @@ fn replaced(bytes: &[u8], path: &[u64], leaf: &Leaf) -> Result<Vec<u8>, DecodeEr
                 out.extend_from_slice(&v.to_le_bytes());
             }
         }
+        Leaf::Bytes(b) => {
+            if !b.is_empty() {
+                message(*first, b, &mut out);
+            }
+        }
     }
     Ok(out)
+}
+
+/// What RustCord knows of a favourite's channel, for the clean-up Discord's
+/// client does on every Favorites change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FavoriteCheck {
+    /// Not known here (it may be gone, or a thread not loaded).
+    Missing,
+    /// A server channel this account can't see any more.
+    Hidden,
+    /// There, of this Discord channel type.
+    Here(u8),
+    /// Can't tell now (a server is still unavailable): left as it is.
+    Unknown,
+}
+
+/// Where [`RawSettings::add_favorites`] puts new favourites.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FavoriteTarget<'a> {
+    Top,
+    /// A Favorites category (one that isn't puts them at the top).
+    Category(Id),
+    /// The Favorites category with this name (trimmed, any case), made with
+    /// the given ID when there is none.
+    Named(&'a str, Id),
+}
+
+/// What [`RawSettings::add_favorites`] did.
+#[derive(Debug, Default, PartialEq)]
+pub struct FavoritesAdded {
+    /// The patch to send, when anything changed.
+    pub patch: Option<String>,
+    pub added: usize,
+    /// It stopped at a limit: `Some(true)` the 200 entries anyone may
+    /// have, `Some(false)` the account's own limit.
+    pub stopped: Option<bool>,
+}
+
+/// Thread channel types Discord keeps in Favorites while they aren't loaded
+/// (announcement, public and private threads, and its type 19).
+const FAVORITE_THREAD_TYPES: [u64; 4] = [10, 11, 12, 19];
+/// The most entries Favorites may hold, categories included.
+pub const FAVORITES_CAP: usize = 200;
+
+/// `FavoriteChannelType`: a channel or DM, or a category made in Favorites.
+const FAVORITE_CHANNEL: u64 = 1;
+const FAVORITE_CATEGORY: u64 = 2;
+
+/// One `FavoriteChannel` (nickname 1, type 2, position 3, parent_id 4
+/// fixed64, channel_type 5 UInt32Value, collapsed 6), unknown fields kept.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FavoriteEntry {
+    nickname: String,
+    kind: u64,
+    position: u64,
+    parent: u64,
+    channel_type: Option<u64>,
+    collapsed: bool,
+    unknown: Vec<u8>,
+}
+
+/// Favorites' thread fields: auto_add_joined_threads 4, prune_inactive_threads
+/// 5 (BoolValue), prune_inactive_threads_days 6, prune_all_favorited_threads
+/// 7, auto_add_joined_threads_per_guild 8.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FavoriteThreads {
+    auto_add: bool,
+    prune: Option<bool>,
+    prune_days: u64,
+    prune_all: bool,
+    per_guild: bool,
+}
+
+/// The Favorites message (field 15): favorite_channels map 1, muted 2,
+/// guild_visible 3 (BoolValue), the thread fields, the rest kept as it was.
+#[derive(Default)]
+struct FavoritesWire {
+    entries: Vec<(u64, FavoriteEntry)>,
+    visible: Option<bool>,
+    thread: FavoriteThreads,
+    rest: Vec<u8>,
+}
+
+impl FavoriteEntry {
+    fn parse(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut e = Self::default();
+        for f in fields(bytes)? {
+            match (f.number, f.wire_type) {
+                (1, 2) => e.nickname = String::from_utf8_lossy(f.value).into_owned(),
+                (2, 0) => e.kind = f.integer()?,
+                (3, 0) => e.position = f.integer()?,
+                (4, 1) => e.parent = f.fixed64()?,
+                (5, 2) => e.channel_type = Some(wrapper_integer(f.value)?),
+                (6, 0) => e.collapsed = f.integer()? != 0,
+                _ => e.unknown.extend_from_slice(f.raw),
+            }
+        }
+        Ok(e)
+    }
+
+    /// In field order, defaults left out, as protobuf-ts writes it.
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if !self.nickname.is_empty() {
+            message(1, self.nickname.as_bytes(), &mut out);
+        }
+        for (n, v) in [(2, self.kind), (3, self.position)] {
+            if v != 0 {
+                write_varint(n << 3, &mut out);
+                write_varint(v, &mut out);
+            }
+        }
+        if self.parent != 0 {
+            fixed64_field(4, self.parent, &mut out);
+        }
+        if let Some(t) = self.channel_type {
+            let mut w = Vec::new();
+            if t != 0 {
+                write_varint(1 << 3, &mut w);
+                write_varint(t, &mut w);
+            }
+            message(5, &w, &mut out);
+        }
+        if self.collapsed {
+            write_varint(6 << 3, &mut out);
+            write_varint(1, &mut out);
+        }
+        out.extend_from_slice(&self.unknown);
+        out
+    }
+}
+
+impl FavoritesWire {
+    fn parse(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut w = Self::default();
+        for f in fields(bytes)? {
+            match (f.number, f.wire_type) {
+                (1, 2) => {
+                    let (mut key, mut value) = (None, None);
+                    for e in fields(f.value)? {
+                        match e.number {
+                            1 => key = Some(e.fixed64()?),
+                            2 => value = Some(FavoriteEntry::parse(e.message()?)?),
+                            _ => {}
+                        }
+                    }
+                    if let Some(k) = key.filter(|k| *k != 0) {
+                        w.entries.push((k, value.unwrap_or_default()));
+                    }
+                }
+                (3, 2) => w.visible = Some(wrapper_integer(f.value)? != 0),
+                (4, 0) => w.thread.auto_add = f.integer()? != 0,
+                (5, 2) => w.thread.prune = Some(wrapper_integer(f.value)? != 0),
+                (6, 0) => w.thread.prune_days = f.integer()?,
+                (7, 0) => w.thread.prune_all = f.integer()? != 0,
+                (8, 0) => w.thread.per_guild = f.integer()? != 0,
+                _ => w.rest.extend_from_slice(f.raw),
+            }
+        }
+        Ok(w)
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (k, e) in &self.entries {
+            let mut entry = Vec::new();
+            fixed64_field(1, *k, &mut entry);
+            message(2, &e.encode(), &mut entry);
+            message(1, &entry, &mut out);
+        }
+        out.extend_from_slice(&self.rest);
+        let bool_field = |n: u64, v: bool, out: &mut Vec<u8>| {
+            if v {
+                write_varint(n << 3, out);
+                write_varint(1, out);
+            }
+        };
+        if let Some(v) = self.visible {
+            let mut w = Vec::new();
+            bool_field(1, v, &mut w);
+            message(3, &w, &mut out);
+        }
+        bool_field(4, self.thread.auto_add, &mut out);
+        if let Some(v) = self.thread.prune {
+            let mut w = Vec::new();
+            bool_field(1, v, &mut w);
+            message(5, &w, &mut out);
+        }
+        if self.thread.prune_days != 0 {
+            write_varint(6 << 3, &mut out);
+            write_varint(self.thread.prune_days, &mut out);
+        }
+        bool_field(7, self.thread.prune_all, &mut out);
+        bool_field(8, self.thread.per_guild, &mut out);
+        out
+    }
+
+    /// One past the highest position, like Discord numbers a new favourite.
+    fn next_position(&self) -> u64 {
+        self.entries.iter().map(|(_, e)| e.position).max().unwrap_or(0) + 1
+    }
+
+    /// Discord's clean-up: categories stay; a channel that's gone stays only
+    /// when it was a thread (threads load late); one you can't see goes; a
+    /// known one gets its channel type filled in. True when anything changed.
+    fn clean(&mut self, check: &dyn Fn(Id) -> FavoriteCheck) -> bool {
+        let before = self.entries.len();
+        let mut filled = false;
+        self.entries.retain_mut(|(k, e)| {
+            if e.kind == FAVORITE_CATEGORY {
+                return true;
+            }
+            match check(Id(*k)) {
+                FavoriteCheck::Missing => e.channel_type.is_some_and(|t| FAVORITE_THREAD_TYPES.contains(&t)),
+                FavoriteCheck::Hidden => false,
+                FavoriteCheck::Here(t) => {
+                    if e.channel_type.is_none() {
+                        e.channel_type = Some(u64::from(t));
+                        filled = true;
+                    }
+                    true
+                }
+                FavoriteCheck::Unknown => true,
+            }
+        });
+        filled || self.entries.len() != before
+    }
+
+    /// Favourites that aren't categories.
+    fn channel_count(&self) -> usize {
+        self.entries.iter().filter(|(_, e)| e.kind != FAVORITE_CATEGORY).count()
+    }
+
+    fn is_category(&self, id: u64) -> bool {
+        self.entries.iter().any(|(k, e)| *k == id && e.kind == FAVORITE_CATEGORY)
+    }
 }
 
 impl RawSettings {
@@ -763,6 +1009,354 @@ impl RawSettings {
         message(*section, &body, &mut patch);
         self.sections.insert(*section, body);
         Ok(STANDARD.encode(patch))
+    }
+
+    /// The Inbox's collapsed cards: (server, channel) for every channel whose
+    /// `collapsed_in_inbox` is set (guilds (3) → guilds map (1) → channels map
+    /// (1) → ChannelSettings.collapsed_in_inbox (1)). A server's events card
+    /// is Discord's placeholder channel [`INBOX_EVENTS_CHANNEL`].
+    pub fn inbox_collapsed(&self) -> Vec<(Id, Id)> {
+        let mut out = Vec::new();
+        let Some(section) = self.sections.get(&3) else { return out };
+        let entries = |bytes: &[u8]| -> Vec<(u64, Vec<u8>)> {
+            let mut v = Vec::new();
+            for e in fields(bytes).unwrap_or_default().into_iter().filter(|f| f.number == 1) {
+                let Ok(body) = e.message() else { continue };
+                let (mut key, mut value) = (None, Vec::new());
+                for f in fields(body).unwrap_or_default() {
+                    match f.number {
+                        1 => key = f.fixed64().ok(),
+                        2 => value = f.message().map(<[u8]>::to_vec).unwrap_or_default(),
+                        _ => {}
+                    }
+                }
+                if let Some(k) = key {
+                    v.push((k, value));
+                }
+            }
+            v
+        };
+        for (guild, settings) in entries(section) {
+            for (channel, ch) in entries(&settings) {
+                let collapsed = fields(&ch).unwrap_or_default().iter().any(|f| f.number == 1 && f.integer().is_ok_and(|v| v != 0));
+                if collapsed {
+                    out.push((Id(guild), Id(channel)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Collapse or expand a card in the Inbox (see [`Self::inbox_collapsed`]);
+    /// every other byte of the server settings is kept. Returns the patch.
+    pub fn set_inbox_collapsed(&mut self, guild: Id, channel: Id, collapsed: bool) -> Result<String, DecodeError> {
+        let section = self.sections.get(&3).map_or(&[][..], Vec::as_slice);
+        let body = edit_entry(section, guild.0, &|g| {
+            edit_entry(g, channel.0, &|c| {
+                let mut out = Vec::new();
+                for f in fields(c)? {
+                    if f.number != 1 {
+                        out.extend_from_slice(f.raw);
+                    }
+                }
+                if collapsed {
+                    write_varint(1 << 3, &mut out);
+                    write_varint(1, &mut out);
+                }
+                Ok(out)
+            })
+        })?;
+        let mut patch = Vec::new();
+        message(3, &body, &mut patch);
+        self.sections.insert(3, body);
+        Ok(STANDARD.encode(patch))
+    }
+
+    /// Your entrance sound for a server, or (`Id(0)`) for all servers:
+    /// (sound, the server it's from; `Id(0)` for Discord's own), from
+    /// guilds (3) → guilds map (1) → GuildSettings.join_sound (6).
+    pub fn join_sound(&self, guild: Id) -> Option<(Id, Id)> {
+        let section = self.sections.get(&3)?;
+        let settings = fields(section).ok()?.into_iter().filter(|f| f.number == 1).find_map(|e| {
+            let entry = fields(e.message().ok()?).ok()?;
+            entry.iter().any(|f| f.number == 1 && f.fixed64().ok() == Some(guild.0)).then(|| entry.iter().find(|f| f.number == 2).and_then(|f| f.message().ok()))?
+        })?;
+        let sound = fields(settings).ok()?.into_iter().find(|f| f.number == 6)?;
+        let mut out = (None, Id(0));
+        for f in fields(sound.message().ok()?).ok()? {
+            match f.number {
+                1 => out.0 = f.fixed64().ok().map(Id),
+                2 => out.1 = Id(f.fixed64().unwrap_or(0)),
+                _ => {}
+            }
+        }
+        Some((out.0?, out.1))
+    }
+
+    /// Set (or, `None`, remove) the entrance sound for a server or all of
+    /// them (see [`Self::join_sound`]); every other byte is kept. Returns
+    /// the patch.
+    pub fn set_join_sound(&mut self, guild: Id, sound: Option<(Id, Id)>) -> Result<String, DecodeError> {
+        let section = self.sections.get(&3).map_or(&[][..], Vec::as_slice);
+        let body = edit_entry(section, guild.0, &|g| {
+            let mut out = Vec::new();
+            for f in fields(g)? {
+                if f.number != 6 {
+                    out.extend_from_slice(f.raw);
+                }
+            }
+            if let Some((id, from)) = sound {
+                let mut s = Vec::new();
+                fixed64_field(1, id.0, &mut s);
+                // (Discord leaves out a zero, its defaults' "server".)
+                if from.0 != 0 {
+                    fixed64_field(2, from.0, &mut s);
+                }
+                message(6, &s, &mut out);
+            }
+            Ok(out)
+        })?;
+        let mut patch = Vec::new();
+        message(3, &body, &mut patch);
+        self.sections.insert(3, body);
+        Ok(STANDARD.encode(patch))
+    }
+
+    /// The account's favourites (field 15), as [`UserSettings::favorites`].
+    pub fn favorites(&self) -> Favorites {
+        self.sections.get(&15).and_then(|b| decode_favorites(b).ok()).unwrap_or_default()
+    }
+
+    /// Change the favourites (field 15) the way Discord's client does it:
+    /// the whole Favorites message, every field RustCord doesn't know kept.
+    /// `edit` returns false when nothing changed (then no patch is made).
+    fn edit_favorites(&mut self, edit: impl FnOnce(&mut FavoritesWire) -> bool) -> Result<Option<String>, DecodeError> {
+        let mut wire = FavoritesWire::parse(self.sections.get(&15).map_or(&[][..], Vec::as_slice))?;
+        if !edit(&mut wire) {
+            return Ok(None);
+        }
+        let body = wire.encode();
+        let mut patch = Vec::new();
+        message(15, &body, &mut patch);
+        self.sections.insert(15, body);
+        Ok(Some(STANDARD.encode(patch)))
+    }
+
+    /// Add channels or DMs to Favorites (each with its Discord channel
+    /// type), last, as Discord's client does: already-favourited ones are
+    /// skipped, the clean-up runs, and it stops at `limit` favourites (or
+    /// the 200 entries anyone may have), keeping what fit. Unless `silent`
+    /// (threads added by themselves), adding shows the Favorites server
+    /// again when it was off.
+    pub fn add_favorites(&mut self, channels: &[(Id, u8)], target: FavoriteTarget, limit: usize, silent: bool, check: &dyn Fn(Id) -> FavoriteCheck) -> Result<FavoritesAdded, DecodeError> {
+        let mut out = FavoritesAdded::default();
+        let patch = self.edit_favorites(|f| {
+            let enabled = f.visible.unwrap_or(!f.entries.is_empty());
+            let mut changed = f.clean(check);
+            let parent = match target {
+                FavoriteTarget::Top => 0,
+                FavoriteTarget::Category(c) => c.0,
+                FavoriteTarget::Named(name, new_id) => {
+                    let name = name.trim();
+                    let found = f.entries.iter().find(|(_, e)| e.kind == FAVORITE_CATEGORY && e.nickname.trim().to_lowercase() == name.to_lowercase()).map(|(k, _)| *k);
+                    match found {
+                        Some(k) => k,
+                        None if f.entries.len() < FAVORITES_CAP && !channels.iter().all(|(id, _)| f.entries.iter().any(|(k, _)| *k == id.0)) => {
+                            let position = f.next_position();
+                            f.entries.push((new_id.0, FavoriteEntry { nickname: name.to_string(), kind: FAVORITE_CATEGORY, position, ..Default::default() }));
+                            changed = true;
+                            new_id.0
+                        }
+                        None => 0,
+                    }
+                }
+            };
+            let parent = if f.is_category(parent) { parent } else { 0 };
+            for &(id, kind) in channels {
+                if f.entries.iter().any(|(k, _)| *k == id.0) {
+                    continue;
+                }
+                if f.entries.len() >= FAVORITES_CAP {
+                    out.stopped = Some(true);
+                    break;
+                }
+                if f.channel_count() >= limit {
+                    out.stopped = Some(false);
+                    break;
+                }
+                let position = f.next_position();
+                f.entries.push((id.0, FavoriteEntry { kind: FAVORITE_CHANNEL, position, parent, channel_type: Some(u64::from(kind)), ..Default::default() }));
+                out.added += 1;
+            }
+            if out.added > 0 && !enabled && !silent {
+                f.visible = Some(true);
+            }
+            changed || out.added > 0
+        })?;
+        out.patch = patch;
+        Ok(out)
+    }
+
+    /// Take a channel, DM or Favorites category out of Favorites (a
+    /// category's channels move to the top level), then the clean-up.
+    pub fn remove_favorite(&mut self, id: Id, check: &dyn Fn(Id) -> FavoriteCheck) -> Result<Option<String>, DecodeError> {
+        self.remove_favorites(&[id], check)
+    }
+
+    /// [`Self::remove_favorite`] for several at once (one patch).
+    pub fn remove_favorites(&mut self, ids: &[Id], check: &dyn Fn(Id) -> FavoriteCheck) -> Result<Option<String>, DecodeError> {
+        self.edit_favorites(|f| {
+            let mut changed = false;
+            for id in ids {
+                let Some(at) = f.entries.iter().position(|(k, _)| *k == id.0) else { continue };
+                let (_, gone) = f.entries.remove(at);
+                if gone.kind == FAVORITE_CATEGORY {
+                    for (_, e) in f.entries.iter_mut().filter(|(_, e)| e.parent == id.0) {
+                        e.parent = 0;
+                    }
+                }
+                changed = true;
+            }
+            changed && {
+                f.clean(check);
+                true
+            }
+        })
+    }
+
+    /// Developer Mode's "Reset Favorites": every favourite and category
+    /// gone, Favorites' visibility and pruning back to their defaults.
+    pub fn reset_favorites(&mut self) -> Result<Option<String>, DecodeError> {
+        self.edit_favorites(|f| {
+            f.entries.clear();
+            f.visible = None;
+            f.thread.prune = None;
+            true
+        })
+    }
+
+    /// One of Discord's dismissed-content flags (user_content (4) →
+    /// dismissed_contents (1), a bit field, lowest bit first).
+    pub fn content_dismissed(&self, bit: usize) -> bool {
+        match self.leaf(&[4, 1]) {
+            Some((2, v)) => v.get(bit / 8).is_some_and(|b| b & (1 << (bit % 8)) != 0),
+            _ => false,
+        }
+    }
+
+    /// Set or clear one of those flags; the patch to send.
+    pub fn set_content_dismissed(&mut self, bit: usize, on: bool) -> Result<String, DecodeError> {
+        let mut bytes = match self.leaf(&[4, 1]) {
+            Some((2, v)) => v.to_vec(),
+            _ => Vec::new(),
+        };
+        if bytes.len() <= bit / 8 {
+            bytes.resize(bit / 8 + 1, 0);
+        }
+        if on {
+            bytes[bit / 8] |= 1 << (bit % 8);
+        } else {
+            bytes[bit / 8] &= !(1 << (bit % 8));
+        }
+        self.set(&[4, 1], Leaf::Bytes(bytes))
+    }
+
+    /// A favourite's nickname (`""`: back to its own name), or a Favorites
+    /// category's name.
+    pub fn set_favorite_nickname(&mut self, id: Id, nickname: &str) -> Result<Option<String>, DecodeError> {
+        self.edit_favorites(|f| match f.entries.iter_mut().find(|(k, _)| *k == id.0) {
+            Some((_, e)) if e.nickname != nickname => {
+                e.nickname = nickname.to_string();
+                true
+            }
+            _ => false,
+        })
+    }
+
+    /// A new Favorites category named `name`, its ID `id` (Discord makes it a
+    /// snowflake of the current time), last in the list.
+    pub fn create_favorite_category(&mut self, id: Id, name: &str) -> Result<Option<String>, DecodeError> {
+        self.edit_favorites(|f| {
+            let position = f.next_position();
+            f.entries.push((id.0, FavoriteEntry { nickname: name.to_string(), kind: FAVORITE_CATEGORY, position, ..Default::default() }));
+            true
+        })
+    }
+
+    /// Fold or unfold a Favorites category (`None`: all of them).
+    pub fn set_favorite_collapsed(&mut self, category: Option<Id>, collapsed: bool) -> Result<Option<String>, DecodeError> {
+        self.edit_favorites(|f| {
+            let mut changed = false;
+            for (_, e) in f.entries.iter_mut().filter(|(k, e)| e.kind == FAVORITE_CATEGORY && category.is_none_or(|c| c.0 == *k)) {
+                if e.collapsed != collapsed {
+                    e.collapsed = collapsed;
+                    changed = true;
+                }
+            }
+            changed
+        })
+    }
+
+    /// New places for favourites after a drag: (ID, position, parent; the
+    /// parent `Some(None)` = the top level, `None` = unchanged).
+    pub fn move_favorites(&mut self, moves: &[(Id, Option<u32>, Option<Option<Id>>)]) -> Result<Option<String>, DecodeError> {
+        self.edit_favorites(|f| {
+            let categories: Vec<u64> = f.entries.iter().filter(|(_, e)| e.kind == FAVORITE_CATEGORY).map(|(k, _)| *k).collect();
+            let mut changed = false;
+            for &(id, position, parent) in moves {
+                let Some((_, e)) = f.entries.iter_mut().find(|(k, _)| *k == id.0) else { continue };
+                if let Some(p) = position {
+                    changed |= e.position != u64::from(p);
+                    e.position = u64::from(p);
+                }
+                if let Some(parent) = parent {
+                    let p = parent.map_or(0, |p| p.0);
+                    let p = if categories.contains(&p) { p } else { 0 };
+                    changed |= e.parent != p;
+                    e.parent = p;
+                }
+            }
+            changed
+        })
+    }
+
+    /// Show or hide the Favorites server in the server list.
+    pub fn set_favorites_visible(&mut self, visible: bool) -> Result<Option<String>, DecodeError> {
+        self.edit_favorites(|f| {
+            if f.visible == Some(visible) {
+                return false;
+            }
+            f.visible = Some(visible);
+            true
+        })
+    }
+
+    /// Favorites' Thread Settings: auto-add joined threads (None: never;
+    /// Some(true): a category per server; Some(false): "Auto-Added
+    /// Threads"), and removing read threads (None: never; Some(days): when
+    /// archived, or also after that many days without activity when not 0;
+    /// `all`: from every favourited thread, not only the auto-add ones).
+    pub fn set_favorite_thread_settings(&mut self, auto_add: Option<bool>, prune: Option<u32>, all: bool) -> Result<Option<String>, DecodeError> {
+        self.edit_favorites(|f| {
+            let before = f.thread.clone();
+            f.thread.auto_add = auto_add.is_some();
+            f.thread.per_guild = auto_add == Some(true);
+            f.thread.prune = Some(prune.is_some());
+            if let Some(days) = prune {
+                f.thread.prune_days = u64::from(days);
+                f.thread.prune_all = all;
+            }
+            f.thread != before
+        })
+    }
+
+    /// The Thread Settings above as they are: (auto-add, prune, all).
+    pub fn favorite_thread_settings(&self) -> (Option<bool>, Option<u32>, bool) {
+        let t = FavoritesWire::parse(self.sections.get(&15).map_or(&[][..], Vec::as_slice)).map(|w| w.thread).unwrap_or_default();
+        let auto = t.auto_add.then_some(t.per_guild);
+        // (Removing read threads is on unless it was turned off.)
+        let prune = t.prune.unwrap_or(true).then_some(t.prune_days as u32);
+        (auto, prune, t.prune_all)
     }
 
     /// Move a server in the server list: the context menu's "Move to…" (first, last, into a
@@ -1293,8 +1887,18 @@ pub struct Frecency {
     pub emoji: std::collections::BTreeMap<String, Uses>,
     /// Reactions given, by the same keys (Discord counts them apart).
     pub reaction_emoji: std::collections::BTreeMap<String, Uses>,
+    /// Apps' commands run, by Discord's key: the command's ID (with
+    /// `"\0group\0sub"` for a subcommand), `"id:server"` for a server's own
+    /// command, a negative ID for a built-in one.
+    pub commands: std::collections::BTreeMap<String, Uses>,
     /// Favourite emoji, in their order (the same keys).
     pub favorite_emoji: Vec<String>,
+    /// Favourite sticker IDs, in their order.
+    pub favorite_stickers: Vec<Id>,
+    /// Favourite soundboard sounds (`sound_ids`), and the order a client
+    /// arranged them in (`ordered_sound_ids`).
+    pub favorite_sounds: Vec<Id>,
+    pub favorite_sounds_ordered: Vec<Id>,
     /// Raw field-2 body (`FavoriteGIFs`), so patches keep what RustCord doesn't read.
     gifs_wire: Vec<u8>,
 }
@@ -1319,6 +1923,26 @@ impl Frecency {
         let mut ranked: Vec<(f64, &String)> = self.reaction_emoji.iter().map(|(k, u)| (u.reaction_frecency(now, most), k)).filter(|(f, _)| *f > 0.0).collect();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
         ranked.into_iter().take(FREQUENT_EMOJI).map(|(_, k)| k.clone()).collect()
+    }
+
+    /// The commands you run most, best first, as many as Discord keeps
+    /// (its command frecency store, module 26909: 100); a server's own
+    /// commands only `in` that server, all by their command keys.
+    pub fn frequent_commands(&self, now: u64, in_guild: Option<u64>) -> Vec<String> {
+        let mut ranked: Vec<(f64, &str)> = self
+            .commands
+            .iter()
+            .filter_map(|(k, u)| {
+                let key = match k.split_once(':') {
+                    Some((key, guild)) => (in_guild.map(|g| g.to_string()).as_deref() == Some(guild)).then_some(key)?,
+                    None => k.as_str(),
+                };
+                Some((u.frecency(now), key))
+            })
+            .filter(|(f, _)| *f > 0.0)
+            .collect();
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        ranked.into_iter().take(100).map(|(_, k)| k.to_string()).collect()
     }
 
     /// Apply a favourite change locally (what the patch will make true).
@@ -1351,6 +1975,30 @@ fn decode_favorite_gif(url: String, bytes: &[u8]) -> Result<FavoriteGif, DecodeE
         }
     }
     Ok(g)
+}
+
+/// Rewrites the map entry with key `key` in `bytes` (field 1 entries of
+/// `{1: fixed64 key, 2: value}`), its value passed through `edit`; a new
+/// entry goes last.
+fn edit_entry(bytes: &[u8], key: u64, edit: &dyn Fn(&[u8]) -> Result<Vec<u8>, DecodeError>) -> Result<Vec<u8>, DecodeError> {
+    let mut out = Vec::new();
+    let mut old: Option<Vec<u8>> = None;
+    for f in fields(bytes)? {
+        if f.number == 1 && f.wire_type == 2 {
+            let entry = fields(f.value)?;
+            if entry.iter().any(|e| e.number == 1 && e.fixed64().ok() == Some(key)) {
+                old = Some(entry.iter().find(|e| e.number == 2).map(|e| e.message().map(<[u8]>::to_vec)).transpose()?.unwrap_or_default());
+                continue;
+            }
+        }
+        out.extend_from_slice(f.raw);
+    }
+    let value = edit(old.as_deref().unwrap_or_default())?;
+    let mut entry = Vec::new();
+    fixed64_field(1, key, &mut entry);
+    message(2, &value, &mut entry);
+    message(1, &entry, &mut out);
+    Ok(out)
 }
 
 /// A map entry `{1: key, 2: value}`: (key field, value bytes).
@@ -1498,6 +2146,20 @@ pub fn decode_frecency(settings_b64: &str) -> Result<Frecency, DecodeError> {
                     }
                 }
             }
+            // FavoriteStickers: `sticker_ids`, repeated fixed64.
+            3 => {
+                if let Ok(list) = f.message().and_then(fields) {
+                    out.favorite_stickers = fixed64_list(&list, 1);
+                }
+            }
+            // FavoriteSoundboardSounds: `sound_ids` and `ordered_sound_ids`,
+            // repeated fixed64.
+            8 => {
+                if let Ok(list) = f.message().and_then(fields) {
+                    out.favorite_sounds = fixed64_list(&list, 1);
+                    out.favorite_sounds_ordered = fixed64_list(&list, 2);
+                }
+            }
             // Sticker and emoji use are only a nicety: a surprise in them
             // mustn't hide the favourite GIFs.
             4 => {
@@ -1510,9 +2172,13 @@ pub fn decode_frecency(settings_b64: &str) -> Result<Frecency, DecodeError> {
                 }
             }
             // EmojiFrecency: `emojis`, map<string, FrecencyItem>; 13 is
-            // the same for reactions.
+            // the same for reactions, 7 (ApplicationCommandFrecency,
+            // `application_commands`) for commands.
             6 => {
                 let _ = emoji_frecency(f.message()?, &mut out.emoji);
+            }
+            7 => {
+                let _ = emoji_frecency(f.message()?, &mut out.commands);
             }
             13 => {
                 let _ = emoji_frecency(f.message()?, &mut out.reaction_emoji);
@@ -1524,6 +2190,62 @@ pub fn decode_frecency(settings_b64: &str) -> Result<Frecency, DecodeError> {
     stickers.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1 .0.cmp(&a.1 .0)));
     out.stickers = stickers.into_iter().map(|(_, id)| id).collect();
     Ok(out)
+}
+
+/// A repeated fixed64 field's values, packed (as Discord writes them) or not.
+fn fixed64_list(list: &[Field<'_>], number: u64) -> Vec<Id> {
+    let mut out = Vec::new();
+    for e in list.iter().filter(|e| e.number == number) {
+        match e.wire_type {
+            1 => out.extend(e.fixed64().ok().map(Id)),
+            2 => out.extend(e.value.chunks_exact(8).map(|c| Id(u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])))),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Patch for `PATCH /users/@me/settings-proto/2` carrying the favourite
+/// emoji (field 5, whole, in order). Send with `required_data_version`.
+pub fn encode_favorite_emoji_patch(keys: &[String]) -> String {
+    let mut body = Vec::new();
+    for k in keys {
+        message(1, k.as_bytes(), &mut body);
+    }
+    let mut patch = Vec::new();
+    message(5, &body, &mut patch);
+    STANDARD.encode(patch)
+}
+
+/// `ids` as a packed repeated fixed64 field (nothing for none).
+fn packed_ids(number: u64, ids: &[Id], out: &mut Vec<u8>) {
+    if ids.is_empty() {
+        return;
+    }
+    let mut packed = Vec::with_capacity(ids.len() * 8);
+    for id in ids {
+        packed.extend_from_slice(&id.0.to_le_bytes());
+    }
+    message(number, &packed, out);
+}
+
+/// The same for the favourite stickers (field 3, packed fixed64s).
+pub fn encode_favorite_sticker_patch(ids: &[Id]) -> String {
+    let mut body = Vec::new();
+    packed_ids(1, ids, &mut body);
+    let mut patch = Vec::new();
+    message(3, &body, &mut patch);
+    STANDARD.encode(patch)
+}
+
+/// The same for the favourite soundboard sounds (field 8: both lists).
+pub fn encode_favorite_sound_patch(ids: &[Id], ordered: &[Id]) -> String {
+    let mut body = Vec::new();
+    packed_ids(1, ids, &mut body);
+    packed_ids(2, ordered, &mut body);
+    let mut patch = Vec::new();
+    message(8, &body, &mut patch);
+    STANDARD.encode(patch)
 }
 
 /// `EmojiFrecency.emojis`: map<string, FrecencyItem>.
@@ -1547,7 +2269,7 @@ fn emoji_frecency(bytes: &[u8], out: &mut std::collections::BTreeMap<String, Use
 /// (Discord replaces a section a patch carries), every entry as the maps
 /// hold it. `None` leaves that section out. Send with
 /// `required_data_version`.
-pub fn encode_emoji_frecency_patch(emoji: Option<&std::collections::BTreeMap<String, Uses>>, reactions: Option<&std::collections::BTreeMap<String, Uses>>) -> String {
+pub fn encode_emoji_frecency_patch(emoji: Option<&std::collections::BTreeMap<String, Uses>>, reactions: Option<&std::collections::BTreeMap<String, Uses>>, commands: Option<&std::collections::BTreeMap<String, Uses>>) -> String {
     let now = now_ms();
     let section = |number: u64, map: &std::collections::BTreeMap<String, Uses>, patch: &mut Vec<u8>| {
         let mut body = Vec::new();
@@ -1564,6 +2286,9 @@ pub fn encode_emoji_frecency_patch(emoji: Option<&std::collections::BTreeMap<Str
     let mut patch = Vec::new();
     if let Some(map) = emoji {
         section(6, map, &mut patch);
+    }
+    if let Some(map) = commands {
+        section(7, map, &mut patch);
     }
     if let Some(map) = reactions {
         section(13, map, &mut patch);
@@ -1628,6 +2353,25 @@ pub fn encode_favorite_gif_patch(current: &Frecency, gif: &FavoriteGif, add: boo
 #[cfg(test)]
 mod frecency_tests {
     use super::*;
+
+    #[test]
+    fn favourite_emoji_and_stickers_round_trip() {
+        let emoji = encode_favorite_emoji_patch(&["thumbsup".into(), "123".into()]);
+        let stickers = encode_favorite_sticker_patch(&[Id(7), Id(1 << 60)]);
+        let wire = [STANDARD.decode(emoji).unwrap(), STANDARD.decode(stickers).unwrap()].concat();
+        let f = decode_frecency(&STANDARD.encode(wire)).unwrap();
+        assert_eq!(f.favorite_emoji, ["thumbsup", "123"]);
+        assert_eq!(f.favorite_stickers, [Id(7), Id(1 << 60)]);
+        // Unpacked values read too; an empty list is an empty message.
+        let mut body = Vec::new();
+        fixed64_field(1, 9, &mut body);
+        let mut wire = Vec::new();
+        message(3, &body, &mut wire);
+        assert_eq!(decode_frecency(&STANDARD.encode(wire)).unwrap().favorite_stickers, [Id(9)]);
+        assert_eq!(STANDARD.decode(encode_favorite_sticker_patch(&[])).unwrap(), [3 << 3 | 2, 0]);
+        let sounds = decode_frecency(&encode_favorite_sound_patch(&[Id(5), Id(6)], &[Id(6)])).unwrap();
+        assert_eq!((sounds.favorite_sounds, sounds.favorite_sounds_ordered), (vec![Id(5), Id(6)], vec![Id(6)]));
+    }
 
     fn gif_entry(url: &str, src: &str, order: u32) -> Vec<u8> {
         let mut v = Vec::new();
@@ -1808,16 +2552,32 @@ mod frecency_tests {
         let mut emoji = std::collections::BTreeMap::new();
         emoji.insert("thumbsup".to_string(), Uses { total: 3, recent: vec![now - 1000, now - 500] });
         emoji.insert("1234".to_string(), Uses { total: 1, recent: vec![now] });
-        let patch = STANDARD.decode(encode_emoji_frecency_patch(Some(&emoji), None)).unwrap();
+        let patch = STANDARD.decode(encode_emoji_frecency_patch(Some(&emoji), None, None)).unwrap();
         // Only field 6 is sent.
         assert!(fields(&patch).unwrap().iter().all(|f| f.number == 6));
         let back = decode_frecency(&STANDARD.encode(&patch)).unwrap();
         assert_eq!(back.emoji, emoji);
         // Reactions go in field 13, alone or with the rest.
-        let patch = STANDARD.decode(encode_emoji_frecency_patch(None, Some(&emoji))).unwrap();
+        let patch = STANDARD.decode(encode_emoji_frecency_patch(None, Some(&emoji), None)).unwrap();
         assert!(fields(&patch).unwrap().iter().all(|f| f.number == 13));
         let back = decode_frecency(&STANDARD.encode(&patch)).unwrap();
-        assert_eq!((back.emoji.len(), back.reaction_emoji), (0, emoji));
+        assert_eq!((back.emoji.len(), &back.reaction_emoji), (0, &emoji));
+        // Commands in field 7.
+        let patch = STANDARD.decode(encode_emoji_frecency_patch(None, None, Some(&emoji))).unwrap();
+        assert!(fields(&patch).unwrap().iter().all(|f| f.number == 7));
+        assert_eq!(decode_frecency(&STANDARD.encode(&patch)).unwrap().commands, emoji);
+    }
+
+    #[test]
+    fn server_commands_count_only_in_their_server() {
+        let now = now_ms();
+        let mut f = Frecency::default();
+        f.commands.insert("-1".into(), Uses { total: 1, recent: vec![now] });
+        f.commands.insert("10".into(), Uses { total: 5, recent: vec![now; 5] });
+        f.commands.insert("20:7".into(), Uses { total: 9, recent: vec![now; 9] });
+        f.commands.insert("30:8".into(), Uses { total: 9, recent: vec![now; 9] });
+        assert_eq!(f.frequent_commands(now, Some(7)), ["20", "10", "-1"]);
+        assert_eq!(f.frequent_commands(now, None), ["10", "-1"]);
     }
 
     #[test]
@@ -1830,4 +2590,104 @@ mod frecency_tests {
         let once = Uses { total: 1, recent: vec![now] };
         assert_eq!(once.reaction_frecency(now, 10), 100.0);
     }
+    #[test]
+    fn favorites_edits_keep_what_rustcord_does_not_know() {
+        // Favorites with "muted" (2) and an unknown field 9, nothing favourited yet.
+        let mut body = Vec::new();
+        write_varint(2 << 3, &mut body);
+        write_varint(1, &mut body);
+        write_varint(9 << 3, &mut body);
+        write_varint(7, &mut body);
+        let mut wire = Vec::new();
+        message(15, &body, &mut wire);
+        message(5, &[8, 1], &mut wire);
+        let mut raw = RawSettings::from_wire(&wire).unwrap();
+
+        let here = |id: Id| if id.0 < 100 { FavoriteCheck::Here(0) } else { FavoriteCheck::Missing };
+        let added = raw.add_favorites(&[(Id(10), 0), (Id(11), 1)], FavoriteTarget::Top, 3, false, &here).unwrap();
+        assert_eq!((added.added, added.stopped), (2, None));
+        let f = raw.favorites();
+        assert_eq!(f.channels.iter().map(|c| (c.id, c.position)).collect::<Vec<_>>(), vec![(Id(10), 1), (Id(11), 2)]);
+        assert!(f.muted);
+        // The first favourite shows the Favorites server.
+        assert_eq!(f.guild_visible, Some(true));
+        // Adding one again changes nothing.
+        assert_eq!(raw.add_favorites(&[(Id(10), 0)], FavoriteTarget::Top, 3, false, &here).unwrap().patch, None);
+        // The free limit keeps what fits and says so.
+        let added = raw.add_favorites(&[(Id(12), 0), (Id(13), 0)], FavoriteTarget::Top, 3, false, &here).unwrap();
+        assert_eq!((added.added, added.stopped), (1, Some(false)));
+        raw.remove_favorite(Id(12), &here).unwrap().unwrap();
+        // A thread that isn't loaded stays; another channel that's gone goes.
+        raw.add_favorites(&[(Id(200), 11)], FavoriteTarget::Top, 200, false, &|_| FavoriteCheck::Here(11)).unwrap();
+        raw.add_favorites(&[(Id(201), 0)], FavoriteTarget::Top, 200, false, &|_| FavoriteCheck::Here(0)).unwrap();
+        raw.remove_favorite(Id(999), &here).unwrap();
+        raw.add_favorites(&[(Id(14), 0)], FavoriteTarget::Top, 200, false, &here).unwrap();
+        let ids: Vec<Id> = raw.favorites().channels.iter().map(|c| c.id).collect();
+        assert!(ids.contains(&Id(200)) && !ids.contains(&Id(201)));
+        raw.remove_favorites(&[Id(14), Id(200)], &here).unwrap().unwrap();
+        // A named category is found by name, or made.
+        raw.add_favorites(&[(Id(15), 0)], FavoriteTarget::Named(" channels ", Id(30)), 200, false, &here).unwrap();
+        raw.add_favorites(&[(Id(16), 0)], FavoriteTarget::Named("Channels", Id(31)), 200, false, &here).unwrap();
+        let f = raw.favorites();
+        assert_eq!(f.channels.iter().filter(|c| c.category).count(), 1);
+        assert!(f.channels.iter().filter(|c| c.id == Id(15) || c.id == Id(16)).all(|c| c.parent_id == Some(Id(30))));
+        raw.remove_favorites(&[Id(30), Id(15), Id(16)], &here).unwrap().unwrap();
+
+        raw.create_favorite_category(Id(20), "Games").unwrap().unwrap();
+        raw.move_favorites(&[(Id(11), Some(4), Some(Some(Id(20))))]).unwrap().unwrap();
+        assert_eq!(raw.favorites().channels.iter().find(|c| c.id == Id(11)).unwrap().parent_id, Some(Id(20)));
+        // Removing the category puts its channels back at the top.
+        raw.remove_favorite(Id(20), &here).unwrap().unwrap();
+        let f = raw.favorites();
+        assert_eq!(f.channels.iter().find(|c| c.id == Id(11)).unwrap().parent_id, None);
+        assert!(f.channels.iter().all(|c| !c.category));
+
+        raw.set_favorite_thread_settings(Some(false), Some(7), true).unwrap().unwrap();
+        assert_eq!(raw.favorite_thread_settings(), (Some(false), Some(7), true));
+        raw.set_favorites_visible(false).unwrap().unwrap();
+        assert_eq!(raw.favorites().guild_visible, Some(false));
+
+        // Discord's dismissed-content bits: 807 is byte 100's top bit.
+        assert!(!raw.content_dismissed(807));
+        raw.set_content_dismissed(807, true).unwrap();
+        assert!(raw.content_dismissed(807) && !raw.content_dismissed(806));
+        assert_eq!(raw.leaf(&[4, 1]).map(|(_, v)| v[100]), Some(0x80));
+
+        // The unknown field and the other sections are still there.
+        let section = raw.sections.get(&15).unwrap();
+        assert!(fields(section).unwrap().iter().any(|f| f.number == 9 && f.integer().unwrap() == 7));
+        assert_eq!(raw.sections.get(&5).map(Vec::as_slice), Some(&[8, 1][..]));
+    }
+
+    #[test]
+    fn inbox_collapse_keeps_the_rest_of_the_server_settings() {
+        let mut raw = RawSettings::default();
+        raw.set_inbox_collapsed(Id(7), Id(70), true).unwrap();
+        raw.set_inbox_collapsed(Id(7), Id(71), true).unwrap();
+        raw.set_inbox_collapsed(Id(8), Id(80), true).unwrap();
+        let mut got = raw.inbox_collapsed();
+        got.sort();
+        assert_eq!(got, vec![(Id(7), Id(70)), (Id(7), Id(71)), (Id(8), Id(80))]);
+        raw.set_inbox_collapsed(Id(7), Id(70), false).unwrap();
+        let mut got = raw.inbox_collapsed();
+        got.sort();
+        assert_eq!(got, vec![(Id(7), Id(71)), (Id(8), Id(80))]);
+    }
+
+    #[test]
+    fn entrance_sounds_live_beside_the_inbox_settings() {
+        let mut raw = RawSettings::default();
+        raw.set_inbox_collapsed(Id(7), Id(70), true).unwrap();
+        raw.set_join_sound(Id(7), Some((Id(5), Id(9)))).unwrap();
+        raw.set_join_sound(Id(0), Some((Id(6), Id(0)))).unwrap();
+        assert_eq!(raw.join_sound(Id(7)), Some((Id(5), Id(9))));
+        assert_eq!(raw.join_sound(Id(0)), Some((Id(6), Id(0))));
+        assert_eq!(raw.join_sound(Id(8)), None);
+        // The server's other settings stay.
+        assert_eq!(raw.inbox_collapsed(), vec![(Id(7), Id(70))]);
+        raw.set_join_sound(Id(7), None).unwrap();
+        assert_eq!(raw.join_sound(Id(7)), None);
+        assert_eq!(raw.inbox_collapsed(), vec![(Id(7), Id(70))]);
+    }
+
 }

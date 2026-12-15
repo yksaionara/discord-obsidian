@@ -12,12 +12,11 @@
 //! ends with `DELETE /users/@me/guilds/{id}` `{"lurking": true}` once you go
 //! anywhere else, as Discord's client ends it.
 
-use super::guild_pages::strong;
 use super::GuildBadge;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::store::Store;
-use crate::style::{icon, medium, Theme};
+use crate::style::{bold_font, icon, medium, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, TextEdit, TopBottomPanel, Ui};
 use reqwest::Method;
@@ -148,12 +147,16 @@ pub struct Discovery {
     joining: Option<Id>,
     /// Discord's "join first" prompt, open over what was tried.
     prompt: Option<JoinPrompt>,
+    /// A preview started outside Discover (an emoji's popout): the channel
+    /// open then, so it opens only if you're still there when it arrives.
+    from: Option<Option<Id>>,
 }
 
 impl Discovery {
     /// A new gateway session: Discord has ended any preview.
     pub fn session_ended(&mut self) {
         self.lurk = None;
+        self.from = None;
         self.prompt = None;
     }
 
@@ -175,6 +178,7 @@ pub enum JoinAsk {
     /// Voting in a poll, or taking your vote back: an alert (the poll
     /// actions of web's poll chunk).
     Vote,
+    SeeVotes,
     RemoveVote,
 }
 
@@ -183,6 +187,7 @@ impl JoinAsk {
         match self {
             JoinAsk::React => "You can't react until you join!",
             JoinAsk::Vote => "You can't vote on this poll yet!",
+            JoinAsk::SeeVotes => "You can't see votes on this poll yet!",
             JoinAsk::RemoveVote => "You can't remove your vote unless you're a member.",
         }
     }
@@ -190,7 +195,7 @@ impl JoinAsk {
     fn body(self) -> &'static str {
         match self {
             JoinAsk::React => "You have to join the community first before you can interact.",
-            JoinAsk::Vote => "You have to join the community before you can use polls.",
+            JoinAsk::Vote | JoinAsk::SeeVotes => "You have to join the community before you can use polls.",
             JoinAsk::RemoveVote => "You have to re-join the community before you can use polls again.",
         }
     }
@@ -199,7 +204,7 @@ impl JoinAsk {
     fn source(self) -> &'static str {
         match self {
             JoinAsk::React => "Chat Input Blocker - Lurker Mode",
-            JoinAsk::Vote | JoinAsk::RemoveVote => "Poll Alert",
+            JoinAsk::Vote | JoinAsk::SeeVotes | JoinAsk::RemoveVote => "Poll Alert",
         }
     }
 }
@@ -314,7 +319,7 @@ impl RustCord {
         let load_id = d.load_id.clone();
         self.discover = Some(d);
         if let Some(id) = open {
-            self.preview(id, &load_id);
+            self.preview(id, Some(&load_id));
         }
     }
 
@@ -361,7 +366,7 @@ impl RustCord {
 
     /// A card clicked: a server you're in opens; any other opens in Discord's
     /// preview mode once the gateway brings it.
-    fn preview(&mut self, id: Id, load_id: &str) {
+    fn preview(&mut self, id: Id, load_id: Option<&str>) {
         if self.store.guilds.contains_key(&id) {
             if self.store.lurking.contains(&id) {
                 self.discovery.lurk = Some((id, true));
@@ -373,10 +378,19 @@ impl RustCord {
             return;
         }
         let Some(session) = self.gateway_session.clone() else { return };
-        let path = format!("/guilds/{id}/members/@me?lurker=true&session_id={session}&recommendation_load_id={load_id}&location=Guild%20Discovery");
+        // (From elsewhere Discord web sends neither the load id nor a location.)
+        let from_discover = load_id.map(|l| format!("&recommendation_load_id={l}&location=Guild%20Discovery")).unwrap_or_default();
+        let path = format!("/guilds/{id}/members/@me?lurker=true&session_id={session}{from_discover}");
         self.api_context(PREVIEW_TAG, Method::PUT, path, Some(json!({})), json!({}));
         self.store.lurking.insert(id);
         self.discovery.lurk = Some((id, false));
+    }
+
+    /// Preview a server from outside Discover, as an emoji's "Join Server"
+    /// does (Discord web's `startLurking` without a load id).
+    pub fn preview_guild(&mut self, id: Id) {
+        self.discovery.from = (!self.store.guilds.contains_key(&id)).then_some(self.current_channel);
+        self.preview(id, None);
     }
 
     /// End a preview as Discord's client does.
@@ -396,6 +410,8 @@ impl RustCord {
             match r {
                 Ok(_) => {
                     if let Some(g) = joined {
+                        // (Its rules screening opens once it arrives, as on Discord web.)
+                        self.gate.joined = Some(g);
                         self.store.lurking.remove(&g);
                         if self.discovery.lurk.is_some_and(|(l, _)| l == g) {
                             self.discovery.lurk = None;
@@ -417,7 +433,8 @@ impl RustCord {
         }
         if !opened {
             if self.store.guilds.contains_key(&g) {
-                if self.discover.is_some() {
+                let from = self.discovery.from.take();
+                if self.discover.is_some() || from.is_some_and(|c| c == self.current_channel) {
                     self.select_guild(Some(g));
                     self.discovery.lurk = Some((g, true));
                 } else {
@@ -460,17 +477,29 @@ impl RustCord {
     /// Join the server you're previewing, as Discord's client does from
     /// `source` (its bar, a reaction's popout, a poll's alert).
     fn join_previewed(&mut self, g: Id, source: &str) {
+        self.join_server(g, Some(source));
+    }
+
+    /// Join `g` (from a preview or an emoji's popout); Discord web's
+    /// `joinGuild` sends an empty context without a source.
+    pub fn join_server(&mut self, g: Id, source: Option<&str>) {
         if self.api_busy(JOIN_TAG) {
             return;
         }
         self.discovery.joining = Some(g);
-        self.api_context(JOIN_TAG, Method::PUT, format!("/guilds/{g}/members/@me?lurker=false"), Some(json!({})), json!({ "source": source }));
+        let context = source.map_or_else(|| json!({}), |s| json!({ "source": s }));
+        self.api_context(JOIN_TAG, Method::PUT, format!("/guilds/{g}/members/@me?lurker=false"), Some(json!({})), context);
     }
 
     /// Before anything that writes in `channel`: in a server you only
     /// preview, Discord's prompt to join opens instead (a reaction's over the
     /// pointer) and nothing is sent. True when it did.
     pub fn join_first(&mut self, channel: Id, ask: JoinAsk) -> bool {
+        // A member still at the rules screening: the form (Discord web's
+        // reaction click opens it).
+        if ask == JoinAsk::React && self.screening_stops(self.store.channels.get(&channel).and_then(|c| c.guild_id)) {
+            return true;
+        }
         let at = if ask == JoinAsk::React { self.ctx.input(|i| i.pointer.interact_pos()) } else { None };
         let frame = self.ctx.cumulative_pass_nr();
         self.discovery.ask_to_join(&self.store, channel, ask, at, frame)
@@ -498,13 +527,13 @@ impl RustCord {
                         .stroke(Stroke::new(1.0_f32, t.border_subtle))
                         .shadow(egui::epaint::Shadow { offset: vec2(0.0, 8.0), blur: 16.0, spread: 0.0, color: Color32::from_black_alpha(60) })
                         .inner_margin(Margin::same(16.0))
-                        .show(ui, |ui| prompt_body(ui, &t, ask, 288.0, strong(16.0), 14.0, &mut join, &mut close));
+                        .show(ui, |ui| prompt_body(ui, &t, ask, 288.0, bold_font(16.0), 14.0, &mut join, &mut close));
                 });
                 Some(area.response.rect)
             }
             None => {
                 let dimmed = super::guild_pages::modal_frame(ctx, &t, "join_first", 440.0, |ui| {
-                    Frame::none().inner_margin(Margin::same(24.0)).show(ui, |ui| prompt_body(ui, &t, ask, 392.0, strong(20.0), 16.0, &mut join, &mut close));
+                    Frame::none().inner_margin(Margin::same(24.0)).show(ui, |ui| prompt_body(ui, &t, ask, 392.0, bold_font(20.0), 16.0, &mut join, &mut close));
                 });
                 close |= dimmed;
                 None
@@ -646,7 +675,7 @@ fn tab_page(ui: &mut Ui, t: &Theme, tab: &Tab, list: Option<&Listing>, opening: 
     hero_text(ui, hero, left + 11.0, tab);
     ui.add_space(24.0);
     let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-    ui.painter().text(pos2(left + 11.0, hr.center().y), Align2::LEFT_CENTER, tr(tab.heading), strong(20.0), t.header_primary);
+    ui.painter().text(pos2(left + 11.0, hr.center().y), Align2::LEFT_CENTER, tr(tab.heading), bold_font(20.0), t.header_primary);
     ui.add_space(16.0);
     let open = match list.map(|l| &l.servers) {
         None => {
@@ -702,7 +731,7 @@ fn search_page(ui: &mut Ui, t: &Theme, s: &Search, busy: bool, opening: Option<I
 fn message(ui: &mut Ui, t: &Theme, text: &str, sub: Option<&str>) {
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(text).font(strong(20.0)).color(t.header_primary));
+        ui.label(egui::RichText::new(text).font(bold_font(20.0)).color(t.header_primary));
         if let Some(sub) = sub {
             ui.add_space(8.0);
             ui.label(egui::RichText::new(sub).size(15.0).color(t.text_muted));
@@ -785,17 +814,17 @@ fn server_card(ui: &mut Ui, t: &Theme, rect: Rect, s: &Server, opening: bool) ->
     super::fill_squircle(ui.painter(), icon_r.expand(4.0), bg);
     if !s.icon.as_deref().is_some_and(|url| super::paint_squircle_image(ui, icon_r, url)) {
         super::fill_squircle(ui.painter(), icon_r, t.bg_tertiary);
-        ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, super::acronym(&s.name), medium(16.0), t.header_primary);
+        ui.painter().with_clip_rect(icon_r).text(icon_r.center(), Align2::CENTER_CENTER, super::acronym(&s.name), medium(16.0), t.header_primary);
     }
     let x = rect.left() + 16.0;
     let width = rect.width() - 32.0;
     let name_y = banner.bottom() + 40.0;
     let mut name_x = x;
     if let Some(badge) = s.badge {
-        super::paint_guild_badge(ui.painter(), pos2(x + 9.0, name_y), badge);
+        super::guild_badge::paint(ui.painter(), t, pos2(x + 9.0, name_y), badge, false);
         name_x += 24.0;
     }
-    let name = clipped(ui, &s.name, strong(16.0), t.header_primary, x + width - name_x, 1);
+    let name = clipped(ui, &s.name, bold_font(16.0), t.header_primary, x + width - name_x, 1);
     ui.painter().galley(pos2(name_x, name_y - name.size().y / 2.0), name, t.header_primary);
     let about = clipped(ui, &s.description, FontId::proportional(14.0), t.text_normal, width, 3);
     ui.painter().galley(pos2(x, name_y + 16.0), about, t.text_normal);

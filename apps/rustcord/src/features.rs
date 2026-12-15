@@ -3,7 +3,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
-use discord::model::{Id, MessageReference, OutgoingMessage, ReactionEmoji, User};
+use discord::model::{ForwardOnly, Id, MessageReference, OutgoingMessage, ReactionEmoji, User};
 use eframe::egui::{self, Pos2};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,7 @@ const MAX_UPLOADS: usize = 10;
 pub enum PickerTarget {
     React { channel: Id, msg: Id },
     /// A reaction to someone's custom status (it goes to your DM with them).
-    StatusReact { user: Id, status: String },
+    StatusReact { user: Id, source: crate::ui::ReplySource, status: String },
     Insert { channel: Id },
     /// The emoji beside one of the poll draft's answers.
     PollAnswer(usize),
@@ -84,12 +84,17 @@ pub struct EmojiRules {
     pub nitro: bool,
     /// Other servers' emoji are allowed in this channel.
     pub external: bool,
+    /// FakeNitro's emoji bypass, for a message: every server emoji can be
+    /// picked, unavailable ones too (the ones you can't use go out as links).
+    pub fake: bool,
 }
 
 impl EmojiRules {
     pub fn access(&self, from: Id, animated: bool, managed: bool) -> EmojiAccess {
         let own = self.here == Some(from);
-        if !own && !self.external {
+        if self.fake {
+            EmojiAccess::Usable
+        } else if !own && !self.external {
             EmojiAccess::Hidden
         } else if !self.nitro && ((!own && !managed) || animated) {
             EmojiAccess::Locked
@@ -111,8 +116,17 @@ pub struct ComposeTools {
     pub text_menu_word: Option<(std::ops::Range<usize>, String)>,
     /// Ctrl+V went down this frame (see `crate::clipboard`).
     pub paste_key: bool,
+    pub upload_edit: Option<UploadEdit>,
+    /// Channel, message and attachment awaiting confirmation.
+    pub remove_attachment: Option<(Id, Id, Id)>,
+    /// In-flight attachment edits, one per message.
+    pub removing: Vec<(String, Id, Id, Id)>,
     pub poll: Option<PollDraft>,
     pub new_thread: Option<ThreadDraft>,
+    /// The New Thread panel's message, kept as it was when "thread:create"
+    /// went out (with the channel it was for): it starts the thread once
+    /// Discord has made it, whatever the panel holds by then.
+    pub thread_sent: Option<(Id, String)>,
     /// The composer's next message goes out at this time instead of now.
     pub schedule: Option<(Id, chrono::DateTime<chrono::Local>)>,
     pub schedule_dialog: Option<ScheduleDraft>,
@@ -137,10 +151,14 @@ pub struct ComposeTools {
     pub mention_sel: usize,
     pub mention_nav: i32,
     pub mention_pick: bool,
+    /// Scroll the highlighted row into sight (arrows, or a new query).
+    pub mention_follow: bool,
     /// Escape closed the list for the "@" at this (channel, position).
     pub mention_dismissed: Option<(Id, usize)>,
     /// The last (server, text) Discord was asked to find members for.
     pub mention_searched: Option<(Id, String)>,
+    /// "@game": Discord's game search, and the games picked.
+    pub games: crate::ui::game_mentions::GameSearch,
     /// Put the cursor in the composer next frame.
     pub focus_composer: bool,
     /// You clicked away from this channel's message box: it stays without the
@@ -157,10 +175,10 @@ pub struct ComposeTools {
     /// they were fetched.
     pub frecency: Option<discord::settings_proto::Frecency>,
     pub frecency_at: Option<std::time::Instant>,
-    /// A favourite-GIF change waiting for Discord: (gif, add, already retried).
-    pub frecency_patch: Option<(discord::settings_proto::FavoriteGif, bool, bool)>,
     /// A picture or video starred in chat before the favourites had loaded.
     pub favorite_waiting: Option<discord::settings_proto::FavoriteGif>,
+    /// A favourites change waiting for Discord, and whether it was already retried.
+    pub frecency_patch: Option<(crate::ui::expression_favorites::FavEdit, bool)>,
     /// Emoji uses Discord hasn't been told about yet (see `emoji_frecency`),
     /// when to tell it, and how many the request on its way carries.
     pub emoji_pending: Vec<crate::ui::emoji_frecency::PendingUse>,
@@ -175,7 +193,8 @@ pub struct ComposeTools {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MentionQuery {
     pub channel: Id,
-    /// '@' (members and roles) or '#' (channels).
+    /// '@' (members and roles), '#' (channels), ':' (emoji), or 'T' / 'G'
+    /// for the words after "@time " / "@game " (`start` is that "@").
     pub sigil: char,
     pub start: usize,
     pub end: usize,
@@ -228,6 +247,18 @@ pub struct ScheduleDraft {
     pub date: chrono::NaiveDate,
     /// Minutes after midnight, in 15-minute steps.
     pub minutes: u32,
+    pub purpose: SchedulePurpose,
+}
+
+/// What the date-and-time dialog is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchedulePurpose {
+    /// "Schedule Message" (the composer's Custom…).
+    Compose,
+    /// "Set Custom Reminder" for this message (in `channel`).
+    Reminder(Id),
+    /// "Update Scheduled Message": this scheduled message's new time.
+    Reschedule(Id),
 }
 
 /// A slash command being filled in above the composer.
@@ -249,6 +280,8 @@ pub struct EmojiPicker {
     pub opened_frame: u64,
     /// (preview image, :name:, server) of the hovered emoji, for the footer.
     pub hovered: Option<(String, String, Option<Id>)>,
+    /// Reacting: the Super Reaction switch beside the search box is on.
+    pub burst: bool,
 }
 
 pub struct ForwardState {
@@ -257,13 +290,25 @@ pub struct ForwardState {
     pub share: Option<String>,
     pub channel: Id,
     pub msg: Id,
+    /// Only this attachment (Forward in the media viewer).
+    pub only: Option<Id>,
     pub search: String,
     pub note: String,
     pub target: Option<Id>,
 }
 
+pub struct UploadEdit {
+    pub channel: Id,
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub spoiler: bool,
+}
+
 pub struct PendingUpload {
     pub name: String,
+    pub description: String,
+    pub spoiler: bool,
     /// Pictures are in memory (for the preview); other files stay on disk
     /// until they are sent.
     pub data: discord::model::UploadData,
@@ -271,6 +316,17 @@ pub struct PendingUpload {
     pub is_image: bool,
     /// `bytes://` URI so egui can preview it.
     pub uri: String,
+}
+
+impl PendingUpload {
+    /// The file as it goes out (it stays in the message box until Discord takes it).
+    pub fn to_upload(&self) -> discord::model::Upload {
+        discord::model::Upload {
+            filename: if self.spoiler { format!("SPOILER_{}", self.name) } else { self.name.clone() },
+            description: (!self.description.is_empty()).then(|| self.description.clone()),
+            data: self.data.clone(),
+        }
+    }
 }
 
 pub struct ProfilePopout {
@@ -306,6 +362,8 @@ pub enum FriendsTab {
     Online,
     All,
     Pending,
+    /// Discord's friend suggestions (there only while it has some).
+    Suggestions,
     Blocked,
     AddFriend,
 }
@@ -328,7 +386,9 @@ pub enum ServerDialog {
     EditChannel { channel: Id, name: String, topic: String, slowmode: u32, nsfw: bool, confirm_delete: bool },
     /// `category`: making a category rather than a channel.
     /// `kind`: 0 text, 2 voice, 15 forum. `private`: hidden from @everyone.
-    CreateChannel { guild: Id, parent: Option<Id>, name: String, kind: u8, private: bool, category: bool },
+    /// `clone`: Duplicate Channel (its permissions, bitrate and user limit
+    /// are copied, the type and category kept).
+    CreateChannel { guild: Id, parent: Option<Id>, name: String, kind: u8, private: bool, category: bool, clone: Option<Id> },
     LeaveServer { guild: Id },
     /// The channel menu's "Delete Channel" confirmation.
     DeleteChannel { channel: Id, category: bool },
@@ -341,6 +401,10 @@ pub enum AddServerRequest {
     Create(serde_json::Value),
     /// Accept invite `code`; `input` is what was typed.
     Join { code: String, input: String, session: Option<String> },
+    /// Join from an invite card or the invite window (`key` as
+    /// `invites::invite_keys` gives it): the card's `invite_instance_id` and
+    /// where the click came from (`X-Context-Properties`, in Discord's order).
+    Accept { key: String, session: Option<String>, instance: Option<String>, context: Vec<(String, serde_json::Value)> },
 }
 
 /// An image (or GIF clip) open in the in-app media viewer.
@@ -354,9 +418,46 @@ pub struct MediaView {
     pub link: String,
     /// Natural size, if known.
     pub size: Option<(f32, f32)>,
+    /// The attachment it is, for "View Details", "Copy Attachment ID" and
+    /// Forward (an embed's picture or an avatar has none).
+    pub file: Option<MediaFile>,
 }
 
-/// The expression picker's GIF tab: Discord's own GIF search, via Tenor.
+/// An attachment's details in the media viewer's "View Details".
+#[derive(Clone, Debug)]
+pub struct MediaFile {
+    pub id: Id,
+    pub name: String,
+    pub bytes: u64,
+    pub alt: Option<String>,
+    /// The viewer strip's 40 px thumbnail.
+    pub thumb: String,
+}
+
+/// Discord's media viewer: the pictures of one message (or a lone picture,
+/// an avatar), which one is shown, and the message they are from (its
+/// author and time at the top; Forward).
+#[derive(Clone, Debug)]
+pub struct Viewer {
+    pub items: Vec<MediaView>,
+    pub index: usize,
+    /// (channel, message).
+    pub from: Option<(Id, Id)>,
+}
+
+impl Viewer {
+    pub fn current(&self) -> &MediaView {
+        &self.items[self.index.min(self.items.len() - 1)]
+    }
+}
+
+impl From<MediaView> for Viewer {
+    fn from(v: MediaView) -> Self {
+        Viewer { items: vec![v], index: 0, from: None }
+    }
+}
+
+/// The expression picker's GIF tab: Discord's own GIF search.
 pub struct GifPicker {
     pub channel: Id,
     pub search: String,
@@ -394,7 +495,8 @@ pub fn load_frequent(dir: Option<&Path>) -> Vec<String> {
 /// you cancel.
 #[derive(Default)]
 pub struct AccountEdit {
-    /// 0 nothing, 1 username, 2 email, 3 password, 4 log a device out.
+    /// 0 nothing, 1 username, 2 email, 3 password, 4 log a device out,
+    /// 5 log every other device out.
     pub kind: u8,
     /// The new value (username, email or password).
     pub value: String,
@@ -404,7 +506,8 @@ pub struct AccountEdit {
     pub code: String,
     pub email_sent: bool,
     pub email_token: Option<String>,
-    /// The device being logged out (its session hash) and its name.
+    /// The device being logged out (its session hash; for 5, all of them,
+    /// comma-separated) and its name.
     pub device: String,
     pub device_name: String,
     /// Which request the answer in flight belongs to.
@@ -440,7 +543,8 @@ pub struct LocalPrefs {
     pub animate_stickers: u8,
     /// The Nitro colour theme RustCord shows: None = your account's (as set in
     /// Discord), "none" = Discord's plain colours, "preset:<id>" = one of
-    /// Discord's gradient presets.
+    /// Discord's gradient presets, "rgb" = plain colours with an accent that
+    /// goes round the hue wheel (RustCord's own, see `rgb.rs`).
     pub theme_color: Option<String>,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
@@ -487,6 +591,11 @@ pub struct LocalPrefs {
     /// Notification Volume (0–100): message sounds, rings and call sounds, on top of the
     /// output volume; voices in a call are left alone.
     pub notification_volume: f32,
+    /// Where the media players' volume slider starts (0–1) and whether they
+    /// start muted: the last ones set in a video, audio file or voice
+    /// message (Discord web's `MediaPlayerVolume`).
+    pub media_volume: f32,
+    pub media_muted: bool,
     /// Call sounds switched off one by one (Discord's names: "mute", "user_join"…).
     pub muted_cues: Vec<String>,
     // ---- Appearance ----
@@ -546,6 +655,9 @@ pub struct LocalPrefs {
     pub compact_avatars: bool,
     /// Other people's profiles in their own colours (their Nitro profile theme).
     pub profile_themes: bool,
+    /// Discord's "Apply theme to other users' profiles": a themed profile is
+    /// drawn on your theme (dark or light) instead of the one its colour picks.
+    pub profile_theme_sync: bool,
     /// Saturation also greys role colours.
     pub saturation_custom: bool,
     pub high_contrast: bool,
@@ -553,6 +665,9 @@ pub struct LocalPrefs {
     pub contrast_sync: bool,
     /// Speak Message speed, as Windows counts it: -10 (slowest) to 10.
     pub tts_rate: i32,
+    /// "Speak all messages out loud": 0 never, 1 only in the selected
+    /// channel, 2 in every channel (Discord's ttsType, per device).
+    pub tts_notifications: u8,
     /// The "ALT" tag on pictures that have a description.
     pub image_descriptions: bool,
     /// A plain message box: no emoji pictures, no typing effects.
@@ -566,10 +681,17 @@ pub struct LocalPrefs {
     pub experiments: Experiments,
     /// Sites whose links open without "Leaving RustCord" (their subdomains too).
     pub trusted_domains: Vec<String>,
+    /// When looking up a message's invite last failed (Unix ms, the last
+    /// hour): like Discord web (`MessageInviteFailedLookups`), no more
+    /// lookups once there are 100.
+    pub invite_lookup_failures: Vec<i64>,
     /// Each forum's Sort & View choices, by channel id.
     pub forum_views: std::collections::HashMap<String, ForumView>,
     /// Forums whose "Get Started" checklist you dismissed.
     pub forum_setup_hidden: Vec<String>,
+    /// When the warnings about people you blocked or ignored in voice were
+    /// last answered.
+    pub voice_warnings: crate::ui::voice_warning::Dismissed,
 }
 
 /// What you picked in a forum's Sort & View menu (None: the forum's default).
@@ -652,6 +774,8 @@ impl Default for LocalPrefs {
             sound_ring: true,
             sounds_off: false,
             notification_volume: 100.0,
+            media_volume: 1.0,
+            media_muted: false,
             muted_cues: Vec::new(),
             theme_follow_device: false,
             theme_dark: String::new(),
@@ -682,10 +806,12 @@ impl Default for LocalPrefs {
             compact_chat: false,
             compact_avatars: false,
             profile_themes: true,
+            profile_theme_sync: false,
             saturation_custom: false,
             high_contrast: false,
             contrast_sync: false,
             tts_rate: 0,
+            tts_notifications: 0,
             image_descriptions: true,
             legacy_chat_input: false,
             debug_logging: false,
@@ -694,8 +820,10 @@ impl Default for LocalPrefs {
             animate_stickers: 0,
             experiments: Experiments::default(),
             trusted_domains: Vec::new(),
+            invite_lookup_failures: Vec::new(),
             forum_views: Default::default(),
             forum_setup_hidden: Vec::new(),
+            voice_warnings: Default::default(),
         }
     }
 }
@@ -785,8 +913,18 @@ pub struct NavState {
     pub last_channel: Vec<(Option<Id>, Id)>,
     /// Categories folded / unfolded here (see `RustCord::collapsed`).
     pub collapsed: Vec<Id>,
+    /// Voice channels with "Hide Names" on (see `RustCord::voice_names_hidden`).
+    pub voice_names_hidden: Vec<Id>,
     /// (server or None for Home, its channel list's scroll offset in points).
     pub channel_scroll: Vec<(Option<Id>, f32)>,
+    /// The quick switcher's "Previous Channels", newest first.
+    pub channel_history: Vec<Id>,
+    /// Searches made, per server (or DM), newest first (Discord web keeps
+    /// them in its local storage).
+    pub search_history: Vec<(Id, Vec<String>)>,
+    /// What was typed in each channel's message box and not sent (Discord
+    /// web's DraftStore, kept per account across restarts too).
+    pub drafts: Vec<(Id, String)>,
 }
 
 /// The file an account's place is kept in: `nav.json` in its config folder,
@@ -854,6 +992,7 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::ui::DENSITY.store(prefs.ui_density.min(2), Relaxed);
     crate::ui::COMPACT_AVATARS.store(prefs.compact_avatars, Relaxed);
     crate::ui::PROFILE_THEMES.store(prefs.profile_themes, Relaxed);
+    crate::ui::profile_theme::SYNCED.store(prefs.profile_theme_sync, Relaxed);
     crate::ui::CUSTOM_SATURATION.store(if prefs.saturation_custom { prefs.saturation.clamp(0.0, 1.0) } else { 1.0 }.to_bits(), Relaxed);
     crate::ui::HIDE_INVITES.store(prefs.streaming_hides(|p| p.streamer_hide_invites), Relaxed);
     crate::ui::IMAGE_ALT.store(prefs.image_descriptions, Relaxed);
@@ -923,7 +1062,19 @@ impl RustCord {
             Some(c) => self.store.channel_perms(c).map_or(true, |p| p & discord::model::permissions::USE_EXTERNAL_EMOJIS != 0),
             None => true,
         };
-        EmojiRules { here, nitro: self.has_nitro(), external }
+        EmojiRules { here, nitro: self.has_nitro(), external, fake: false }
+    }
+
+    /// [`Self::emoji_rules`] for what goes into a message, where FakeNitro's
+    /// emoji bypass (when it's on) lets every server emoji be picked.
+    pub fn message_emoji_rules(&self, channel: Option<Id>) -> EmojiRules {
+        let fake = self.fake_nitro().is_some_and(|o| o.emoji_bypass);
+        EmojiRules { fake, ..self.emoji_rules(channel) }
+    }
+
+    /// FakeNitro's settings, while it's on.
+    pub fn fake_nitro(&self) -> Option<rencord::plugins::fake_nitro::Options> {
+        self.rencord.enabled(rencord::plugins::fake_nitro::ID).map(|p| rencord::plugins::fake_nitro::Options::new(&p.settings))
     }
 
     /// Whether the server emoji `id` can be used in `channel`. An emoji not
@@ -944,43 +1095,52 @@ impl RustCord {
             search: String::new(),
             opened_frame: self.frame(),
             hovered: None,
+            burst: false,
         });
     }
 
     /// Apply a pick: react, or insert into the composer.
     pub fn pick_emoji(&mut self, picked: PickedEmoji, keep_open: bool) {
         let Some(picker) = self.emoji_picker.as_ref() else { return };
+        let burst = picker.burst;
         // (The pickers don't offer these; a Nitro-locked emoji would reach
-        // Discord as plain ":name:" text.)
+        // Discord as plain ":name:" text. With FakeNitro a message's go out
+        // as links: see `fake_nitro_emojis`. A forum's settings check theirs
+        // below: the server's own, which need no Nitro there.)
         if let PickedEmoji::Custom { id, .. } = &picked {
-            if self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref())) != EmojiAccess::Usable {
+            let faked = matches!(picker.target, PickerTarget::Insert { .. }) && self.message_emoji_rules(None).fake;
+            let settings = matches!(picker.target, PickerTarget::Settings { .. });
+            if !faked && !settings && self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref())) != EmojiAccess::Usable {
                 return;
             }
         }
         match (&picker.target, &picked) {
             (PickerTarget::React { channel, msg }, PickedEmoji::Unicode(e)) => {
                 let (c, m) = (*channel, *msg);
-                self.add_reaction(c, m, ReactionEmoji::unicode(e));
+                self.add_reaction(c, m, ReactionEmoji::unicode(e), crate::backend::react_from::PICKER, burst);
             }
             (PickerTarget::React { channel, msg }, PickedEmoji::Custom { id, name, animated }) => {
                 let (c, m) = (*channel, *msg);
-                self.add_reaction(c, m, ReactionEmoji { id: Some(*id), name: Some(name.clone()), animated: *animated });
+                self.add_reaction(c, m, ReactionEmoji { id: Some(*id), name: Some(name.clone()), animated: *animated }, crate::backend::react_from::PICKER, burst);
             }
-            (PickerTarget::StatusReact { user, status }, _) => {
-                let (user, status) = (*user, status.clone());
+            (PickerTarget::StatusReact { user, source, status }, _) => {
+                let (user, source, status) = (*user, *source, status.clone());
                 let emoji = match &picked {
                     PickedEmoji::Unicode(e) => e.clone(),
                     PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if *animated { "a" } else { "" }),
                 };
                 self.emoji_picker = None;
-                self.status_interaction(user, &status, "Reacted", &emoji);
+                self.status_interaction(user, source, &status, false, &emoji);
                 return;
             }
             (PickerTarget::Settings { channel, slot }, _) => {
-                // Discord offers a server's own emoji here, and Unicode ones.
+                // Discord offers a server's own emoji here, and Unicode ones
+                // (an own one that stopped being available isn't one).
                 if let PickedEmoji::Custom { id, .. } = &picked {
                     let guild = self.store.channels.get(channel).and_then(|c| c.guild_id);
-                    let own = guild.and_then(|g| self.store.guilds.get(&g)).is_some_and(|g| g.guild.emojis.iter().any(|e| e.id == Some(*id)));
+                    let own = guild
+                        .and_then(|g| self.store.guilds.get(&g))
+                        .is_some_and(|g| g.guild.emojis.iter().any(|e| e.id == Some(*id) && e.available != Some(false)));
                     if !own {
                         self.toast(crate::i18n::tr("Only this server's emoji can be used here."), true);
                         return;
@@ -1045,21 +1205,32 @@ impl RustCord {
 
     /// Add your reaction (never removes; the picker and menu always add).
     /// Not in a server you only preview (they're hidden there, as in Discord).
-    pub fn add_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+    /// `burst`: as a Super Reaction (Nitro's; without, Discord's upsell).
+    pub fn add_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji, location: &'static str, burst: bool) {
         if self.join_first(channel, crate::ui::discover::JoinAsk::React) {
             return;
         }
-        let emoji = crate::emoji::discord_reaction(emoji);
-        let already = self
-            .store
-            .message(channel, msg)
-            .is_some_and(|m| m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji)));
-        if !already {
+        if burst && !self.has_nitro() {
+            crate::ui::super_reactions::open_upsell(&self.ctx);
+            return;
+        }
+        let emoji = crate::app::as_discord_spells(emoji);
+        let (already, other) = self.my_reactions_with(channel, msg, &emoji, burst);
+        if other {
+            crate::ui::super_reactions::open_both_kinds_refused(&self.ctx);
+        } else if !already {
             self.track_reaction(&emoji);
             // Shown at once; taken back if Discord refuses (ReactFailed).
-            self.store.my_reaction(channel, msg, emoji.clone(), true);
-            self.backend.send(Command::React { channel, msg, emoji, add: true });
+            self.store.my_reaction(channel, msg, emoji.clone(), true, burst);
+            self.backend.send(Command::React { channel, msg, emoji, add: true, burst, location });
         }
+    }
+
+    /// Whether you reacted to the message with `emoji` (a Super Reaction
+    /// when `burst`), and whether with the other kind.
+    pub fn my_reactions_with(&self, channel: Id, msg: Id, emoji: &ReactionEmoji, burst: bool) -> (bool, bool) {
+        let r = self.store.message(channel, msg).and_then(|m| m.reactions.iter().find(|r| r.emoji.same(emoji)));
+        r.map_or((false, false), |r| if burst { (r.me_burst, r.me) } else { (r.me, r.me_burst) })
     }
 
     /// Turn `:name:` into `<:name:id>` (server emoji you may use in
@@ -1067,7 +1238,7 @@ impl RustCord {
     /// like Discord does when you send. A Nitro-locked emoji stays `:name:`
     /// text. Text inside `code` is left alone.
     pub fn expand_shortcodes(&self, text: &str, channel: Id) -> String {
-        let rules = self.emoji_rules(Some(channel));
+        let rules = self.message_emoji_rules(Some(channel));
         let mut guilds = self.store.guild_order.clone();
         if let Some(g) = rules.here {
             guilds.retain(|x| *x != g);
@@ -1079,7 +1250,7 @@ impl RustCord {
                     gs.guild.emojis.iter().find(|e| {
                         e.name.as_deref() == Some(name)
                             && e.id.is_some()
-                            && e.available != Some(false)
+                            && (e.available != Some(false) || rules.fake)
                             && rules.access(*g, e.animated, e.managed) == EmojiAccess::Usable
                     })
                 });
@@ -1167,9 +1338,11 @@ impl RustCord {
         list.push(PendingUpload {
             uri: format!("bytes://upload/{n}/{name}"),
             is_image: is_image_name(&name),
+            spoiler: name.starts_with("SPOILER_"),
+            name: name.trim_start_matches("SPOILER_").to_owned(),
+            description: String::new(),
             data,
             size,
-            name,
         });
     }
 
@@ -1236,6 +1409,17 @@ impl RustCord {
 
     // ---- audio ------------------------------------------------------------
 
+    /// The volume the next media player opens with into prefs (written to
+    /// disk when `save`: a slider let go, a mute clicked).
+    pub fn remember_media_volume(&mut self, save: bool) {
+        let v = self.audio.remembered;
+        self.prefs.media_volume = v.level;
+        self.prefs.media_muted = v.muted;
+        if save {
+            self.save_prefs();
+        }
+    }
+
     pub fn audio_toggle(&mut self, url: &str) {
         match self.audio.toggle(url) {
             Ok(Some(download)) => self.backend.send(Command::FetchBytes(download)),
@@ -1247,12 +1431,18 @@ impl RustCord {
     // ---- message actions --------------------------------------------------
 
     pub fn start_forward(&mut self, channel: Id, msg: Id) {
-        self.forward = Some(ForwardState { share: None, channel, msg, search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState { share: None, channel, msg, only: None, search: String::new(), note: String::new(), target: None });
+    }
+
+    /// The media viewer's Forward: one picture of a message (Discord's
+    /// `forward_only.attachment_ids`).
+    pub fn start_forward_attachment(&mut self, channel: Id, msg: Id, attachment: Id) {
+        self.forward = Some(ForwardState { share: None, channel, msg, only: Some(attachment), search: String::new(), note: String::new(), target: None });
     }
 
     /// "Share Profile": pick where their profile link goes.
     pub fn start_share(&mut self, link: String) {
-        self.forward = Some(ForwardState { share: Some(link), channel: Id(0), msg: Id(0), search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState { share: Some(link), channel: Id(0), msg: Id(0), only: None, search: String::new(), note: String::new(), target: None });
     }
 
     pub fn send_forward(&mut self) {
@@ -1273,7 +1463,7 @@ impl RustCord {
             None => OutgoingMessage {
                 channel_id: target,
                 nonce: nonce(),
-                message_reference: Some(MessageReference { kind: 1, message_id: f.msg, channel_id: f.channel, guild_id }),
+                message_reference: Some(MessageReference { kind: 1, message_id: f.msg, channel_id: f.channel, guild_id, forward_only: f.only.map(|a| ForwardOnly { attachment_ids: vec![a] }) }),
                 ..Default::default()
             },
         };
@@ -1466,10 +1656,7 @@ impl RustCord {
                     self.backend.send(Command::FetchQuests);
                 }
             }
-            StorePage::Nitro if !matches!(self.nitro, Some(Ok(_))) => {
-                self.nitro = None;
-                self.backend.send(Command::FetchNitro);
-            }
+            StorePage::Nitro => self.load_nitro(),
             _ => {}
         }
     }
@@ -1540,6 +1727,16 @@ impl RustCord {
         self.backend.send(Command::Relationship { user, add, location });
     }
 
+    /// Friends → Suggestions' Accept: a friend request to them, queued like
+    /// every friend-list change.
+    pub fn accept_suggestion(&mut self, user: Id) {
+        if !self.relationship_busy.insert(user) {
+            return;
+        }
+        self.show_relationship(user, true);
+        self.backend.send(Command::AcceptSuggestion { user });
+    }
+
     /// Show a friend-list change at once, keeping what was there to put
     /// back if Discord doesn't make it (`Event::RelationshipDone`).
     pub(crate) fn show_relationship(&mut self, user: Id, add: bool) {
@@ -1559,11 +1756,59 @@ impl RustCord {
         }
     }
 
-    /// Read a message aloud with the OS speech synthesizer.
+    /// Is Speak Message reading `msg` out right now?
+    pub fn is_speaking_message(&mut self, msg: Id) -> bool {
+        if let Some((_, child)) = self.speaking.as_mut().filter(|(id, _)| *id == msg) {
+            if matches!(child.try_wait(), Ok(None)) {
+                return true;
+            }
+            self.speaking = None;
+        }
+        false
+    }
+
+    /// Discord's "Stop Speaking Message": the speech stops.
+    pub fn stop_speaking(&mut self) {
+        if let Some((_, mut child)) = self.speaking.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            // speech-dispatcher speaks on in its daemon: cancel it there.
+            #[cfg(target_os = "linux")]
+            let _ = std::process::Command::new("spd-say").arg("-C").spawn().and_then(|mut c| c.wait());
+        }
+    }
+
+    /// Text-and-images "Allow playback and usage of /tts command" (on
+    /// unless turned off).
+    pub fn tts_enabled(&self) -> bool {
+        self.account_proto.bool(&[6, 16]).unwrap_or(true)
+    }
+
+    /// Reads the next waiting /tts message once nothing is being said.
+    pub fn tts_pump(&mut self, ctx: &egui::Context) {
+        if self.tts_queue.is_empty() {
+            return;
+        }
+        let busy = self.speaking.as_mut().is_some_and(|(_, c)| matches!(c.try_wait(), Ok(None)));
+        if busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            return;
+        }
+        if let Some((channel, msg)) = self.tts_queue.pop_front() {
+            self.speak(channel, msg);
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    /// Read a message aloud with the OS speech synthesizer (one at a time,
+    /// as in Discord: a new one stops the last). Mentions are read as the
+    /// names they show.
     pub fn speak(&mut self, channel: Id, msg: Id) {
+        self.stop_speaking();
         let Some(m) = self.store.message(channel, msg) else { return };
         let who = self.store.nick_in(None, Some(channel), m.author.id).unwrap_or_else(|| m.display_name().to_string());
-        let text = crate::i18n::trf("{who} said {text}", &[("who", &who), ("text", &m.content)]);
+        let said = self.plain_mentions(m, &m.content);
+        let text = crate::i18n::trf("{who} said {text}", &[("who", &who), ("text", &said)]);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1580,16 +1825,19 @@ impl RustCord {
                 .env("RUSTCORD_TTS_RATE", self.prefs.tts_rate.clamp(-10, 10).to_string())
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
-            if let Err(e) = spawned {
-                self.toast(crate::i18n::trf("Couldn't start text-to-speech: {e}", &[("e", &e)]), true);
+            match spawned {
+                Ok(child) => self.speaking = Some((msg, child)),
+                Err(e) => self.toast(crate::i18n::trf("Couldn't start text-to-speech: {e}", &[("e", &e)]), true),
             }
         }
         // speech-dispatcher, which most desktops have. Its rate runs -100..100.
         #[cfg(target_os = "linux")]
         {
             let rate = (self.prefs.tts_rate.clamp(-10, 10) * 10).to_string();
-            if let Err(e) = std::process::Command::new("spd-say").args(["-r", &rate, "--", &text]).spawn() {
-                self.toast(crate::i18n::trf("Couldn't start text-to-speech (spd-say): {e}", &[("e", &e)]), true);
+            // (-w: spd-say waits for the speech, so stopping it can cancel it.)
+            match std::process::Command::new("spd-say").args(["-w", "-r", &rate, "--", &text]).spawn() {
+                Ok(child) => self.speaking = Some((msg, child)),
+                Err(e) => self.toast(crate::i18n::trf("Couldn't start text-to-speech (spd-say): {e}", &[("e", &e)]), true),
             }
         }
         // macOS's own voice. The rate is in words a minute (about 175 by
@@ -1597,8 +1845,9 @@ impl RustCord {
         #[cfg(target_os = "macos")]
         {
             let words_per_minute = (175.0 * 3f32.powf(self.prefs.tts_rate.clamp(-10, 10) as f32 / 10.0)).round().to_string();
-            if let Err(e) = std::process::Command::new("say").args(["-r", &words_per_minute, "--", &text]).spawn() {
-                self.toast(crate::i18n::trf("Couldn't start text-to-speech (say): {e}", &[("e", &e)]), true);
+            match std::process::Command::new("say").args(["-r", &words_per_minute, "--", &text]).spawn() {
+                Ok(child) => self.speaking = Some((msg, child)),
+                Err(e) => self.toast(crate::i18n::trf("Couldn't start text-to-speech (say): {e}", &[("e", &e)]), true),
             }
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -1632,10 +1881,9 @@ impl RustCord {
         if self.gif_picker.as_ref().is_some_and(|g| g.channel == channel) {
             return;
         }
-        // Trending GIFs were fetched at startup: show them straight away and
-        // refresh quietly.
+        // Nothing to ask for on the first page: its categories come with the
+        // tab, and the Trending page asks when it opens (as in Discord web).
         let cached = self.gif_trending.clone();
-        self.backend.send(Command::FetchGifs(None));
         self.gif_picker = Some(GifPicker {
             channel,
             search: String::new(),
@@ -1644,15 +1892,16 @@ impl RustCord {
             edited: None,
             shown: Default::default(),
         });
+        // (Back from another tab to the Trending page.)
+        if self.compose.expression.as_ref().is_some_and(|p| p.gif_page == GifPage::Trending) {
+            self.open_trending_gifs();
+        }
     }
 
-    /// After login, quietly fetch what the pickers list (trending GIFs,
-    /// favourites, sticker use): the lists only, no pictures. Those load
-    /// when a picker is opened.
+    /// After login, quietly fetch what the pickers list (favourites, sticker
+    /// use): the lists only, no pictures. Those load when a picker is opened.
+    /// (No GIFs: Discord web asks for those only once its picker is open.)
     pub fn warm_up(&mut self) {
-        if self.gif_trending.is_none() {
-            self.backend.send(Command::FetchGifs(None));
-        }
         // Favourite GIFs and sticker use, for the expression picker.
         self.want_frecency();
         // Your Discord settings (embeds, reactions, animated emoji…).
@@ -1661,25 +1910,45 @@ impl RustCord {
         }
     }
 
-    /// Run the debounced search once typing pauses.
+    /// Run the debounced search once typing pauses (250 ms, Discord web's
+    /// wait).
     pub fn gif_search_tick(&mut self) {
         let Some(g) = self.gif_picker.as_mut() else { return };
         let Some(at) = g.edited else { return };
-        if at.elapsed() < std::time::Duration::from_millis(350) {
-            self.ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        if at.elapsed() < std::time::Duration::from_millis(250) {
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(80));
             return;
         }
         g.edited = None;
         let q = g.search.trim().to_string();
-        let query = (!q.is_empty()).then_some(q);
-        if query != g.query || g.results.as_ref().is_some_and(|r| r.is_err()) {
-            g.query = query.clone();
+        if q.is_empty() {
+            // Cleared: back to the page under the search. Only the Trending
+            // page asks again, as when it's opened.
+            if self.compose.expression.as_ref().is_some_and(|p| p.gif_page == GifPage::Trending) {
+                self.open_trending_gifs();
+            } else if g.query.take().is_some() {
+                g.results = self.gif_trending.clone().map(Ok);
+            }
+            return;
+        }
+        if g.query.as_deref() != Some(q.as_str()) || g.results.as_ref().is_some_and(|r| r.is_err()) {
+            g.query = Some(q.clone());
             g.results = None;
-            self.backend.send(Command::FetchGifs(query));
+            self.backend.send(Command::FetchGifs(Some(q)));
         }
     }
 
-    /// Send a GIF: Discord posts the Tenor link and embeds it.
+    /// The "Trending GIFs" page: the last list at once, and a fresh one asked
+    /// for (Discord web asks each time the page opens).
+    pub fn open_trending_gifs(&mut self) {
+        let cached = self.gif_trending.clone();
+        let Some(g) = self.gif_picker.as_mut() else { return };
+        g.query = None;
+        g.results = cached.map(Ok);
+        self.backend.send(Command::FetchGifs(None));
+    }
+
+    /// Send a GIF: Discord posts its page link and embeds it.
     pub fn send_gif(&mut self, url: String) {
         let Some(channel) = self.gif_picker.as_ref().map(|g| g.channel) else { return };
         // (Closes the GIF picker too, letting its clips go.)
@@ -1821,11 +2090,13 @@ pub struct StickerPopout {
     pub opened: u64,
     /// "Show More Stickers" is open.
     pub show_more: bool,
+    /// FakeNitro drew it from a link or a GIF (its popout says so).
+    pub fake: bool,
 }
 
 impl RustCord {
     /// Clicked a sticker: open its popout (again on the same one closes it).
-    pub fn open_sticker_popout(&mut self, sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: egui::Rect) {
+    pub fn open_sticker_popout(&mut self, sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: egui::Rect, fake: bool) {
         if self.sticker_popout.as_ref().is_some_and(|p| p.sticker.id == sticker.id && p.message == message) {
             self.sticker_popout = None;
             return;
@@ -1836,7 +2107,7 @@ impl RustCord {
             self.api_take(&format!("sticker:{id}"));
         }
         self.api_get_once(&format!("sticker:{id}"), format!("/stickers/{id}"));
-        self.sticker_popout = Some(StickerPopout { sticker, channel, message, anchor, opened: self.frame(), show_more: false });
+        self.sticker_popout = Some(StickerPopout { sticker, channel, message, anchor, opened: self.frame(), show_more: false, fake });
     }
 }
 
@@ -1905,5 +2176,19 @@ mod tests {
             prefs.notification_volume = volume;
             assert_eq!(prefs.notification_gain(), gain, "{volume}");
         }
+    }
+
+    /// Drafts come back after a restart, and a nav.json from before drafts
+    /// were kept still loads.
+    #[test]
+    fn drafts_are_kept_in_nav_json() {
+        let file = std::env::temp_dir().join(format!("rustcord-nav-test-{}.json", std::process::id()));
+        let nav = super::NavState { drafts: vec![(discord::model::Id(7), "half a message".into())], ..Default::default() };
+        super::save_nav(Some(&file), &nav);
+        let back = super::load_nav(Some(&file)).unwrap();
+        assert_eq!(back.drafts, nav.drafts);
+        std::fs::write(&file, r#"{"guild":null,"channel":null}"#).unwrap();
+        assert!(super::load_nav(Some(&file)).unwrap().drafts.is_empty());
+        let _ = std::fs::remove_file(&file);
     }
 }

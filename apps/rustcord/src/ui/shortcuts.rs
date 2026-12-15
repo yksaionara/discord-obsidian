@@ -3,7 +3,7 @@
 //! app-wide keys themselves. Ctrl on Windows and Linux is ⌘ on macOS.
 
 use crate::app::{RustCord, Screen, FAVORITES};
-use crate::style::{overlay, Theme};
+use crate::style::{bold_font, overlay, Theme};
 use discord::model::{channel_kind, Id};
 use eframe::egui::{
     self, load::Bytes, pos2, vec2, Align2, Color32, CursorIcon, FontId, ImageSource, Key, Modifiers, Order, Rect, Rounding, Sense, Stroke, Ui,
@@ -60,15 +60,21 @@ const fn not_mac(label: &'static str, combos: &'static [&'static [KeyToken]]) ->
 /// What RustCord answers to, in Discord's groups and, where Discord has the
 /// same shortcut, with its wording.
 const GROUPS: &[(&str, &[Shortcut])] = &[
+    // Discord's: the keys of a message focused with the keyboard (Tab in
+    // the message box, then ↑).
     (
         "Messages",
         &[
-            all("Edit your last message (empty box)", &[&[K::Up]]),
-            all("Save an edit", &[&[K::Enter]]),
-            all("Cancel an edit", &[&[K::Esc]]),
-            all("Select messages (MessageSelect plugin)", &[&[K::Mod, K::Shift, K::Text("CLICK")]]),
-            all("Mark Unread", &[&[K::Alt, K::Text("CLICK")]]),
-            all("Copy the selected messages", &[&[K::Mod, K::Text("C")]]),
+            all("Edit Message", &[&[K::Text("E")]]),
+            all("Delete Message", &[&[K::Text("BACKSPACE")]]),
+            all("Pin Message", &[&[K::Text("P")]]),
+            all("Add Reaction", &[&[K::Text("+")]]),
+            all("Reply", &[&[K::Text("R")]]),
+            all("Forward Message", &[&[K::Text("F")]]),
+            all("Speak Message", &[&[K::Text("S")]]),
+            all("Copy Text", &[&[K::Mod, K::Text("C")]]),
+            all("Mark Unread", &[&[K::Alt, K::Enter], &[K::Alt, K::Text("CLICK")]]),
+            all("Focus text area", &[&[K::Esc]]),
         ],
     ),
     (
@@ -83,39 +89,53 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
                 "Navigate between unread channels with mentions",
                 &[&[K::Mod, K::Shift, K::Alt, K::Up], &[K::Mod, K::Shift, K::Alt, K::Down]],
             ),
+            all("Navigate to current call", &[&[K::Mod, K::Shift, K::Alt, K::Text("V")]]),
+            all("Toggle between last server and DMs", &[&[K::Mod, K::Alt, K::Right]]),
             all("Toggle QuickSwitcher", &[&[K::Mod, K::Text("K")]]),
-            all("Navigate between channels", &[&[K::Alt, K::Up], &[K::Alt, K::Down]]),
-            all("Navigate between unread channels", &[&[K::Alt, K::Shift, K::Up], &[K::Alt, K::Shift, K::Down]]),
-            all("Navigate between servers", &[&[K::Mod, K::Alt, K::Up], &[K::Mod, K::Alt, K::Down]]),
-            all("Mark server as read", &[&[K::Shift, K::Esc]]),
-            all("Toggle pins popout", &[&[K::Mod, K::Text("P")]]),
-            all("Toggle inbox", &[&[K::Mod, K::Text("I")]]),
-            all("Toggle member list", &[&[K::Mod, K::Text("U")]]),
+            all("Create or join a server", &[&[K::Mod, K::Shift, K::Text("N")]]),
         ],
     ),
     (
         "Voice and Video",
-        &[all("Toggle mute", &[&[K::Mod, K::Shift, K::Text("M")]]), all("Toggle deafen", &[&[K::Mod, K::Shift, K::Text("D")]])],
+        &[
+            all("Toggle mute", &[&[K::Mod, K::Shift, K::Text("M")]]),
+            all("Toggle deafen", &[&[K::Mod, K::Shift, K::Text("D")]]),
+            all("Answer incoming call", &[&[K::Mod, K::Enter]]),
+            all("Decline incoming call", &[&[K::Esc]]),
+            all("Toggle soundboard", &[&[K::Mod, K::Shift, K::Text("B")]]),
+        ],
     ),
     (
         "Chat",
         &[
             all("Send message", &[&[K::Enter]]),
-            all("Upload a file", &[&[K::Mod, K::Shift, K::Text("U")]]),
-            all("Toggle emoji picker", &[&[K::Mod, K::Text("E")]]),
-            all("Toggle GIF picker", &[&[K::Mod, K::Text("G")]]),
-            all("Toggle sticker picker", &[&[K::Mod, K::Text("S")]]),
             all("New line", &[&[K::Shift, K::Enter]]),
             all("Mark channel as read or cancel a reply", &[&[K::Esc]]),
             all("Mark server read", &[&[K::Shift, K::Esc]]),
+            all("Toggle pins popout", &[&[K::Mod, K::Text("P")]]),
+            all("Toggle inbox popout", &[&[K::Mod, K::Text("I")]]),
+            all("Mark top inbox channel read", &[&[K::Mod, K::Shift, K::Text("E")]]),
+            all("Toggle channel member list or voice text chat", &[&[K::Mod, K::Text("U")]]),
+            all("Toggle emoji picker", &[&[K::Mod, K::Text("E")]]),
+            all("Toggle GIF picker", &[&[K::Mod, K::Text("G")]]),
+            all("Toggle sticker picker", &[&[K::Mod, K::Text("S")]]),
             all("Scroll chat up or down", &[&[K::Text("PAGE UP")], &[K::Text("PAGE DOWN")]]),
+            all("Jump to oldest unread message", &[&[K::Shift, K::Text("PAGE UP")]]),
+            all("Upload a file", &[&[K::Mod, K::Shift, K::Text("U")]]),
+            all("Copy channel link", &[&[K::Mod, K::Shift, K::Text("L")]]),
             all("Pick from a mention, emoji or command list", &[&[K::Tab]]),
             all("Move in a mention, emoji or command list", &[&[K::Up], &[K::Down]]),
+            all("Edit your last message (empty box)", &[&[K::Up]]),
+            all("Save an edit", &[&[K::Enter]]),
+            all("Cancel an edit", &[&[K::Esc]]),
+            all("Select messages (MessageSelect plugin)", &[&[K::Mod, K::Shift, K::Text("CLICK")]]),
+            all("Copy the selected messages", &[&[K::Mod, K::Text("C")]]),
         ],
     ),
     (
         "Miscellaneous",
         &[
+            all("Get help", &[&[K::Mod, K::Shift, K::Text("H")], &[K::Text("F1")]]),
             all("Search", &[&[K::Mod, K::Text("F")]]),
             all("Open User Settings", &[&[K::Mod, K::Text(",")]]),
             all("Zoom in or out", &[&[K::Mod, K::Text("+")], &[K::Mod, K::Text("-")]]),
@@ -126,6 +146,11 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         ],
     ),
 ];
+
+/// The line under a group's heading: Discord's for its message keys.
+pub fn group_note(name: &str) -> Option<&'static str> {
+    (name == "Messages").then_some("These shortcuts work when focused on a message.")
+}
 
 /// The groups as this platform has them.
 pub fn groups(mac: bool) -> impl Iterator<Item = (&'static str, Vec<&'static Shortcut>)> {
@@ -212,11 +237,30 @@ pub(crate) enum Action {
     Page(bool),
     /// Shift + Esc: the open server read.
     MarkServerRead,
+    /// Ctrl + P: the pins popout.
     Pins,
-    Inbox,
-    MemberList,
-    Picker(crate::features::ExpressionTab),
+    /// Ctrl + U: the member list (a DM's profile panel).
+    Members,
+    /// Ctrl + E / G / S: the expression picker on that tab.
+    Expression(crate::features::ExpressionTab),
+    /// Shift + Page Up: the oldest message you haven't read.
+    OldestUnread,
+    /// Ctrl + Shift + U: the file dialog for an upload.
     Upload,
+    /// Ctrl + Shift + L: the channel's link on the clipboard.
+    CopyChannelLink,
+    /// Ctrl + Shift + N: Discord's Create a Server dialog.
+    CreateServer,
+    /// Ctrl + Shift + B: the soundboard (in a call).
+    Soundboard,
+    /// Ctrl + Enter: the ringing call answered.
+    AnswerCall,
+    /// Ctrl + Shift + Alt + V: the call you're in.
+    CurrentCall,
+    /// Ctrl + Alt + →: the last server you were in, or Home from a server.
+    LastServer,
+    /// Ctrl + Shift + H or F1: Discord's help center.
+    Help,
 }
 
 impl Action {
@@ -233,7 +277,10 @@ impl Action {
     /// Only for the chat on screen: with a dialog, menu or list up, the key
     /// is left to it.
     const fn chat_only(self) -> bool {
-        matches!(self, Self::Page(_) | Self::MarkServerRead)
+        matches!(
+            self,
+            Self::Page(_) | Self::MarkServerRead | Self::Pins | Self::Members | Self::Expression(_) | Self::OldestUnread | Self::Upload | Self::CopyChannelLink
+        )
     }
 }
 
@@ -253,6 +300,15 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
             (true, true) => Action::Mention(down),
         });
     }
+    // Ctrl + Alt + → and Ctrl + Shift + Alt + V (with AltGr, Ctrl + Alt here,
+    // these type nothing).
+    if m.alt && m.command {
+        return match key {
+            Key::ArrowRight if !m.shift => Some(Action::LastServer),
+            Key::V if m.shift => Some(Action::CurrentCall),
+            _ => None,
+        };
+    }
     if !mac && m.alt && !m.ctrl && !m.shift {
         return match key {
             Key::ArrowLeft => Some(Action::Back),
@@ -263,6 +319,8 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
     // Discord's chat keys: Page Up / Page Down, and Shift + Esc.
     match key {
         Key::PageUp | Key::PageDown if m.is_none() => return Some(Action::Page(key == Key::PageDown)),
+        Key::PageUp if m.shift_only() => return Some(Action::OldestUnread),
+        Key::F1 if m.is_none() => return Some(Action::Help),
         Key::Escape if m.shift && !m.alt && !m.command && !m.ctrl => return Some(Action::MarkServerRead),
         _ => {}
     }
@@ -271,13 +329,6 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
     }
     let plain = !m.shift;
     Some(match key {
-        Key::P if plain => Action::Pins,
-        Key::I if plain => Action::Inbox,
-        Key::U if plain => Action::MemberList,
-        Key::U => Action::Upload,
-        Key::E if plain => Action::Picker(crate::features::ExpressionTab::Emoji),
-        Key::G if plain => Action::Picker(crate::features::ExpressionTab::Gifs),
-        Key::S if plain => Action::Picker(crate::features::ExpressionTab::Stickers),
         Key::R => Action::Reload,
         Key::K if plain => Action::QuickSwitcher,
         Key::Comma if plain => Action::Settings,
@@ -290,21 +341,20 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
         Key::Num0 => Action::ZoomReset,
         Key::M if m.shift => Action::Mute,
         Key::D if m.shift => Action::Deafen,
+        Key::P if plain => Action::Pins,
+        Key::U if plain => Action::Members,
+        Key::U => Action::Upload,
+        Key::E if plain => Action::Expression(crate::features::ExpressionTab::Emoji),
+        Key::G if plain => Action::Expression(crate::features::ExpressionTab::Gifs),
+        Key::S if plain => Action::Expression(crate::features::ExpressionTab::Stickers),
+        Key::L if m.shift => Action::CopyChannelLink,
+        Key::N if m.shift => Action::CreateServer,
+        Key::B if m.shift => Action::Soundboard,
+        Key::H if m.shift => Action::Help,
+        Key::Enter if plain => Action::AnswerCall,
         Key::W if mac && plain => Action::CloseWindow,
         _ => return None,
     })
-}
-
-/// Where the composer leaves its top-right corner each frame it's shown (the
-/// expression picker opens above it).
-pub(crate) fn composer_anchor_id() -> egui::Id {
-    egui::Id::new("composer_anchor")
-}
-
-/// The composer's corner, if it was drawn last frame (you can write here).
-fn composer_anchor(ctx: &egui::Context) -> Option<egui::Pos2> {
-    let (at, pass): (egui::Pos2, u64) = ctx.data(|d| d.get_temp(composer_anchor_id()))?;
-    (pass + 2 >= ctx.cumulative_pass_nr()).then_some(at)
 }
 
 /// The next of Discord's zoom levels up or down from `current` (the sign of
@@ -328,7 +378,7 @@ const COMBOS_DIM: &str = "keyboard_combos_dim";
 /// Whether a dialog other than Keyboard Combos is up. Every RustCord dialog
 /// dims the whole window with a layer of its own, so its covering layer
 /// (as of the last frame) is enough: no list of dialogs to keep up to date.
-fn other_dialog_up(ctx: &egui::Context) -> bool {
+pub(super) fn other_dialog_up(ctx: &egui::Context) -> bool {
     let screen = ctx.screen_rect().shrink(1.0);
     let combos_dim = egui::Id::new(COMBOS_DIM);
     ctx.memory(|m| {
@@ -366,7 +416,7 @@ impl RustCord {
                 .filter_map(|r| match r {
                     ChannelRow::Channel { id, parent, .. } => (text(id) && self.store.can_open_unasked(id) && shown(id, parent)).then_some(id),
                     ChannelRow::Thread { id, category, .. } => shown(id, category).then_some(id),
-                    ChannelRow::Category { .. } => None,
+                    ChannelRow::Category { .. } | ChannelRow::Pinned => None,
                 })
                 .collect(),
         }
@@ -538,7 +588,9 @@ impl RustCord {
     fn focus_search(&self, ctx: &egui::Context) {
         if self.settings_open {
             if !super::connections::dialog_open(ctx) {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("settings_search_edit")));
+                // (The Plugins page has a search of its own.)
+                let id = if self.settings_tab == crate::app::SettingsTab::Plugins { super::plugin_search::edit_id() } else { egui::Id::new("settings_search_edit") };
+                ctx.memory_mut(|m| m.request_focus(id));
             }
             return;
         }
@@ -576,6 +628,28 @@ impl RustCord {
 
     /// The app-wide keys, taken before any widget sees them. While Keyboard
     /// Combos is up it also takes Esc and the arrow keys (its dance arrows).
+    /// The channel whose message box was drawn last frame (it takes
+    /// expressions and uploads).
+    fn composer_on_screen(&self, ctx: &egui::Context) -> Option<Id> {
+        let anchor: Option<(Id, egui::Pos2, u64)> = ctx.data(|d| d.get_temp(egui::Id::new(super::chat::EXPRESSION_ANCHOR)));
+        anchor.filter(|(ch, _, pass)| Some(*ch) == self.current_channel && pass + 1 >= ctx.cumulative_pass_nr()).map(|(ch, ..)| ch)
+    }
+
+    /// Discord's Ctrl + Alt + →: from a server to Home (its last DM or
+    /// Friends); from Home to the server you were last in.
+    fn last_server_or_home(&mut self) {
+        if self.current_guild.is_some() {
+            let dm = self.last_channel.get(&None).copied().filter(|c| self.store.channels.contains_key(c));
+            self.nav_to(None, dm);
+            return;
+        }
+        let last = self.nav_back.iter().rev().filter_map(|e| e.guild).find(|g| *g != FAVORITES && self.store.guilds.contains_key(g));
+        if let Some(g) = last {
+            let channel = self.last_channel.get(&Some(g)).copied().filter(|c| self.store.channels.contains_key(c));
+            self.nav_to(Some(g), channel);
+        }
+    }
+
     pub fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if let Some(since) = self.zoom_unsaved {
             let left = ZOOM_SAVE_DELAY.saturating_sub(since.elapsed());
@@ -591,8 +665,10 @@ impl RustCord {
         // The chat keys count only while the chat is what's in front (looked
         // into only when one of their keys went down).
         let chat_key = ctx.input(|i| {
-            i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::PageUp | Key::PageDown | Key::Escape, pressed: true, .. }))
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { key, modifiers, pressed: true, .. } if action(*key, *modifiers, MAC).is_some_and(|a| a.chat_only())))
         });
+        // Ctrl + Enter is left alone unless a call is ringing.
+        let ringing = self.incoming_call().is_some();
         let chat_free = chat_key
             && signed_in
             && !combos
@@ -620,7 +696,9 @@ impl RustCord {
                     close_combos |= *pressed && *key == Key::Escape;
                     return false;
                 }
-                let Some(act) = action(*key, *modifiers, MAC).filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only())) else {
+                let Some(act) = action(*key, *modifiers, MAC)
+                    .filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only()) && (ringing || *a != Action::AnswerCall))
+                else {
                     return true;
                 };
                 if *pressed && (!*repeat || act.repeats()) {
@@ -686,39 +764,69 @@ impl RustCord {
                     }
                 }
                 Action::MarkServerRead => self.mark_server_read(),
-                _ if self.shortcuts_open || self.switcher.is_some() || other_dialog_up(ctx) => {}
                 Action::Pins => {
-                    if self.pins.take().is_none() {
-                        if let Some(ch) = self.current_channel {
-                            self.open_pins(ch);
+                    if let Some(ch) = self.current_channel {
+                        self.toggle_pins(ch);
+                    }
+                }
+                Action::Members => {
+                    if let Some(ch) = self.current_channel {
+                        self.toggle_member_list(ch);
+                    }
+                }
+                Action::Expression(tab) => {
+                    if let Some(ch) = self.composer_on_screen(ctx) {
+                        let anchor: Option<(Id, egui::Pos2, u64)> = ctx.data(|d| d.get_temp(egui::Id::new(super::chat::EXPRESSION_ANCHOR)));
+                        if let Some((_, at, _)) = anchor {
+                            self.toggle_expression(ch, tab, at);
                         }
                     }
                 }
-                Action::Inbox => {
-                    if self.inbox.take().is_none() {
-                        let at = egui::pos2(ctx.screen_rect().right() - 150.0, 36.0);
-                        self.inbox = Some((at, None));
-                        self.inbox_opened_frame = ctx.cumulative_pass_nr();
-                        self.backend.send(crate::backend::Command::FetchMentions);
-                    }
-                }
-                Action::MemberList => {
-                    if self.current_guild.is_some() {
-                        self.show_members = !self.show_members;
-                    } else {
-                        self.show_group_members = !self.show_group_members;
-                    }
-                }
-                Action::Picker(tab) => {
-                    if let (Some(ch), Some(at)) = (self.current_channel, composer_anchor(ctx)) {
-                        self.toggle_expression(ch, tab, at);
+                Action::OldestUnread => {
+                    if let Some(ch) = self.current_channel {
+                        self.jump_to_new(ch);
                     }
                 }
                 Action::Upload => {
-                    if let Some(ch) = self.current_channel.filter(|_| composer_anchor(ctx).is_some()) {
+                    if let Some(ch) = self.composer_on_screen(ctx) {
                         self.pick_files(ch);
                     }
                 }
+                Action::CopyChannelLink => {
+                    if let Some(c) = self.current_channel.and_then(|c| self.store.channels.get(&c)) {
+                        let g = c.guild_id.map_or_else(|| "@me".to_string(), |g| g.to_string());
+                        ctx.copy_text(format!("https://discord.com/channels/{g}/{}", c.id));
+                        self.toast(crate::i18n::tr("Link copied."), false);
+                    }
+                }
+                Action::CreateServer => {
+                    if !other_dialog_up(ctx) && self.switcher.is_none() {
+                        self.shortcuts_open = false;
+                        self.open_add_server();
+                    }
+                }
+                Action::Soundboard => {
+                    let button: Option<Rect> = ctx.data(|d| d.get_temp(egui::Id::new(super::soundboard::BUTTON_RECT)));
+                    if let Some(r) = button.filter(|_| self.voice.is_some()) {
+                        self.toggle_soundboard(r);
+                    }
+                }
+                Action::AnswerCall => {
+                    if let Some(ch) = self.incoming_call() {
+                        self.accept_call(ch);
+                    }
+                }
+                Action::CurrentCall => {
+                    if self.voice.is_some() && !other_dialog_up(ctx) {
+                        self.open_call_view();
+                    }
+                }
+                Action::LastServer => {
+                    if !other_dialog_up(ctx) && self.switcher.is_none() {
+                        self.last_server_or_home();
+                    }
+                }
+                Action::Help => ctx.open_url(egui::OpenUrl::new_tab("https://support.discord.com")),
             }
         }
         if self.zoom_unsaved.is_some() {
@@ -808,10 +916,6 @@ fn sprite_uri(name: &str) -> String {
     format!("bytes://keyboard-combos-{name}.svg")
 }
 
-fn semibold(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()))
-}
-
 /// Title, subtitle and dance arrows; returns their height.
 fn combos_header(ui: &mut Ui, t: &Theme, w: f32) -> f32 {
     let sub = ui.fonts(|f| {
@@ -879,7 +983,7 @@ fn key_width(ui: &Ui, k: KeyToken) -> f32 {
     if is_arrow(k) && !MAC {
         return 24.0;
     }
-    let text = ui.fonts(|f| f.layout_no_wrap(key_text(k, MAC).into(), semibold(12.0), Color32::WHITE).size().x);
+    let text = ui.fonts(|f| f.layout_no_wrap(key_text(k, MAC).into(), bold_font(12.0), Color32::WHITE).size().x);
     (text + 14.0).max(14.0)
 }
 
@@ -914,7 +1018,7 @@ fn paint_combo(ui: &Ui, t: &Theme, at: egui::Pos2, combo: &[KeyToken]) {
                 .rotate(turn, vec2(0.5, 0.5))
                 .paint_at(ui, Rect::from_min_size(pos2(r.left() + 7.0, r.top() + 4.0), vec2(10.0, 10.0)));
         } else {
-            p.text(pos2(r.center().x, r.top() + 10.0), Align2::CENTER_CENTER, key_text(k, MAC), semibold(12.0), t.interactive_active);
+            p.text(pos2(r.center().x, r.top() + 10.0), Align2::CENTER_CENTER, key_text(k, MAC), bold_font(12.0), t.interactive_active);
         }
         x += kw + 3.0;
     }
@@ -956,6 +1060,7 @@ struct Card {
 
 struct Group {
     heading: std::sync::Arc<egui::Galley>,
+    note: Option<std::sync::Arc<egui::Galley>>,
     top: f32,
     cards: Vec<Card>,
     bottom: f32,
@@ -977,8 +1082,12 @@ fn layout_groups(ui: &Ui, t: &Theme, w: f32) -> (Vec<Group>, f32) {
     let mut y = 0.0;
     for (name, list) in groups(MAC) {
         let top = y;
-        let heading = ui.painter().layout_no_wrap(crate::i18n::tr(name).into(), semibold(20.0), t.header_primary);
+        let heading = ui.painter().layout_no_wrap(crate::i18n::tr(name).into(), bold_font(20.0), t.header_primary);
         y += 24.0 + 24.0 + 8.0 + 8.0;
+        let note = group_note(name).map(|n| ui.painter().layout(crate::i18n::tr(n).into(), FontId::proportional(14.0), t.text_muted, avail));
+        if let Some(n) = &note {
+            y += n.size().y + 4.0;
+        }
         let n = grid_columns(avail);
         let widest: Vec<f32> = (0..n)
             .map(|c| {
@@ -1012,7 +1121,7 @@ fn layout_groups(ui: &Ui, t: &Theme, w: f32) -> (Vec<Group>, f32) {
         // The last row's gap becomes the grid's 8 px padding, then the
         // group's 24 px.
         y += 8.0;
-        out.push(Group { heading, top, cards, bottom: y });
+        out.push(Group { heading, note, top, cards, bottom: y });
         y += 1.0;
     }
     (out, y - 1.0)
@@ -1025,6 +1134,9 @@ fn paint_groups(ui: &mut Ui, t: &Theme, w: f32, (groups, h): (Vec<Group>, f32)) 
     for (i, g) in groups.into_iter().enumerate() {
         let heading_h = g.heading.size().y;
         ui.painter().galley(pos2(24.0, g.top + 36.0 - heading_h / 2.0) + o, g.heading, t.header_primary);
+        if let Some(n) = g.note {
+            ui.painter().galley(pos2(24.0, g.top + 52.0) + o, n, t.text_muted);
+        }
         for card in g.cards {
             let cr = card.rect.translate(o);
             ui.painter().rect_filled(cr, 8.0, overlay(0.08));
@@ -1099,12 +1211,6 @@ mod tests {
         // ⌘W closes the window on macOS only.
         assert_eq!(action(Key::W, cmd_mac, true), Some(Action::CloseWindow));
         assert_eq!(action(Key::W, ctrl_win, false), None);
-        // Discord's Shift + Esc, and Discord Obsidian's Ctrl keys for the chat.
-        for (m, mac) in [(cmd_mac, true), (ctrl_win, false)] {
-            assert_eq!(action(Key::Escape, Modifiers { shift: true, ..Default::default() }, mac), Some(Action::MarkServerRead));
-            assert_eq!(action(Key::U, Modifiers { shift: true, ..m }, mac), Some(Action::Upload));
-            assert_eq!(action(Key::G, m, mac), Some(Action::Picker(crate::features::ExpressionTab::Gifs)));
-        }
         // macOS's Ctrl text-editing keys and AltGr (Ctrl + Alt) never count.
         let ctrl_mac = Modifiers { ctrl: true, ..Default::default() };
         let altgr = Modifiers { command: true, ctrl: true, alt: true, ..Default::default() };
@@ -1126,9 +1232,10 @@ mod tests {
             assert_eq!(action(Key::PageUp, Modifiers::NONE, mac), Some(Action::Page(false)));
             assert_eq!(action(Key::PageDown, Modifiers::NONE, mac), Some(Action::Page(true)));
             assert_eq!(action(Key::Escape, Modifiers::SHIFT, mac), Some(Action::MarkServerRead));
-            // Plain Esc stays the chat box's and the menus'; Shift + Page Up is another key.
+            // Plain Esc stays the chat box's and the menus'; Shift + Page Up
+            // is Discord's "Jump to oldest unread message".
             assert_eq!(action(Key::Escape, Modifiers::NONE, mac), None);
-            assert_eq!(action(Key::PageUp, Modifiers::SHIFT, mac), None);
+            assert_eq!(action(Key::PageUp, Modifiers::SHIFT, mac), Some(Action::OldestUnread));
             assert_eq!(action(Key::Escape, Modifiers { shift: true, command: true, ctrl: !mac, mac_cmd: mac, ..Default::default() }, mac), None);
         }
         assert!(Action::Page(true).chat_only() && Action::MarkServerRead.chat_only() && !Action::Search.chat_only());

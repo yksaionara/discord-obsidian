@@ -5,7 +5,7 @@
 
 use crate::app::RustCord;
 use crate::store::{GuildNotify, Store};
-use crate::style::{bold, icon, Theme};
+use crate::style::{bold, icon, POPOUT_SHADOW, Theme};
 use discord::model::{channel_kind, permissions, Id};
 use discord::settings_proto::GuildMove;
 use eframe::egui::{
@@ -77,12 +77,14 @@ pub enum GuildAct {
     Move(GuildMove),
     Leave,
     CopyId,
+    CopyIconLink,
+    CopyBannerLink,
 }
 
 /// A dialog opened from a server menu.
 #[derive(Clone)]
 pub enum GuildDialog {
-    Notifications { guild: Id, override_pick: bool },
+    Notifications { guild: Id },
     Privacy { guild: Id },
     Security { guild: Id, invites: Option<bool>, dms: Option<bool>, hours: u32 },
     ReportRaid { guild: Id, picked: Vec<&'static str> },
@@ -120,7 +122,29 @@ pub(super) enum Row<A = GuildAct> {
     Check { glyph: Option<&'static str>, label: String, on: bool, act: A },
     Radio { label: String, sub: Option<String>, on: bool, act: A },
     Sub { glyph: Option<&'static str>, label: String, sub: Option<String>, rows: Vec<Row<A>> },
+    /// A group's heading (Discord's menu group label: 14 px medium, muted).
+    Label(String),
+    /// Discord's menu search control: what's typed is kept under `id` (see
+    /// [`menu_query`]), the menu built from it the next frame.
+    Search { id: egui::Id, hint: String },
+    /// An app's command: its app's icon (`image`), the name, and Discord's
+    /// send arrow at the end.
+    Command { image: Option<String>, label: String, act: A },
     Sep,
+}
+
+/// Discord's SendMessageIcon and ClockIcon (24 × 24).
+const SEND_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#fff" d="M6.6 10.02 14 11.4a.6.6 0 0 1 0 1.18L6.6 14l-2.94 5.87a1.48 1.48 0 0 0 1.99 1.98l17.03-8.52a1.48 1.48 0 0 0 0-2.64L5.65 2.16a1.48 1.48 0 0 0-1.99 1.98l2.94 5.88Z"/></svg>"##;
+pub(super) const CLOCK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#fff" fill-rule="evenodd" d="M12 23a11 11 0 1 0 0-22 11 11 0 0 0 0 22Zm1-18a1 1 0 1 0-2 0v7c0 .27.1.52.3.7l3 3a1 1 0 0 0 1.4-1.4L13 11.58V5Z"/></svg>"##;
+
+/// What's typed in a menu's search control `id` (empty when the menu wasn't
+/// on screen the frame before: a menu opens with an empty search).
+pub(super) fn menu_query(ctx: &egui::Context, id: egui::Id) -> String {
+    let now = ctx.cumulative_pass_nr();
+    match ctx.data(|d| d.get_temp::<(String, u64)>(id)) {
+        Some((q, seen)) if seen + 2 >= now => q,
+        _ => String::new(),
+    }
 }
 
 pub(super) fn item<A>(glyph: Option<&'static str>, label: &str, act: A) -> Row<A> {
@@ -156,6 +180,7 @@ impl RustCord {
     pub fn open_guild_menu(&mut self, guild: Id, at: Pos2) {
         self.server_menu = None;
         self.channel_menu = None;
+        self.channel_list_menu = None;
         self.dm_menu = None;
         self.folder_menu = None;
         self.guild_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
@@ -167,6 +192,7 @@ impl RustCord {
         self.server_menu = None;
         self.guild_menu = None;
         self.channel_menu = None;
+        self.channel_list_menu = None;
         self.dm_menu = None;
         self.folder_menu = Some((folder, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
@@ -264,6 +290,57 @@ impl RustCord {
         }
     }
 
+    /// Right-click on the channel list's empty space (below or between the
+    /// channels).
+    pub fn open_channel_list_menu(&mut self, guild: Id, at: Pos2) {
+        self.server_menu = None;
+        self.guild_menu = None;
+        self.channel_menu = None;
+        self.dm_menu = None;
+        self.folder_menu = None;
+        self.channel_list_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Discord's menu for the channel list's empty space: Hide Muted Channels,
+    /// then Create Channel and Create Category with Manage Channels, and
+    /// Invite People with the right to invite.
+    pub fn channel_list_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some((g, at, opened)) = self.channel_list_menu else { return };
+        if !self.store.guilds.contains_key(&g) || self.current_guild != Some(g) {
+            self.channel_list_menu = None;
+            return;
+        }
+        let perms = self.store.guild_perms(g);
+        let has = |p: u64| perms & p != 0;
+        let mut rows = vec![Row::Check { glyph: None, label: "Hide Muted Channels".into(), on: self.store.hide_muted.contains(&g), act: GuildAct::HideMuted }];
+        let mut more = Vec::new();
+        if has(permissions::MANAGE_CHANNELS) {
+            more.push(item(None, "Create Channel", GuildAct::CreateChannel));
+            more.push(item(None, "Create Category", GuildAct::CreateCategory));
+        }
+        if has(permissions::CREATE_INSTANT_INVITE) {
+            more.push(item(None, "Invite People", GuildAct::Invite));
+        }
+        if !more.is_empty() {
+            rows.push(Row::Sep);
+            rows.append(&mut more);
+        }
+        let t = self.theme.clone();
+        let mut picked = None;
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("channel_list_menu"), at, &rows, 0, &mut picked, &mut rects);
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > opened + 1
+            && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.channel_list_menu = None;
+        }
+        if let Some(act) = picked {
+            self.guild_act(g, act);
+        }
+    }
+
     /// The right-click menu's rows for `g`, from your permissions and settings.
     fn guild_menu_rows(&self, g: Id) -> Vec<Row> {
         let Some(gs) = self.store.guilds.get(&g) else { return Vec::new() };
@@ -271,7 +348,9 @@ impl RustCord {
         // Discord's menu there; nothing else of it may change.
         if self.store.lurking.contains(&g) {
             let leave = Row::Item { glyph: None, label: "Leave Server".into(), sub: None, act: GuildAct::Leave, danger: true, enabled: true };
-            return vec![leave, Row::Sep, item(Some(icon::ID), "Copy Server ID", GuildAct::CopyId)];
+            let mut rows = vec![leave];
+            rows.extend(self.copy_server_info(&gs.guild));
+            return rows;
         }
         let perms = self.store.guild_perms(g);
         let has = |p: u64| perms & p != 0;
@@ -340,9 +419,24 @@ impl RustCord {
             rows.push(Row::Sep);
             rows.push(Row::Item { glyph: None, label: "Leave Server".into(), sub: None, act: GuildAct::Leave, danger: true, enabled: true });
         }
-        rows.push(Row::Sep);
-        rows.push(item(Some(icon::ID), "Copy Server ID", GuildAct::CopyId));
+        rows.extend(self.copy_server_info(&gs.guild));
         rows
+    }
+
+    /// Discord's "Copy Server Info" (Developer Mode only): the ID, and the
+    /// icon and banner image links when the server has them.
+    fn copy_server_info(&self, guild: &discord::model::Guild) -> Vec<Row> {
+        if !self.developer_mode() {
+            return Vec::new();
+        }
+        let mut copy = vec![item(Some(icon::ID), "Copy Server ID", GuildAct::CopyId)];
+        if guild.icon.is_some() {
+            copy.push(item(Some(icon::LINK), "Copy Server Icon Image Link", GuildAct::CopyIconLink));
+        }
+        if guild.banner.is_some() {
+            copy.push(item(Some(icon::LINK), "Copy Server Banner Image Link", GuildAct::CopyBannerLink));
+        }
+        vec![Row::Sep, Row::Sub { glyph: Some(icon::CIRCLE_INFO), label: "Copy Server Info".into(), sub: None, rows: copy }]
     }
 
     /// Discord's section keys of the Server Settings pages you can open.
@@ -428,7 +522,7 @@ impl RustCord {
                 self.api_get_once("us:settings", "/users/@me/settings");
                 self.guild_dialog = Some(GuildDialog::Privacy { guild: g });
             }
-            GuildAct::Notifications => self.guild_dialog = Some(GuildDialog::Notifications { guild: g, override_pick: false }),
+            GuildAct::Notifications => self.guild_dialog = Some(GuildDialog::Notifications { guild: g }),
             GuildAct::PerServerProfile => self.open_profile_editor(Some(g)),
             GuildAct::CreateChannel | GuildAct::CreateCategory => {
                 self.server_dialog = Some(crate::features::ServerDialog::CreateChannel {
@@ -438,6 +532,7 @@ impl RustCord {
                     kind: 0,
                     private: false,
                     category: act == GuildAct::CreateCategory,
+                    clone: None,
                 })
             }
             GuildAct::CreateEvent => self.open_events(g, true),
@@ -463,6 +558,19 @@ impl RustCord {
             GuildAct::CopyId => {
                 self.ctx.copy_text(g.to_string());
                 self.toast(crate::i18n::tr("Server ID copied."), false);
+            }
+            GuildAct::CopyIconLink | GuildAct::CopyBannerLink => {
+                let Some(guild) = self.store.guilds.get(&g).map(|gs| &gs.guild) else { return };
+                // Discord web's links: WebP, animated ones flagged, 1024 px
+                // icons and 480 px banners.
+                let (path, hash, size) = match act {
+                    GuildAct::CopyIconLink => ("icons", guild.icon.as_deref(), 1024),
+                    _ => ("banners", guild.banner.as_deref(), 480),
+                };
+                let Some(hash) = hash else { return };
+                let animated = if hash.starts_with("a_") { "&animated=true" } else { "" };
+                self.ctx.copy_text(format!("https://cdn.discordapp.com/{path}/{g}/{hash}.webp?size={size}{animated}"));
+                self.toast(crate::i18n::tr("Link copied."), false);
             }
         }
     }
@@ -538,9 +646,10 @@ impl RustCord {
                 states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
             }
         }
-        // Discord's client sends at most 100 per request.
-        for chunk in states.chunks(100) {
-            self.api("gm:ack", Method::POST, "/read-states/ack-bulk", Some(json!({ "read_states": chunk })));
+        // Discord's client sends at most 100 per request, one after another.
+        if !states.is_empty() {
+            self.api_results.remove("gm:ack");
+            self.backend.send(crate::backend::Command::AckBulk(states.chunks(100).map(|chunk| json!(chunk)).collect()));
         }
     }
 
@@ -586,6 +695,9 @@ impl RustCord {
         self.guild_menu_ui(ctx);
         self.folder_menu_ui(ctx);
         self.channel_menu_ui(ctx);
+        self.channel_list_menu_ui(ctx);
+        self.thread_dialog_ui(ctx);
+        self.text_preview_modal(ctx);
         self.folder_dialog_ui(ctx);
         for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident"] {
             match self.api_take(tag) {
@@ -604,7 +716,7 @@ impl RustCord {
             return;
         }
         let close = match &mut d {
-            GuildDialog::Notifications { guild, override_pick } => self.notifications_dialog(ctx, *guild, override_pick),
+            GuildDialog::Notifications { guild } => self.notifications_dialog(ctx, *guild),
             GuildDialog::Privacy { guild } => self.privacy_dialog(ctx, *guild),
             GuildDialog::Security { guild, invites, dms, hours } => self.security_dialog(ctx, *guild, invites, dms, hours),
             GuildDialog::ReportRaid { guild, picked } => self.raid_dialog(ctx, *guild, picked),
@@ -668,14 +780,15 @@ impl RustCord {
 
     // ---- Notification Settings -----------------------------------------------------
 
-    fn notifications_dialog(&mut self, ctx: &egui::Context, g: Id, override_pick: &mut bool) -> bool {
+    fn notifications_dialog(&mut self, ctx: &egui::Context, g: Id) -> bool {
         let t = self.theme.clone();
         let name = self.store.guilds.get(&g).map(|gs| gs.guild.name.clone()).unwrap_or_default();
         let n = self.store.guild_notify.get(&g).cloned().unwrap_or_default();
         let level = self.store.notify_level.get(&g).copied().unwrap_or(0);
         let muted = self.store.muted_guilds.contains(&g);
         let overrides: Vec<(Id, String, Option<u8>, bool)> = self.notify_overrides(g);
-        let pickable: Vec<(Id, String)> = if *override_pick { self.override_candidates(g, &overrides) } else { Vec::new() };
+        // (The channels to pick from are listed only while the list is open.)
+        let this: &Self = self;
         let mut acts: Vec<GuildAct> = Vec::new();
         let mut channel_patch: Option<(Id, Value)> = None;
         let mut done = false;
@@ -729,18 +842,13 @@ impl RustCord {
                 ui.add_space(4.0);
                 ui.label(RichText::new(crate::i18n::tr("Add a channel to override its default notification settings")).size(13.0).color(t.text_muted));
                 ui.add_space(8.0);
-                if *override_pick {
-                    crate::ui::select::Select::from_id_salt("gm_override_pick").width(ui.available_width()).selected_text(crate::i18n::tr("Select a channel or category…")).show_ui(ui, |ui| {
-                        for (id, label) in &pickable {
-                            if crate::ui::select::option(ui, false, label).clicked() {
-                                channel_patch = Some((*id, json!({ "message_notifications": level })));
-                                *override_pick = false;
-                            }
+                crate::ui::select::Select::from_id_salt("gm_override_pick").width(ui.available_width()).selected_text(crate::i18n::tr("Select a channel or category…")).show_ui(ui, |ui| {
+                    for (id, label) in this.override_candidates(g, &overrides) {
+                        if crate::ui::select::option(ui, false, label).clicked() {
+                            channel_patch = Some((id, json!({ "message_notifications": level })));
                         }
-                    });
-                } else if ui.button(crate::i18n::tr("Select a channel or category…")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    *override_pick = true;
-                }
+                    }
+                });
                 if !overrides.is_empty() {
                     ui.add_space(10.0);
                     egui::Grid::new("gm_overrides").num_columns(6).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
@@ -758,7 +866,7 @@ impl RustCord {
                             if check_box(ui, &t, *ch_muted) {
                                 channel_patch = Some((*id, json!({ "muted": !ch_muted })));
                             }
-                            let x = ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(crate::style::icon_font(11.0)).color(t.interactive_normal)).frame(false));
+                            let x = super::button::icon_button(ui, &t, icon::CLOSE, super::button::Size::Xs, "Remove");
                             if x.on_hover_text(crate::i18n::trf("Remove notification override for {label}", &[("label", label)])).clicked() {
                                 // Discord: back to the server default, not muted.
                                 channel_patch = Some((*id, json!({ "message_notifications": 3, "muted": false })));
@@ -1037,6 +1145,10 @@ impl RustCord {
                     ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, name, crate::style::medium(15.0), t.header_primary);
                     let msgs = if *count == 1 { crate::i18n::tr("1 Message").to_string() } else { crate::i18n::trf("{count} Messages", &[("count", count)]) };
                     ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, msgs, FontId::proportional(13.0), t.text_muted);
+                    if resp.secondary_clicked() {
+                        self.open_channel_menu(*id, resp.interact_pointer_pos().unwrap_or(r.center()));
+                        return;
+                    }
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         open = Some(*id);
                     }
@@ -1048,7 +1160,7 @@ impl RustCord {
             self.select_channel(Some(id));
             return true;
         }
-        out
+        out || self.channel_menu.is_some()
     }
 }
 
@@ -1137,19 +1249,69 @@ fn notify_rows(n: &GuildNotify, level: u8) -> Vec<Row> {
 /// outside all of them closes the menu.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, at: Pos2, rows: &[Row<A>], level: usize, picked: &mut Option<A>, rects: &mut Vec<Rect>) {
+    draw_menu_at(ctx, t, id, at, rows, level, picked, rects, Order::Foreground);
+}
+
+/// [`draw_menu`] on another layer (the media viewer's menu, over the viewer).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, at: Pos2, rows: &[Row<A>], level: usize, picked: &mut Option<A>, rects: &mut Vec<Rect>, order: Order) {
     let mut path: Vec<usize> = ctx.data(|d| d.get_temp(sub_path_id())).unwrap_or_default();
     let mut open_sub: Option<(usize, Rect)> = None;
     let mut hovered_row: Option<usize> = None;
     let width = menu_width(ctx, rows);
     // Like Discord's popouts, a menu stays 8 px inside the window.
     let bounds = ctx.screen_rect().shrink(8.0);
-    let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
+    let area = egui::Area::new(id).order(order).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
         super::ctx_menu_frame(t).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(width);
             for (i, row) in rows.iter().enumerate() {
                 match row {
                     Row::Sep => super::ctx_separator(ui, t),
+                    Row::Search { id, hint } => {
+                        // A 32 px box, 8 px padding, the magnifier at the end.
+                        // (The pass number is read outside `data`: the context is
+                        // locked in there.)
+                        let pass = ctx.cumulative_pass_nr();
+                        let mut q = menu_query(ctx, *id);
+                        let fresh = q.is_empty() && ctx.data(|d| d.get_temp::<(String, u64)>(*id)).is_none_or(|(_, seen)| seen + 2 < pass);
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                        let field = r.shrink2(vec2(4.0, 4.0));
+                        ui.painter().rect(field, 4.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
+                        super::paint_icon(ui.painter(), Rect::from_center_size(pos2(field.right() - 16.0, field.center().y), vec2(16.0, 16.0)), icon::SEARCH, t.interactive_normal);
+                        let edit_id = id.with("edit");
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(field.left() + 8.0, field.top()), pos2(field.right() - 32.0, field.bottom()))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                        let resp = child.add(
+                            egui::TextEdit::singleline(&mut q)
+                                .id(edit_id)
+                                .frame(false)
+                                .font(egui::FontId::proportional(14.0))
+                                .text_color(t.text_normal)
+                                .hint_text(egui::RichText::new(crate::i18n::tr(hint)).color(t.text_muted))
+                                .desired_width(f32::INFINITY),
+                        );
+                        // Typing goes into it as soon as the menu is up.
+                        if fresh {
+                            resp.request_focus();
+                        }
+                        if resp.hovered() {
+                            hovered_row = Some(i);
+                        }
+                        ctx.data_mut(|d| d.insert_temp(*id, (q, pass)));
+                    }
+                    Row::Command { image, label, act } => {
+                        let resp = command_row(ui, t, image.as_deref(), label);
+                        if resp.hovered() {
+                            hovered_row = Some(i);
+                        }
+                        if resp.clicked() {
+                            *picked = Some(*act);
+                        }
+                    }
+                    Row::Label(label) => {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::hover());
+                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.text_muted);
+                    }
                     Row::Item { glyph, label, sub, act, danger, enabled } => {
                         let resp = match sub {
                             Some(s) => sub_row(ui, t, *glyph, label, s, None, *enabled),
@@ -1203,6 +1365,9 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
         });
     });
     rects.push(area.response.rect);
+    // Above the menu it opened from, which may have just been raised itself
+    // (the member menu is): a submenu flipped to the left lies over it.
+    ctx.move_to_top(area.response.layer_id);
     // Hovering a row opens its submenu (or closes a deeper one).
     if let Some(i) = hovered_row {
         let is_sub = matches!(rows.get(i), Some(Row::Sub { .. }));
@@ -1221,7 +1386,7 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
             let screen = ctx.screen_rect();
             let w = menu_width(ctx, sub) + 16.0;
             let x = if row_rect.right() + 12.0 + w < screen.right() { row_rect.right() + 12.0 } else { row_rect.left() - 12.0 - w };
-            draw_menu(ctx, t, id.with(("sub", level, i)), pos2(x, row_rect.top() - 8.0), sub, level + 1, picked, rects);
+            draw_menu_at(ctx, t, id.with(("sub", level, i)), pos2(x, row_rect.top() - 8.0), sub, level + 1, picked, rects, order);
         }
     }
 }
@@ -1231,18 +1396,44 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
 /// 8 px padding on each side. The menu around them is 144-320 px wide.
 fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
     let text = |label: &str| ctx.fonts(|f| f.layout_no_wrap(label.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x);
+    let second = |sub: &Option<String>| sub.as_deref().map_or(0.0, |s| ctx.fonts(|f| f.layout_no_wrap(s.to_string(), FontId::proportional(12.0), Color32::WHITE).size().x));
     let icon = |glyph: &Option<&str>| if glyph.is_some() { 28.0 } else { 0.0 };
     let widest = rows
         .iter()
         .map(|r| match r {
-            Row::Item { glyph, label, .. } => text(label) + icon(glyph),
+            Row::Item { glyph, label, sub, .. } => text(label).max(second(sub)) + icon(glyph),
             Row::Check { glyph, label, .. } | Row::Sub { glyph, label, .. } => text(label) + 28.0 + icon(glyph),
             Row::Radio { label, .. } => text(label) + 28.0,
+            Row::Label(label) => text(label),
+            Row::Command { image, label, .. } => text(label) + 28.0 + if image.is_some() { 28.0 } else { 0.0 },
+            Row::Search { .. } => 200.0,
             Row::Sep => 0.0,
         })
         .fold(0.0, f32::max);
     // The menu adds 8 px padding on each side and a 1 px border.
     (widest + 16.0).clamp(144.0 - 18.0, 320.0 - 18.0)
+}
+
+/// An app command's row: 36 px, its app's 20 px round icon, the name, and
+/// the send arrow on the right (white while hovered).
+fn command_row(ui: &mut Ui, t: &Theme, image: Option<&str>, label: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(36.0)), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, label);
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(r, 4.0, t.bg_hover);
+    }
+    let mut x = r.left() + 8.0;
+    if let Some(url) = image {
+        egui::Image::new(url).rounding(10.0).paint_at(ui, Rect::from_center_size(pos2(x + 10.0, r.center().y), vec2(20.0, 20.0)));
+        x += 28.0;
+    }
+    let clip = ui.painter().with_clip_rect(r.with_max_x(r.right() - 32.0).intersect(ui.clip_rect()));
+    clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.header_primary);
+    let arrow = if hovered { Color32::WHITE } else { t.interactive_normal };
+    egui::Image::from_bytes("bytes://menu-send.svg", SEND_SVG).tint(arrow).paint_at(ui, Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(18.0, 18.0)));
+    resp
 }
 
 /// A two-line menu row (Discord's 52 px): label with a muted 12 px line
@@ -1265,8 +1456,10 @@ fn sub_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, sub: &str, 
     // under it. While hovered the second line brightens and the arrow
     // turns white.
     let (second, arrow) = if hovered { (t.interactive_normal, Color32::WHITE) } else { (t.text_muted, t.text_muted) };
-    ui.painter().text(pos2(x, r.top() + 17.0), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.header_primary);
-    ui.painter().text(pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), second);
+    // (Cut at the row's end: a long file name in the media viewer's details.)
+    let clip = ui.painter().with_clip_rect(r.with_max_x(r.right() - if right.is_some() { 32.0 } else { 8.0 }).intersect(ui.clip_rect()));
+    clip.text(pos2(x, r.top() + 17.0), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.header_primary);
+    clip.text(pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), second);
     if right.is_some() {
         super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(20.0, 20.0)), icon::CHEVRON_SMALL_RIGHT, arrow);
     }
@@ -1275,7 +1468,7 @@ fn sub_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, sub: &str, 
 
 /// Discord's menu checkbox: 20 px, 4 px corners. Off: a faint dark fill
 /// and a 1 px grey edge; on: brand fill, a fainter edge and a white check.
-fn paint_check(ui: &Ui, t: &Theme, b: Rect, on: bool) {
+pub(super) fn paint_check(ui: &Ui, t: &Theme, b: Rect, on: bool) {
     let p = ui.painter();
     // (The 1 px edge sits inside the box, like CSS's border-box.)
     let edge = b.shrink(0.5);
@@ -1302,19 +1495,15 @@ fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
 /// A centred dialog over the dimmed app: title (and subtitle), a close
 /// button and the body. Returns true when closed by ×, Escape or a click on
 /// the dimmed app.
-fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
-    let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new("guild_dialog_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-        ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
-    });
+pub(super) fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
+    crate::style::backdrop(ctx, "guild_dialog_dim", Order::Foreground, 150);
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     let area = egui::Area::new(egui::Id::new("guild_dialog")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         Frame::none()
             .fill(t.surface_high)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, super::modal_border(t)))
-            .shadow(egui::epaint::Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+            .shadow(POPOUT_SHADOW)
             .inner_margin(Margin::same(24.0))
             .show(ui, |ui| {
                 ui.set_width(width);
@@ -1354,7 +1543,7 @@ fn switch(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: bool) -> 
     v != on
 }
 
-fn radio_row(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> bool {
+pub(super) fn radio_row(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> bool {
     let label = crate::i18n::tr(label);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     if resp.hovered() {
@@ -1377,18 +1566,16 @@ fn check_box(ui: &mut Ui, t: &Theme, on: bool) -> bool {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-fn primary(ui: &mut Ui, t: &Theme, text: &str) -> egui::Response {
-    let text = crate::i18n::tr(text);
-    ui.add(egui::Button::new(bold(text).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
+pub(super) fn primary(ui: &mut Ui, t: &Theme, text: &str) -> egui::Response {
+    super::button::Button::primary(text).show(ui, t)
 }
 
-fn secondary(ui: &mut Ui, t: &Theme, text: &str) -> egui::Response {
-    let text = crate::i18n::tr(text);
-    ui.add(egui::Button::new(bold(text).size(14.0).color(t.header_primary)).fill(crate::style::overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
+pub(super) fn secondary(ui: &mut Ui, t: &Theme, text: &str) -> egui::Response {
+    super::button::Button::secondary(text).show(ui, t)
 }
 
 /// A dialog's button row, right-aligned (only as tall as its buttons).
-fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(super) fn footer(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), add);
 }
 

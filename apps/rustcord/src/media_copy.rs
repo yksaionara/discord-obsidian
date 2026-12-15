@@ -10,6 +10,8 @@ use std::sync::Mutex;
 pub enum Kind {
     Copy,
     Save,
+    /// A voice message's recording (Discord's "Save File").
+    SaveVoice,
 }
 
 /// The picture being fetched for the clipboard / a file.
@@ -39,6 +41,7 @@ pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
                                 Err(e) => (crate::i18n::trf("Couldn't copy that image: {e}", &[("e", &e)]), true),
                             }),
                             Kind::Save => save(&uri, &bytes),
+                            Kind::SaveVoice => save_voice(&uri, &bytes),
                         };
                         if let (Some(d), Ok(mut list)) = (done, DONE.lock()) {
                             list.push(d);
@@ -75,6 +78,22 @@ fn save(uri: &str, bytes: &[u8]) -> Option<(String, bool)> {
     Some(match std::fs::write(&path, bytes) {
         Ok(()) => (crate::i18n::tr("Image saved.").to_string(), false),
         Err(e) => (crate::i18n::trf("Couldn't save that image: {e}", &[("e", &e)]), true),
+    })
+}
+
+/// A voice message as the Ogg Opus file Discord keeps; anything else in its
+/// place isn't saved.
+fn save_voice(uri: &str, bytes: &[u8]) -> Option<(String, bool)> {
+    if !bytes.starts_with(b"OggS") {
+        return Some((crate::i18n::tr("Couldn't save that file.").into(), true));
+    }
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("voice-message");
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    let path = rfd::FileDialog::new().set_title(crate::i18n::tr("Save File")).set_file_name(format!("{stem}.ogg")).save_file()?;
+    Some(match std::fs::write(&path, bytes) {
+        Ok(()) => (crate::i18n::tr("File saved.").to_string(), false),
+        Err(e) => (crate::i18n::trf("Couldn't save that file: {e}", &[("e", &e)]), true),
     })
 }
 
