@@ -78,6 +78,7 @@ pub(crate) struct Counters {
     bytes: AtomicU64,
     dropped: AtomicU64,
     keyframe_requests: AtomicU64,
+    keyframes: AtomicU64,
     rates: Mutex<Rates>,
 }
 
@@ -108,8 +109,13 @@ impl Counters {
             self.dropped.fetch_add(count, Ordering::Relaxed);
         }
     }
+    /// A viewer asked for a keyframe (streaming), or RustCord asked a streamer (watching).
     pub fn keyframe_request(&self) {
         self.keyframe_requests.fetch_add(1, Ordering::Relaxed);
+    }
+    /// A keyframe was sent (streaming).
+    pub fn keyframe(&self) {
+        self.keyframes.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> crate::StreamStats {
@@ -139,6 +145,7 @@ impl Counters {
             engine: self.engine().name(),
             dropped: self.dropped.load(Ordering::Relaxed),
             keyframe_requests: self.keyframe_requests.load(Ordering::Relaxed),
+            keyframes: self.keyframes.load(Ordering::Relaxed),
         }
     }
 }
@@ -220,8 +227,13 @@ mod tests {
         counters.dropped(3);
         counters.dropped(0);
         counters.keyframe_request();
+        counters.keyframe_request();
+        counters.keyframe();
         let totals = counters.snapshot_at(at(4100));
-        assert_eq!((totals.dropped, totals.keyframe_requests), (3, 1));
+        assert_eq!(
+            (totals.dropped, totals.keyframe_requests, totals.keyframes),
+            (3, 2, 1)
+        );
         // A rarely polling application still gets the average since its previous call.
         let sparse = Counters::default();
         sparse.snapshot_at(at(0));

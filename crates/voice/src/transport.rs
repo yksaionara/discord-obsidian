@@ -365,7 +365,7 @@ fn camera_feedback(
     }
     if (feedback.keyframe || missing) && now >= *next_keyframe {
         video.keyframe.store(true, std::sync::atomic::Ordering::Release);
-        *next_keyframe = now + Duration::from_millis(500);
+        *next_keyframe = now + crate::video::KEYFRAME_INTERVAL;
     }
 }
 
@@ -509,9 +509,17 @@ pub(crate) fn udp_keepalive(
     sequence: &mut u32,
 ) -> Result<(), &'static str> {
     *sequence = sequence.wrapping_add(1);
-    let mut packet = [0x13, 0x37, 0xca, 0xfe, 0, 0, 0, 0];
-    packet[4..].copy_from_slice(&sequence.to_le_bytes());
-    failures.send(socket, &packet, "Voice UDP keepalive failed")
+    failures.send(socket, &crate::regions::ping_request(*sequence), "Voice UDP keepalive failed")
+}
+/// The voice server's answer to the last UDP ping, as its round trip in ms: the
+/// call's ping, as Discord's desktop client shows it (its native engine's UDP
+/// ping; the gateway heartbeat's round trip only stands in until one answers).
+/// An answer to an older ping, or a second one, is ignored.
+pub(crate) fn udp_pong(packet: &[u8], pending: &mut Option<(u32, Instant)>) -> Option<u32> {
+    let sequence = crate::regions::ping_answer(packet)?;
+    let (_, at) = (*pending).filter(|(sent, _)| *sent == sequence)?;
+    *pending = None;
+    Some(u32::try_from(Instant::now().saturating_duration_since(at).as_millis()).unwrap_or(u32::MAX))
 }
 pub(crate) fn number(data: &Value, key: &str) -> Result<u64, &'static str> {
     data[key].as_u64().ok_or("Malformed voice signaling field")
@@ -780,6 +788,9 @@ pub(crate) async fn run(
     let mut udp: Option<UdpSocket> = None;
     let mut next_udp_ping = Instant::now();
     let mut udp_ping_sequence = 0;
+    // The UDP ping awaiting its answer, and whether one ever came (see `udp_pong`).
+    let mut udp_ping: Option<(u32, Instant)> = None;
+    let mut udp_ping_heard = false;
     let mut udp_failures = UdpFailures::default();
     let mut discovering = false;
     let mut discovery_deadline = Instant::now();
@@ -953,6 +964,11 @@ pub(crate) async fn run(
                     let deafened = controls.borrow().deafened;
                     for _ in 0..256 {
                         let Ok(length) = socket.try_recv(&mut packet) else { break };
+                        if let Some(ms) = udp_pong(&packet[..length], &mut udp_ping) {
+                            udp_ping_heard = true;
+                            emit(Status::Ping(ms));
+                            continue;
+                        }
                         if video_announced
                             && length <= MAX_PACKET
                             && let Some(source) = &video
@@ -983,6 +999,7 @@ pub(crate) async fn run(
                 }
                 if !discovering && now >= next_udp_ping && let Some(socket) = &udp {
                     udp_keepalive(socket, &mut udp_failures, &mut udp_ping_sequence)?;
+                    udp_ping = Some((udp_ping_sequence, Instant::now()));
                     next_udp_ping = now + Duration::from_secs(5);
                 }
                 if let Some(interval) = heartbeat_ms && now >= heartbeat_at {
@@ -1257,6 +1274,11 @@ pub(crate) async fn run(
                     discovering = false;
                     continue;
                 }
+                if let Some(ms) = udp_pong(&packet[..length], &mut udp_ping) {
+                    udp_ping_heard = true;
+                    emit(Status::Ping(ms));
+                    continue;
+                }
                 let Some(crypto) = &encryption else { continue };
                 if video_announced
                     && let Some(source) = &video
@@ -1317,7 +1339,7 @@ pub(crate) async fn run(
                             6 => {
                                 let nonce = data["t"].as_u64();
                                 if acknowledges(awaiting_ack, missed_acks, nonce) {
-                                    if nonce == awaiting_ack {
+                                    if nonce == awaiting_ack && !udp_ping_heard {
                                         let rtt = Instant::now().saturating_duration_since(heartbeat_sent);
                                         emit(Status::Ping(u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)));
                                     }
@@ -1728,6 +1750,18 @@ mod tests {
             discovery(&ipv6, 42).unwrap().0,
             "2001:db8::7".parse::<IpAddr>().unwrap()
         );
+    }
+    #[test]
+    fn udp_ping_answers_are_the_calls_ping() {
+        let mut pending = Some((5, Instant::now()));
+        // Media, an answer to an older ping, and a request are not the answer.
+        assert_eq!(udp_pong(&[0x80, 120, 0, 0, 0, 0, 0, 0], &mut pending), None);
+        assert_eq!(udp_pong(&[0x13, 0x37, 0xf0, 0x0d, 4, 0, 0, 0], &mut pending), None);
+        assert_eq!(udp_pong(&[0x13, 0x37, 0xca, 0xfe, 5, 0, 0, 0], &mut pending), None);
+        assert!(udp_pong(&[0x13, 0x37, 0xf0, 0x0d, 5, 0, 0, 0], &mut pending).is_some_and(|ms| ms < 1000));
+        // Counted once.
+        assert_eq!(pending, None);
+        assert_eq!(udp_pong(&[0x13, 0x37, 0xf0, 0x0d, 5, 0, 0, 0], &mut pending), None);
     }
     #[test]
     fn gateway_messages_serialize_as_discord_expects() {

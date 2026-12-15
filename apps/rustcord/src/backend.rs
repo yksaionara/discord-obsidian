@@ -781,8 +781,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
     // Your camera is on in the call (voice states say so: `self_video`).
     let mut video_on = false;
-    let voice_state = |guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool, video: bool| {
-        serde_json::json!({
+    // The voice regions nearest you, fastest first (measured at each gateway connection).
+    let rtc_regions: crate::rtc_regions::Shared = Default::default();
+    let regions = rtc_regions.clone();
+    let voice_state = move |guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool, video: bool| {
+        let mut state = serde_json::json!({
             "op": 4,
             "d": {
                 "guild_id": guild.map(|g| g.to_string()),
@@ -791,7 +794,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 "self_deaf": deaf,
                 "self_video": video,
             }
-        })
+        });
+        crate::rtc_regions::add_to(&regions, &mut state["d"]);
+        state
     };
     // Per-person volumes (and local mutes as 0), applied to every call.
     let mut user_volumes: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
@@ -891,7 +896,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let em = em.clone();
                     presence.lock().map(|mut p| p.start(gtx.clone(), move || em.emit(Event::CustomStatusExpired))).unwrap_or_default()
                 };
-                let (em2, http2, presence2) = (em.clone(), http.clone(), presence.clone());
+                let (em2, http2, presence2, regions2) = (em.clone(), http.clone(), presence.clone(), rtc_regions.clone());
                 tokio::spawn(async move {
                     log::info!("gateway: connecting");
                     let emit = move |e: GatewayEvent| {
@@ -907,6 +912,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         if let GatewayEvent::Dispatch { name, data } = &e {
                             if name == "READY" {
                                 settings_from_ready(data, &presence2, &http2, &em2);
+                                crate::rtc_regions::refresh(&regions2);
                             }
                         }
                         em2.emit(Event::Gateway(e));
@@ -1612,7 +1618,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let kind = if guild.is_some() { "guild" } else { "call" };
                     let _ = g.send(GatewayCommand::Send(serde_json::json!({
                         "op": 18,
-                        "d": { "type": kind, "guild_id": guild.map(|g| g.to_string()), "channel_id": channel.to_string(), "preferred_region": null }
+                        "d": { "type": kind, "guild_id": guild.map(|g| g.to_string()), "channel_id": channel.to_string(), "preferred_region": crate::rtc_regions::nearest(&rtc_regions) }
                     })));
                 }
             }

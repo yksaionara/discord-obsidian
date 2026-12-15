@@ -64,7 +64,9 @@ and 360, and every resolution, with or without Nitro. A shared screen is capture
 Desktop Duplication, as Discord's client and the earlier Discord Obsidian capture one: it keeps
 seeing a game in full screen, and gives every frame the screen shows, so it runs at up to the
 screen's refresh rate (and as fast as the PC encodes it). While a game in full screen keeps
-Windows from handing the screen over, the game's window is captured meanwhile. A shared window
+Windows from handing the screen over, or the screen shows nothing new with a game in front
+(one that bypasses the desktop), the game's window is captured with Windows Graphics Capture
+instead, until the game leaves the front or the screen shows pictures steadily again. A shared window
 that fills its screen in front, as a game being played does, is duplicated the same way, at
 every frame the screen shows; otherwise it's captured with Windows Graphics Capture on the
 graphics adapter drawing it, as the earlier Discord Obsidian did, so windows in front don't
@@ -75,6 +77,15 @@ A stream's bitrate follows packet loss, as the earlier Discord Obsidian's did: i
 4 Mbit/s and climbs to Discord's own ceiling (9 Mbit/s above 720p or 30 fps, 3.5 Mbit/s
 otherwise) unless packets go missing, 1.5x a second until the first loss (so a busy picture
 reaches the ceiling in about two seconds, as Discord's client does) and 8% a second after.
+Each picture gets at least 0.05 bits a pixel: a frame rate the ceiling can't feed that well
+(240 fps of 1080p at 9 Mbit/s leaves 0.02, a smeared, blocky picture) runs at the highest one
+it can instead, never below 60 (Discord's own 1440p and 4K run at 60 on the same ceiling), so
+360 fps is for 480p, 144 for 720p and 1080p sends 60; the log says so when a share starts.
+While loss or a calm picture holds the bitrate lower, fewer of the captured pictures are
+encoded, once the bitrate has asked for it for five seconds, and the rate goes back up five
+seconds after the bitrate carries it with a quarter to spare. Lost packets are resent; a
+viewer's request for a keyframe, or a packet lost since the last keyframe that can't be resent,
+gets at most one keyframe a second.
 On an NVIDIA graphics card the stream is encoded the way Discord's client encodes it: NVIDIA's
 encoder is called directly (not through Media Foundation), H.264 at preset P4 with low-latency
 tuning and a constant bitrate, and a rate-control buffer of a quarter second of the bitrate,

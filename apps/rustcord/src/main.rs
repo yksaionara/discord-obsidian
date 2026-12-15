@@ -8,6 +8,7 @@ mod i18n;
 mod quest_video;
 mod registry;
 mod rpc;
+mod rtc_regions;
 mod tray;
 mod voice_call;
 mod camera;

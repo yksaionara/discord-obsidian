@@ -451,11 +451,10 @@ pub(crate) async fn run_stream(
         None => (None, None),
     };
     let mut receivers = Receivers::default();
-    let mut next_keyframe = Instant::now();
-    // A viewer asked for a keyframe within the half second after the last one: it's sent
-    // when that half second is up, not forgotten (one viewer's request could otherwise
+    // Viewers' keyframe requests, at most one keyframe a second; one asked for sooner is
+    // sent when the second is up, not forgotten (one viewer's request could otherwise
     // swallow another's, who then waits up to a minute).
-    let mut keyframe_owed = false;
+    let mut keyframes = crate::video::KeyframeGate::new(Instant::now());
     let mut mixer = crate::stream_audio_receive::Audio::default();
     let mut sync = crate::stream_sync::Sync::default();
     let mut next_sink_wants = Instant::now();
@@ -722,12 +721,8 @@ pub(crate) async fn run_stream(
                 if secure && let Some(video) = &video && let Some(target) = rate.tick(now) {
                     video.bitrate.store(target, Ordering::Release);
                 }
-                if keyframe_owed && now >= next_keyframe && let Some(video) = &video {
-                    keyframe_owed = false;
-                    if secure {
-                        video.keyframe.store(true, Ordering::Release);
-                        next_keyframe = now + Duration::from_millis(500);
-                    }
+                if let Some(video) = &video && keyframes.due(now) && secure {
+                    video.keyframe.store(true, Ordering::Release);
                 }
                 if secure && !announced {
                     invalidate_stream(&mut video, &mut share_audio);
@@ -888,10 +883,15 @@ pub(crate) async fn run_stream(
                 }
                 let normalized = crate::video_sps::normalize(&frame.data)?;
                 let encrypted = dave.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &normalized).map_err(|_| "DAVE H264 encryption failed")?;
+                let first = sequence;
                 let packets = crate::video::packetize(&encrypted, &mut sequence, frame.timestamp, video_ssrc)?;
                 outgoing.queue(packets, Instant::now());
                 outgoing_keyframe = frame.keyframe;
                 stats.frame();
+                if frame.keyframe {
+                    history.keyframe(first, Instant::now());
+                    stats.keyframe();
+                }
             }
             result = async {
                 match &udp {
@@ -922,6 +922,8 @@ pub(crate) async fn run_stream(
                     if announced && dave.ready && !dave.transitioning() && video.ready.load(Ordering::Acquire) {
                         let now = Instant::now();
                         rate.observe(feedback.loss, feedback.totals, &feedback.nacks);
+                        // Lost packets are resent (RTX); only a PLI, or a loss since the last
+                        // keyframe that can't be resent, asks for a keyframe.
                         let missing = if rtx_ssrc != 0 {
                             history.request(&feedback.nacks, now)
                         } else {
@@ -929,14 +931,8 @@ pub(crate) async fn run_stream(
                         };
                         if feedback.keyframe || missing {
                             stats.keyframe_request();
-                        }
-                        if feedback.keyframe || missing {
-                            if now >= next_keyframe {
+                            if keyframes.request(now) {
                                 video.keyframe.store(true, Ordering::Release);
-                                next_keyframe = now + Duration::from_millis(500);
-                                keyframe_owed = false;
-                            } else {
-                                keyframe_owed = true;
                             }
                         }
                     }

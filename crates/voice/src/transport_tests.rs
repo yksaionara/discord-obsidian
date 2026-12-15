@@ -1063,3 +1063,102 @@ async fn our_camera_is_announced_encrypted_and_sent() {
     feeder.abort();
     server.abort();
 }
+
+/// The call's ping is the voice server's UDP ping, as Discord's desktop client
+/// shows it, not the gateway heartbeat's round trip. This server answers
+/// heartbeats 200 ms late and UDP pings after 10 ms (or never, `udp_echo:
+/// None`, where the heartbeat stands in). Returns every ping the call reported.
+async fn pings_against(udp_echo: Option<Duration>) -> Vec<u32> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _identify = ws.next().await.unwrap().unwrap();
+        handshake_without_select(&mut ws, &udp).await;
+        let mut packet = [0u8; 2048];
+        let (ack_tx, mut ack_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        loop {
+            tokio::select! {
+                message = ws.next() => {
+                    let Some(Ok(Message::Text(frame))) = message else { break };
+                    let value: Value = serde_json::from_str(&frame).unwrap();
+                    if value["op"] == 3 {
+                        let ack_tx = ack_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            let _ = ack_tx.send(json!({"op":6,"d":{"t":value["d"]["t"]}}));
+                        });
+                    }
+                }
+                Some(ack) = ack_rx.recv() => text(&mut ws, ack).await,
+                received = udp.recv_from(&mut packet) => {
+                    let (length, from) = received.unwrap();
+                    if let Some(delay) = udp_echo && length == 8 && packet[..4] == [0x13, 0x37, 0xca, 0xfe] {
+                        packet[2..4].copy_from_slice(&[0xf0, 0x0d]);
+                        tokio::time::sleep(delay).await;
+                        udp.send_to(&packet[..8], from).await.unwrap();
+                    }
+                }
+            }
+        }
+    });
+    let (ping_tx, mut ping_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_capture_tx, capture) = std::sync::mpsc::sync_channel(8);
+    let (playback, _playback_rx) = std::sync::mpsc::sync_channel(8);
+    let (control_tx, control_rx) = watch::channel(Controls::default());
+    let task = tokio::spawn(run(
+        local_credentials(3),
+        format!("ws://{address}"),
+        capture,
+        playback,
+        control_rx,
+        move |status| {
+            if let Status::Ping(ms) = status {
+                let _ = ping_tx.send(ms);
+            }
+        },
+        crate::crypto::Identity::generate(),
+        Arc::default(),
+        std::sync::mpsc::channel().1,
+        Arc::default(),
+        true,
+    ));
+    // Two rounds: both pings go out at once, then every 5 s.
+    tokio::time::sleep(Duration::from_millis(6_500)).await;
+    drop(control_tx);
+    let _ = timeout(Duration::from_secs(5), task).await;
+    server.abort();
+    let mut pings = Vec::new();
+    while let Ok(ms) = ping_rx.try_recv() {
+        pings.push(ms);
+    }
+    pings
+}
+
+/// Hello, Ready and discovery; the server then answers Select Protocol with nothing,
+/// so the call stays securing with only pings going back and forth.
+async fn handshake_without_select(ws: &mut WebSocketStream<TcpStream>, udp: &UdpSocket) {
+    let port = udp.local_addr().unwrap().port();
+    text(ws, json!({"op":8,"d":{"heartbeat_interval":5000}})).await;
+    text(ws, json!({"op":2,"d":{"ssrc":42,"ip":"127.0.0.1","port":port,"modes":[MODE]}})).await;
+    let mut probe = [0; 4096];
+    let (n, client) = udp.recv_from(&mut probe).await.unwrap();
+    assert_eq!(n, 74);
+    probe[..4].copy_from_slice(&[0, 2, 0, 70]);
+    probe[8..17].copy_from_slice(b"127.0.0.1");
+    probe[72..74].copy_from_slice(&client.port().to_be_bytes());
+    udp.send_to(&probe[..74], client).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_calls_ping_is_the_udp_round_trip_not_the_heartbeats() {
+    let (udp, heartbeat_only) = tokio::join!(pings_against(Some(Duration::from_millis(10))), pings_against(None));
+    println!("server answering UDP pings after 10 ms, heartbeats after 200 ms: pings {udp:?} ms");
+    println!("server answering only heartbeats, after 200 ms: pings {heartbeat_only:?} ms");
+    assert!(udp.len() >= 2, "a UDP ping each 5 s: {udp:?}");
+    assert!(udp.iter().all(|ms| (10..100).contains(ms)), "{udp:?}");
+    assert!(!heartbeat_only.is_empty());
+    assert!(heartbeat_only.iter().all(|ms| (200..400).contains(ms)), "{heartbeat_only:?}");
+}

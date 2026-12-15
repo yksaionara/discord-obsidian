@@ -46,6 +46,7 @@ mod jitter;
 mod mic;
 mod mixer;
 mod presentation;
+pub mod regions;
 mod screen;
 mod settings;
 mod stats;
@@ -145,7 +146,8 @@ pub enum VoiceEvent {
     UserJoined(u64),
     /// A previously announced user disconnected (opcode 13).
     UserLeft(u64),
-    /// Voice gateway heartbeat round trip in milliseconds.
+    /// Round trip to the voice server in milliseconds: its UDP ping's, as Discord's
+    /// desktop client shows it (the gateway heartbeat's until the first answer).
     Ping(u32),
     /// Your microphone and speakers couldn't be opened (why). The call goes on without
     /// them and they're retried until Windows offers them again. Sent once per call.
@@ -776,9 +778,13 @@ pub struct StreamStats {
     pub bitrate_kbps: u32,
     /// "Media Foundation (hardware)", "Media Foundation", "OpenH264" — whatever is decoding/encoding.
     pub engine: &'static str,
-    /// Frames dropped / keyframes requested since start (diagnostics).
+    /// Frames dropped / keyframes requested since start (diagnostics): streaming, the
+    /// requests viewers sent (each PLI, and each resend request nothing could answer).
     pub dropped: u64,
     pub keyframe_requests: u64,
+    /// Keyframes sent since start (streaming): those requests are answered with at most
+    /// one a second.
+    pub keyframes: u64,
 }
 
 /// Events of one Go Live connection, delivered from background threads.

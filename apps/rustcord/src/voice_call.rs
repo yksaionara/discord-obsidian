@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-/// Ping samples kept for the stats graph: five minutes at the voice heartbeat's 5 s.
+/// Ping samples kept for the stats graph: five minutes at the voice UDP ping's 5 s.
 const PING_HISTORY: usize = 60;
 /// What the stats graph spans.
 const GRAPH_WINDOW: Duration = Duration::from_secs(300);
@@ -136,7 +136,7 @@ pub struct VoiceSession {
     pub ping: Option<u32>,
     /// Who is talking right now (user ids).
     pub speaking: HashSet<u64>,
-    /// Voice gateway heartbeat round trips (`VoiceEvent::Ping`), oldest first.
+    /// Ping round trips to the voice server (`VoiceEvent::Ping`), oldest first.
     pub pings: VecDeque<(Instant, u32)>,
     /// The connection stats popover is open.
     pub stats_open: bool,

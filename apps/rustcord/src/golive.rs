@@ -1131,7 +1131,8 @@ impl RustCord {
                     }
                 }
                 if let Some(h) = self.go_live.as_ref().and_then(|g| g.handle.as_ref()) {
-                    log::info!("go live stats: {}", fmt(&h.stats()));
+                    let s = h.stats();
+                    log::info!("go live stats: {}, keyframes sent {}", fmt(&s), s.keyframes);
                 }
             }
         }

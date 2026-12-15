@@ -150,16 +150,32 @@ impl Settings {
             height = u64::from(MAX_SHARE_HEIGHT);
         }
         let even = |value: u64| u32::try_from(value & !1).unwrap_or(0).max(2);
-        let settings = Self {
+        let asked = stream_fps(quality.fps);
+        let mut settings = Self {
             source,
             width: even(width),
             height: even(height),
-            fps: stream_fps(quality.fps),
+            fps: asked,
             cursor: true,
             audio,
         };
         if !settings.valid() {
             return Err("Screen sharing is unavailable for these settings");
+        }
+        // Capture, the encoder and the announcement all run at the rate the top bitrate
+        // keeps sharp, not at the one asked for.
+        let top = settings.bit_rate();
+        settings.fps = budget_fps(settings.width, settings.height, asked, top, MIN_BITS_PER_PIXEL);
+        if settings.fps < asked {
+            log::info!(
+                "Go Live: {asked} fps at {} kbit/s would leave {:.3} bits per pixel of a {}x{} picture; sending {} fps ({:.3})",
+                top / 1000,
+                bits_per_pixel(top, settings.width, settings.height, asked),
+                settings.width,
+                settings.height,
+                settings.fps,
+                bits_per_pixel(top, settings.width, settings.height, settings.fps),
+            );
         }
         Ok(settings)
     }
@@ -188,6 +204,92 @@ impl Settings {
 /// [`crate::STREAM_FPS`] that isn't more (15 for less than 15).
 fn stream_fps(fps: u32) -> u32 {
     crate::STREAM_FPS.into_iter().rev().find(|rate| *rate <= fps).unwrap_or(15)
+}
+
+/// The fewest bits a share gives each pixel of each picture before it sends fewer pictures
+/// a second instead. H.264 needs about 0.05–0.1 bits per pixel for moving screen content to
+/// keep text and edges clean (the "Kush gauge" puts low-motion video at 0.07); Discord's own
+/// 1080p60 at its 9 Mbit/s cap gives 0.072. 240 fps of 1568x1080 at that cap gives 0.022
+/// (4.7 KB a picture), which viewers see as a smeared, blocky picture.
+const MIN_BITS_PER_PIXEL: f64 = 0.05;
+/// The budget never lowers a share below this many pictures a second (nor below what was
+/// asked for, if that's fewer): Discord's client sends 1440p and 4K at 60 at the same 9 Mbit/s
+/// cap, fewer bits a pixel than [`MIN_BITS_PER_PIXEL`], and motion below 60 looks worse than
+/// a softer picture. Only Discord Obsidian's higher rates give way to sharpness.
+const BUDGET_FLOOR_FPS: u32 = 60;
+/// A share raised again to a higher rate needs this much more than [`MIN_BITS_PER_PIXEL`]
+/// there, so a bitrate near the line doesn't switch it back and forth.
+const BUDGET_RAISE_MARGIN: f64 = 1.25;
+/// How long the bitrate must keep asking for another rate before the share changes to it:
+/// longer than a new stream's rate control takes to reach its cap (about 2 s), and a change
+/// at most this often.
+const BUDGET_HOLD: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The bits `bitrate` gives each pixel of each picture of `width`x`height` at `fps`.
+fn bits_per_pixel(bitrate: u32, width: u32, height: u32, fps: u32) -> f64 {
+    f64::from(bitrate) / (f64::from(width) * f64::from(height) * f64::from(fps.max(1)))
+}
+
+/// The highest of [`crate::STREAM_FPS`], at most `fps`, at which `bitrate` gives each pixel of
+/// each picture at least `bits`; never below [`BUDGET_FLOOR_FPS`] (or `fps`, if that's lower).
+fn budget_fps(width: u32, height: u32, fps: u32, bitrate: u32, bits: f64) -> u32 {
+    let floor = fps.min(BUDGET_FLOOR_FPS);
+    crate::STREAM_FPS
+        .into_iter()
+        .rev()
+        .filter(|&rate| rate <= fps)
+        .find(|&rate| rate <= floor || bits_per_pixel(bitrate, width, height, rate) >= bits)
+        .unwrap_or(floor)
+}
+
+/// The pictures a second a share encodes as its bitrate moves. It starts at the share's rate
+/// (the top bitrate's budget, which capture delivers); when the rate control's target leaves
+/// fewer than [`MIN_BITS_PER_PIXEL`] there for [`BUDGET_HOLD`] (loss lowered it, or a calm
+/// picture never needed more), it encodes fewer of the pictures, and goes back up once the
+/// target gives the higher rate [`BUDGET_RAISE_MARGIN`] more than that for as long.
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+struct FrameBudget {
+    width: u32,
+    height: u32,
+    /// The share's rate, the most it encodes.
+    top: u32,
+    /// The rate it encodes at now.
+    pace: u32,
+    /// The rate the bitrate has asked for, and since when.
+    pending: Option<(u32, std::time::Instant)>,
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+impl FrameBudget {
+    fn new(settings: Settings) -> Self {
+        Self { width: settings.width, height: settings.height, top: settings.fps, pace: settings.fps, pending: None }
+    }
+
+    /// The rate control's target now; the new rate when it changes.
+    fn update(&mut self, bitrate: u32, now: std::time::Instant) -> Option<u32> {
+        let (width, height) = (self.width, self.height);
+        let want = if bits_per_pixel(bitrate, width, height, self.pace) < MIN_BITS_PER_PIXEL {
+            budget_fps(width, height, self.pace, bitrate, MIN_BITS_PER_PIXEL)
+        } else {
+            budget_fps(width, height, self.top, bitrate, MIN_BITS_PER_PIXEL * BUDGET_RAISE_MARGIN).max(self.pace)
+        };
+        if want == self.pace {
+            self.pending = None;
+            return None;
+        }
+        // Asking the same way keeps the time it started; turning round starts again.
+        let since = match self.pending {
+            Some((asked, since)) if (asked < self.pace) == (want < self.pace) => since,
+            _ => now,
+        };
+        if now.saturating_duration_since(since) < BUDGET_HOLD {
+            self.pending = Some((want, since));
+            return None;
+        }
+        self.pending = None;
+        self.pace = want;
+        Some(want)
+    }
 }
 
 pub(crate) struct RawFrame {
@@ -224,8 +326,14 @@ fn rtp_timestamp(captured: std::time::Instant) -> u32 {
 /// `bitrate / fps` whatever the pictures' times say, so a screen that delivers fewer pictures
 /// than the share asks for (a 240 fps share of a 144 Hz screen, a game running slower) would
 /// send that much less, and the rate control, which only grows while it's used, never climbs.
-/// `delivered` is the pictures a second lately; at most three times the target (a 360 fps
-/// share of a 144 Hz screen is 2.5).
+/// The same makes up for the pictures [`FrameBudget`] leaves out when it encodes at `pace`,
+/// below the encoder's `fps`. `delivered` is the pictures a second lately; at most three
+/// times what `pace` gives (a 360 fps share of a 144 Hz screen is 2.5).
+fn compensated_bitrate(target: u32, fps: u32, pace: u32, delivered: u32) -> u32 {
+    let delivered = delivered.clamp(pace.min(fps).div_ceil(3).max(1), fps.max(1));
+    u32::try_from(u64::from(target) * u64::from(fps) / u64::from(delivered)).unwrap_or(u32::MAX)
+}
+
 /// The pictures a second lately, from when the pictures over the last `DELIVERED_WINDOW`
 /// were encoded, oldest first: over the whole window, or over the last
 /// [`RECENT_PICTURES`] if they came faster. A screen speeding up (a 60 fps video in Chrome
@@ -244,11 +352,6 @@ fn delivered_rate(encoded_at: &std::collections::VecDeque<std::time::Instant>) -
 
 /// How many of the latest pictures [`delivered_rate`] looks at for a screen speeding up.
 const RECENT_PICTURES: usize = 8;
-
-fn compensated_bitrate(target: u32, fps: u32, delivered: u32) -> u32 {
-    let delivered = delivered.clamp(fps.div_ceil(3).max(1), fps.max(1));
-    u32::try_from(u64::from(target) * u64::from(fps) / u64::from(delivered)).unwrap_or(u32::MAX)
-}
 
 pub(crate) struct EncodedFrame {
     pub data: Vec<u8>,
@@ -526,7 +629,10 @@ fn encode_loop(
     let (mut timed, mut encode_time, mut encode_longest) = (0u32, Duration::ZERO, Duration::ZERO);
     let mut timed_since = Instant::now();
     let mut last_preview: Option<Instant> = None;
-    let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
+    // Pictures are encoded `interval` apart, at the rate the bitrate keeps sharp; capture
+    // delivers the share's rate, the most the budget goes back up to.
+    let mut budget = FrameBudget::new(settings);
+    let mut interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
     // Sends what the encoder gave for one picture.
     let deliver = |encoded: Encoded| {
         if encoded.forced && (encoded.data.is_empty() || !encoded.keyframe) {
@@ -636,6 +742,19 @@ fn encode_loop(
         if !encode && !(unsent && latest_frame.is_some()) {
             continue;
         }
+        let target = bitrate
+            .load(Ordering::Acquire)
+            .clamp(250_000, settings.bit_rate());
+        if let Some(pace) = budget.update(target, now) {
+            log::info!(
+                "Go Live: at {} kbit/s, {} fps leaves {:.3} bits per pixel; encoding {pace} of the {} pictures a second",
+                target / 1000,
+                pace,
+                bits_per_pixel(target, settings.width, settings.height, pace),
+                settings.fps,
+            );
+            interval = Duration::from_secs_f64(1.0 / f64::from(pace));
+        }
         // Pace on an accumulating schedule with a little tolerance: capture timing jitter must
         // not skip every other frame, and a stalled encoder resumes from now instead of bursting.
         if now + Duration::from_millis(2) < next_frame {
@@ -651,9 +770,6 @@ fn encode_loop(
             continue;
         }
         unsent = false;
-        let target = bitrate
-            .load(Ordering::Acquire)
-            .clamp(250_000, settings.bit_rate());
         if encoding.is_none() {
             encoding = Some(ScreenEncoder::new(settings, target)?);
             given = target;
@@ -669,7 +785,7 @@ fn encode_loop(
         let wanted = if matches!(encoder.engine(), Engine::MediaFoundationHardware | Engine::Nvenc) && span >= DELIVERED_WINDOW / 2 {
             // Over the last second, or the last quarter if it's faster: a still screen that
             // starts moving gets its per-picture share back within a quarter second.
-            compensated_bitrate(target, settings.fps, delivered_rate(&encoded_at).round() as u32)
+            compensated_bitrate(target, settings.fps, budget.pace, delivered_rate(&encoded_at).round() as u32)
         } else {
             target
         };
@@ -1335,8 +1451,9 @@ mod tests {
     #[test]
     fn streams_run_up_to_360_fps() {
         let source = SourceId::Display(7);
+        // 480p: small enough for 9 Mbit/s to keep 360 pictures a second sharp.
         for fps in crate::STREAM_FPS {
-            let settings = Settings::new(source, (2560, 1440), quality(1440, fps), false).unwrap();
+            let settings = Settings::new(source, (854, 480), quality(480, fps), false).unwrap();
             assert_eq!(settings.fps, fps);
             assert!(settings.valid());
         }
@@ -1390,13 +1507,85 @@ mod tests {
     #[test]
     fn a_screen_slower_than_the_share_still_gets_the_bitrate() {
         // A 360 fps share of a 144 Hz screen: each picture gets 2.5 times the share.
-        assert_eq!(compensated_bitrate(4_000_000, 360, 144), 10_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 360, 360, 144), 10_000_000);
         // Delivering what it asks for, or more, changes nothing.
-        assert_eq!(compensated_bitrate(4_000_000, 240, 240), 4_000_000);
-        assert_eq!(compensated_bitrate(4_000_000, 240, 300), 4_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 240, 240), 4_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 240, 300), 4_000_000);
         // A still screen delivering a few pictures doesn't get more than three times.
-        assert_eq!(compensated_bitrate(4_000_000, 240, 2), 12_000_000);
-        assert_eq!(compensated_bitrate(u32::MAX, 240, 80), u32::MAX);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 240, 2), 12_000_000);
+        assert_eq!(compensated_bitrate(u32::MAX, 240, 240, 80), u32::MAX);
+        // A 360 fps share the budget encodes 60 of: each of the 60 gets a sixtieth.
+        assert_eq!(compensated_bitrate(4_000_000, 360, 60, 60), 24_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 360, 60, 2), 72_000_000, "three times at most");
+    }
+
+    /// The share from the log: 1568x1080 at 240 fps and Discord's 9 Mbit/s cap gave each
+    /// picture 4.7 KB, 0.022 bits a pixel. A share runs at the highest rate that keeps 0.05,
+    /// never below 60 (Discord's own rate at these sizes) or what was asked.
+    #[test]
+    fn a_share_sends_no_more_pictures_than_its_bitrate_keeps_sharp() {
+        let source = SourceId::Display(7);
+        let fps = |size, max_height, fps| Settings::new(source, size, quality(max_height, fps), false).unwrap().fps;
+        assert!(bits_per_pixel(9_000_000, 1568, 1080, 240) < 0.023);
+        assert_eq!(fps((1568, 1080), 0, 240), 60);
+        assert_eq!(fps((1920, 1080), 1080, 144), 60);
+        assert_eq!(fps((2560, 1440), 1440, 360), 60);
+        // 720p: 240 would leave 0.041, 144 leaves 0.068.
+        assert_eq!(fps((1920, 1080), 720, 240), 144);
+        assert_eq!(fps((1920, 1080), 720, 144), 144);
+        assert_eq!(fps((1920, 1080), 720, 120), 120);
+        // Discord's own rates stay as they are, though 1440p60 and 4K at 9 Mbit/s are leaner.
+        assert_eq!(fps((2560, 1440), 1440, 60), 60);
+        assert_eq!(fps((3840, 2160), 0, 60), 60);
+        assert_eq!(fps((3840, 2160), 0, 30), 30);
+        assert_eq!(fps((1920, 1080), 1080, 30), 30);
+        // What capture, the encoder and the announcement run at is the lowered rate, and
+        // still Discord's 9 Mbit/s cap.
+        let lowered = Settings::new(source, (1568, 1080), quality(0, 240), false).unwrap();
+        assert!(lowered.valid());
+        assert_eq!((lowered.fps, lowered.bit_rate()), (60, 9_000_000));
+    }
+
+    /// The rate follows the rate control's target, but only once it has asked for another
+    /// rate for five seconds, and goes back up only with room to spare: a bitrate near the
+    /// line, or a new stream climbing to its cap, doesn't switch it back and forth.
+    #[test]
+    fn the_encoded_rate_follows_the_bitrate_without_flapping() {
+        use std::time::{Duration, Instant};
+        let source = SourceId::Display(7);
+        let settings = Settings::new(source, (1920, 1080), quality(720, 240), false).unwrap();
+        assert_eq!((settings.width, settings.height, settings.fps), (1280, 720, 144));
+        let mut budget = FrameBudget::new(settings);
+        let start = Instant::now();
+        let mut changes = Vec::new();
+        // One update per encoded picture would do the same; ten a second keep the test short.
+        let mut run = |from_ms: u64, to_ms: u64, bitrate: u32| {
+            for ms in (from_ms..to_ms).step_by(100) {
+                if let Some(pace) = budget.update(bitrate, start + Duration::from_millis(ms)) {
+                    changes.push((ms, pace));
+                }
+            }
+            budget.pace
+        };
+        // A new stream's rate control starts at 4 Mbit/s and reaches its 9 within seconds.
+        run(0, 2_000, 4_000_000);
+        assert_eq!(run(2_000, 20_000, 9_000_000), 144);
+        // Loss holds it at 4 Mbit/s (0.030 at 144): 60 fps (0.072) after five seconds.
+        assert_eq!(run(20_000, 30_000, 4_000_000), 60);
+        // 6.8 Mbit/s would carry 144 (0.051), but not with room to spare, nor 120 (0.061):
+        // it stays at 60.
+        assert_eq!(run(30_000, 60_000, 6_800_000), 60);
+        // A bitrate wavering across the line every two seconds changes nothing.
+        for second in (60..100).step_by(2) {
+            let bitrate = if second % 4 == 0 { 9_000_000 } else { 4_000_000 };
+            assert_eq!(run(second * 1000, second * 1000 + 2000, bitrate), 60);
+        }
+        // The cap again, for good: back to 144 five seconds on.
+        assert_eq!(run(100_000, 110_000, 9_000_000), 144);
+        // Never above the share's rate, nor below 60.
+        assert_eq!(run(110_000, 120_000, 100_000_000), 144);
+        assert_eq!(run(120_000, 130_000, 250_000), 60);
+        assert_eq!(changes, [(25_000, 60), (105_000, 144), (125_000, 60)]);
     }
 
     #[test]
@@ -1453,7 +1642,9 @@ mod tests {
     #[test]
     fn the_encoders_buffer_holds_four_frames_at_the_top_bitrate() {
         let source = SourceId::Display(7);
-        let fast = Settings::new(source, (1920, 1080), quality(1080, 240), false).unwrap();
+        // 540p, which 9 Mbit/s keeps sharp at 240 fps.
+        let fast = Settings::new(source, (1920, 1080), quality(540, 240), false).unwrap();
+        assert_eq!(fast.fps, 240);
         assert_eq!(rate_buffer_bits(fast), fast.bit_rate() / 60, "four frames at 240 fps");
         let slow = Settings::new(source, (1920, 1080), quality(720, 30), false).unwrap();
         assert_eq!(rate_buffer_bits(slow), slow.bit_rate() / 8, "an eighth of a second at 30 fps");

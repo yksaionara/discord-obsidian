@@ -325,9 +325,56 @@ impl Rate {
     }
 }
 
+/// The least time between two keyframes made for viewers' requests. A viewer whose decoder
+/// can't keep up, or can't decode the stream at all, asks again every second however many
+/// keyframes come, and each keyframe costs many pictures' bits, so the pictures around it go
+/// soft: at most one a second, as WebRTC senders bound PLI and FIR. A request in between is
+/// kept for when the second is up, not dropped (another viewer may be waiting on it).
+pub(crate) const KEYFRAME_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Viewers' requests for a keyframe (PLI, or a lost packet nothing can resend), at most one
+/// keyframe each [`KEYFRAME_INTERVAL`].
+pub(crate) struct KeyframeGate {
+    next: Instant,
+    owed: bool,
+}
+impl KeyframeGate {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            next: now,
+            owed: false,
+        }
+    }
+    /// A viewer asked for a keyframe: `true` if the encoder should make one now; otherwise
+    /// it's owed for when the interval since the last one is up.
+    pub fn request(&mut self, now: Instant) -> bool {
+        if now >= self.next {
+            self.next = now + KEYFRAME_INTERVAL;
+            self.owed = false;
+            true
+        } else {
+            self.owed = true;
+            false
+        }
+    }
+    /// `true`, once, when an owed keyframe's interval is up and the encoder should make it.
+    pub fn due(&mut self, now: Instant) -> bool {
+        if !self.owed || now < self.next {
+            return false;
+        }
+        self.owed = false;
+        self.next = now + KEYFRAME_INTERVAL;
+        true
+    }
+}
+
 const HISTORY_PACKETS: usize = 2048;
 const HISTORY_BYTES: usize = 2 * 1024 * 1024;
 const HISTORY_AGE: Duration = Duration::from_secs(1);
+/// How long the newest keyframe's first sequence number says which lost packets it made
+/// moot: far longer than any resend request takes to arrive, far shorter than the time
+/// sequence numbers take to come round (half of them at 9 Mbit/s is over half a minute).
+const KEYFRAME_MEMORY: Duration = Duration::from_secs(10);
 struct Sent {
     packet: Packet,
     at: Instant,
@@ -346,8 +393,22 @@ pub(crate) struct History {
     packets: VecDeque<Sent>,
     bytes: usize,
     pending: VecDeque<u16>,
+    /// The first sequence number of the newest keyframe sent, and when (kept across clears).
+    keyframe: Option<(u16, Instant)>,
 }
 impl History {
+    /// A keyframe whose first packet has sequence number `first` was queued: a packet lost
+    /// before it needs no other keyframe.
+    pub fn keyframe(&mut self, first: u16, now: Instant) {
+        self.keyframe = Some((first, now));
+    }
+    /// `sequence` was sent before the newest keyframe, which replaces what it carried.
+    fn superseded(&self, sequence: u16, now: Instant) -> bool {
+        self.keyframe.is_some_and(|(first, at)| {
+            let behind = first.wrapping_sub(sequence);
+            now.duration_since(at) < KEYFRAME_MEMORY && behind != 0 && behind < 1 << 15
+        })
+    }
     pub fn clear(&mut self) {
         self.packets.clear();
         self.pending.clear();
@@ -383,7 +444,11 @@ impl History {
         self.bytes += bytes;
         self.packets.push_back(sent);
     }
-    /// A cache miss needs an IDR instead of resending media outside the repair window.
+    /// Queue the packets a NACK asks for again (RTX), each at most twice. `true` when one of
+    /// them can't be resent (it left the history, or was resent twice already) and was sent
+    /// after the newest keyframe: only a keyframe repairs that. A packet from before the
+    /// newest keyframe doesn't: the receiver's NACKs for it go on until that keyframe reaches
+    /// it, and each would otherwise ask for one more.
     pub fn request(&mut self, sequences: &[u16], now: Instant) -> bool {
         self.expire(now);
         let mut missing = false;
@@ -393,11 +458,11 @@ impl History {
                 .iter()
                 .find(|sent| sent.packet.header[2..4] == seq.to_be_bytes())
             else {
-                missing = true;
+                missing |= !self.superseded(seq, now);
                 continue;
             };
             if sent.retries >= 2 {
-                missing = true;
+                missing |= !self.superseded(seq, now);
                 continue;
             }
             if self.pending.len() < 128
@@ -729,6 +794,121 @@ mod tests {
     }
     use super::*;
     use crate::{crypto::Dave, test_mls::Delivery};
+
+    /// A viewer whose decoder can't keep up asks for a keyframe every 100 ms for five
+    /// seconds (the log's viewers asked every second, for hours): five keyframes, one a
+    /// second, where the half-second throttle before made one for every second request.
+    /// A request inside the second is kept and honoured when it's up.
+    #[test]
+    fn keyframe_requests_get_at_most_one_keyframe_a_second() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut gate = KeyframeGate::new(start);
+        let made: Vec<u64> = (0..5000)
+            .step_by(100)
+            .filter(|&ms| gate.request(at(ms)))
+            .collect();
+        assert_eq!(made, [0, 1000, 2000, 3000, 4000]);
+        // One request 300 ms after a keyframe: owed, made when the second is up, once.
+        let mut gate = KeyframeGate::new(start);
+        assert!(gate.request(at(0)));
+        assert!(!gate.request(at(300)));
+        assert!(!gate.due(at(999)));
+        assert!(gate.due(at(1000)));
+        assert!(!gate.due(at(1100)));
+        assert!(
+            !gate.request(at(1500)),
+            "the owed keyframe started the next second"
+        );
+        assert!(gate.due(at(2000)));
+        // Nothing owed, nothing due.
+        assert!(!KeyframeGate::new(start).due(at(5000)));
+    }
+
+    /// A packet one byte of payload long, with sequence number `sequence`.
+    fn packet(sequence: u16) -> Packet {
+        let mut next = sequence;
+        packetize(&[0, 0, 0, 1, 0x41, 7], &mut next, 0, 11)
+            .unwrap()
+            .pop()
+            .unwrap()
+    }
+
+    /// The receiver goes on asking for a packet lost before a keyframe until that keyframe
+    /// reaches it, 20 times a second; nothing can resend it (it left the history), and the
+    /// keyframe already replaces it. Before, each of those NACKs was one more keyframe
+    /// request. A packet lost after the keyframe is resent (RTX), twice at most, and only
+    /// then needs a keyframe; so does one nothing remembers.
+    #[test]
+    fn a_lost_packet_is_resent_and_one_before_the_last_keyframe_asks_for_nothing() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut history = History::default();
+        let mut rtx = 0u16;
+        for sequence in 900..1000 {
+            history.remember(packet(sequence), start);
+        }
+        // A keyframe from 1000 on, a second and a half later: 900..1000 are forgotten.
+        for sequence in 1000..1010 {
+            history.remember(packet(sequence), at(1500));
+        }
+        history.keyframe(1000, at(1500));
+        // 1005, lost after it: resent twice, then a keyframe.
+        assert!(!history.request(&[1005], at(1600)));
+        assert!(history.repair(42, &mut rtx, at(1600)).is_some());
+        assert!(!history.request(&[1005], at(1700)));
+        assert!(history.repair(42, &mut rtx, at(1700)).is_some());
+        assert!(
+            history.request(&[1005], at(1800)),
+            "resent twice and still lost"
+        );
+        // Unknown and after the keyframe: only a keyframe repairs it.
+        assert!(history.request(&[1200], at(1800)));
+        // 990, lost before it, asked for 20 times a second for two seconds.
+        let requests = (1800..3800)
+            .step_by(50)
+            .filter(|&ms| history.request(&[990], at(ms)))
+            .count();
+        assert_eq!(requests, 0, "a loss before the keyframe asked for one");
+        assert!(!history.has_pending());
+        // Across the sequence numbers' wrap: 65530 came before a keyframe at 10.
+        history.keyframe(10, at(4000));
+        assert!(!history.request(&[65530], at(4000)));
+        assert!(history.request(&[20], at(4000)));
+        // A keyframe long ago says nothing about sequence numbers that came round since.
+        assert!(history.request(&[65530], at(4000) + KEYFRAME_MEMORY));
+        // Clearing the history (a key change) forgets packets, not the keyframe.
+        history.keyframe(5000, at(15_000));
+        history.clear();
+        assert!(!history.request(&[4999], at(15_000)));
+        assert!(history.request(&[5001], at(15_000)));
+    }
+
+    /// The log's stream for ten seconds, as the stream's loop handles feedback: one viewer's
+    /// PLI every second, a second viewer's every 300 ms, and the server's NACKs for a packet
+    /// lost before the stream's last keyframe 20 times a second. Ten keyframes in ten
+    /// seconds, each answering requests already made; before, 20 (every PLI past half a
+    /// second) and every NACK counted as a request.
+    #[test]
+    fn a_stream_asked_for_keyframes_from_all_sides_sends_one_a_second() {
+        let start = Instant::now();
+        let mut history = History::default();
+        let mut gate = KeyframeGate::new(start);
+        history.keyframe(1000, start);
+        let (mut requested, mut made) = (0, 0);
+        for ms in (0..10_000u64).step_by(50) {
+            let now = start + Duration::from_millis(ms);
+            let pli = ms % 1000 == 0 || ms % 300 == 0;
+            let missing = history.request(&[990], now);
+            if pli || missing {
+                requested += 1;
+                made += u32::from(gate.request(now));
+            }
+            made += u32::from(gate.due(now));
+        }
+        assert_eq!(requested, 40);
+        assert_eq!(made, 10);
+    }
 
     fn depacketize(packets: &[Packet]) -> Vec<u8> {
         let mut frame = Vec::new();
