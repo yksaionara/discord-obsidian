@@ -658,7 +658,7 @@ pub fn install(ctx: &egui::Context) {
     let rx = Arc::new(Mutex::new(rx));
     for i in 0..2 {
         let (rx, ctx) = (rx.clone(), ctx.clone());
-        let _ = std::thread::Builder::new().name(format!("rustcord-anim-{i}")).spawn(move || loop {
+        let _ = std::thread::Builder::new().name(format!("obsidian-anim-{i}")).spawn(move || loop {
             let job = rx.lock().ok().and_then(|r| r.recv().ok());
             let Some((key, bytes)) = job else { return };
             // Forgotten while it waited (its picker or popout closed, the

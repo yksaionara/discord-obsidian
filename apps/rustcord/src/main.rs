@@ -170,7 +170,7 @@ fn main() -> eframe::Result<()> {
     }
 
     let result = eframe::run_native(
-        "RustCord",
+        APP_NAME,
         options,
         Box::new(move |cc| {
             #[cfg(target_os = "linux")]

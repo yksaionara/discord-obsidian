@@ -559,7 +559,7 @@ impl VoiceUi {
         self.listed_at = Some(Instant::now());
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("rustcord-audio-devices".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("obsidian-audio-devices".into()).spawn(move || {
             let _ = tx.send(voice::audio_devices());
             ctx.request_repaint();
         });

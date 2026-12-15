@@ -352,7 +352,7 @@ pub(super) fn start(hwnd: usize, flags: Flags) -> Result<Capture, &'static str> 
     let (opened, outcome) = sync_channel(1);
     // The capture is made, used and closed on the thread that uses it.
     let thread = std::thread::Builder::new()
-        .name("rustcord-window-capture".into())
+        .name("obsidian-window-capture".into())
         .spawn(move || {
             let mut flags = flags;
             let window = match Window::open(hwnd) {

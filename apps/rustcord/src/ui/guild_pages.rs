@@ -929,7 +929,7 @@ fn event_ics(e: &ScheduledEvent, start: DateTime<Utc>, end: DateTime<Utc>, locat
     let lines = [
         "BEGIN:VCALENDAR".to_string(),
         "VERSION:2.0".to_string(),
-        "PRODID:-//RustCord//Events//EN".to_string(),
+        "PRODID:-//Discord Obsidian//Events//EN".to_string(),
         "BEGIN:VEVENT".to_string(),
         format!("UID:{}@discord.com", e.id),
         format!("DTSTAMP:{}", at(Utc::now())),

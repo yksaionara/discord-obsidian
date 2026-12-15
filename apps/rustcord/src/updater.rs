@@ -236,7 +236,7 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         ctx.request_repaint();
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("RustCord").build() else { return };
+    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("DiscordObsidian").build() else { return };
     let mut next = Instant::now() + first;
     // The latest release's ETag, and the version it named.
     let mut seen: Option<String> = None;
@@ -364,21 +364,44 @@ fn newer(a: &str, b: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn registry_names() -> (Vec<u16>, Vec<u16>) {
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    (wide("Software\\RustCord"), wide("AutoUpdate"))
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// Automatic updates are on (the installer's choice, or Settings').
 #[cfg(windows)]
-fn enabled() -> bool {
+fn registry_names() -> (Vec<u16>, Vec<u16>) {
+    (wide("Software\\Discord Obsidian"), wide("AutoUpdate"))
+}
+
+/// Where versions before the rename kept the setting.
+#[cfg(windows)]
+const RUSTCORD_KEY: &str = "Software\\RustCord";
+
+/// The setting under `key`, if it's there.
+#[cfg(windows)]
+fn read_setting(key: &[u16], name: &[u16]) -> Option<bool> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-    let (key, name) = registry_names();
     let mut value = 1u32;
     let mut size = 4u32;
     // SAFETY: NUL-terminated names; a DWORD and its size in bytes.
     let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut value as *mut u32).cast(), &mut size) };
-    read != 0 || value != 0
+    (read == 0).then_some(value != 0)
+}
+
+/// Automatic updates are on (the installer's choice, or Settings'). A choice
+/// saved under the old "RustCord" key moves to the new one.
+#[cfg(windows)]
+fn enabled() -> bool {
+    let (key, name) = registry_names();
+    if let Some(on) = read_setting(&key, &name) {
+        return on;
+    }
+    let old = wide(RUSTCORD_KEY);
+    let Some(on) = read_setting(&old, &name) else { return true };
+    set_enabled(on);
+    // SAFETY: a NUL-terminated key name under HKCU.
+    unsafe { windows_sys::Win32::System::Registry::RegDeleteTreeW(windows_sys::Win32::System::Registry::HKEY_CURRENT_USER, old.as_ptr()) };
+    on
 }
 
 #[cfg(windows)]

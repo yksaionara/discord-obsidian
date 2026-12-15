@@ -411,7 +411,7 @@ fn rustcord_badge(m: &crate::registry::Membership, now: u64) -> BadgeInfo {
     let since = crate::dates::local(m.joined as i64).map(|d| crate::dates::format(&d, crate::dates::Format::Date)).unwrap_or_default();
     BadgeInfo {
         id: RUSTCORD_BADGE,
-        name: "RustCord".into(),
+        name: crate::APP_NAME.into(),
         info_label: crate::i18n::trf("User since {since}", &[("since", &since)]),
         big_icon: Some(RUSTCORD_ICON_URI.into()),
         owned: true,

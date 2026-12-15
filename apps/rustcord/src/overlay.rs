@@ -786,7 +786,7 @@ mod win {
             let (outbox, events) = mpsc::channel();
             let shared = Arc::new(Shared::default());
             let theirs = shared.clone();
-            if let Err(e) = std::thread::Builder::new().name("rustcord-overlay".into()).spawn(move || run(ctx, inbox, outbox, &theirs)) {
+            if let Err(e) = std::thread::Builder::new().name("obsidian-overlay".into()).spawn(move || run(ctx, inbox, outbox, &theirs)) {
                 log::warn!("overlay: couldn't start: {e}");
             }
             Self { commands, events, shared }
@@ -862,7 +862,7 @@ mod win {
     }
 
     fn create_window() -> Option<HWND> {
-        let class: Vec<u16> = "RustCordOverlay".encode_utf16().chain([0]).collect();
+        let class: Vec<u16> = "DiscordObsidianOverlay".encode_utf16().chain([0]).collect();
         unsafe {
             let instance = GetModuleHandleW(null());
             let wc = WNDCLASSEXW {

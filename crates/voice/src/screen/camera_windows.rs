@@ -133,7 +133,7 @@ fn on_thread<T: Send + 'static>(
 /// Connected cameras (blocking, tens of milliseconds): Media Foundation's, then those
 /// only DirectShow offers (virtual cameras such as OBS's).
 pub(crate) fn devices() -> Result<Vec<Device>, &'static str> {
-    on_thread("rustcord-cameras", || {
+    on_thread("obsidian-cameras", || {
         let _runtime = Runtime::open()?;
         // SAFETY: COM and Media Foundation run on this thread for the call.
         let found = unsafe { activates() }.unwrap_or_default();
@@ -242,7 +242,7 @@ unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static
 /// The size the camera will deliver when asked for `want` (blocking: opens the camera
 /// briefly).
 pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<(u32, u32), &'static str> {
-    on_thread("rustcord-camera-probe", move || {
+    on_thread("obsidian-camera-probe", move || {
         let _runtime = Runtime::open()?;
         // SAFETY: COM and Media Foundation run on this thread for the call.
         match unsafe { open(id, want) } {
@@ -341,7 +341,7 @@ impl Camera {
         let stopping = halt.clone();
         let (opened_send, opened) = std::sync::mpsc::sync_channel::<Result<(), &'static str>>(1);
         std::thread::Builder::new()
-            .name("rustcord-camera".into())
+            .name("obsidian-camera".into())
             .spawn(move || {
                 let runtime = Runtime::open();
                 // SAFETY: Media Foundation runs on this thread until the end of the closure.

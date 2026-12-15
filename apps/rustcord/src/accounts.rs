@@ -15,7 +15,11 @@ use std::path::PathBuf;
 /// Discord's own limit on accounts to switch between.
 pub const MAX: usize = 5;
 
-const SERVICE: &str = "RustCord";
+/// The OS credential store's service the logins are kept under.
+const SERVICE: &str = "Discord Obsidian";
+/// The service versions before the rename kept them under: a login found
+/// only there moves to [`SERVICE`] the first time it's read.
+const RUSTCORD_SERVICE: &str = "RustCord";
 /// The one credential versions before account switching kept.
 const LEGACY_ENTRY: &str = "discord-token";
 const FILE: &str = "accounts.json";
@@ -63,7 +67,7 @@ pub fn log_out_all() {
         match id {
             Some(id) => saved.forget(id),
             None => {
-                if let Some(e) = entry(LEGACY_ENTRY) {
+                for e in legacy_entries() {
                     let _ = e.delete_credential();
                 }
             }
@@ -73,6 +77,16 @@ pub fn log_out_all() {
 
 fn entry(name: &str) -> Option<keyring::Entry> {
     keyring::Entry::new(SERVICE, name).ok()
+}
+
+/// A single-login version's credential, under either service name.
+fn legacy_entries() -> impl Iterator<Item = keyring::Entry> {
+    [SERVICE, RUSTCORD_SERVICE].into_iter().filter_map(|service| keyring::Entry::new(service, LEGACY_ENTRY).ok())
+}
+
+/// The token a single-login version kept, if one is left.
+fn legacy_token() -> Option<String> {
+    legacy_entries().find_map(|e| e.get_password().ok())
 }
 
 fn entry_name(id: Id) -> String {
@@ -91,9 +105,21 @@ pub fn read_token(id: Id) -> Result<Option<String>, keyring::Error> {
     let entry = keyring::Entry::new(SERVICE, &entry_name(id))?;
     match entry.get_password() {
         Ok(token) => Ok(Some(token)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(keyring::Error::NoEntry) => Ok(moved_from_rustcord(id)),
         Err(e) => Err(e),
     }
+}
+
+/// A login kept under the old "RustCord" name: kept under the new one from
+/// now on, and the old entry removed once the new one holds it.
+fn moved_from_rustcord(id: Id) -> Option<String> {
+    let old = keyring::Entry::new(RUSTCORD_SERVICE, &entry_name(id)).ok()?;
+    let token = old.get_password().ok()?;
+    if store_token(id, &token) {
+        let _ = old.delete_credential();
+        log::info!("accounts: moved a saved login ({}) to the Discord Obsidian name", token_tag(&token));
+    }
+    Some(token)
 }
 
 /// Keep this account's token for next time; false (and logged) when the OS
@@ -156,7 +182,7 @@ impl Saved {
     /// (it is removed when the account logs out).
     fn adopt_legacy() -> Self {
         let mut saved = Self::default();
-        let Some(token) = entry(LEGACY_ENTRY).and_then(|e| e.get_password().ok()).or_else(obsidian_login) else { return saved };
+        let Some(token) = legacy_token().or_else(obsidian_login) else { return saved };
         let Some(id) = token_user(&token) else {
             log::warn!("accounts: the saved login isn't in a known form; log in again");
             return saved;
@@ -197,7 +223,7 @@ impl Saved {
 
     /// A login for `id` (new or renewed) becomes the active account. False
     /// when the OS credential store wouldn't keep its token: the login then
-    /// lasts only until RustCord closes.
+    /// lasts only until Discord Obsidian closes.
     pub fn add(&mut self, id: Id, token: &str) -> bool {
         let kept = store_token(id, token);
         if self.get(id).is_none() {
@@ -229,7 +255,7 @@ impl Saved {
     /// Every saved account, plus a single-login version's login if one is left.
     fn all_logins(&self) -> Vec<(Option<Id>, String)> {
         let mut out: Vec<(Option<Id>, String)> = self.list.iter().filter_map(|a| token(a.id).map(|t| (Some(a.id), t))).collect();
-        if let Some(t) = entry(LEGACY_ENTRY).and_then(|e| e.get_password().ok()) {
+        if let Some(t) = legacy_token() {
             out.push((None, t));
         }
         out
@@ -237,11 +263,13 @@ impl Saved {
 
     /// Forget an account: its login, and everything kept for it here.
     pub fn forget(&mut self, id: Id) {
-        if let Some(e) = entry(&entry_name(id)) {
-            let _ = e.delete_credential();
+        for service in [SERVICE, RUSTCORD_SERVICE] {
+            if let Ok(e) = keyring::Entry::new(service, &entry_name(id)) {
+                let _ = e.delete_credential();
+            }
         }
         // A single-login version's credential for the same account goes too.
-        if let Some(e) = entry(LEGACY_ENTRY) {
+        for e in legacy_entries() {
             if e.get_password().ok().as_deref().and_then(token_user) == Some(id) {
                 let _ = e.delete_credential();
             }

@@ -75,24 +75,29 @@ pub fn set_debug(on: bool) {
     }
 }
 
-/// Set up logging (stderr + `<config>/rustcord.log`, fresh each run), the panic
-/// hook and the Windows crash handler.
+/// This run's log, in the config folder.
+pub const LOG_FILE: &str = "discord-obsidian.log";
+/// The run before's (kept once).
+const PREVIOUS_LOG_FILE: &str = "discord-obsidian-previous.log";
+
+/// Set up logging (stderr + `<config>/discord-obsidian.log`, fresh each run),
+/// the panic hook and the Windows crash handler.
 pub fn init() {
     STARTED.get_or_init(std::time::Instant::now);
     let dir = crate::paths::config_dir();
-    // A side-by-side test window (`RUSTCORD_KEEP_OTHERS`) logs to `rustcord-test.log` in its
-    // own config folder (see `paths`). If the usual file cannot be replaced (left behind by
-    // another account or a sandbox), a second name is used.
+    // A side-by-side test window (`RUSTCORD_KEEP_OTHERS`) logs to `discord-obsidian-test.log`
+    // in its own config folder (see `paths`). If the usual file cannot be replaced (left behind
+    // by another account or a sandbox), a second name is used.
     let names: &[&str] =
-        if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() { &["rustcord-test.log"] } else { &["rustcord.log", "rustcord-2.log"] };
+        if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() { &["discord-obsidian-test.log"] } else { &[LOG_FILE, "discord-obsidian-2.log"] };
     let file = dir.and_then(|d| {
         let _ = std::fs::create_dir_all(&d);
         names.iter().find_map(|name| {
             let path = d.join(name);
-            // The last run's log is kept once (`rustcord-previous.log`): a call that
-            // misbehaved yesterday can still be read after a restart.
-            if *name == "rustcord.log" && std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
-                let _ = std::fs::rename(&path, d.join("rustcord-previous.log"));
+            // The last run's log is kept once (`discord-obsidian-previous.log`): a call
+            // that misbehaved yesterday can still be read after a restart.
+            if *name == LOG_FILE && std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
+                let _ = std::fs::rename(&path, d.join(PREVIOUS_LOG_FILE));
             }
             let f = File::create(&path).ok()?;
             let _ = LOG_PATH.set(path);
@@ -115,7 +120,17 @@ pub fn init() {
     }
     builder
         .target(env_logger::Target::Pipe(Box::new(Tee { file: file.map(Mutex::new) })))
-        .format_timestamp_millis()
+        // env_logger's own layout, with the app's lines named "obsidian::…"
+        // rather than after its crate (`rustcord`).
+        .format(|buf, record| {
+            use std::io::Write;
+            let target = record.target();
+            let (name, rest) = match target.strip_prefix("rustcord") {
+                Some(rest) if rest.is_empty() || rest.starts_with("::") => ("obsidian", rest),
+                _ => (target, ""),
+            };
+            writeln!(buf, "[{} {:<5} {name}{rest}] {}", buf.timestamp_millis(), record.level(), record.args())
+        })
         .init();
     log::info!("Discord Obsidian {} starting (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
     if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
@@ -327,7 +342,7 @@ pub fn trim_working_set() {
 /// thread of its own and the first frame doesn't wait for it.
 pub fn trim_after_graphics_setup() {
     #[cfg(windows)]
-    let _ = std::thread::Builder::new().name("rustcord-trim".into()).spawn(trim_working_set);
+    let _ = std::thread::Builder::new().name("obsidian-trim".into()).spawn(trim_working_set);
 }
 
 /// Hand RAM back to Windows whenever RustCord sits idle, from a thread of its

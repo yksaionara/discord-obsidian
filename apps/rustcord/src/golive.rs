@@ -608,7 +608,7 @@ impl RustCord {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         // Listing windows and grabbing a still of each takes a moment: off the UI thread.
-        let _ = std::thread::Builder::new().name("rustcord-share-sources".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("obsidian-share-sources".into()).spawn(move || {
             let sources = voice::screen_sources();
             let list = sources.clone().unwrap_or_default();
             let _ = tx.send(PickerMsg::Sources(sources));
@@ -653,7 +653,7 @@ impl RustCord {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
-        let spawned = std::thread::Builder::new().name("rustcord-change-stream".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("obsidian-change-stream".into()).spawn(move || {
             let result = handle.change(&source, quality, audio).map(|()| (source, quality, audio));
             let _ = tx.send(result);
             ctx.request_repaint();

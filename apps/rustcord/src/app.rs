@@ -1501,7 +1501,7 @@ impl RustCord {
                         if let Ok(entries) = std::fs::read_dir(d) {
                             for e in entries.flatten() {
                                 let p = e.path();
-                                if p.file_name().and_then(|n| n.to_str()) == Some("rustcord.log") {
+                                if p.file_name().and_then(|n| n.to_str()) == Some(crate::diagnostics::LOG_FILE) {
                                     continue;
                                 }
                                 crate::cache::remove_tree(&p);
@@ -3402,13 +3402,13 @@ impl RustCord {
             }
             "voice-test" => {
                 // Muted test call in the testing server (nothing is sent from
-                // the microphone): in its "rustcord-voice-test" channel, else
+                // the microphone): in its "obsidian-voice-test" channel, else
                 // its first voice channel, else one made for it.
                 if let Some((gid, chans)) = self.testing_server() {
                     let voice = |named: Option<&str>| {
                         chans.iter().copied().find(|c| self.store.channels.get(c).is_some_and(|c| c.kind == 2 && named.is_none_or(|n| c.name.as_deref() == Some(n))))
                     };
-                    let vc = voice(Some("rustcord-voice-test")).or_else(|| voice(None));
+                    let vc = voice(Some("obsidian-voice-test")).or_else(|| voice(None));
                     match vc {
                         Some(c) => {
                             self.self_mute = true;
@@ -3417,7 +3417,7 @@ impl RustCord {
                             log::info!("voice-test: joining {c} muted");
                         }
                         None => {
-                            self.backend.send(Command::CreateChannel { guild: gid, body: serde_json::json!({ "name": "rustcord-voice-test", "type": 2 }) });
+                            self.backend.send(Command::CreateChannel { guild: gid, body: serde_json::json!({ "name": "obsidian-voice-test", "type": 2 }) });
                             log::info!("voice-test: created a temporary voice channel; run again to join it");
                         }
                     }
@@ -3483,7 +3483,7 @@ impl RustCord {
                 return;
             }
             "voice-test-cleanup" => {
-                let ids: Vec<Id> = self.store.channels.values().filter(|c| c.name.as_deref() == Some("rustcord-voice-test")).map(|c| c.id).collect();
+                let ids: Vec<Id> = self.store.channels.values().filter(|c| c.name.as_deref() == Some("obsidian-voice-test")).map(|c| c.id).collect();
                 for id in ids {
                     self.backend.send(Command::DeleteChannel(id));
                     log::info!("voice-test: deleted {id}");
@@ -5260,7 +5260,7 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     if let Ok(mut q) = DEV_SYNTH.lock() {
         raw.events.append(&mut q);
     }
-    let path = std::env::temp_dir().join("rustcord-dev-input.txt");
+    let path = std::env::temp_dir().join("obsidian-dev-input.txt");
     let Ok(mut q) = QUEUE.lock() else { return };
     if q.is_empty() {
         if let Ok(text) = std::fs::read_to_string(&path) {

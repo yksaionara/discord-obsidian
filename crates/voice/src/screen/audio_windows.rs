@@ -41,7 +41,7 @@ impl Audio {
         };
         let (started, result) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
-            .name("rustcord-stream-audio".into())
+            .name("obsidian-stream-audio".into())
             .spawn(move || {
                 if let Err(error) = native::run(&input, started) {
                     // A share that ends while capture is starting also ends here: only a
@@ -544,7 +544,7 @@ mod native {
         let supervisor = {
             let (input, lanes, halt) = (input.clone(), lanes.clone(), halt.clone());
             std::thread::Builder::new()
-                .name("rustcord-stream-audio-sessions".into())
+                .name("obsidian-stream-audio-sessions".into())
                 .spawn(move || supervise_thread(&input, &lanes, &halt, ready_send))
                 .map_err(|error| spawn_failure(&error))?
         };
@@ -834,7 +834,7 @@ mod native {
                     });
                     let worker = lane.clone();
                     let thread = match std::thread::Builder::new()
-                        .name("rustcord-stream-audio-app".into())
+                        .name("obsidian-stream-audio-app".into())
                         .spawn(move || lane_worker(&worker, pid))
                     {
                         Ok(thread) => thread,

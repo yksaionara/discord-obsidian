@@ -289,7 +289,7 @@ impl VideoPlayer {
             *ctl.audio_seek.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, 1));
         }
         let (sh, c, ctx2, u) = (shared.clone(), ctl.clone(), ctx.clone(), url.clone());
-        let _ = std::thread::Builder::new().name("rustcord-video".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("obsidian-video".into()).spawn(move || {
             if let Err(e) = run(&u, local, &sh, &c, &ctx2) {
                 if let Ok(mut s) = sh.lock() {
                     s.error = Some(e);
@@ -376,7 +376,7 @@ impl VideoPlayer {
         if let Some(img) = frame {
             match &mut self.texture {
                 Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                None => self.texture = Some(ctx.load_texture("rustcord-video", img, egui::TextureOptions::LINEAR)),
+                None => self.texture = Some(ctx.load_texture("obsidian-video", img, egui::TextureOptions::LINEAR)),
             }
         }
         if let Some((channels, rate, rx)) = sound {
@@ -634,7 +634,7 @@ fn run(url: &str, local: Option<String>, shared: &Arc<Mutex<Shared>>, ctl: &Arc<
 /// drains; a full queue (paused, or simply ahead) makes it wait.
 #[cfg(windows)]
 fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
-    let _ = std::thread::Builder::new().name("rustcord-video-audio".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("obsidian-video-audio".into()).spawn(move || {
         let (tx, rx) = sync_channel::<Block>(AUDIO_QUEUE);
         let mut rx = Some(rx);
         let gen = std::cell::Cell::new(ctl.audio_gen.load(Ordering::Relaxed));

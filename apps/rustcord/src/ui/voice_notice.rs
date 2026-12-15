@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn the_call_is_kept_until_it_ends() {
-        let dir = std::env::temp_dir().join(format!("rustcord-last-call-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("obsidian-last-call-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let call = LastCall { user: 1, channel: 123456789012345678 };
         save(Some(&dir), Some(call));

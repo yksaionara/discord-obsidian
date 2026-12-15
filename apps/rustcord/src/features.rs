@@ -2149,7 +2149,7 @@ mod tests {
     fn prefs_mute_old_file_defaults_false_and_roundtrips() {
         let old: super::LocalPrefs = serde_json::from_str(r#"{"zoom":1.1}"#).unwrap();
         assert!(!old.self_mute && !old.self_deaf);
-        let dir = std::env::temp_dir().join(format!("rustcord-prefs-mute-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("obsidian-prefs-mute-{}", std::process::id()));
         let prefs = super::LocalPrefs { self_mute: true, self_deaf: true, ..Default::default() };
         super::save_prefs(Some(&dir), &prefs);
         let back = super::load_prefs(Some(&dir));
@@ -2182,7 +2182,7 @@ mod tests {
     /// were kept still loads.
     #[test]
     fn drafts_are_kept_in_nav_json() {
-        let file = std::env::temp_dir().join(format!("rustcord-nav-test-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("obsidian-nav-test-{}.json", std::process::id()));
         let nav = super::NavState { drafts: vec![(discord::model::Id(7), "half a message".into())], ..Default::default() };
         super::save_nav(Some(&file), &nav);
         let back = super::load_nav(Some(&file)).unwrap();

@@ -299,7 +299,7 @@ impl RustCord {
         let (tx, rx) = std::sync::mpsc::channel();
         let (size, ctx) = (job.size, ctx.clone());
         job.made = Some(rx);
-        let spawned = std::thread::Builder::new().name("rustcord-sticker-gif".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("obsidian-sticker-gif".into()).spawn(move || {
             let _ = tx.send(crate::net_images::survive_panic("sticker gif", || apng_to_gif(&bytes, size)));
             ctx.request_repaint();
         });

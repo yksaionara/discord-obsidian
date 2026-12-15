@@ -199,7 +199,7 @@ pub fn set_push_to_talk(key: Option<u32>) {
 /// The thread that looks at the keys (once; it sleeps while nothing is set).
 fn start_watcher() {
     WATCHER.call_once(|| {
-        let _ = std::thread::Builder::new().name("rustcord-hotkeys".into()).spawn(|| {
+        let _ = std::thread::Builder::new().name("obsidian-hotkeys".into()).spawn(|| {
             let mut released_at: Option<std::time::Instant> = None;
             let mut sending = false;
             // Which keybinds were held at the last look, to fire once per press.

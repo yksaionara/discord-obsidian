@@ -220,7 +220,7 @@ impl FastImages {
         let jobs: Jobs = Default::default();
         for i in 0..2 {
             let (jobs, cache, ctx) = (jobs.clone(), cache.clone(), ctx.clone());
-            let _ = std::thread::Builder::new().name(format!("rustcord-decode-{i}")).spawn(move || loop {
+            let _ = std::thread::Builder::new().name(format!("obsidian-decode-{i}")).spawn(move || loop {
                 let (uri, bytes, hint) = next_job(&jobs);
                 let wanted = cache.lock().is_ok_and(|mut c| match c.get(&uri) {
                     Some(Decoded::Pending(asked)) if asked.elapsed() < UNWANTED_AFTER => true,
@@ -758,12 +758,12 @@ impl NetImages {
             .max_blocking_threads(3)
             .thread_keep_alive(Duration::from_secs(2))
             .on_thread_park(crate::diagnostics::release_this_threads_memory)
-            .thread_name("rustcord-images")
+            .thread_name("obsidian-images")
             .enable_all()
             .build()
             .expect("image runtime");
         let client = reqwest::Client::builder()
-            .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("DiscordObsidian/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(MAX_CONCURRENT)
             // Only https addresses are fetched; a redirect can't lead to http.
@@ -774,7 +774,7 @@ impl NetImages {
         let disk = root.as_ref().map(|r| r.join(DISK_DIR)).filter(|d| std::fs::create_dir_all(d).is_ok());
         if let Some(d) = disk.clone() {
             let old = root.map(|r| r.join("img-v1"));
-            let _ = std::thread::Builder::new().name("rustcord-cache-prune".into()).spawn(move || {
+            let _ = std::thread::Builder::new().name("obsidian-cache-prune".into()).spawn(move || {
                 // The cache before 0.4.7 also held attachments (DM pictures):
                 // it goes, once.
                 if let Some(old) = old.filter(|o| o.is_dir()) {

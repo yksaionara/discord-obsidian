@@ -485,10 +485,13 @@ are declared with `SettingDef::{bool, text, select}` and Discord Obsidian draws 
   login that changes them a second after sign-in is one Discord ends.
 - **Local data:** so your account opens instantly, a snapshot of it (servers, channels, DMs,
   friends, read states; never the token) and the newest messages of recently opened channels
-  are kept in `%LOCALAPPDATA%\RustCord`, encrypted for your Windows account, and deleted when
-  you log out. On Linux they're in `~/.cache/rustcord`, on macOS in
-  `~/Library/Caches/dev.RustCord.RustCord`, in a folder only your user can open, but not
-  encrypted there yet.
+  are kept in `%LOCALAPPDATA%\Discord Obsidian\cache`, encrypted for your Windows account, and
+  deleted when you log out. Settings, saved accounts and the log (`discord-obsidian.log`) are in
+  `%APPDATA%\Discord Obsidian\config`. On Linux they're in `~/.cache/discordobsidian` and
+  `~/.config/discordobsidian`, on macOS in `~/Library/Caches/Discord-Obsidian` and
+  `~/Library/Application Support/Discord-Obsidian`, in folders only your user can open, but not
+  encrypted there yet. Versions that kept them under "RustCord" have them moved on the first
+  start after the update.
 
 <details>
 <summary><b>Everything Discord Obsidian connects to</b></summary>

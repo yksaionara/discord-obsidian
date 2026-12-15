@@ -327,7 +327,7 @@ impl LoginView {
                     // (A request RustCord can't read gets no answer: the page
                     // gives up on it after a while, as on a silent server.)
                     let Some(PageCall { id, request }) = (call.len() <= MAX_PAGE_REQUEST).then(|| serde_json::from_str::<PageCall>(call).ok()).flatten() else {
-                        log::warn!("login page: a request RustCord couldn't read");
+                        log::warn!("login page: a request Discord Obsidian couldn't read");
                         return;
                     };
                     if !call_id(&id) {
@@ -515,7 +515,7 @@ mod tests {
         request(&answers, 3, "/auth/login", sign_in(token));
         assert!(matches!(replies.try_recv(), Ok((id, Reply::Held, _)) if id == format!("{PAGE}-3")));
         assert_eq!(tokens.try_recv().as_deref(), Ok(token));
-        assert!(!open(&answers), "the page may ask nothing more once the login is RustCord's");
+        assert!(!open(&answers), "the page may ask nothing more once the login is Discord Obsidian's");
 
         // What was still waiting to go out doesn't, its answer goes nowhere,
         // and the page can't start another.

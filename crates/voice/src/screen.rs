@@ -397,7 +397,7 @@ pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize,
     {
         // A fresh thread gives WinRT its own apartment whatever the caller's thread uses.
         let frame = std::thread::Builder::new()
-            .name("rustcord-thumbnail".into())
+            .name("obsidian-thumbnail".into())
             .spawn(move || capture::thumbnail(id))
             .ok()?
             .join()
@@ -472,7 +472,7 @@ impl Worker {
         };
         let worker_failure = failure.clone();
         std::thread::Builder::new()
-            .name("rustcord-screen".into())
+            .name("obsidian-screen".into())
             .spawn(move || {
                 // The MFT event poll naps a tenth of a millisecond, capture pacing about one.
                 let _resolution = crate::timer::Resolution::acquire();

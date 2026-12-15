@@ -34,7 +34,7 @@ const LIST_FILE: &str = "detectable-games.tsv";
 /// The config folder's Registered Games.
 const GAMES_FILE: &str = "games.json";
 /// The list file's first line starts with this.
-const LIST_HEADER: &str = "RustCord detectable games";
+const LIST_HEADER: &str = "Discord Obsidian detectable games";
 
 /// Discord's name for this system in the list's executables.
 const OS: &str = if cfg!(windows) {

@@ -434,7 +434,7 @@ impl Camera {
         // SAFETY: Plain constructors.
         let (session, output) =
             unsafe { (AVCaptureSession::new(), AVCaptureVideoDataOutput::new()) };
-        let queue = DispatchQueue::new("rustcord-camera", None);
+        let queue = DispatchQueue::new("obsidian-camera", None);
         let sink = FrameSink::new(Delivery {
             frames,
             recycle: Mutex::new(recycle),

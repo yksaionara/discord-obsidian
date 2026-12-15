@@ -202,7 +202,7 @@ pub fn save_messages(account: Id, channel: Id, list: &[Message]) {
     if keep.is_empty() {
         return;
     }
-    let _ = std::thread::Builder::new().name("rustcord-cache".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("obsidian-cache".into()).spawn(move || {
         let Some(d) = dir(account) else { return };
         let Some(sealed) = serde_json::to_vec(&keep).ok().and_then(|json| seal::seal(&json)) else { return };
         write_atomically(&d.join(format!("{channel}.bin")), &sealed);
@@ -257,7 +257,7 @@ pub fn save_ready(account: Id, mut d: Value) {
             }
         }
     }
-    let _ = std::thread::Builder::new().name("rustcord-cache".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("obsidian-cache".into()).spawn(move || {
         let Some(path) = ready_path(account) else { return };
         // Written straight into the compressor: the account as JSON text
         // (~8 MB on a big account) is never held in memory whole.
@@ -305,7 +305,7 @@ impl Drop for Snapshot {
 /// again (for a pool thread, maybe not for a long while), keeping start-up's
 /// one-off ~25 MB of account JSON in RAM.
 pub fn show_ready(account: Id, show: impl FnOnce(Snapshot) + Send + 'static) {
-    let _ = std::thread::Builder::new().name("rustcord-snapshot".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("obsidian-snapshot".into()).spawn(move || {
         let start = std::time::Instant::now();
         let Some(value) = load_ready(account) else { return };
         log::info!("cache: account snapshot read in {} ms", start.elapsed().as_millis());
@@ -340,7 +340,7 @@ pub fn forget_account(account: Id) {
 /// players' sign-ins.
 pub fn clear_shared() {
     // (Thousands of small files: off the UI thread.)
-    let _ = std::thread::Builder::new().name("rustcord-cache".into()).spawn(|| {
+    let _ = std::thread::Builder::new().name("obsidian-cache".into()).spawn(|| {
         crate::net_images::clear_disk();
         crate::video_player::clear_temp();
         // The provider players' profile: their cookies, so a Spotify or YouTube
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn folders_are_removed_whole() {
-        let root = std::env::temp_dir().join(format!("rustcord-cache-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("obsidian-cache-test-{}", std::process::id()));
         std::fs::create_dir_all(root.join("a").join("b")).unwrap();
         std::fs::write(root.join("a").join("b").join("1.bin"), b"x").unwrap();
         std::fs::write(root.join("2.bin"), b"x").unwrap();
@@ -379,7 +379,7 @@ mod tests {
         fn mode(p: &std::path::Path) -> u32 {
             std::fs::metadata(p).unwrap().permissions().mode() & 0o777
         }
-        let root = std::env::temp_dir().join(format!("rustcord-private-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("obsidian-private-test-{}", std::process::id()));
         let dir = root.join("rustcord");
         super::make_private(&dir);
         assert_eq!(mode(&dir), 0o700);

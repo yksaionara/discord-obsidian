@@ -61,7 +61,7 @@ impl QuestVideo {
         let shared = Arc::new(Mutex::new(Shared { loading: true, position: start_at, ..Default::default() }));
         let stop = Arc::new(AtomicBool::new(false));
         let (sh, st, ctx2) = (shared.clone(), stop.clone(), ctx.clone());
-        let _ = std::thread::Builder::new().name("rustcord-quest-video".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("obsidian-quest-video".into()).spawn(move || {
             let fail = |e: String| {
                 if let Ok(mut s) = sh.lock() {
                     s.error = Some(e);

@@ -375,7 +375,7 @@ impl VoiceHandle {
         rt.spawn(async move {
             let result = match url {
                 Ok(url) if media_shared.failure.get().is_none() => {
-                    timer::isolated("rustcord-voice", move || async move {
+                    timer::isolated("obsidian-voice", move || async move {
                         let connected = std::cell::Cell::new(false);
                         // Stop promptly even while connecting or resuming.
                         let mut stop = control_receive.clone();
@@ -1051,7 +1051,7 @@ impl VoiceHandle {
                     token: Zeroizing::new(cfg.token),
                 };
                 let emitter = events.clone();
-                timer::isolated("rustcord-stream", move || async move {
+                timer::isolated("obsidian-stream", move || async move {
                     let connected = AtomicBool::new(false);
                     stream::run_stream(
                         credentials,
@@ -1137,7 +1137,7 @@ impl VoiceHandle {
                     token: Zeroizing::new(cfg.token),
                 };
                 let emitter = events.clone();
-                timer::isolated("rustcord-watch", move || async move {
+                timer::isolated("obsidian-watch", move || async move {
                     let connected = AtomicBool::new(false);
                     stream::run_stream(
                         credentials,

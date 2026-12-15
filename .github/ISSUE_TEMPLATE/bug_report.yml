@@ -78,7 +78,7 @@ body:
     attributes:
       label: Log file
       description: |
-        Settings → Voice & Video → **Log files → Open Folder**, then drag `rustcord.log` in here (`rustcord-previous.log` if RustCord crashed and you've restarted it since).
+        Settings → Voice & Video → **Log files → Open Folder**, then drag `discord-obsidian.log` in here (`discord-obsidian-previous.log` if Discord Obsidian crashed and you've restarted it since).
         Logs never contain your token, but they can name servers, channels and users, so skim the file before attaching it.
 
   - type: textarea

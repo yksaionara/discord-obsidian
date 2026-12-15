@@ -648,7 +648,7 @@ pub(crate) fn spawn_decoder(sink: VideoSink) -> Result<(DecoderQueue, Lost), &'s
     #[cfg(test)]
     let (completed, completion) = sync_channel(1);
     let worker = std::thread::Builder::new()
-        .name("rustcord-video-decode".into())
+        .name("obsidian-video-decode".into())
         .spawn(move || {
             decode_loop(receive, &sink, &report, &thread_counters, &thread_pending);
             // Signal only after every decoder has been released.

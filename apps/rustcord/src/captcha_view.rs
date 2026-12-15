@@ -96,7 +96,7 @@ fn widget(challenge: &Challenge, capability: &str) -> (&'static str, String) {
         Service::HCaptcha => {
             let rqdata = serde_json::to_string(&challenge.rqdata).unwrap_or_else(|_| "null".into());
             (
-                "https://js.hcaptcha.com/1/api.js?render=explicit&onload=__rustcordCaptcha",
+                "https://js.hcaptcha.com/1/api.js?render=explicit&onload=__obsidianCaptcha",
                 format!(
                     r#"var id = hcaptcha.render("c", {{
         sitekey: "{sitekey}",
@@ -110,7 +110,7 @@ fn widget(challenge: &Challenge, capability: &str) -> (&'static str, String) {
             )
         }
         Service::Turnstile => (
-            "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=__rustcordCaptcha&render=explicit",
+            "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=__obsidianCaptcha&render=explicit",
             format!(
                 r#"var resets = 0;
       var id = turnstile.render(document.getElementById("c"), {{
@@ -140,7 +140,7 @@ fn script(challenge: &Challenge, capability: &str) -> String {
   if (window.top !== window || location.hostname !== "discord.com") return;
   var start = function () {{
     document.documentElement.innerHTML = "<head><meta name='viewport' content='width=device-width'></head><body style='margin:0;background:#2b2d31;display:flex;align-items:center;justify-content:center;min-height:100vh'><div id='c'></div></body>";
-    window.__rustcordCaptcha = function () {{
+    window.__obsidianCaptcha = function () {{
       {render}
     }};
     var s = document.createElement("script");
@@ -233,7 +233,7 @@ mod tests {
         let c = Challenge::from_error(error).unwrap();
         assert_eq!((c.service, c.sitekey.as_str(), c.rqtoken.as_deref(), c.session_id.as_deref()), (Service::Turnstile, "0x4AAAAAAAkL", Some("tok"), Some("sess")));
         let page = script(&c, "cap:");
-        assert!(page.contains("https://challenges.cloudflare.com/turnstile/v0/api.js?onload=__rustcordCaptcha&render=explicit"));
+        assert!(page.contains("https://challenges.cloudflare.com/turnstile/v0/api.js?onload=__obsidianCaptcha&render=explicit"));
         assert!(page.contains(r#"sitekey: "0x4AAAAAAAkL""#) && page.contains(r#"retry: "never""#));
         // Turnstile takes no request data, and nothing of hCaptcha's is loaded.
         assert!(!page.contains("rqdata") && !page.contains("hcaptcha"));

@@ -89,7 +89,7 @@ fn logo(ctx: &egui::Context, px: u32) -> Option<TextureHandle> {
     let image = egui_extras::image::load_svg_bytes_with_size(LOGO, Some(egui::SizeHint::Size(px, px)))
         .map_err(|e| log::warn!("home logo: {e}"))
         .ok()?;
-    let tex = ctx.load_texture(format!("rustcord-logo-{px}"), image, TextureOptions::LINEAR);
+    let tex = ctx.load_texture(format!("obsidian-logo-{px}"), image, TextureOptions::LINEAR);
     textures.insert(px, tex.clone());
     Some(tex)
 }

@@ -639,7 +639,7 @@ fn install_posters(ctx: &egui::Context) {
     let cache: Arc<Mutex<HashMap<String, Still>>> = Default::default();
     let (tx, rx) = std::sync::mpsc::channel::<(String, Arc<[u8]>)>();
     let (shared, ctx2) = (cache.clone(), ctx.clone());
-    let _ = std::thread::Builder::new().name("rustcord-posters".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("obsidian-posters".into()).spawn(move || {
         while let Ok((uri, bytes)) = rx.recv() {
             let still = match crate::net_images::survive_panic("poster", || first_frame(&bytes)) {
                 Ok(img) => Still::Ready(Arc::new(img)),

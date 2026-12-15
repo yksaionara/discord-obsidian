@@ -691,7 +691,7 @@ fn start_window(
     let (opened, outcome) = std::sync::mpsc::sync_channel::<Result<(), &'static str>>(1);
     // Every capture is made, used and stopped on this thread.
     let thread = std::thread::Builder::new()
-        .name("rustcord-window-share".into())
+        .name("obsidian-window-share".into())
         .spawn(move || {
             let mut current: Option<(Mode, Started)> = None;
             let mut refused: Option<(Mode, Instant, &'static str)> = None;

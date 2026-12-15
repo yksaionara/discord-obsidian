@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn a_downloaded_svg_never_reads_local_files() {
-        let dir = std::env::temp_dir().join(format!("rustcord-svg-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("obsidian-svg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("red.png");
         image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).save(&png).unwrap();

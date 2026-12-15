@@ -208,7 +208,7 @@ where
             let _resolution = Resolution::acquire();
             // The call's own loop carries the microphone and everything you hear; stream
             // loops pace video and stay at normal priority.
-            let _realtime = (name == "rustcord-voice").then(|| Realtime::acquire("media"));
+            let _realtime = (name == "obsidian-voice").then(|| Realtime::acquire("media"));
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

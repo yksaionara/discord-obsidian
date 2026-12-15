@@ -184,7 +184,7 @@ mod linux {
 
     impl ksni::Tray for Tray {
         fn id(&self) -> String {
-            "rustcord".into()
+            "discord-obsidian".into()
         }
         fn title(&self) -> String {
             crate::APP_NAME.into()
@@ -377,15 +377,20 @@ mod win {
     /// 0.4.41 answer 0). taskkill's polite close can't do that: it only
     /// sends the window to the tray ("Minimize RustCord to System Tray"),
     /// and once it's there it doesn't reach it at all. (The setup sends it
-    /// too: apps/setup/src/lib.rs.)
-    const QUIT_MESSAGE: &str = "RustCordQuit";
+    /// too.)
+    const QUIT_MESSAGE: &str = "DiscordObsidianQuit";
     /// What a second launch sends this window to have RustCord show its
     /// window, as clicking the tray icon does, instead of being replaced
     /// (#343); the answer 1 means it will. One that is quitting answers 0, so
     /// a restart's or an update's new RustCord isn't sent back to it, and
     /// versions before this message answer 0 too: the launch replaces them.
-    const SHOW_MESSAGE: &str = "RustCordShow";
-    const CLASS: &str = "RustCordTrayWindow";
+    const SHOW_MESSAGE: &str = "DiscordObsidianShow";
+    const CLASS: &str = "DiscordObsidianTrayWindow";
+    /// The names versions before the rename use: a copy of one still
+    /// running is found, and asked, by these.
+    const RUSTCORD_QUIT_MESSAGE: &str = "RustCordQuit";
+    const RUSTCORD_SHOW_MESSAGE: &str = "RustCordShow";
+    const RUSTCORD_CLASS: &str = "RustCordTrayWindow";
     static QUIT: AtomicIsize = AtomicIsize::new(0);
     static SHOW: AtomicIsize = AtomicIsize::new(0);
     static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -410,35 +415,40 @@ mod win {
         let (tx, rx) = std::sync::mpsc::channel();
         TX.set(Mutex::new(tx)).ok()?;
         let _ = CTX.set(ctx);
-        std::thread::Builder::new().name("rustcord-tray".into()).spawn(|| unsafe { run() }).ok()?;
+        std::thread::Builder::new().name("obsidian-tray".into()).spawn(|| unsafe { run() }).ok()?;
         Some(rx)
     }
 
-    /// Other RustCords' tray windows on this desktop, with their process ids.
-    fn other_tray_windows() -> Vec<(HWND, u32)> {
-        let class = wide(CLASS);
+    /// Other copies' tray windows on this desktop (this name's and the old
+    /// one's), with their process ids and the message each answers to: its
+    /// version's name for it.
+    fn other_tray_windows(new_message: &str, old_message: &str) -> Vec<(HWND, u32, u32)> {
         let mut found = Vec::new();
-        let mut after: HWND = std::ptr::null_mut();
-        loop {
-            after = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), std::ptr::null()) };
-            if after.is_null() {
-                return found;
-            }
-            let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(after, &mut pid) };
-            if pid != std::process::id() {
-                found.push((after, pid));
+        for (class, message) in [(CLASS, new_message), (RUSTCORD_CLASS, old_message)] {
+            let class = wide(class);
+            let name = wide(message);
+            let message = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+            let mut after: HWND = std::ptr::null_mut();
+            loop {
+                after = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), std::ptr::null()) };
+                if after.is_null() {
+                    break;
+                }
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(after, &mut pid) };
+                if pid != std::process::id() {
+                    found.push((after, pid, message));
+                }
             }
         }
+        found
     }
 
-    /// Ask every other RustCord to quit, with its settings saved. How many
+    /// Ask every other Discord Obsidian (or RustCord) to quit, with its settings saved. How many
     /// are quitting (versions before 0.4.41 don't know the message).
     pub fn ask_others_to_quit() -> usize {
-        let name = wide(QUIT_MESSAGE);
-        let quit = unsafe { RegisterWindowMessageW(name.as_ptr()) };
         let mut quitting = 0;
-        for (window, _) in other_tray_windows() {
+        for (window, _, quit) in other_tray_windows(QUIT_MESSAGE, RUSTCORD_QUIT_MESSAGE) {
             let mut answer = 0;
             unsafe { SendMessageTimeoutW(window, quit, 0, 0, SMTO_ABORTIFHUNG, 1000, &mut answer) };
             quitting += usize::from(answer == 1);
@@ -450,9 +460,7 @@ mod win {
     /// Whether one will. It is let take the foreground first: Windows only
     /// lets the program the user just started hand that over.
     pub fn ask_other_to_show() -> bool {
-        let name = wide(SHOW_MESSAGE);
-        let show = unsafe { RegisterWindowMessageW(name.as_ptr()) };
-        other_tray_windows().into_iter().any(|(window, pid)| {
+        other_tray_windows(SHOW_MESSAGE, RUSTCORD_SHOW_MESSAGE).into_iter().any(|(window, pid, show)| {
             let mut answer = 0;
             unsafe {
                 AllowSetForegroundWindow(pid);
@@ -470,7 +478,7 @@ mod win {
     /// Whether another RustCord is still running (its tray window goes away
     /// as it quits).
     pub fn others_running() -> bool {
-        !other_tray_windows().is_empty()
+        !other_tray_windows(QUIT_MESSAGE, RUSTCORD_QUIT_MESSAGE).is_empty()
     }
 
     /// Take the icon away (before exiting, so no "ghost" icon stays behind).

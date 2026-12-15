@@ -172,7 +172,7 @@ impl Audio {
     ) -> Result<Self, &'static str> {
         let gate = Arc::new(Gate::default());
         let worker_gate = gate.clone();
-        let name = if loopback { "rustcord-mic-test" } else { "rustcord-voice-audio" };
+        let name = if loopback { "obsidian-mic-test" } else { "obsidian-voice-audio" };
         let thread = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || worker(&worker_gate, &capture, &playback, loopback, fail))

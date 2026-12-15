@@ -493,7 +493,7 @@ impl Backend {
         let ctx = std::sync::Arc::new(std::sync::OnceLock::new());
         let emitter = Emitter { tx: ev_tx, ctx: ctx.clone(), session: None };
         std::thread::Builder::new()
-            .name("rustcord-net".into())
+            .name("obsidian-net".into())
             .spawn(move || {
                 let rt = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)

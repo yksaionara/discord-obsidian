@@ -937,7 +937,7 @@ impl Http {
     pub fn new(token: Option<String>) -> Self {
         let client = discord_client();
         let plain = reqwest::Client::builder()
-            .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("DiscordObsidian/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .redirect(https_only_redirects())
             .build()
@@ -2229,7 +2229,7 @@ mod tests {
     fn a_file_on_disk_is_sent_whole_with_its_length() {
         use std::io::{Read, Write};
         let data: Vec<u8> = (0..700_000u32).map(|i| (i * 31 % 251) as u8).collect();
-        let path = std::env::temp_dir().join(format!("rustcord-upload-test-{}.bin", std::process::id()));
+        let path = std::env::temp_dir().join(format!("obsidian-upload-test-{}.bin", std::process::id()));
         std::fs::write(&path, &data).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

@@ -161,7 +161,7 @@ pub fn replace_running() {
     let uid = unsafe { libc::getuid() };
     // An abstract socket: it exists only while its process runs, so nothing
     // is left behind after a crash.
-    let Ok(name) = SocketAddr::from_abstract_name(format!("rustcord-{uid}")) else { return };
+    let Ok(name) = SocketAddr::from_abstract_name(format!("discord-obsidian-{uid}")) else { return };
     let asked = ask_to_quit(&name);
     if asked {
         log::info!("asked the Discord Obsidian already running to close");
@@ -185,7 +185,7 @@ pub fn replace_running() {
             return;
         }
     };
-    let spawned = std::thread::Builder::new().name("rustcord-instance".into()).spawn(move || loop {
+    let spawned = std::thread::Builder::new().name("obsidian-instance".into()).spawn(move || loop {
         wait_for_quit_request(&listener, uid);
         log::info!("Discord Obsidian was launched again: closing this one");
         QUIT_ASKED.store(true, Ordering::Relaxed);
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_launch_asks_the_running_one_to_quit_and_takes_over() {
-        let name = SocketAddr::from_abstract_name(format!("rustcord-test-{}", std::process::id())).unwrap();
+        let name = SocketAddr::from_abstract_name(format!("discord-obsidian-test-{}", std::process::id())).unwrap();
         // SAFETY: as in `replace_running`.
         let uid = unsafe { libc::getuid() };
         // Nothing running yet.

@@ -156,7 +156,7 @@ fn client() -> Result<reqwest::Client, String> {
     // another host, or over plain http.
     reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent("RustCord")
+        .user_agent("DiscordObsidian")
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())
@@ -165,7 +165,7 @@ fn client() -> Result<reqwest::Client, String> {
 async fn post(client: &reqwest::Client, url: String, body: Value, asked: &[Id]) -> Result<Answer, String> {
     let mut resp = client.post(url).json(&body).send().await.map_err(|e| e.to_string())?;
     if resp.status() == reqwest::StatusCode::FORBIDDEN {
-        return Err("another RustCord (a reinstall, or another PC) has claimed this account's row; \
+        return Err("another Discord Obsidian (a reinstall, or another PC) has claimed this account's row; \
                     it's free again 30 days after that one's last hello"
             .to_string());
     }
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn each_install_and_account_has_its_own_secret() {
-        let dir = std::env::temp_dir().join(format!("rustcord-registry-secret-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("obsidian-registry-secret-{}", std::process::id()));
         let path = dir.join("registry-secret");
         let _ = std::fs::remove_dir_all(&dir);
         let made = install_secret(&path).expect("made");

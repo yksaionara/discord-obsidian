@@ -20,10 +20,10 @@ use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{WebContext, WebView, WebViewBuilder};
 
-/// The wrapper page's origin (wry serves `rustcord://localhost` there).
-const ORIGIN: &str = "https://rustcord.localhost";
+/// The wrapper page's origin (wry serves `discordobsidian://localhost` there).
+const ORIGIN: &str = "https://discordobsidian.localhost";
 /// The iframe's host page, as Twitch wants it named (`parent=`).
-pub const PARENT_HOST: &str = "rustcord.localhost";
+pub const PARENT_HOST: &str = "discordobsidian.localhost";
 /// How long a webview nobody plays in (or points at a play button for) is
 /// kept, hidden, for the next play: building one is the slow part of
 /// starting a player, but it holds memory and its WebView2 processes.
@@ -42,7 +42,7 @@ pub enum Event {
 pub struct EmbedView {
     view: WebView,
     _context: Box<WebContext>,
-    /// The page the `rustcord` protocol serves: swapped for every player, so
+    /// The page the `discordobsidian` protocol serves: swapped for every player, so
     /// one webview is reused instead of building a new one per play.
     html: Arc<Mutex<String>>,
     /// Page loads so far (each gets its own address, so none is cached).
@@ -104,11 +104,11 @@ pub fn is_web(url: &str) -> bool {
 }
 
 /// Is `url` the wrapper page itself? Compared as a parsed origin: a prefix test
-/// would also take `https://rustcord.localhost.example.com`.
+/// would also take `https://discordobsidian.localhost.example.com`.
 fn is_wrapper(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| match u.scheme() {
         "https" => u.host_str() == Some(PARENT_HOST) && u.port().is_none() && u.username().is_empty() && u.password().is_none(),
-        "rustcord" => u.host_str() == Some("localhost"),
+        "discordobsidian" => u.host_str() == Some("localhost"),
         _ => false,
     })
 }
@@ -127,7 +127,7 @@ impl EmbedView {
         let dir = crate::paths::cache_dir().map(|d| d.join("embed-player"));
         let mut context = Box::new(WebContext::new(dir));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_custom_protocol("rustcord".into(), move |_, _| {
+            .with_custom_protocol("discordobsidian".into(), move |_, _| {
                 let body = served.lock().unwrap_or_else(|e| e.into_inner()).clone().into_bytes();
                 wry::http::Response::builder()
                     .header("Content-Type", "text/html; charset=utf-8")
@@ -135,7 +135,7 @@ impl EmbedView {
                     .body(Cow::Owned(body))
                     .unwrap_or_else(|_| wry::http::Response::new(Cow::Borrowed(&b""[..])))
             })
-            .with_url("rustcord://localhost/")
+            .with_url("discordobsidian://localhost/")
             .with_autoplay(true)
             .with_devtools(false)
             // Shown by `place`. It may be made on a mere hover, which mustn't
@@ -422,14 +422,14 @@ mod tests {
     #[test]
     fn twitch_parent_is_replaced() {
         let s = player_src(Some("Twitch"), "https://player.twitch.tv/?channel=x&parent=meta.tag").unwrap();
-        assert_eq!(s, "https://player.twitch.tv/?channel=x&parent=rustcord.localhost&autoplay=true");
+        assert_eq!(s, "https://player.twitch.tv/?channel=x&parent=discordobsidian.localhost&autoplay=true");
     }
 
     #[test]
     fn only_the_wrapper_page_is_the_wrapper() {
-        assert!(is_wrapper("https://rustcord.localhost/?n=3") && is_wrapper("rustcord://localhost/"));
+        assert!(is_wrapper("https://discordobsidian.localhost/?n=3") && is_wrapper("discordobsidian://localhost/"));
         assert!(is_wrapper(&format!("{ORIGIN}/")));
-        for other in ["https://rustcord.localhost.example.com/", "https://rustcord.localhost@example.com/", "https://example.com/rustcord.localhost", "http://rustcord.localhost/", "rustcord://example.com/"] {
+        for other in ["https://discordobsidian.localhost.example.com/", "https://discordobsidian.localhost@example.com/", "https://example.com/discordobsidian.localhost", "http://discordobsidian.localhost/", "discordobsidian://example.com/"] {
             assert!(!is_wrapper(other), "{other}");
         }
     }
