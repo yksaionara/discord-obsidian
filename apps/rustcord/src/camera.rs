@@ -315,16 +315,17 @@ impl RustCord {
 
     /// The focused camera, big, above a strip of the call's tiles (like a watched
     /// stream's stage). Double-click for full screen, right-click for their menu.
-    /// Returns the rect left for the tiles: all of `area` with no camera focused.
-    pub fn camera_stage(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> egui::Rect {
-        let Some(user) = self.camera.focused else { return area };
+    /// Returns what's left for the tiles (`golive::stage_layout`).
+    pub fn camera_stage(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> crate::golive::Stage {
+        use crate::golive::Stage;
+        let Some(user) = self.camera.focused else { return Stage::Off };
         let Some(tex) = self.camera_picture(&ui.ctx().clone(), user) else {
             // Their camera went off, or they left.
             self.camera.focused = None;
-            return area;
+            return Stage::Off;
         };
-        let strip = 118.0_f32.min(area.height() * 0.24);
-        let stage = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - strip - 12.0));
+        let size = tex.size_vec2();
+        let (stage, rest) = crate::golive::stage_layout(area, size.x / size.y.max(1.0), self.golive_ui.strip_hidden);
         let resp = ui.interact(stage, egui::Id::new("camera_stage"), Sense::click());
         let p = ui.painter_at(stage);
         p.rect_filled(stage, 12.0, Color32::BLACK);
@@ -348,7 +349,7 @@ impl RustCord {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
-        egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max)
+        rest
     }
 
     /// Full screen for the focused camera (or back).

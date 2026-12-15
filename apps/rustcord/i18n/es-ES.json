@@ -3641,5 +3641,9 @@
   "Couldn't download {name}: {e}": "No se ha podido descargar {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} es una carpeta. Comprímela en ZIP para enviarla.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "No se han podido abrir tu micrófono o tus altavoces ({why}). Sigues en la llamada y Discord Obsidian lo seguirá intentando.",
-  "Lost the stream's connection. Reconnecting…": "Se ha perdido la conexión con la emisión. Reconectando…"
+  "Lost the stream's connection. Reconnecting…": "Se ha perdido la conexión con la emisión. Reconectando…",
+  "Show Participants": "Mostrar participantes",
+  "Hide Participants": "Ocultar participantes",
+  "Watch Alongside": "Ver a la vez",
+  "We've paused this preview to save your resources.": "Hemos pausado esta vista previa para ahorrar tus recursos."
 }

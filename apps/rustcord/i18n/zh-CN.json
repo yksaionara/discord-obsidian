@@ -3666,5 +3666,9 @@
   "Couldn't download {name}: {e}": "无法下载 {name}：{e}",
   "{name} is a folder. Zip it to send it.": "{name} 是文件夹。请压缩为 ZIP 后发送。",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "无法打开你的麦克风或扬声器（{why}）。你仍在通话中，Discord Obsidian 会继续尝试。",
-  "Lost the stream's connection. Reconnecting…": "与直播的连接已断开，正在重新连接…"
+  "Lost the stream's connection. Reconnecting…": "与直播的连接已断开，正在重新连接…",
+  "Show Participants": "显示参与者",
+  "Hide Participants": "隐藏参与者",
+  "Watch Alongside": "同时观看",
+  "We've paused this preview to save your resources.": "为节省资源，我们已暂停此预览。"
 }

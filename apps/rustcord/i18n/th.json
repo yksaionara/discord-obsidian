@@ -3659,5 +3659,9 @@
   "Couldn't download {name}: {e}": "ดาวน์โหลด {name} ไม่ได้: {e}",
   "{name} is a folder. Zip it to send it.": "{name} เป็นโฟลเดอร์ บีบอัดเป็น ZIP เพื่อส่ง",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "เปิดไมโครโฟนหรือลำโพงของคุณไม่ได้ ({why}) คุณยังอยู่ในการโทร และ Discord Obsidian จะพยายามต่อไป",
-  "Lost the stream's connection. Reconnecting…": "การเชื่อมต่อสตรีมขาดหาย กำลังเชื่อมต่อใหม่…"
+  "Lost the stream's connection. Reconnecting…": "การเชื่อมต่อสตรีมขาดหาย กำลังเชื่อมต่อใหม่…",
+  "Show Participants": "แสดงผู้เข้าร่วม",
+  "Hide Participants": "ซ่อนผู้เข้าร่วม",
+  "Watch Alongside": "ดูพร้อมกัน",
+  "We've paused this preview to save your resources.": "เราหยุดการแสดงตัวอย่างนี้ชั่วคราวเพื่อประหยัดทรัพยากรของคุณ"
 }

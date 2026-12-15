@@ -3642,5 +3642,9 @@
   "Couldn't download {name}: {e}": "{name} se nepodařilo stáhnout: {e}",
   "{name} is a folder. Zip it to send it.": "{name} je složka. Pro odeslání ji zabal do ZIP.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofon nebo reproduktory nešlo otevřít ({why}). Stále jsi v hovoru a Discord Obsidian to dál zkouší.",
-  "Lost the stream's connection. Reconnecting…": "Spojení se streamem se přerušilo. Připojuji znovu…"
+  "Lost the stream's connection. Reconnecting…": "Spojení se streamem se přerušilo. Připojuji znovu…",
+  "Show Participants": "Zobrazit účastníky",
+  "Hide Participants": "Skrýt účastníky",
+  "Watch Alongside": "Sledovat současně",
+  "We've paused this preview to save your resources.": "Tento náhled jsme pozastavili, abychom šetřili tvé prostředky."
 }

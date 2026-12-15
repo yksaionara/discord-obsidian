@@ -3663,5 +3663,9 @@
   "Couldn't download {name}: {e}": "{name} をダウンロードできませんでした: {e}",
   "{name} is a folder. Zip it to send it.": "{name} はフォルダーです。送信するには ZIP にしてください。",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "マイクまたはスピーカーを開けませんでした ({why})。通話には参加したままで、Discord Obsidian は再試行を続けます。",
-  "Lost the stream's connection. Reconnecting…": "配信との接続が切れました。再接続しています…"
+  "Lost the stream's connection. Reconnecting…": "配信との接続が切れました。再接続しています…",
+  "Show Participants": "参加者を表示",
+  "Hide Participants": "参加者を非表示",
+  "Watch Alongside": "同時に視聴",
+  "We've paused this preview to save your resources.": "リソースを節約するため、このプレビューを一時停止しました。"
 }

@@ -3648,5 +3648,9 @@
   "Couldn't download {name}: {e}": "{name} indirilemedi: {e}",
   "{name} is a folder. Zip it to send it.": "{name} bir klasör. Göndermek için ZIP'le.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofonun veya hoparlörlerin açılamadı ({why}). Hâlâ aramadasın ve Discord Obsidian denemeye devam ediyor.",
-  "Lost the stream's connection. Reconnecting…": "Yayın bağlantısı koptu. Yeniden bağlanılıyor…"
+  "Lost the stream's connection. Reconnecting…": "Yayın bağlantısı koptu. Yeniden bağlanılıyor…",
+  "Show Participants": "Katılımcıları Göster",
+  "Hide Participants": "Katılımcıları Gizle",
+  "Watch Alongside": "Aynı Anda İzle",
+  "We've paused this preview to save your resources.": "Kaynaklarını korumak için bu önizlemeyi duraklattık."
 }

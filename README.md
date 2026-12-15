@@ -335,7 +335,9 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Camera video in calls
 - Go Live: share a screen or window at 720p, 1080p, 1440p or source quality, 15–360 fps, with audio
   (Windows 10 version 2004 or newer); watch other people's streams, up to four at once, each
-  playing in its tile, or one on the stage with the call below it
+  playing in its tile, or one on the stage with the call in one row under it (click a stream
+  there to bring it up; the row hides with its button). A stream's tile has the stream's own
+  menu, and your own preview pauses while the window isn't focused, as in Discord
 - While you stream, the share button opens Discord's stream menu: Stop Streaming, Change Stream
   (another screen or window without ending the stream), Stream Quality and Share Stream Audio.
   The quality you last picked is what the next stream starts with

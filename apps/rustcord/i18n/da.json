@@ -3601,5 +3601,9 @@
   "Couldn't download {name}: {e}": "Kunne ikke downloade {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} er en mappe. Zip den for at sende den.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Kunne ikke åbne din mikrofon eller dine højttalere ({why}). Du er stadig i opkaldet, og Discord Obsidian bliver ved med at prøve.",
-  "Lost the stream's connection. Reconnecting…": "Forbindelsen til streamen blev afbrudt. Genopretter…"
+  "Lost the stream's connection. Reconnecting…": "Forbindelsen til streamen blev afbrudt. Genopretter…",
+  "Show Participants": "Vis deltagere",
+  "Hide Participants": "Skjul deltagere",
+  "Watch Alongside": "Se samtidig",
+  "We've paused this preview to save your resources.": "Vi har sat denne forhåndsvisning på pause for at spare dine ressourcer."
 }

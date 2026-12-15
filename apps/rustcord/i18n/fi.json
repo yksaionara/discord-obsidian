@@ -3655,5 +3655,9 @@
   "Couldn't download {name}: {e}": "Tiedoston {name} lataus epäonnistui: {e}",
   "{name} is a folder. Zip it to send it.": "{name} on kansio. Pakkaa se ZIP-tiedostoksi lähettääksesi sen.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Mikrofonia tai kaiuttimia ei voitu avata ({why}). Olet yhä puhelussa, ja Discord Obsidian yrittää edelleen.",
-  "Lost the stream's connection. Reconnecting…": "Yhteys striimiin katkesi. Yhdistetään uudelleen…"
+  "Lost the stream's connection. Reconnecting…": "Yhteys striimiin katkesi. Yhdistetään uudelleen…",
+  "Show Participants": "Näytä osallistujat",
+  "Hide Participants": "Piilota osallistujat",
+  "Watch Alongside": "Katso samanaikaisesti",
+  "We've paused this preview to save your resources.": "Keskeytimme tämän esikatselun säästääksemme resurssejasi."
 }

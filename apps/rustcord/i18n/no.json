@@ -3626,5 +3626,9 @@
   "Couldn't download {name}: {e}": "Kunne ikke laste ned {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} er en mappe. Zip den for å sende den.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Kunne ikke åpne mikrofonen eller høyttalerne dine ({why}). Du er fortsatt i samtalen, og Discord Obsidian fortsetter å prøve.",
-  "Lost the stream's connection. Reconnecting…": "Mistet tilkoblingen til strømmen. Kobler til igjen…"
+  "Lost the stream's connection. Reconnecting…": "Mistet tilkoblingen til strømmen. Kobler til igjen…",
+  "Show Participants": "Vis deltakere",
+  "Hide Participants": "Skjul deltakere",
+  "Watch Alongside": "Se samtidig",
+  "We've paused this preview to save your resources.": "Vi har satt denne forhåndsvisningen på pause for å spare ressursene dine."
 }

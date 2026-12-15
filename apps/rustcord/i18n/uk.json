@@ -3667,5 +3667,9 @@
   "Couldn't download {name}: {e}": "Не вдалося завантажити {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} — це тека. Запакуйте її в ZIP, щоб надіслати.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Не вдалося відкрити мікрофон або динаміки ({why}). Ви досі в дзвінку, і Discord Obsidian продовжує пробувати.",
-  "Lost the stream's connection. Reconnecting…": "З'єднання з трансляцією втрачено. Перепідключення…"
+  "Lost the stream's connection. Reconnecting…": "З'єднання з трансляцією втрачено. Перепідключення…",
+  "Show Participants": "Показати учасників",
+  "Hide Participants": "Сховати учасників",
+  "Watch Alongside": "Дивитися одночасно",
+  "We've paused this preview to save your resources.": "Ми призупинили попередній перегляд, щоб заощадити ваші ресурси."
 }

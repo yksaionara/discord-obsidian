@@ -3627,5 +3627,9 @@
   "Couldn't download {name}: {e}": "Nije moguće preuzeti {name}: {e}",
   "{name} is a folder. Zip it to send it.": "{name} je mapa. Zapakiraj je u ZIP da bi je poslao.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Nije moguće otvoriti mikrofon ili zvučnike ({why}). Još si u pozivu, a Discord Obsidian nastavlja pokušavati.",
-  "Lost the stream's connection. Reconnecting…": "Veza sa streamom je prekinuta. Ponovno povezivanje…"
+  "Lost the stream's connection. Reconnecting…": "Veza sa streamom je prekinuta. Ponovno povezivanje…",
+  "Show Participants": "Prikaži sudionike",
+  "Hide Participants": "Sakrij sudionike",
+  "Watch Alongside": "Gledaj istovremeno",
+  "We've paused this preview to save your resources.": "Pauzirali smo ovaj pregled kako bismo uštedjeli tvoje resurse."
 }

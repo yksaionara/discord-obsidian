@@ -3668,5 +3668,9 @@
   "Couldn't download {name}: {e}": "{name}을(를) 다운로드할 수 없어요: {e}",
   "{name} is a folder. Zip it to send it.": "{name}은(는) 폴더예요. 보내려면 ZIP으로 압축하세요.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "마이크나 스피커를 열 수 없어요 ({why}). 통화에는 계속 참여 중이며 Discord Obsidian이 계속 시도해요.",
-  "Lost the stream's connection. Reconnecting…": "방송 연결이 끊겼어요. 다시 연결하는 중…"
+  "Lost the stream's connection. Reconnecting…": "방송 연결이 끊겼어요. 다시 연결하는 중…",
+  "Show Participants": "참가자 표시",
+  "Hide Participants": "참가자 숨기기",
+  "Watch Alongside": "함께 시청하기",
+  "We've paused this preview to save your resources.": "리소스를 절약하기 위해 이 미리 보기를 일시 정지했어요."
 }

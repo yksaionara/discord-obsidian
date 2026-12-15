@@ -37,7 +37,8 @@ pub enum VoiceMenuKind {
     /// Right-click on someone in voice: (user, the voice channel they were
     /// clicked in; a bot can be in a call in each server).
     User(Id, Id),
-    /// Right-click on the stream you're watching (its streamer).
+    /// Right-click on a stream (its streamer) in the call you're in: its
+    /// volume and the rest while you watch it, else Watch Stream.
     Stream(Id),
     /// The channel header's bell: mute the channel, its notification level.
     Notify(Id),
@@ -393,7 +394,8 @@ impl RustCord {
         let Some(menu) = self.voice_ui.menu else { return };
         let frame = ctx.cumulative_pass_nr();
         // A stream's menu goes with the stream.
-        if matches!(menu.kind, VoiceMenuKind::Stream(streamer) if self.watched_stream_volume(streamer).is_none())
+        let live = |s: Id| self.voice.as_ref().is_some_and(|v| self.store.voice_flags_in(v.channel, s).streaming);
+        if matches!(menu.kind, VoiceMenuKind::Stream(streamer) if self.watched_stream_volume(streamer).is_none() && !live(streamer))
             || (menu.kind == VoiceMenuKind::ManageStreams && !self.offers_stop_watching())
         {
             self.voice_ui.menu = None;
@@ -658,6 +660,12 @@ impl RustCord {
                             separator(ui, &t);
                             if item_row(ui, &t, Some(icon::SETTINGS), "Voice & Video Settings", false).clicked() {
                                 acts.push(Act::Settings);
+                            }
+                        }
+                        VoiceMenuKind::Stream(streamer) if stream_volume.is_none() => {
+                            // A stream you don't watch (its tile): only that.
+                            if item_row(ui, &t, Some(crate::golive::SCREEN), "Watch Stream", false).clicked() {
+                                acts.push(Act::WatchStream(streamer));
                             }
                         }
                         VoiceMenuKind::Stream(streamer) => {
@@ -1037,6 +1045,9 @@ impl RustCord {
                 Act::WatchStream(uid) => {
                     if let Some((_, ch)) = place {
                         self.watch_from_list(uid, ch);
+                    } else {
+                        // A stream's own menu: in the call you're in.
+                        self.watch_stream(uid);
                     }
                     close = true;
                 }

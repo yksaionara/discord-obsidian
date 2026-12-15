@@ -201,6 +201,8 @@ pub struct GoLiveUi {
     /// Discord's grid view: no stage, every tile the same size, the streams
     /// you watch playing in theirs.
     pub stream_grid: bool,
+    /// The row of tiles under a stage hidden (Discord's participants toggle).
+    pub strip_hidden: bool,
     /// Your stream being switched to another source, quality or audio (Change
     /// Stream, Stream Quality, Share Stream Audio): what it becomes, once the
     /// new capture has started.
@@ -459,6 +461,38 @@ pub(crate) fn stream_info_card(p: &egui::Painter, over: Rect, rows: &[(&str, Str
 /// A bitrate as Discord writes it: "18.2 Mbps".
 fn mbps(kbps: u32) -> String {
     format!("{:.1} Mbps", kbps as f32 / 1000.0)
+}
+
+/// What a stage (a watched stream or a camera, big) leaves for the call's tiles.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stage {
+    /// Nothing on the stage: the tiles have the whole area, as a grid.
+    Off,
+    /// One row of tiles right under the stage.
+    Strip(Rect),
+    /// That row hidden: the button that shows it again goes here.
+    Hidden(Rect),
+}
+
+/// Height of the row of tiles under a stage, and its gap to the stage.
+const STRIP_H: f32 = 118.0;
+const STRIP_GAP: f32 = 8.0;
+/// Room under a stage whose row is hidden, for the button that shows it.
+const SHOW_STRIP_H: f32 = 44.0;
+
+/// Discord's stage: the picture as big as `area` allows at `aspect` (the
+/// whole width while the window is taller than the picture), the row of tiles
+/// right under it, the two centred together. Returns the stage and the rest.
+pub fn stage_layout(area: Rect, aspect: f32, strip_hidden: bool) -> (Rect, Stage) {
+    let below = if strip_hidden { SHOW_STRIP_H } else { STRIP_H.min(area.height() * 0.24) + STRIP_GAP };
+    let h = (area.width() / aspect.max(0.1)).min(area.height() - below).max(0.0);
+    let top = area.top() + ((area.height() - h - below) / 2.0).max(0.0);
+    let stage = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), h));
+    if strip_hidden {
+        (stage, Stage::Hidden(Rect::from_min_max(pos2(area.left(), stage.bottom()), pos2(area.right(), stage.bottom() + below))))
+    } else {
+        (stage, Stage::Strip(Rect::from_min_max(pos2(area.left(), stage.bottom() + STRIP_GAP), pos2(area.right(), stage.bottom() + below))))
+    }
 }
 
 /// Discord's red "LIVE" pill; returns its width.
@@ -722,20 +756,32 @@ impl RustCord {
     /// otherwise it takes their place, on the stage. Already watching it:
     /// put it on the stage.
     pub fn watch_stream(&mut self, streamer: Id) {
+        self.watch_stream_as(streamer, false);
+    }
+
+    /// The button beside a stream tile's "Watch": watch `streamer`'s stream
+    /// too, beside the ones open, leaving the stage as it is.
+    pub fn watch_stream_beside(&mut self, streamer: Id) {
+        self.watch_stream_as(streamer, true);
+    }
+
+    fn watch_stream_as(&mut self, streamer: Id, beside: bool) {
         self.golive_ui.rewatch.retain(|r| r.streamer != streamer);
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join the voice channel to watch."), true);
             return;
         };
         if self.watching.iter().any(|w| w.streamer == streamer) {
-            self.focus_stream(Some(streamer));
+            if !beside {
+                self.focus_stream(Some(streamer));
+            }
             return;
         }
         let me = self.store.me_id();
         let live = self.store.voice.get(&channel).map_or(0, |users| {
             users.iter().filter(|u| Some(**u) != me && self.store.voice_flags_in(channel, **u).streaming).count()
         });
-        let multiple = live >= 2;
+        let multiple = beside || live >= 2;
         // Streams of a call you've left go first; one stream replaces another.
         let stop: Vec<Id> = self.watching.iter().filter(|w| !multiple || w.channel != channel).map(|w| w.streamer).collect();
         for s in stop {
@@ -1101,9 +1147,16 @@ impl RustCord {
             }
         }
         if let Some(g) = self.go_live.as_mut() {
-            if let Some(f) = g.handle.as_ref().and_then(|h| h.preview()).filter(|f| f.seq != g.preview_seq) {
-                g.preview_seq = f.seq;
-                upload(ctx, &mut g.preview, "go-live-preview", &f);
+            // Your own picture only while the window has focus, as in Discord
+            // ("paused to save your resources"): unasked, none is made.
+            if ctx.input(|i| i.focused) {
+                if let Some(f) = g.handle.as_ref().and_then(|h| h.preview()).filter(|f| f.seq != g.preview_seq) {
+                    g.preview_seq = f.seq;
+                    upload(ctx, &mut g.preview, "go-live-preview", &f);
+                }
+            } else if g.preview.take().is_some() {
+                // (The last one again, at once, when the window is back.)
+                g.preview_seq = 0;
             }
         }
     }
@@ -1146,16 +1199,15 @@ impl RustCord {
     /// other streams you watch play in their tiles (see `call_tiles`). In the
     /// grid view there is no stage. Hovering the stream shows Discord's
     /// "Stream Info" (codec, resolution, FPS); double-click for full screen.
-    /// Returns the rect left for the tiles.
-    pub fn watching_stage(&mut self, ui: &mut Ui, t: &Theme, area: Rect) -> Rect {
+    /// Returns what's left for the tiles (`stage_layout`).
+    pub fn watching_stage(&mut self, ui: &mut Ui, t: &Theme, area: Rect) -> Stage {
         let ctx = ui.ctx().clone();
         self.refresh_frames(&ctx);
         if self.golive_ui.stream_grid {
-            return area;
+            return Stage::Off;
         }
-        let Some(focused) = self.focused_watch().map(|w| w.streamer) else { return area };
-        let strip = 118.0_f32.min(area.height() * 0.24);
-        let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip - 12.0));
+        let Some((focused, size)) = self.focused_watch().map(|w| (w.streamer, w.size)) else { return Stage::Off };
+        let (stage, rest) = stage_layout(area, size.0 as f32 / size.1.max(1) as f32, self.golive_ui.strip_hidden);
         let cell = self.paint_stream(ui, t, stage, focused, self.watching.len() > 1);
         if cell.double_clicked {
             self.toggle_watch_fullscreen(focused);
@@ -1169,7 +1221,7 @@ impl RustCord {
         if let Some(at) = cell.menu_at {
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::Stream(focused), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
-        Rect::from_min_max(pos2(area.left(), area.bottom() - strip), area.max)
+        rest
     }
 
     /// One watched stream in `rect`: its picture (or how far it got), Stream Info

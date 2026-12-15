@@ -3649,5 +3649,9 @@
   "Couldn't download {name}: {e}": "Δεν ήταν δυνατή η λήψη του {name}: {e}",
   "{name} is a folder. Zip it to send it.": "Το {name} είναι φάκελος. Συμπίεσέ τον σε ZIP για να τον στείλεις.",
   "Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.": "Δεν ήταν δυνατό να ανοίξουν το μικρόφωνο ή τα ηχεία σου ({why}). Είσαι ακόμα στην κλήση και το Discord Obsidian συνεχίζει να προσπαθεί.",
-  "Lost the stream's connection. Reconnecting…": "Χάθηκε η σύνδεση με τη μετάδοση. Επανασύνδεση…"
+  "Lost the stream's connection. Reconnecting…": "Χάθηκε η σύνδεση με τη μετάδοση. Επανασύνδεση…",
+  "Show Participants": "Εμφάνιση συμμετεχόντων",
+  "Hide Participants": "Απόκρυψη συμμετεχόντων",
+  "Watch Alongside": "Παρακολούθηση ταυτόχρονα",
+  "We've paused this preview to save your resources.": "Θέσαμε σε παύση αυτήν την προεπισκόπηση για να εξοικονομήσουμε πόρους."
 }

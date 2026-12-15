@@ -8,6 +8,12 @@
 //! first free pipe is used, so with the official app open, games keep talking
 //! to it.
 //!
+//! Nothing is served before your account is in: READY must carry your user,
+//! and Discord's Social SDK (`discord_partner_sdk.dll`, in the Riot Client and
+//! VALORANT) kills its whole program when READY comes without one. So the pipe
+//! opens once you're logged in, and a program that connects while the user is
+//! unknown (logged out since) waits for it.
+//!
 //! Only Rich Presence is served. The rest of the RPC API (OAuth authorize,
 //! guild and voice control) answers with an error: it would hand your account
 //! to any program on the PC.
@@ -30,12 +36,37 @@ pub enum RpcEvent {
 /// The user READY reports to games (set once you're logged in).
 pub type SharedUser = Arc<Mutex<Value>>;
 
+/// How often the user is looked at while it's unknown, and how long a
+/// program that connected then is kept waiting for it.
+const USER_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+const USER_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn known_user(user: &SharedUser) -> Option<Value> {
+    user.lock().ok().map(|u| u.clone()).filter(|u| u.is_object())
+}
+
+/// The user, once there is one (`None` after `limit`).
+async fn wait_for_user(user: &SharedUser, limit: Option<std::time::Duration>) -> Option<Value> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(u) = known_user(user) {
+            return Some(u);
+        }
+        if limit.is_some_and(|l| start.elapsed() >= l) {
+            return None;
+        }
+        tokio::time::sleep(USER_POLL).await;
+    }
+}
+
 #[cfg(windows)]
 pub async fn serve<F>(user: SharedUser, on_event: F)
 where
     F: Fn(RpcEvent) + Send + Sync + Clone + 'static,
 {
     use tokio::net::windows::named_pipe::ServerOptions;
+    // Games find the pipe only once READY can say who you are (module docs).
+    wait_for_user(&user, None).await;
     let mut chosen = None;
     for n in 0..10 {
         let name = format!(r"\\.\pipe\discord-ipc-{n}");
@@ -78,6 +109,7 @@ where
     F: Fn(RpcEvent) + Send + Sync + Clone + 'static,
 {
     use tokio::net::UnixListener;
+    wait_for_user(&user, None).await;
     let dir = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
         .iter()
         .find_map(std::env::var_os)
@@ -169,13 +201,19 @@ where
                     break;
                 };
                 log::info!("rpc: program connected (application {id})");
+                let Some(u) = wait_for_user(&user, Some(USER_WAIT)).await else {
+                    log::info!("rpc: no account to report to application {id}; letting it go");
+                    break;
+                };
                 client_id = Some(id);
-                let u = user.lock().map(|u| u.clone()).unwrap_or(Value::Null);
                 Some((1, ready(u)))
             }
             1 => {
                 let Some(cid) = client_id.clone() else { break };
                 let cmd = payload["cmd"].as_str().unwrap_or("").to_string();
+                if !matches!(cmd.as_str(), "SET_ACTIVITY" | "SUBSCRIBE" | "UNSUBSCRIBE") {
+                    log::info!("rpc: application {cid} asked for {cmd} (not served)");
+                }
                 let nonce = payload["nonce"].clone();
                 Some((1, command(&cmd, &payload, nonce, socket, &cid, &on_event)))
             }
@@ -476,5 +514,22 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(matches!(&seen[0], RpcEvent::Activity { socket: 7, client_id, activity: Some(_) } if client_id == "42"));
         assert!(matches!(seen.last(), Some(RpcEvent::Closed { socket: 7 })));
+    }
+
+    #[tokio::test]
+    async fn ready_waits_for_the_user() {
+        // Discord's Social SDK aborts its program on a READY without a user.
+        let (mut client, server) = tokio::io::duplex(4096);
+        let user: SharedUser = Arc::new(Mutex::new(Value::Null));
+        let task = tokio::spawn(handle(server, 8, user.clone(), |_| {}));
+        write_frame(&mut client, 0, &json!({ "v": 1, "client_id": "42" })).await.unwrap();
+        let early = tokio::time::timeout(USER_POLL * 2, read_frame(&mut client)).await;
+        assert!(early.is_err(), "no READY while the user is unknown");
+        *user.lock().unwrap() = json!({ "id": "1", "username": "me" });
+        let (op, ready) = read_frame(&mut client).await.unwrap();
+        assert_eq!(op, 1);
+        assert_eq!(ready["data"]["user"]["username"], "me");
+        drop(client);
+        task.await.unwrap();
     }
 }
