@@ -1637,6 +1637,9 @@ mod tests {
 
     #[test]
     fn stream_timestamps_follow_capture_on_one_clock() {
+        // The clock starts on first use: start it first, or `start` comes before it and
+        // its timestamp is 0 whenever the runner is slow enough to tick in between.
+        stream_clock();
         let start = std::time::Instant::now();
         let first = rtp_timestamp(start);
         let later = rtp_timestamp(start + std::time::Duration::from_millis(100));
