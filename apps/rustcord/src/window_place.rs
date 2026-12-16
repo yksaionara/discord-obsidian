@@ -54,8 +54,17 @@ fn fit(place: &Placement, work: [i32; 4], unplugged: bool) -> [i32; 4] {
     }
 }
 
+/// Where Windows puts a maximized window on a monitor whose work area is
+/// `work` (left, top, right, bottom): over all of it, its resizing border
+/// (`border`, x and y) hanging over every edge. (left, top, right, bottom).
+#[cfg(any(windows, test))]
+fn maximized(work: [i32; 4], border: [i32; 2]) -> [i32; 4] {
+    let ([left, top, right, bottom], [x, y]) = (work, border);
+    [left - x, top - y, right + x, bottom + y]
+}
+
 #[cfg(windows)]
-pub use win::{apply, read};
+pub use win::{apply, follow_display, read};
 
 #[cfg(not(windows))]
 pub fn read(_: isize) -> Option<Placement> {
@@ -63,14 +72,62 @@ pub fn read(_: isize) -> Option<Placement> {
 }
 #[cfg(not(windows))]
 pub fn apply(_: isize, _: &Placement) {}
+#[cfg(not(windows))]
+pub fn follow_display(_: isize) {}
 
 #[cfg(windows)]
 mod win {
     use super::Placement;
-    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    const DISPLAY_WATCH_ID: usize = 0x0D15;
+
+    /// Keep the window filling its monitor while it's maximized, whatever
+    /// the screen's resolution does. Windows resizes maximized windows when
+    /// the resolution is changed in its settings, but not when a game
+    /// changes it for itself (full screen at a stretched resolution, and
+    /// back): the window stayed at the old size, in a corner of the screen.
+    pub fn follow_display(hwnd: isize) {
+        // SAFETY: the window is this thread's (the UI thread's) and outlives
+        // the subclass, which Windows removes with it.
+        if hwnd != 0 && unsafe { SetWindowSubclass(hwnd as HWND, Some(display_watch), DISPLAY_WATCH_ID, 0) } == 0 {
+            log::warn!("window: couldn't watch the screen's resolution");
+        }
+    }
+
+    unsafe extern "system" fn display_watch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+        let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        // (The work area can change after the resolution: Explorer moves
+        // the taskbar once it has seen the new one.)
+        if msg == WM_DISPLAYCHANGE || (msg == WM_SETTINGCHANGE && wparam == SPI_SETWORKAREA as usize) {
+            fill_monitor(hwnd);
+        }
+        result
+    }
+
+    /// A maximized window that doesn't cover its monitor's work area is put
+    /// back over it, as Windows maximizes it.
+    unsafe fn fill_monitor(h: HWND) {
+        if IsZoomed(h) == 0 || IsIconic(h) != 0 {
+            return;
+        }
+        let Some(work) = work_area(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)) else { return };
+        let dpi = GetDpiForWindow(h);
+        let padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        let border = [GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding, GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding];
+        let [left, top, right, bottom] = super::maximized([work.left, work.top, work.right, work.bottom], border);
+        let mut now: RECT = std::mem::zeroed();
+        if GetWindowRect(h, &mut now) == 0 || [now.left, now.top, now.right, now.bottom] == [left, top, right, bottom] {
+            return;
+        }
+        log::info!("window: the screen changed and left the maximized window at {}x{}; filling it again ({}x{})", now.right - now.left, now.bottom - now.top, right - left, bottom - top);
+        SetWindowPos(h, std::ptr::null_mut(), left, top, right - left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
 
     unsafe fn work_area(monitor: HMONITOR) -> Option<RECT> {
         let mut info: MONITORINFO = std::mem::zeroed();
@@ -146,7 +203,7 @@ mod win {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, Placement};
+    use super::{fit, maximized, Placement};
 
     const SECOND: [i32; 4] = [2560, 0, 4480, 1000];
 
@@ -162,6 +219,14 @@ mod tests {
         assert_eq!(fit(&off_the_edge, SECOND, false), [3180, 0, 1300, 800]);
         let too_big = Placement { x: 2500, y: 0, width: 2500, height: 1400, maximized: true };
         assert_eq!(fit(&too_big, SECOND, false), [2560, 0, 1920, 1000]);
+    }
+
+    #[test]
+    fn maximized_covers_the_work_area_with_its_border_over_the_edges() {
+        // What Windows gives a maximized window at 100 % (an 8 px border)
+        // on a 2560 x 1440 screen with the taskbar at the bottom.
+        assert_eq!(maximized([0, 0, 2560, 1392], [8, 8]), [-8, -8, 2568, 1400]);
+        assert_eq!(maximized([-1080, 0, 0, 1872], [8, 8]), [-1088, -8, 8, 1880]);
     }
 
     #[test]

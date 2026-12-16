@@ -43,7 +43,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, closed_from_outside, watch_close, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, closed_from_outside, watch_close, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, shown, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -90,6 +90,10 @@ pub fn set_badge(_: isize, _: Badge) {}
 /// (Elsewhere the badge has nothing to lose it.)
 #[cfg(not(windows))]
 pub fn has_taskbar_button(_: isize) -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn shown(_: isize) -> bool {
     true
 }
 #[cfg(not(windows))]
@@ -952,6 +956,13 @@ mod win {
     pub fn has_taskbar_button(hwnd: isize) -> bool {
         // SAFETY: plain queries on RustCord's own window.
         hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) != 0 && GetWindowLongW(hwnd as HWND, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as i32 == 0 }
+    }
+
+    /// Whether eframe has shown the window yet (it's kept hidden until its
+    /// first frame is drawn). Unknown window: as good as shown.
+    pub fn shown(hwnd: isize) -> bool {
+        // SAFETY: a plain query on RustCord's own window.
+        hwnd == 0 || unsafe { IsWindowVisible(hwnd as HWND) != 0 }
     }
 
     /// Whether Explorer restarted since this was last asked.

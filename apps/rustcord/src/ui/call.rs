@@ -1270,8 +1270,8 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         None
     };
     let name_w = if person.name.is_empty() { 64.0 } else { p.layout_no_wrap(person.name.clone(), font.clone(), Color32::WHITE).size().x };
-    let pill_w = (name_w + 20.0 + if mark.is_some() { 20.0 } else { 0.0 }).min(rect.width() - 20.0);
-    let pill = Rect::from_min_size(pos2(rect.left() + 10.0, rect.bottom() - 34.0), vec2(pill_w, 24.0));
+    let (pill_w, cut) = name_pill(name_w, mark.is_some(), rect.width());
+    let pill =Rect::from_min_size(pos2(rect.left() + 10.0, rect.bottom() - 34.0), vec2(pill_w, 24.0));
     p.rect_filled(pill, 8.0, Color32::from_black_alpha(150));
     let mut x = pill.left() + 10.0;
     if let Some((glyph, c)) = mark {
@@ -1284,7 +1284,19 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
     }
     let clip = ui.painter_at(pill.shrink2(vec2(6.0, 0.0)));
     paint_text_emoji(ui, &clip, pos2(x, pill.center().y), &person.name, font, Color32::WHITE);
-    (resp.on_hover_text(&person.name), beside)
+    // The whole name at the pointer, only where the pill cuts it off (a
+    // tooltip of the tile went under it, a second name tag below the grid).
+    let resp = if cut && resp.hover_pos().is_some_and(|at| pill.contains(at)) { resp.on_hover_text_at_pointer(&person.name) } else { resp };
+    (resp, beside)
+}
+
+/// A tile's name pill: as wide as the name (`name_w`) and its mark need,
+/// stopping 10 px short of each edge of a tile `tile_w` wide. Its width, and
+/// whether that cuts the name off.
+fn name_pill(name_w: f32, mark: bool, tile_w: f32) -> (f32, bool) {
+    let wanted = name_w + 20.0 + if mark { 20.0 } else { 0.0 };
+    let room = tile_w - 20.0;
+    (wanted.min(room), wanted > room)
 }
 
 #[cfg(test)]
@@ -1372,6 +1384,49 @@ mod tests {
         assert_eq!(gap, 32.0);
         let (size_tight, gap_tight) = dm_avatar_layout(300.0, 200.0, 8);
         assert!(8.0 * size_tight + 7.0 * gap_tight <= 276.0 + 0.01);
+    }
+
+    #[test]
+    fn a_name_pill_is_cut_only_when_the_tile_is_too_narrow() {
+        // "hiro" with a mute mark on a big tile: all of it shows.
+        assert_eq!(name_pill(30.0, true, 600.0), (70.0, false));
+        // A long name on a small tile: the pill stops 10 px from each edge.
+        assert_eq!(name_pill(200.0, false, 160.0), (140.0, true));
+    }
+
+    /// Whether the pointer resting at `at` on a 400 x 225 tile of `name` at
+    /// the window's corner brings up a tooltip.
+    fn tooltip_over_tile(name: &str, at: egui::Pos2) -> bool {
+        use eframe::egui::{Context, Event, RawInput};
+        let ctx = Context::default();
+        crate::style::install_fonts(&ctx);
+        ctx.style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let t = Theme::default();
+        let person = Rc::new(Person { user: None, name: name.into(), color: Color32::BLACK, banner: None });
+        let tile = Tile { id: Id(5), person, muted: false, deafened: false, server: false, speaking: false, screen: false, stream_preview: None, preview: None, me: false, ringing: false, paused: false, badge: None };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 225.0));
+        let mut shown = false;
+        for frame in 0..4 {
+            let events = if frame == 0 { vec![Event::PointerMoved(at)] } else { Vec::new() };
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))), time: Some(frame as f64), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    let _ = paint_tile(ui, &t, rect, &tile, false, false);
+                });
+            });
+            shown |= ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| l.order == egui::Order::Tooltip));
+        }
+        shown
+    }
+
+    #[test]
+    fn a_tile_shows_its_name_once_unless_it_is_cut_off() {
+        let (middle, pill) = (pos2(200.0, 112.0), pos2(30.0, 203.0));
+        assert!(!tooltip_over_tile("hiro", middle), "no second name tag under the tile");
+        assert!(!tooltip_over_tile("hiro", pill));
+        let long = "a name far too long for any call tile to show all of it".repeat(2);
+        assert!(tooltip_over_tile(&long, pill), "the whole name over its cut-off pill");
+        assert!(!tooltip_over_tile(&long, middle));
     }
 }
 

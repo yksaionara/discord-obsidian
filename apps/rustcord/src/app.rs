@@ -5596,6 +5596,7 @@ impl eframe::App for RustCord {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
                     self.hwnd = w.hwnd.get();
                     crate::tray::watch_close(w.hwnd.get());
+                    crate::window_place::follow_display(w.hwnd.get());
                     crate::tray::round_corners(w.hwnd.get());
                     crate::tray::set_window_icons(w.hwnd.get());
                     // Where it was last closed. Still hidden: eframe shows
@@ -5607,14 +5608,20 @@ impl eframe::App for RustCord {
                         crate::window_place::apply(self.hwnd, &crate::window_place::Placement { maximized, ..*place });
                     }
                     // Started minimized: shown cloaked, so that it is never
-                    // seen before it goes to the tray on the next frame (a
-                    // window eframe hasn't shown yet would be shown again).
+                    // seen before it goes to the tray (below).
                     if self.start_minimized {
                         crate::tray::cloak(self.hwnd, true);
                         ctx.request_repaint();
                     }
                 }
             }
+        } else if self.start_minimized && !crate::tray::shown(self.hwnd) {
+            // Not yet: eframe shows the window once the first frame is
+            // drawn, and that frame can run `update` twice (egui's sizing
+            // pass). Parked before that, eframe's showing would bring it
+            // back on screen, out of the tray it's thought to be in (and
+            // laid out at its first size, see `raw_input_hook`).
+            ctx.request_repaint();
         } else if std::mem::take(&mut self.start_minimized) {
             let to_tray = self.tray_available();
             crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
