@@ -37,6 +37,7 @@
 mod activity;
 mod agc;
 mod audio;
+mod bwe;
 mod ogg_opus;
 mod ogg_writer;
 mod capture;

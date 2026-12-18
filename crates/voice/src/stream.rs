@@ -195,7 +195,7 @@ fn swap_video(
     next: crate::screen::Video,
     ready: &mut Option<StreamReady>,
     share_audio: &mut Option<StreamAudio>,
-    rate: &mut crate::video::Rate,
+    bwe: &mut crate::bwe::Estimator,
     announced: &mut bool,
     awaiting_keyframe: &mut bool,
 ) -> Result<(), &'static str> {
@@ -206,8 +206,9 @@ fn swap_video(
     } else if share_audio.is_none() {
         *share_audio = share_audio_for(Some(&next))?;
     }
-    *rate = crate::video::Rate::new(next.settings.bit_rate(), Instant::now());
-    next.bitrate.store(rate.target, Ordering::Release);
+    // Another quality changes the cap, not what the path carries.
+    bwe.set_maximum(next.settings.bit_rate());
+    next.bitrate.store(bwe.target, Ordering::Release);
     *video = Some(next);
     *announced = false;
     *awaiting_keyframe = true;
@@ -520,16 +521,18 @@ pub(crate) async fn run_stream(
     let mut sequence = u16::from_be_bytes([random[0], random[1]]);
     let mut rtx_sequence = u16::from_be_bytes([random[2], random[3]]);
     let mut history = crate::video::History::default();
-    let mut rate = crate::video::Rate::new(
+    let mut bwe = crate::bwe::Estimator::new(
         video
             .as_ref()
             .map_or(250_000, |video| video.settings.bit_rate()),
         Instant::now(),
     );
-    // The encoder starts where the rate control does, not at the quality's cap.
+    // The encoder starts where the estimate does, not at the quality's cap.
     if let Some(video) = &video {
-        video.bitrate.store(rate.target, Ordering::Release);
+        video.bitrate.store(bwe.target, Ordering::Release);
     }
+    // The last picture's RTP timestamp, for padding on the retransmission SSRC.
+    let mut video_timestamp = 0u32;
     let mut heartbeat_ms = None;
     let mut heartbeat_at = Instant::now();
     let mut heartbeat_sent = Instant::now();
@@ -618,26 +621,52 @@ pub(crate) async fn run_stream(
                 decoder.counters.decode_us.load(Ordering::Relaxed) + 3000,
             ));
         }
+        // Probe clusters and the minimum send rate's padding, once the share is announced.
+        let padding_at = if announced && rtx_ssrc != 0 && video.is_some() && encryption.is_some() && udp.is_some() {
+            bwe.padding_at(Instant::now())
+        } else {
+            None
+        };
         tokio::select! {
+            _ = async {
+                match padding_at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let crypto = encryption.as_mut().ok_or("Missing stream transport key")?;
+                let socket = udp.as_ref().ok_or("Missing stream UDP socket")?;
+                let now = Instant::now();
+                let (count, kind) = bwe.padding_due(now);
+                for _ in 0..count {
+                    let header = crate::video::padding_header(rtx_sequence, video_timestamp, rtx_ssrc);
+                    rtx_sequence = rtx_sequence.wrapping_add(1);
+                    let extensions = bwe.send(now, crate::bwe::PADDING_WIRE, kind);
+                    let sealed = crypto.seal_video(&header, extensions, &[], crate::bwe::PADDING)?;
+                    udp_failures.send(socket, &sealed, "Stream padding failed")?;
+                    stats.bytes(sealed.len());
+                }
+            }
             _ = tokio::time::sleep_until(outgoing.deadline), if !outgoing.is_empty() || history.has_pending() => {
                 let crypto = encryption.as_mut().ok_or("Missing stream transport key")?;
                 let socket = udp.as_ref().ok_or("Missing stream UDP socket")?;
                 let now = Instant::now();
                 if history.has_pending()
-                    && outgoing.allow_repair(now, rate.target)
+                    && outgoing.allow_repair(now, bwe.target)
                     && let Some(packet) = history.repair(rtx_ssrc, &mut rtx_sequence, now)
                 {
                     // The original DAVE ciphertext is reused; the transport nonce is always fresh.
-                    let sealed = crypto.seal(&packet.header, &packet.payload)?;
+                    let extensions = bwe.send(now, crate::video::WIRE_OVERHEAD + packet.payload.len(), crate::bwe::Kind::Repair);
+                    let sealed = crypto.seal_video(&packet.header, extensions, &packet.payload, 0)?;
                     udp_failures.send(socket, &sealed, "Stream retransmission failed")?;
                     stats.bytes(sealed.len());
                 }
-                let target = rate.target;
+                let target = bwe.target;
                 for packet in outgoing.next_batch(now, target) {
-                    let sealed = crypto.seal(&packet.header, &packet.payload)?;
+                    let extensions = bwe.send(now, crate::video::WIRE_OVERHEAD + packet.payload.len(), crate::bwe::Kind::Media);
+                    let sealed = crypto.seal_video(&packet.header, extensions, &packet.payload, 0)?;
                     udp_failures.send(socket, &sealed, "Stream UDP send failed")?;
                     stats.bytes(sealed.len());
-                    rate.sent(sealed.len());
                     if rtx_ssrc != 0 {
                         history.remember(packet, now);
                     }
@@ -731,8 +760,9 @@ pub(crate) async fn run_stream(
                 if !secure && !waiting {
                     deadline.get_or_insert(now + Duration::from_secs(30));
                 }
-                if secure && let Some(video) = &video && let Some(target) = rate.tick(now) {
-                    video.bitrate.store(target, Ordering::Release);
+                if secure && let Some(video) = &video {
+                    bwe.tick(now);
+                    video.bitrate.store(bwe.target, Ordering::Release);
                 }
                 if let Some(video) = &video && keyframes.due(now) && secure {
                     video.keyframe.store(true, Ordering::Release);
@@ -872,7 +902,7 @@ pub(crate) async fn run_stream(
                     None => std::future::pending().await,
                 }
             } => {
-                swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut rate, &mut announced, &mut awaiting_keyframe)?;
+                swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut bwe, &mut announced, &mut awaiting_keyframe)?;
             }
             frame = async {
                 match video.as_mut() {
@@ -883,7 +913,7 @@ pub(crate) async fn run_stream(
                 let Some(frame) = frame else {
                     // The capture being replaced closes its queue once its successor is queued.
                     if let Some(next) = swaps.as_mut().and_then(|swaps| swaps.try_recv().ok()) {
-                        swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut rate, &mut announced, &mut awaiting_keyframe)?;
+                        swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut bwe, &mut announced, &mut awaiting_keyframe)?;
                         continue;
                     }
                     // Capture ended; its reason was recorded before the queue closed.
@@ -908,6 +938,7 @@ pub(crate) async fn run_stream(
                 let encrypted = dave.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &normalized).map_err(|_| "DAVE H264 encryption failed")?;
                 let first = sequence;
                 let packets = crate::video::packetize(&encrypted, &mut sequence, frame.timestamp, video_ssrc)?;
+                video_timestamp = frame.timestamp;
                 outgoing.queue(packets, Instant::now());
                 outgoing_keyframe = frame.keyframe;
                 stats.frame();
@@ -942,9 +973,15 @@ pub(crate) async fn run_stream(
                 }
                 let Some(crypto) = &encryption else { continue };
                 if let Some(video) = &video && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc) {
+                    let now = Instant::now();
+                    for arrivals in &feedback.arrivals {
+                        bwe.arrivals(arrivals, now);
+                    }
+                    if let Some(remb) = feedback.bitrate {
+                        bwe.remb(remb);
+                    }
                     if announced && dave.ready && !dave.transitioning() && video.ready.load(Ordering::Acquire) {
-                        let now = Instant::now();
-                        rate.observe(feedback.loss, feedback.totals, &feedback.nacks);
+                        bwe.receiver_report(feedback.loss, feedback.totals);
                         // Lost packets are resent (RTX); only a PLI, or a loss since the last
                         // keyframe that can't be resent, asks for a keyframe.
                         let missing = if rtx_ssrc != 0 {

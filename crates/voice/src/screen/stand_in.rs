@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 
 /// How long a screen with a window filling it in front may show no new picture before that
 /// window is captured instead (a game renders continuously; a still desktop doesn't count).
-pub(super) const QUIET: Duration = Duration::from_secs(1);
+/// Discord's client gives a capture source the same half second before it falls back to
+/// another ("stale timeout 500ms" in its log).
+pub(super) const QUIET: Duration = Duration::from_millis(500);
 /// Losses of the screen in a row, without a picture between, before the window filling it in
 /// front is captured instead.
 pub(super) const LOSSES: u32 = 3;
@@ -228,29 +230,29 @@ mod tests {
             Step::Stay
         );
         assert_eq!(
-            policy.step(ms(start, 9999), Some(GAME), true, 0),
+            policy.step(ms(start, 9499), Some(GAME), true, 0),
             Step::Stay
         );
         // A screen lost twice in a row is only opened again.
         assert_eq!(
-            policy.step(ms(start, 9999), Some(GAME), false, 2),
+            policy.step(ms(start, 9499), Some(GAME), false, 2),
             Step::Stay
         );
     }
 
-    /// A second without a new picture while a game fills the screen in front, or three losses
-    /// in a row, bring the game's window in.
+    /// Half a second without a new picture while a game fills the screen in front, or three
+    /// losses in a row, bring the game's window in.
     #[test]
     fn a_quiet_or_lost_screen_with_a_game_in_front_brings_its_window_in() {
         let start = Instant::now();
         let mut policy = StandIn::new(start);
         policy.screen_picture(ms(start, 100));
         assert_eq!(
-            policy.step(ms(start, 1099), Some(GAME), true, 0),
+            policy.step(ms(start, 599), Some(GAME), true, 0),
             Step::Stay
         );
         assert_eq!(
-            policy.step(ms(start, 1100), Some(GAME), true, 0),
+            policy.step(ms(start, 600), Some(GAME), true, 0),
             Step::Open(GAME)
         );
         assert_eq!(
@@ -305,13 +307,13 @@ mod tests {
         );
         policy.ended(ms(start, 1100), Some(Why::LeftFront));
         assert_eq!(policy.window(), None);
-        // The screen gets a second again before another window comes in.
+        // The screen gets half a second again before another window comes in.
         assert_eq!(
-            policy.step(ms(start, 2099), Some(OTHER), true, 0),
+            policy.step(ms(start, 1599), Some(OTHER), true, 0),
             Step::Stay
         );
         assert_eq!(
-            policy.step(ms(start, 2100), Some(OTHER), true, 0),
+            policy.step(ms(start, 1600), Some(OTHER), true, 0),
             Step::Open(OTHER)
         );
     }

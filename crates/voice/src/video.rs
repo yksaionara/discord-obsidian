@@ -12,10 +12,27 @@ const MTU: usize = 1200;
 const RTP_HEADER: usize = 12;
 // XChaCha20-Poly1305 tag plus the rtpsize nonce trailer.
 const TRANSPORT_OVERHEAD: usize = 20;
+/// The header extensions on every video packet (crypto.rs `seal_video`): the four-byte
+/// preamble and at most 12 bytes of elements. Discord's `max_packet_size: 1200` counts them.
+const EXTENSIONS: usize = 16;
+/// A packet's bytes on the wire besides its payload.
+pub(crate) const WIRE_OVERHEAD: usize = RTP_HEADER + EXTENSIONS + TRANSPORT_OVERHEAD;
 // Reserve the original sequence number added by RFC 4588 retransmission.
-const MAX_PAYLOAD: usize = MTU - RTP_HEADER - TRANSPORT_OVERHEAD - 2;
+const MAX_PAYLOAD: usize = MTU - WIRE_OVERHEAD - 2;
 pub(crate) const MAX_FRAGMENTS: usize = 2048;
 const MAX_DAVE_FRAME: usize = 2 * 1024 * 1024 + 64 * 1024;
+
+/// The RTP header of a padding packet on the retransmission SSRC (probes and the minimum
+/// send rate's fill; the padding bit is set where it is sealed).
+pub(crate) fn padding_header(sequence: u16, timestamp: u32, ssrc: u32) -> [u8; RTP_HEADER] {
+    let mut header = [0u8; RTP_HEADER];
+    header[0] = 0x80;
+    header[1] = crate::crypto::RTX_PAYLOAD_TYPE;
+    header[2..4].copy_from_slice(&sequence.to_be_bytes());
+    header[4..8].copy_from_slice(&timestamp.to_be_bytes());
+    header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+    header
+}
 
 pub(crate) struct Packet {
     pub header: [u8; RTP_HEADER],
@@ -101,7 +118,7 @@ impl Pacer {
         let mut count = 0;
         let mut shortfall = 0.0;
         for packet in self.packets.as_slice() {
-            let bytes = (RTP_HEADER + packet.payload.len() + TRANSPORT_OVERHEAD) as f64;
+            let bytes = (WIRE_OVERHEAD + packet.payload.len()) as f64;
             if bytes > self.credit {
                 shortfall = bytes - self.credit;
                 break;
@@ -125,203 +142,6 @@ impl Pacer {
             self.progress = now;
         }
         self.packets.by_ref().take(count)
-    }
-}
-
-/// Where a stream's bitrate starts: about Discord's server's first estimate (4.2 Mbit/s).
-/// Starting at a 1080p360 stream's cap lost most packets on home connections.
-const START_BITRATE: u32 = 4_000_000;
-/// The fewest bit/s the control lowers a stream to.
-const MIN_BITRATE: u32 = 500_000;
-/// Packets a second needs before resend requests say how much was lost.
-const LOSS_SAMPLE: u32 = 50;
-/// Seconds without loss after which the ceiling heavy loss left rises a tenth, so one burst
-/// of loss holds a stream back for half a minute rather than minutes.
-const RAISE_CEILING: u32 = 30;
-/// The share of that ceiling the bitrate stays under.
-const CEILING_HOLD: f64 = 0.9;
-
-/// How a stream's bitrate follows the packets lost on the way, as libwebrtc's loss-based
-/// estimate does in Discord's client: from [`START_BITRATE`] it grows 8% a second while
-/// under 2% of packets are lost, up to the cap for the stream's quality, holds between 2%
-/// and 10%, and above that drops by half the fraction lost. Loss is the larger of what the
-/// server's receiver reports count (from their running totals) and the share of packets
-/// viewers asked for again, each packet once however many viewers asked or how often.
-///
-/// It grows only while the encoder uses what it has (at most one and a half times what
-/// was sent in the last second), so a calm screen doesn't run its target up and then
-/// burst past what the path carries when the picture gets busy.
-///
-/// Discord's server's estimate (REMB) is not followed: it only grows past what it receives
-/// once the sender probes with padding, so following it held 1080p streams near 1.5 Mbit/s
-/// on paths that carried far more.
-pub(crate) struct Rate {
-    pub target: u32,
-    maximum: u32,
-    at: Instant,
-    /// The bitrate heavy loss last came at.
-    ceiling: Option<u32>,
-    /// Seconds in a row with hardly any loss.
-    clear: u32,
-    /// Still finding the path's capacity: no loss yet and below the cap. Grows 1.5x a
-    /// second meanwhile, as libwebrtc's probes (3x, then 6x the start) take Discord's
-    /// client to its cap within seconds rather than a minute.
-    starting: bool,
-    /// The latest report's fraction lost, used until running totals span a second.
-    reported: Option<u8>,
-    /// The server's last running totals (packets lost, highest sequence number), and the
-    /// packets expected and lost by them since the last tick.
-    totals: Option<(u32, u32)>,
-    expected: u64,
-    lost: u64,
-    /// The packets viewers asked for again since the last tick, each once.
-    nacked: std::collections::HashSet<u16>,
-    sent_packets: u32,
-    sent_bytes: u64,
-    /// Seconds since the rate was last logged, and the most lost (as a fraction: by the
-    /// server's reports, and by viewers' resend requests) and sent (bit/s) meanwhile.
-    logged: u32,
-    worst_reported: f64,
-    worst_requested: f64,
-    most_sent: f64,
-}
-/// Seconds between log lines of where the rate stands.
-const LOG_EVERY: u32 = 10;
-impl Rate {
-    pub fn new(maximum: u32, now: Instant) -> Self {
-        Self {
-            target: START_BITRATE.min(maximum),
-            maximum,
-            at: now,
-            ceiling: None,
-            clear: 0,
-            starting: true,
-            reported: None,
-            totals: None,
-            expected: 0,
-            lost: 0,
-            nacked: std::collections::HashSet::new(),
-            sent_packets: 0,
-            sent_bytes: 0,
-            logged: 0,
-            worst_reported: 0.0,
-            worst_requested: 0.0,
-            most_sent: 0.0,
-        }
-    }
-    /// A receiver report's fraction lost (/256) and running totals, and the packets
-    /// `nacks` asked for again.
-    pub fn observe(&mut self, loss: Option<u8>, totals: Option<(u32, u32)>, nacks: &[u16]) {
-        if let Some(loss) = loss {
-            self.reported = Some(self.reported.map_or(loss, |old| old.max(loss)));
-        }
-        if let Some((lost, highest)) = totals {
-            if let Some((before_lost, before_highest)) = self.totals {
-                let expected = highest.wrapping_sub(before_highest);
-                // Out of order, or the server started counting again.
-                if expected < 1 << 20 {
-                    self.expected += u64::from(expected);
-                    self.lost += u64::from(lost.saturating_sub(before_lost).min(expected));
-                }
-            }
-            self.totals = Some((lost, highest));
-        }
-        self.nacked.extend(nacks);
-    }
-    /// A media packet of `bytes` went out.
-    pub fn sent(&mut self, bytes: usize) {
-        self.sent_packets += 1;
-        self.sent_bytes += bytes as u64;
-    }
-    pub fn tick(&mut self, now: Instant) -> Option<u32> {
-        let elapsed = now.duration_since(self.at);
-        if elapsed < Duration::from_secs(1) {
-            return None;
-        }
-        self.at = now;
-        let fraction = self.reported.take().map(|l| f64::from(l) / 256.0);
-        let reported = if self.expected >= u64::from(LOSS_SAMPLE) {
-            Some(self.lost as f64 / self.expected as f64)
-        } else {
-            fraction
-        };
-        self.expected = 0;
-        self.lost = 0;
-        let nacked = (self.sent_packets >= LOSS_SAMPLE)
-            .then(|| (self.nacked.len() as f64 / f64::from(self.sent_packets)).min(1.0));
-        let sent_bps = self.sent_bytes as f64 * 8.0 / elapsed.as_secs_f64();
-        self.nacked.clear();
-        self.sent_packets = 0;
-        self.sent_bytes = 0;
-        let loss = match (reported, nacked) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        self.worst_reported = self.worst_reported.max(reported.unwrap_or(0.0));
-        self.worst_requested = self.worst_requested.max(nacked.unwrap_or(0.0));
-        self.most_sent = self.most_sent.max(sent_bps);
-        self.logged += 1;
-        if self.logged >= LOG_EVERY {
-            // The server's reports count what got lost on the way from here; resend requests
-            // also what got lost on the way to a viewer.
-            log::info!(
-                "video rate: target {} kbit/s, at most {:.0} kbit/s sent and {:.1}% lost a second over the last {} s (server {:.1}%, viewers' resend requests {:.1}%)",
-                self.target / 1000,
-                self.most_sent / 1000.0,
-                self.worst_reported.max(self.worst_requested) * 100.0,
-                self.logged,
-                self.worst_reported * 100.0,
-                self.worst_requested * 100.0,
-            );
-            self.logged = 0;
-            self.worst_reported = 0.0;
-            self.worst_requested = 0.0;
-            self.most_sent = 0.0;
-        }
-        let rate = f64::from(self.target);
-        let next = match loss {
-            Some(loss) if loss > 0.10 => {
-                self.ceiling = Some(self.target);
-                self.clear = 0;
-                self.starting = false;
-                rate * (1.0 - 0.5 * loss.min(1.0))
-            }
-            Some(loss) if loss >= 0.02 => {
-                self.clear = 0;
-                self.starting = false;
-                rate
-            }
-            Some(_) => {
-                self.clear += 1;
-                if self.clear >= RAISE_CEILING {
-                    self.clear = 0;
-                    self.ceiling = self.ceiling.map(|c| c + c / 10).filter(|&c| c < self.maximum);
-                }
-                let near = self.ceiling.is_some_and(|c| rate >= f64::from(c) * 0.85);
-                let mut next = if self.starting {
-                    rate * 1.5
-                } else if near {
-                    rate * 1.01 + 1000.0
-                } else {
-                    rate * 1.08 + 1000.0
-                };
-                if let Some(c) = self.ceiling {
-                    next = next.min((f64::from(c) * CEILING_HOLD).max(rate));
-                }
-                next.min((1.5 * sent_bps + 10_000.0).max(rate))
-            }
-            // Too few packets to tell.
-            None => rate,
-        };
-        let target = (next.round() as u32).clamp(MIN_BITRATE.min(self.maximum), self.maximum);
-        if target == self.maximum {
-            self.starting = false;
-        }
-        if target == self.target {
-            return None;
-        }
-        self.target = target;
-        Some(target)
     }
 }
 
@@ -630,168 +450,6 @@ fn nalus(frame: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-
-    /// Sends a second of `packets` packets of 1200 bytes, `nacks` of them asked for again.
-    fn second(rate: &mut Rate, now: &mut Instant, packets: u32, nacks: usize) -> u32 {
-        for _ in 0..packets {
-            rate.sent(1200);
-        }
-        let asked: Vec<u16> = (0..nacks as u16).collect();
-        rate.observe(None, None, &asked);
-        *now += Duration::from_secs(1);
-        rate.tick(*now);
-        rate.target
-    }
-
-    /// A minute of a 1080p stream as Discord's server sees it, second by second: `viewers`
-    /// each ask for every lost packet again in every report (20 a second) until it comes,
-    /// and the server's receiver reports carry its running totals. Returns the target each
-    /// second. Lost packets are spread evenly (`lost_per_mille` of those sent).
-    fn stream(viewers: u32, lost_per_mille: u32, seconds: u32) -> Vec<u32> {
-        let mut now = Instant::now();
-        let mut rate = Rate::new(17_500_000, now);
-        let (mut sequence, mut lost_total) = (0u32, 0u32);
-        let mut targets = Vec::new();
-        // The last five slices' losses, still being asked for.
-        let mut asked: VecDeque<Vec<u16>> = VecDeque::new();
-        for _ in 0..seconds {
-            // The encoder at a constant bitrate sends its target, in 1200-byte packets, in
-            // 20 slices of 50 ms.
-            let packets = rate.target / (1200 * 8);
-            for slice in 0..20 {
-                let mut lost = Vec::new();
-                for _ in 0..packets / 20 {
-                    rate.sent(1200);
-                    sequence += 1;
-                    if sequence % 1000 < lost_per_mille {
-                        lost.push(sequence as u16);
-                        lost_total += 1;
-                    }
-                }
-                // Each viewer asks for this slice's losses and the last four slices' again
-                // (resends take a while to arrive), one NACK per viewer per report.
-                asked.push_back(lost);
-                if asked.len() > 5 {
-                    asked.pop_front();
-                }
-                for _ in 0..viewers {
-                    for lost in &asked {
-                        rate.observe(None, None, lost);
-                    }
-                }
-                if slice % 5 == 0 {
-                    rate.observe(Some(0), Some((lost_total, sequence)), &[]);
-                }
-            }
-            now += Duration::from_secs(1);
-            rate.tick(now);
-            targets.push(rate.target);
-        }
-        targets
-    }
-
-    /// A clean line (0.5% lost) watched by four viewers climbs to the cap in about 20 s and
-    /// stays; 20% real loss takes it down. (Counting each viewer's request for a packet
-    /// held such a stream at its 0.5 Mbit/s floor.)
-    #[test]
-    fn a_watched_stream_on_a_clean_line_reaches_its_cap() {
-        let clean = stream(4, 5, 60);
-        let first_cap = clean.iter().position(|&t| t == 17_500_000).expect("never reached the cap");
-        assert!(first_cap <= 25, "reached the cap after {first_cap} s");
-        assert!(clean[first_cap..].iter().all(|&t| t == 17_500_000), "fell from the cap");
-        let lossy = stream(4, 200, 20);
-        assert!(*lossy.last().unwrap() < 4_000_000, "20% lost kept {}", lossy.last().unwrap());
-    }
-
-    /// The same lost packets asked for by several viewers, again and again, count once; and
-    /// the server's running totals give its loss.
-    #[test]
-    fn a_packet_asked_for_again_counts_once() {
-        let mut now = Instant::now();
-        let mut rate = Rate::new(17_500_000, now);
-        for _ in 0..1000 {
-            rate.sent(1200);
-        }
-        // Five viewers, ten times each, ask for the same 20 packets: 2% lost, not 100%.
-        let asked: Vec<u16> = (0..20).collect();
-        for _ in 0..50 {
-            rate.observe(None, None, &asked);
-        }
-        now += Duration::from_secs(1);
-        rate.tick(now);
-        assert_eq!(rate.target, 4_000_000, "2% holds the rate");
-
-        // Totals: 3 of 1000 lost, though one report's fraction said 50%.
-        rate.observe(Some(128), Some((10, 5000)), &[]);
-        rate.observe(None, Some((13, 6000)), &[]);
-        for _ in 0..1000 {
-            rate.sent(1200);
-        }
-        now += Duration::from_secs(1);
-        rate.tick(now);
-        assert!(rate.target > 4_000_000, "0.3% lost lets it grow");
-    }
-
-    #[test]
-    fn the_stream_bitrate_climbs_from_four_megabits_and_halves_loss() {
-        let mut now = Instant::now();
-        let mut rate = Rate::new(17_500_000, now);
-        assert_eq!(rate.target, 4_000_000);
-        // A busy picture using what it has: 8% a second up to the cap, REMB or not.
-        let mut last = rate.target;
-        for _ in 0..30 {
-            let busy = last / (1200 * 8) + 1;
-            let next = second(&mut rate, &mut now, busy, 0);
-            assert!(next >= last);
-            last = next;
-        }
-        assert_eq!(last, 17_500_000);
-        // 20% lost: down by a tenth, and the ceiling stays below where loss came.
-        let lost = second(&mut rate, &mut now, 1000, 200);
-        assert_eq!(lost, 15_750_000);
-        for _ in 0..RAISE_CEILING - 1 {
-            second(&mut rate, &mut now, 2000, 0);
-        }
-        assert_eq!(rate.target, 15_750_000, "held under 90% of where loss came");
-        // Half a minute without loss: the ceiling rises and the rate finds the path again.
-        for _ in 0..3 {
-            second(&mut rate, &mut now, 2000, 0);
-        }
-        assert!(rate.target > 15_750_000, "{}", rate.target);
-    }
-
-    /// A busy picture on a clean line reaches Discord's 9 Mbit/s cap in seconds, as its
-    /// client's probing does; the first loss ends the quick start.
-    #[test]
-    fn a_new_stream_finds_its_cap_in_seconds() {
-        let mut now = Instant::now();
-        let mut rate = Rate::new(9_000_000, now);
-        let mut seconds = 0;
-        while rate.target < 9_000_000 {
-            let busy = rate.target / (1200 * 8) + 1;
-            second(&mut rate, &mut now, busy, 0);
-            seconds += 1;
-            assert!(seconds <= 3, "still at {} after {seconds} s", rate.target);
-        }
-        let mut rate = Rate::new(9_000_000, now);
-        second(&mut rate, &mut now, 1000, 50);
-        assert_eq!(rate.target, 4_000_000, "5% lost holds the start");
-        let busy = rate.target / (1200 * 8) + 1;
-        assert_eq!(second(&mut rate, &mut now, busy, 0), 4_321_000, "then 8% a second");
-    }
-
-    #[test]
-    fn a_calm_picture_does_not_run_its_target_up() {
-        let mut now = Instant::now();
-        let mut rate = Rate::new(17_500_000, now);
-        for _ in 0..30 {
-            // About 1 Mbit/s actually sent.
-            second(&mut rate, &mut now, 100, 0);
-        }
-        assert_eq!(rate.target, 4_000_000);
-        // Too few packets and no report: nothing to go by, so it holds.
-        assert_eq!(second(&mut rate, &mut now, 10, 0), 4_000_000);
-    }
     use super::*;
     use crate::{crypto::Dave, test_mls::Delivery};
 

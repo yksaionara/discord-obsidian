@@ -362,13 +362,19 @@ fn invalidate_camera(video: &mut crate::screen::Video) {
 fn camera_feedback(
     feedback: crate::crypto::Feedback,
     video: &crate::screen::Video,
-    rate: &mut crate::video::Rate,
+    bwe: &mut crate::bwe::Estimator,
     history: &mut crate::video::History,
     rtx_ssrc: u32,
     next_keyframe: &mut Instant,
 ) {
     let now = Instant::now();
-    rate.observe(feedback.loss, feedback.totals, &feedback.nacks);
+    for arrivals in &feedback.arrivals {
+        bwe.arrivals(arrivals, now);
+    }
+    if let Some(remb) = feedback.bitrate {
+        bwe.remb(remb);
+    }
+    bwe.receiver_report(feedback.loss, feedback.totals);
     let missing = if rtx_ssrc != 0 { history.request(&feedback.nacks, now) } else { !feedback.nacks.is_empty() };
     if feedback.keyframe || missing {
         video.stats.keyframe_request();
@@ -789,7 +795,9 @@ pub(crate) async fn run(
     let mut outgoing_keyframe = false;
     let mut outgoing = crate::video::Pacer::new();
     let mut history = crate::video::History::default();
-    let mut rate = crate::video::Rate::new(250_000, Instant::now());
+    let mut bwe = crate::bwe::Estimator::camera(250_000, Instant::now());
+    // The last picture's RTP timestamp, for padding on the retransmission SSRC.
+    let mut video_timestamp = 0u32;
     let mut next_keyframe = Instant::now();
     let mut video_random = [0; 4];
     getrandom::fill(&mut video_random).map_err(|_| "Voice random initialization failed")?;
@@ -910,7 +918,30 @@ pub(crate) async fn run(
                 video.keyframe.store(true, Atomic::Release);
             }
         }
+        // The camera's probe clusters, once it is announced.
+        let padding_at = if video_announced && rtx_ssrc != 0 && video.is_some() && encryption.is_some() && udp.is_some() {
+            bwe.padding_at(Instant::now())
+        } else {
+            None
+        };
         tokio::select! {
+            _ = async {
+                match padding_at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let (Some(crypto), Some(socket)) = (encryption.as_mut(), udp.as_ref()) else { continue };
+                let now = Instant::now();
+                let (count, kind) = bwe.padding_due(now);
+                for _ in 0..count {
+                    let header = crate::video::padding_header(rtx_sequence, video_timestamp, rtx_ssrc);
+                    rtx_sequence = rtx_sequence.wrapping_add(1);
+                    let extensions = bwe.send(now, crate::bwe::PADDING_WIRE, kind);
+                    let sealed = crypto.seal_video(&header, extensions, &[], crate::bwe::PADDING)?;
+                    udp_failures.send(socket, &sealed, "Camera padding failed")?;
+                }
+            }
             _ = tokio::time::sleep_until(outgoing.deadline), if !outgoing.is_empty() || history.has_pending() => {
                 let (Some(crypto), Some(socket)) = (encryption.as_mut(), udp.as_ref()) else {
                     outgoing.clear();
@@ -919,21 +950,22 @@ pub(crate) async fn run(
                 };
                 let now = Instant::now();
                 if history.has_pending()
-                    && outgoing.allow_repair(now, rate.target)
+                    && outgoing.allow_repair(now, bwe.target)
                     && let Some(packet) = history.repair(rtx_ssrc, &mut rtx_sequence, now)
                 {
                     // The original DAVE ciphertext is reused; the transport nonce is always fresh.
-                    let sealed = crypto.seal(&packet.header, &packet.payload)?;
+                    let extensions = bwe.send(now, crate::video::WIRE_OVERHEAD + packet.payload.len(), crate::bwe::Kind::Repair);
+                    let sealed = crypto.seal_video(&packet.header, extensions, &packet.payload, 0)?;
                     udp_failures.send(socket, &sealed, "Camera retransmission failed")?;
                     if let Some(video) = &video {
                         video.stats.bytes(sealed.len());
                     }
                 }
-                let target = rate.target;
+                let target = bwe.target;
                 for packet in outgoing.next_batch(now, target) {
-                    let sealed = crypto.seal(&packet.header, &packet.payload)?;
+                    let extensions = bwe.send(now, crate::video::WIRE_OVERHEAD + packet.payload.len(), crate::bwe::Kind::Media);
+                    let sealed = crypto.seal_video(&packet.header, extensions, &packet.payload, 0)?;
                     udp_failures.send(socket, &sealed, "Camera UDP send failed")?;
-                    rate.sent(sealed.len());
                     if let Some(video) = &video {
                         video.stats.bytes(sealed.len());
                     }
@@ -972,6 +1004,7 @@ pub(crate) async fn run(
                 let normalized = crate::video_sps::normalize(&frame.data)?;
                 let encrypted = dave.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &normalized).map_err(|_| "DAVE H264 encryption failed")?;
                 let packets = crate::video::packetize(&encrypted, &mut video_sequence, frame.timestamp, video_ssrc)?;
+                video_timestamp = frame.timestamp;
                 outgoing.queue(packets, Instant::now());
                 outgoing_keyframe = frame.keyframe;
                 source.stats.frame();
@@ -1001,7 +1034,7 @@ pub(crate) async fn run(
                             && let Some(source) = &video
                             && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc)
                         {
-                            camera_feedback(feedback, source, &mut rate, &mut history, rtx_ssrc, &mut next_keyframe);
+                            camera_feedback(feedback, source, &mut bwe, &mut history, rtx_ssrc, &mut next_keyframe);
                             continue;
                         }
                         let arrivals = receivers.has_sources().then_some(&mut transport_feedback);
@@ -1149,8 +1182,8 @@ pub(crate) async fn run(
                     withdraw = true;
                     video = next;
                     if let Some(source) = &video {
-                        rate = crate::video::Rate::new(source.settings.bit_rate(), now);
-                        source.bitrate.store(rate.target, Atomic::Release);
+                        bwe = crate::bwe::Estimator::camera(source.settings.bit_rate(), now);
+                        source.bitrate.store(bwe.target, Atomic::Release);
                     }
                 }
                 if withdraw {
@@ -1165,8 +1198,9 @@ pub(crate) async fn run(
                 }
                 let video_secure = enabled && video_ssrc != 0 && dave.session.is_ready() && !dave.transitioning();
                 if let Some(source) = &mut video {
-                    if video_secure && let Some(target) = rate.tick(now) {
-                        source.bitrate.store(target, Atomic::Release);
+                    if video_secure {
+                        bwe.tick(now);
+                        source.bitrate.store(bwe.target, Atomic::Release);
                     }
                     if video_secure && !video_announced {
                         invalidate_camera(source);
@@ -1344,7 +1378,7 @@ pub(crate) async fn run(
                     && let Some(source) = &video
                     && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc)
                 {
-                    camera_feedback(feedback, source, &mut rate, &mut history, rtx_ssrc, &mut next_keyframe);
+                    camera_feedback(feedback, source, &mut bwe, &mut history, rtx_ssrc, &mut next_keyframe);
                     continue;
                 }
                 let deafened = controls.borrow().deafened;

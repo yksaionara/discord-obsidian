@@ -73,10 +73,18 @@ graphics adapter drawing it, as the earlier Discord Obsidian did, so windows in 
 show. A game shared while minimized is sent at its screen's size and appears once it's back
 in front. Both ask Direct3D for the highest GPU priority, so a game using the whole GPU doesn't
 hold the share's copies back.
-A stream's bitrate follows packet loss, as the earlier Discord Obsidian's did: it starts at
-4 Mbit/s and climbs to Discord's own ceiling (9 Mbit/s above 720p or 30 fps, 3.5 Mbit/s
-otherwise) unless packets go missing, 1.5x a second until the first loss (so a busy picture
-reaches the ceiling in about two seconds, as Discord's client does) and 8% a second after.
+A stream's bitrate is estimated the way Discord's client estimates it (libwebrtc's GoogCC,
+with the settings its own log shows; `crates/voice/src/bwe.rs`). Every video packet carries
+Discord's header extensions (send time, a transport-wide sequence number, and that it's a
+screen share), and Discord's server reports when each arrived. The share starts at
+600 kbit/s, probes with short bursts of padding at 2.1 and 4.2 Mbit/s (and higher while they
+succeed), and then follows the delay: when packets start arriving later than they were sent
+it backs off to 0.85 of what got through, before anything is lost. Loss over 10% halves the
+fraction lost off it, as before. It stays between 500 kbit/s (padding fills up to that while
+the picture is calm, so the server keeps reporting) and Discord's own ceiling (9 Mbit/s above
+720p or 30 fps, 3.5 Mbit/s otherwise). A server that sends no arrival reports leaves loss
+alone in charge, climbing 1.5x a second until the first loss. A camera in a call is
+estimated the same way, from 150 kbit/s and without padding to a minimum.
 Each picture gets at least 0.05 bits a pixel: a frame rate the ceiling can't feed that well
 (240 fps of 1080p at 9 Mbit/s leaves 0.02, a smeared, blocky picture) runs at the highest one
 it can instead, never below 60 (Discord's own 1440p and 4K run at 60 on the same ceiling), so

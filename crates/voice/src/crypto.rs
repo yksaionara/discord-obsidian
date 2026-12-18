@@ -80,6 +80,8 @@ pub(crate) struct Feedback {
     /// received, extended.
     pub totals: Option<(u32, u32)>,
     pub bitrate: Option<u32>,
+    /// Transport-wide feedback: when the server received each packet (bwe.rs).
+    pub arrivals: Vec<crate::bwe::Arrivals>,
 }
 impl Encryption {
     pub fn new(key: &[u8; 32]) -> Self {
@@ -110,6 +112,49 @@ impl Encryption {
         payload.extend([0x90, 0x04, 0, 0]);
         payload.extend_from_slice(frame);
         self.seal_packet(&extended, &payload)
+    }
+    /// Seal one outgoing video, retransmission or padding packet with the header extensions
+    /// Discord's client writes on its video, in the RFC 8285 one-byte form and the numbering
+    /// it registers for the stream: 3 abs-send-time and 5 the transport-wide sequence number
+    /// on every packet, and 7 video-content-type (1, screenshare) on a picture's last packet
+    /// (the marker). As on receive, the header and the extension preamble are authenticated
+    /// in clear, and the extension body is encrypted with the payload. `padding` bytes of RTP
+    /// padding follow the payload (a padding-only packet has no payload).
+    pub fn seal_video(
+        &mut self,
+        header: &[u8; 12],
+        extensions: crate::bwe::Extensions,
+        payload: &[u8],
+        padding: u8,
+    ) -> Result<Vec<u8>, &'static str> {
+        if payload.len() > MAX_PACKET - 64 {
+            return Err("Stream video packet exceeds transport limit");
+        }
+        let marker = header[1] & 0x80 != 0;
+        let mut body = [0u8; 12];
+        let send_time = extensions.send_time.to_be_bytes();
+        body[..4].copy_from_slice(&[0x32, send_time[1], send_time[2], send_time[3]]);
+        let transport = extensions.transport.to_be_bytes();
+        body[4..7].copy_from_slice(&[0x51, transport[0], transport[1]]);
+        let used: usize = if marker {
+            body[7..9].copy_from_slice(&[0x70, 0x01]);
+            9
+        } else {
+            7
+        };
+        let words = used.div_ceil(4);
+        let mut extended = [0u8; 16];
+        extended[..12].copy_from_slice(header);
+        extended[0] |= 0x10 | if padding > 0 { 0x20 } else { 0 };
+        extended[12..].copy_from_slice(&[0xbe, 0xde, 0, words as u8]);
+        let mut plain = Vec::with_capacity(words * 4 + payload.len() + usize::from(padding));
+        plain.extend_from_slice(&body[..words * 4]);
+        plain.extend_from_slice(payload);
+        if padding > 0 {
+            plain.resize(plain.len() + usize::from(padding) - 1, 0);
+            plain.push(padding);
+        }
+        self.seal_packet(&extended, &plain)
     }
     /// Encrypt one RTCP packet: the eight-byte header stays clear as associated data, the
     /// rest is sealed and the four-byte nonce trails, as in the `rtpsize` RTP framing.
@@ -256,6 +301,15 @@ impl Encryption {
                             {
                                 feedback.bitrate =
                                     Some(feedback.bitrate.map_or(bitrate, |old| old.min(bitrate)));
+                            }
+                        }
+                        // Transport-wide feedback covers every packet on the transport,
+                        // whatever media SSRC it names; a malformed one is skipped alone.
+                        (205, 15) => {
+                            if let Some(arrivals) = crate::bwe::parse_arrivals(&content[12..]) {
+                                if feedback.arrivals.len() < 16 {
+                                    feedback.arrivals.push(arrivals);
+                                }
                             }
                         }
                         _ => {}
@@ -1131,6 +1185,41 @@ mod tests {
                 .seal_soundshare(&header, &vec![0; MAX_PACKET])
                 .is_err()
         );
+    }
+    /// Video carries Discord's extensions (abs-send-time 3, transport-wide sequence 5, and
+    /// video-content-type 7 on a picture's last packet), which a viewer reads back; padding
+    /// packets for probes carry only padding.
+    #[test]
+    fn video_extensions_and_padding_read_back() {
+        let mut crypto = Encryption::new(&[7; 32]);
+        let extensions = crate::bwe::Extensions { transport: 0xabcd, send_time: 0x123456 };
+        let header = [0x80, 0x80 | H264_PAYLOAD_TYPE, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9];
+        let packet = crypto.seal_video(&header, extensions, b"picture", 0).unwrap();
+        assert_eq!(packet[0], 0x90);
+        assert_eq!(&packet[12..16], &[0xbe, 0xde, 0, 3]);
+        let mut nonce = [0; 24];
+        nonce[..4].copy_from_slice(&packet[packet.len() - 4..]);
+        let clear = crypto
+            .cipher
+            .decrypt(XNonce::from_slice(&nonce), Payload { aad: &packet[..16], msg: &packet[16..packet.len() - 4] })
+            .unwrap();
+        assert_eq!(&clear[..12], &[0x32, 0x12, 0x34, 0x56, 0x51, 0xab, 0xcd, 0x70, 0x01, 0, 0, 0]);
+        let rtp = crypto.open(&packet).unwrap();
+        assert_eq!((rtp.transport_sequence, rtp.marker, rtp.payload.as_slice()), (Some(0xabcd), true, &b"picture"[..]));
+        // Not the last packet: two elements in two words.
+        let mut middle = header;
+        middle[1] = H264_PAYLOAD_TYPE;
+        let packet = crypto.seal_video(&middle, extensions, b"part", 0).unwrap();
+        assert_eq!(&packet[12..16], &[0xbe, 0xde, 0, 2]);
+        assert_eq!(crypto.open(&packet).unwrap().payload, b"part");
+        // A probe: padding only, on the retransmission SSRC, 255 bytes.
+        let padding = crate::video::padding_header(7, 1, 10);
+        let packet = crypto.seal_video(&padding, extensions, &[], 255).unwrap();
+        assert_eq!(packet[0], 0xb0);
+        // (The wire size counts room for three extension words; padding uses two.)
+        assert_eq!(packet.len(), crate::bwe::PADDING_WIRE - 4);
+        let rtp = crypto.open(&packet).unwrap();
+        assert_eq!((rtp.payload_type, rtp.transport_sequence, rtp.payload.len()), (RTX_PAYLOAD_TYPE, Some(0xabcd), 0));
     }
     #[test]
     fn sole_member_departure_waiting_and_group_membership() {
