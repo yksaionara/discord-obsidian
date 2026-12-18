@@ -4417,8 +4417,6 @@
   "ex. {channelName}": "जैसे कि {channelName}",
   "ex. {username}": "जैसे कि {username}",
   "for \"{query}\"": "\"{query}\" के लिए",
-  "for {hours}h {minutes}m": "{hours} घंटे {minutes} मिनट के लिए",
-  "for {minutes}m": "{minutes} मिनट के लिए",
   "forum channel": "फोरम चैनल",
   "from {name}": "{name} से",
   "gave 1 boost.": "1 बूस्ट दिया.",
@@ -4723,5 +4721,8 @@
   "Show Participants": "प्रतिभागियों को दिखाएँ",
   "Hide Participants": "प्रतिभागियों को छिपाएँ",
   "Watch Alongside": "साथ में देखें",
-  "We've paused this preview to save your resources.": "आपके संसाधन बचाने के लिए हमने यह प्रीव्यू रोक दिया है।"
+  "We've paused this preview to save your resources.": "आपके संसाधन बचाने के लिए हमने यह प्रीव्यू रोक दिया है।",
+  "{count} of {max}": "{max} में से {count}",
+  "Streaming Now": "अभी स्ट्रीम हो रहा है",
+  "Stream just started. Get in here!": "स्ट्रीम बस शुरु ही हुई है. यहां पर पाएं!"
 }

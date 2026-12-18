@@ -4375,8 +4375,6 @@
   "ex. True": "f.eks. sandt",
   "ex. {channelName}": "f.eks. {channelName}",
   "ex. {username}": "f.eks. {username}",
-  "for {hours}h {minutes}m": "i {hours} t {minutes} min",
-  "for {minutes}m": "i {minutes} min",
   "forum channel": "Forumkanal",
   "from {name}": "fra {name}",
   "gave 1 boost.": "gav 1 boost.",
@@ -4676,5 +4674,8 @@
   "Show Participants": "Vis deltagere",
   "Hide Participants": "Skjul deltagere",
   "Watch Alongside": "Se samtidig",
-  "We've paused this preview to save your resources.": "Vi har sat denne forhåndsvisning på pause for at spare dine ressourcer."
+  "We've paused this preview to save your resources.": "Vi har sat denne forhåndsvisning på pause for at spare dine ressourcer.",
+  "{count} of {max}": "{count} af {max}",
+  "Streaming Now": "Streamer nu",
+  "Stream just started. Get in here!": "Stream er netop begyndt. Kom herind!"
 }

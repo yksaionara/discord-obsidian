@@ -821,7 +821,8 @@ impl RustCord {
         // (So do the popups of Settings → Profiles, and the invite window.)
         let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some();
         // (And the soundboard picker Entrance Sounds opens.)
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open();
+        // (And "Briefly leave voice?" when restarting into an update from About.)
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || self.update_confirm;
         let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
@@ -836,7 +837,9 @@ impl RustCord {
         let search_id = egui::Id::new("settings_search");
         let active_id = egui::Id::new("settings_section_active");
         // Clicking off the window (on the dimmed app) closes it.
-        close |= !dialog && super::pressed_outside(ctx, modal);
+        // (A click on the "Update Ready!" card over it is the card's.)
+        let on_card = ctx.input(|i| i.pointer.interact_pos()).and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.id == egui::Id::new("update_ready"));
+        close |= !dialog && !on_card && super::pressed_outside(ctx, modal);
         egui::Area::new(egui::Id::new("settings_window")).order(Order::Foreground).fixed_pos(modal.min).show(ctx, |ui| {
             // (Not while a popup is open: egui's colour pickers are layers of
             // their own, and raising the window every frame buried them.

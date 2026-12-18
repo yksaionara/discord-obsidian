@@ -4411,8 +4411,6 @@
   "ex. {channelName}": "pl. {channelName}",
   "ex. {username}": "pl. {username}",
   "for \"{query}\"": "„{query}” keresésre",
-  "for {hours}h {minutes}m": "{hours} óra {minutes} percig",
-  "for {minutes}m": "{minutes} percig",
   "forum channel": "Fórumcsatorna",
   "from {name}": "innen: {name}",
   "gave 1 boost.": "1 gyorsítást adott.",
@@ -4719,5 +4717,8 @@
   "Show Participants": "Résztvevők megjelenítése",
   "Hide Participants": "Résztvevők elrejtése",
   "Watch Alongside": "Egyszerre nézés",
-  "We've paused this preview to save your resources.": "Szüneteltettük ezt az előnézetet, hogy kíméljük az erőforrásaidat."
+  "We've paused this preview to save your resources.": "Szüneteltettük ezt az előnézetet, hogy kíméljük az erőforrásaidat.",
+  "{count} of {max}": "{count}/{max}",
+  "Streaming Now": "Aktuális közvetítés",
+  "Stream just started. Get in here!": "A közvetítés most indult. Csatlakozz!"
 }

@@ -4406,8 +4406,6 @@
   "ex. {channelName}": "örn. {channelName}",
   "ex. {username}": "örn. {username}",
   "for \"{query}\"": "\"{query}\" için",
-  "for {hours}h {minutes}m": "{hours} sa {minutes} dk boyunca",
-  "for {minutes}m": "{minutes} dk boyunca",
   "forum channel": "Forum Kanalı",
   "from {name}": "{name} paketinden",
   "gave 1 boost.": "1 Takviye verdi.",
@@ -4714,5 +4712,8 @@
   "Show Participants": "Katılımcıları Göster",
   "Hide Participants": "Katılımcıları Gizle",
   "Watch Alongside": "Aynı Anda İzle",
-  "We've paused this preview to save your resources.": "Kaynaklarını korumak için bu önizlemeyi duraklattık."
+  "We've paused this preview to save your resources.": "Kaynaklarını korumak için bu önizlemeyi duraklattık.",
+  "{count} of {max}": "{count}/{max}",
+  "Streaming Now": "Şimdi Yayın Yapıyor",
+  "Stream just started. Get in here!": "Yayın yeni başladı. Buraya gel!"
 }

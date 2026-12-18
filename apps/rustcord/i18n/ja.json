@@ -4418,8 +4418,6 @@
   "ex. {channelName}": "例：{channelName}",
   "ex. {username}": "例：{username}",
   "for \"{query}\"": "「{query}」の結果",
-  "for {hours}h {minutes}m": "{hours}時間{minutes}分",
-  "for {minutes}m": "{minutes}分",
   "forum channel": "フォーラムチャンネル",
   "from {name}": "{name}より",
   "gave 1 boost.": "がブースト1回分を提供しました。",
@@ -4725,5 +4723,8 @@
   "Show Participants": "参加者を表示",
   "Hide Participants": "参加者を非表示",
   "Watch Alongside": "同時に視聴",
-  "We've paused this preview to save your resources.": "リソースを節約するため、このプレビューを一時停止しました。"
+  "We've paused this preview to save your resources.": "リソースを節約するため、このプレビューを一時停止しました。",
+  "{count} of {max}": "{count}／{max}",
+  "Streaming Now": "配信中",
+  "Stream just started. Get in here!": "配信が開始されました。見に行きましょう！"
 }

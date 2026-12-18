@@ -250,6 +250,10 @@ fn ready(user: Value) -> Value {
 fn command(cmd: &str, payload: &Value, nonce: Value, socket: u64, client_id: &str, on_event: &impl Fn(RpcEvent)) -> Value {
     match cmd {
         "SET_ACTIVITY" => {
+            if let Err((code, message)) = check(&payload["args"]) {
+                log::info!("rpc: application {client_id}'s activity refused ({message})");
+                return json!({ "cmd": cmd, "evt": "ERROR", "data": { "code": code, "message": message }, "nonce": nonce });
+            }
             let activity = payload["args"]["activity"].clone();
             let activity = (activity.is_object()).then_some(activity);
             on_event(RpcEvent::Activity { socket, client_id: client_id.to_string(), activity: activity.clone() });
@@ -265,40 +269,194 @@ fn command(cmd: &str, payload: &Value, nonce: Value, socket: u64, client_id: &st
     }
 }
 
-/// Activity types a game may set: Playing, Listening, Watching, Competing.
+/// Activity types a game may set: Playing (the default), Listening, Watching, Competing.
 fn activity_type(a: &Value) -> u64 {
-    match a["type"].as_u64() {
-        Some(t @ (0 | 2 | 3 | 5)) => t,
-        _ => 0,
-    }
+    a["type"].as_u64().unwrap_or(0)
 }
 
-/// The two asset fields that name a picture (the rest are texts and links).
-const IMAGE_KEYS: [&str; 2] = ["large_image", "small_image"];
+/// Discord's RPC error for a payload that fails its schema, and for secrets it won't take.
+const INVALID_PAYLOAD: u64 = 4000;
+const INVALID_COMMAND: u64 = 4002;
+const INVALID_ACTIVITY_SECRET: u64 = 5005;
 
-/// Turn an RPC activity into a gateway one: the application's name and ID,
-/// timestamps in milliseconds, buttons as labels + `metadata.button_urls`,
-/// and its pictures the way the gateway wants them. A game names a picture
-/// by the *key* it was uploaded under ("map_forest") or by an image URL;
-/// presences carry the asset's ID or an `mp:` external-asset path. `assets`
-/// maps both: key → ID (this application's) and URL → `mp:…`. A picture
-/// that is in neither is left out, as Discord's client does.
-pub fn to_gateway(client_id: &str, name: &str, a: &Value, assets: &HashMap<String, String>) -> Value {
-    let mut out = json!({ "application_id": client_id, "name": name, "type": activity_type(a) });
-    for k in ["details", "state", "party", "secrets", "instance", "details_url", "state_url", "status_display_type"] {
+/// SET_ACTIVITY's arguments as Discord's client checks them (its RPC schema, then its
+/// handler): an activity that fails isn't shown, and the program is told why.
+fn check(args: &Value) -> Result<(), (u64, String)> {
+    let bad = |what: String| Err((INVALID_PAYLOAD, what));
+    // ("nonzero pid required": Discord asks it of every program on the pipe.)
+    match &args["pid"] {
+        Value::Null => return Err((INVALID_COMMAND, "nonzero pid required".into())),
+        p if p.as_f64().is_none_or(|p| p < 0.0) => return bad("pid must be a number of 0 or more".into()),
+        _ => {}
+    }
+    let a = &args["activity"];
+    if a.is_null() {
+        return Ok(());
+    }
+    if !a.is_object() {
+        return bad("activity must be an object".into());
+    }
+    // A string of `min..=max` characters (counted as JavaScript does), or a link.
+    let text = |v: &Value, path: &str, min: usize, max: usize| -> Result<(), (u64, String)> {
+        match v {
+            Value::Null => Ok(()),
+            Value::String(t) if (min..=max).contains(&t.encode_utf16().count()) => Ok(()),
+            Value::String(_) => bad(format!("{path} must be {min} to {max} characters")),
+            _ => bad(format!("{path} must be a string")),
+        }
+    };
+    let link = |v: &Value, path: &str, max: usize| -> Result<(), (u64, String)> {
+        text(v, path, 1, max)?;
+        match v.as_str() {
+            Some(u) if url::Url::parse(u).is_err() => bad(format!("{path} must be a valid uri")),
+            _ => Ok(()),
+        }
+    };
+    let object = |v: &Value, path: &str| -> Result<(), (u64, String)> {
+        if v.is_null() || v.is_object() { Ok(()) } else { bad(format!("{path} must be an object")) }
+    };
+    text(&a["name"], "name", 1, 128)?;
+    text(&a["state"], "state", 2, 128)?;
+    link(&a["state_url"], "state_url", 256)?;
+    text(&a["details"], "details", 2, 128)?;
+    link(&a["details_url"], "details_url", 256)?;
+    object(&a["timestamps"], "timestamps")?;
+    for k in ["start", "end"] {
+        match &a["timestamps"][k] {
+            Value::Null => {}
+            t if t.as_f64().is_some_and(|t| t >= 1.0) => {}
+            _ => return bad(format!("timestamps.{k} must be a number of 1 or more")),
+        }
+    }
+    let assets = &a["assets"];
+    object(assets, "assets")?;
+    for k in ["large_image", "small_image", "invite_cover_image"] {
+        text(&assets[k], &format!("assets.{k}"), 1, 300)?;
+    }
+    for k in ["large_text", "small_text"] {
+        text(&assets[k], &format!("assets.{k}"), 2, 128)?;
+    }
+    for k in ["large_url", "small_url"] {
+        link(&assets[k], &format!("assets.{k}"), 256)?;
+    }
+    let party = &a["party"];
+    object(party, "party")?;
+    text(&party["id"], "party.id", 2, 128)?;
+    match &party["size"] {
+        Value::Null => {}
+        Value::Array(n) if n.len() == 2 && n.iter().all(|n| n.as_f64().is_some_and(|n| n >= 0.0)) => {}
+        _ => return bad("party.size must be two numbers of 0 or more".into()),
+    }
+    if !matches!(party["privacy"].as_u64(), Some(0 | 1)) && !party["privacy"].is_null() {
+        return bad("party.privacy must be 0 or 1".into());
+    }
+    let secrets = &a["secrets"];
+    object(secrets, "secrets")?;
+    for k in ["match", "join", "spectate"] {
+        text(&secrets[k], &format!("secrets.{k}"), 2, 128)?;
+    }
+    match &a["buttons"] {
+        Value::Null => {}
+        Value::Array(list) if (1..=2).contains(&list.len()) => {
+            for (i, b) in list.iter().enumerate() {
+                object(b, &format!("buttons[{i}]"))?;
+                if b["label"].is_null() || b["url"].is_null() {
+                    return bad(format!("buttons[{i}] needs a label and a url"));
+                }
+                text(&b["label"], &format!("buttons[{i}].label"), 1, 32)?;
+                link(&b["url"], &format!("buttons[{i}].url"), 512)?;
+            }
+        }
+        _ => return bad("buttons must be a list of 1 or 2".into()),
+    }
+    if !a["instance"].is_null() && !a["instance"].is_boolean() {
+        return bad("instance must be a boolean".into());
+    }
+    if !a["type"].is_null() && !matches!(a["type"].as_u64(), Some(0 | 2 | 3 | 5)) {
+        return bad("type must be one of [0, 2, 3, 5]".into());
+    }
+    if !a["status_display_type"].is_null() && !matches!(a["status_display_type"].as_u64(), Some(0..=2)) {
+        return bad("status_display_type must be one of [0, 1, 2]".into());
+    }
+    // Then the handler's own rules for secrets.
+    if let Some(secrets) = secrets.as_object() {
+        let given: Vec<&str> = secrets.values().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect();
+        if party["id"].as_str().is_some_and(|id| given.contains(&id)) {
+            return Err((INVALID_ACTIVITY_SECRET, "secrets cannot match the party id".into()));
+        }
+        if given.iter().enumerate().any(|(i, s)| given[..i].contains(s)) {
+            return Err((INVALID_ACTIVITY_SECRET, "secrets must be unique".into()));
+        }
+        if !a["buttons"].is_null() {
+            return Err((INVALID_ACTIVITY_SECRET, "secrets cannot currently be sent with buttons".into()));
+        }
+    }
+    Ok(())
+}
+
+/// Your Activity Privacy settings for games' parties: "Allow friends to join my game" and
+/// "Allow voice channel participants to join my game".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JoinPrivacy {
+    pub friends: bool,
+    pub voice_channel: bool,
+}
+
+/// Activity flags (Discord's `ActivityFlags`).
+const INSTANCE: u64 = 1;
+const JOIN: u64 = 2;
+const PARTY_PRIVACY_FRIENDS: u64 = 64;
+const PARTY_PRIVACY_VOICE_CHANNEL: u64 = 128;
+
+/// The asset fields that name a picture (the rest are texts and links).
+const IMAGE_KEYS: [&str; 3] = ["large_image", "small_image", "invite_cover_image"];
+
+/// Turn an RPC activity (one [`check`] let through) into a gateway one, as Discord's
+/// client's SET_ACTIVITY handler does: the game's own name or else the application's, its
+/// ID, `platform` "desktop", flags for `instance`, a join secret and a public party (as your
+/// `join` settings allow) in place of `instance` and `party.privacy`, timestamps in
+/// milliseconds, buttons as labels + `metadata.button_urls` (`metadata` always there), and
+/// its pictures the way the gateway wants them. A game names a picture by the *key* it was
+/// uploaded under ("map_forest") or by an image URL; presences carry the asset's ID or an
+/// `mp:` external-asset path. `assets` maps both: key → ID (this application's) and URL →
+/// `mp:…`. A picture that is in neither is left out, as Discord's client does.
+pub fn to_gateway(client_id: &str, name: &str, a: &Value, assets: &HashMap<String, String>, join: JoinPrivacy) -> Value {
+    let name = a["name"].as_str().unwrap_or(name);
+    let mut out = json!({ "application_id": client_id, "name": name, "type": activity_type(a), "platform": "desktop" });
+    for k in ["details", "state", "party", "secrets", "details_url", "state_url", "status_display_type", "supported_platforms"] {
         if !a[k].is_null() {
             out[k] = a[k].clone();
         }
     }
-    if a["instance"].as_bool() == Some(true) {
-        out["flags"] = json!(1);
+    let public = out["party"]["privacy"].as_u64() == Some(1);
+    if let Some(party) = out["party"].as_object_mut() {
+        party.remove("privacy");
     }
+    let mut flags = 0;
+    if a["instance"].as_bool() == Some(true) {
+        flags |= INSTANCE;
+    }
+    if !a["secrets"]["join"].is_null() {
+        flags |= JOIN;
+    }
+    if public {
+        if join.friends {
+            flags |= PARTY_PRIVACY_FRIENDS;
+        }
+        if join.voice_channel {
+            flags |= PARTY_PRIVACY_VOICE_CHANNEL;
+        }
+    }
+    if flags > 0 {
+        out["flags"] = json!(flags);
+    }
+    // Seconds (as most games send) become milliseconds: Discord's test is a number with
+    // more than two digits fewer than the time now in milliseconds.
     let ms = |v: &Value| {
-        v.as_f64().map(|t| {
-            // Seconds (as most games send) or milliseconds.
-            let t = if t < 1e12 { t * 1000.0 } else { t };
-            json!(t.round() as i64)
-        })
+        let t = v.as_f64()?;
+        let digits = crate::app::now_ms().to_string().len();
+        let seconds = digits.saturating_sub(v.to_string().len()) > 2;
+        Some(if seconds { json!((t * 1000.0).floor() as i64) } else { v.clone() })
     };
     let mut ts = serde_json::Map::new();
     for k in ["start", "end"] {
@@ -314,7 +472,7 @@ pub fn to_gateway(client_id: &str, name: &str, a: &Value, assets: &HashMap<Strin
         for (k, v) in src {
             if !IMAGE_KEYS.contains(&k.as_str()) {
                 // Hover texts, and the links the pictures open.
-                if matches!(k.as_str(), "large_text" | "small_text" | "large_url" | "small_url") && v.is_string() {
+                if v.is_string() {
                     dst.insert(k.clone(), v.clone());
                 }
                 continue;
@@ -332,13 +490,10 @@ pub fn to_gateway(client_id: &str, name: &str, a: &Value, assets: &HashMap<Strin
             out["assets"] = Value::Object(dst);
         }
     }
-    if let Some(buttons) = a["buttons"].as_array().filter(|b| !b.is_empty()) {
-        let labels: Vec<Value> = buttons.iter().filter_map(|b| b["label"].as_str()).take(2).map(|s| json!(s)).collect();
-        let urls: Vec<Value> = buttons.iter().filter_map(|b| b["url"].as_str()).take(2).map(|s| json!(s)).collect();
-        if !labels.is_empty() && labels.len() == urls.len() {
-            out["buttons"] = Value::Array(labels);
-            out["metadata"] = json!({ "button_urls": urls });
-        }
+    out["metadata"] = json!({});
+    if let Some(buttons) = a["buttons"].as_array() {
+        out["buttons"] = buttons.iter().map(|b| b["label"].clone()).collect();
+        out["metadata"]["button_urls"] = buttons.iter().map(|b| b["url"].clone()).collect();
     }
     out
 }
@@ -461,7 +616,7 @@ mod tests {
     #[test]
     fn activities_convert_like_discords_client() {
         let a = json!({
-            "details": "Ranked", "state": "In queue", "type": 7,
+            "details": "Ranked", "state": "In queue",
             "timestamps": { "start": 1_700_000_000u64 },
             "assets": { "large_image": "map_icon", "small_image": "https://example.com/a.png", "large_text": "Map", "large_url": "https://example.com/map" },
             "buttons": [{ "label": "Watch", "url": "https://example.com/w" }],
@@ -470,24 +625,82 @@ mod tests {
         assert!(names_asset_keys(&a));
         let mut assets = asset_ids(&json!([{ "id": "555", "type": 1, "name": "map_icon" }, { "id": "556", "type": 1, "name": "other" }]));
         assets.insert("https://example.com/a.png".to_string(), "mp:external/abc".to_string());
-        let g = to_gateway("123", "Some Game", &a, &assets);
+        let join = JoinPrivacy { friends: true, voice_channel: true };
+        let g = to_gateway("123", "Some Game", &a, &assets, join);
         assert_eq!(g["name"], "Some Game");
         assert_eq!(g["application_id"], "123");
-        assert_eq!(g["type"], 0, "unknown types fall back to Playing");
+        assert_eq!(g["type"], 0, "Playing when none is given");
+        assert_eq!(g["platform"], "desktop");
+        assert!(g["instance"].is_null(), "instance becomes a flag");
         assert_eq!(g["timestamps"]["start"], 1_700_000_000_000i64);
         // The key becomes the asset's ID; the link stays a link.
         assert_eq!(g["assets"]["large_image"], "555");
         assert_eq!(g["assets"]["large_text"], "Map");
         assert_eq!(g["assets"]["large_url"], "https://example.com/map");
         // A key the application never uploaded is left out; IDs pass through.
-        let bare = to_gateway("123", "Some Game", &json!({ "assets": { "large_image": "nope", "small_image": "987654321" } }), &assets);
+        let bare = to_gateway("123", "Some Game", &json!({ "assets": { "large_image": "nope", "small_image": "987654321" } }), &assets, join);
         assert!(bare["assets"]["large_image"].is_null());
         assert_eq!(bare["assets"]["small_image"], "987654321");
+        assert_eq!(bare["metadata"], json!({}), "metadata goes out even without buttons");
         assert_eq!(g["assets"]["small_image"], "mp:external/abc");
         assert_eq!(g["buttons"], json!(["Watch"]));
         assert_eq!(g["metadata"]["button_urls"], json!(["https://example.com/w"]));
         assert_eq!(g["flags"], 1);
         assert_eq!(image_urls(&a), vec!["https://example.com/a.png".to_string()]);
+        // Milliseconds stay; the game's own name wins over the application's.
+        let named = to_gateway("123", "Some Game", &json!({ "name": "Mine", "timestamps": { "end": 1_700_000_000_123u64 } }), &assets, join);
+        assert_eq!(named["name"], "Mine");
+        assert_eq!(named["timestamps"]["end"], 1_700_000_000_123u64);
+    }
+
+    /// osu!lazer in a multiplayer room, as its own code builds the activity (party and a join
+    /// secret, no buttons): Discord's client sends the join flag, and the party-privacy
+    /// flags only for a public party, as your Activity Privacy settings allow.
+    #[test]
+    fn a_joinable_party_gets_discords_flags() {
+        let a = json!({
+            "state": "In a lobby", "details": "Room name",
+            "party": { "id": "room-1", "size": [3, 16], "privacy": 1 },
+            "secrets": { "join": "secret-1" },
+        });
+        assert_eq!(check(&json!({ "pid": 4, "activity": a })), Ok(()));
+        let all = to_gateway("1", "osu!", &a, &HashMap::new(), JoinPrivacy { friends: true, voice_channel: true });
+        assert_eq!(all["flags"], JOIN | PARTY_PRIVACY_FRIENDS | PARTY_PRIVACY_VOICE_CHANNEL);
+        assert_eq!(all["party"], json!({ "id": "room-1", "size": [3, 16] }), "privacy becomes flags");
+        let friends = to_gateway("1", "osu!", &a, &HashMap::new(), JoinPrivacy { friends: true, voice_channel: false });
+        assert_eq!(friends["flags"], JOIN | PARTY_PRIVACY_FRIENDS);
+        let mut private = a.clone();
+        private["party"]["privacy"] = json!(0);
+        assert_eq!(to_gateway("1", "osu!", &private, &HashMap::new(), JoinPrivacy { friends: true, voice_channel: true })["flags"], JOIN);
+    }
+
+    /// What Discord's client refuses, the program hears about and nobody sees.
+    #[test]
+    fn activities_discord_refuses_are_refused() {
+        let refused = |activity: Value| check(&json!({ "pid": 1, "activity": activity })).err().map(|e| e.0);
+        assert_eq!(check(&json!({ "activity": { "state": "hi" } })).unwrap_err().0, INVALID_COMMAND, "no pid");
+        assert_eq!(check(&json!({ "pid": 1, "activity": null })), Ok(()), "clearing");
+        assert_eq!(refused(json!({ "state": "x" })), Some(INVALID_PAYLOAD), "one character");
+        assert_eq!(refused(json!({ "details": "" })), Some(INVALID_PAYLOAD));
+        assert_eq!(refused(json!({ "state": "a".repeat(129) })), Some(INVALID_PAYLOAD));
+        assert_eq!(refused(json!({ "type": 7 })), Some(INVALID_PAYLOAD));
+        assert_eq!(refused(json!({ "type": 1 })), Some(INVALID_PAYLOAD), "Streaming isn't a game's");
+        assert_eq!(refused(json!({ "buttons": [{ "label": "Go", "url": "not a link" }] })), Some(INVALID_PAYLOAD));
+        assert_eq!(refused(json!({ "buttons": [{ "label": "", "url": "https://a.b" }] })), Some(INVALID_PAYLOAD));
+        assert_eq!(refused(json!({ "buttons": [1, 2, 3] })), Some(INVALID_PAYLOAD));
+        assert_eq!(refused(json!({ "party": { "size": [1] } })), Some(INVALID_PAYLOAD));
+        assert_eq!(refused(json!({ "assets": { "large_text": "M" } })), Some(INVALID_PAYLOAD));
+        assert_eq!(refused(json!({ "secrets": { "join": "abc" }, "buttons": [{ "label": "Go", "url": "https://a.b" }] })), Some(INVALID_ACTIVITY_SECRET));
+        assert_eq!(refused(json!({ "secrets": { "join": "abc", "match": "abc" } })), Some(INVALID_ACTIVITY_SECRET));
+        assert_eq!(refused(json!({ "party": { "id": "abc" }, "secrets": { "join": "abc" } })), Some(INVALID_ACTIVITY_SECRET));
+        // osu!lazer playing a beatmap alone, as it builds the activity.
+        let osu = json!({
+            "state": "Clicking circles", "details": "Camellia - Exit This Earth's Atomosphere [Evolution]",
+            "timestamps": { "start": 1_765_000_000u64 },
+            "assets": { "large_image": "osu_logo_lazer", "large_text": "someone (rank #12,345)", "small_image": "mode_0", "small_text": "osu!" },
+            "buttons": [{ "label": "View beatmap", "url": "https://osu.ppy.sh/beatmaps/123?mode=osu" }],
+        });
+        assert_eq!(refused(osu), None);
     }
 
     #[tokio::test]

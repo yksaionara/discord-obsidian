@@ -933,12 +933,20 @@ pub(crate) async fn run(
             } => {
                 let (Some(crypto), Some(socket)) = (encryption.as_mut(), udp.as_ref()) else { continue };
                 let now = Instant::now();
-                let (count, kind) = bwe.padding_due(now);
-                for _ in 0..count {
-                    let header = crate::video::padding_header(rtx_sequence, video_timestamp, rtx_ssrc, crate::crypto::RTX_PAYLOAD_TYPE);
-                    rtx_sequence = rtx_sequence.wrapping_add(1);
-                    let extensions = bwe.send(now, crate::bwe::PADDING_WIRE, kind);
-                    let sealed = crypto.seal_video(&header, extensions, &[], crate::bwe::PADDING)?;
+                let (budget, kind) = bwe.padding_due(now);
+                let mut sent = 0;
+                while sent < budget {
+                    // The latest video packet again (as Discord's client pads), else padding alone.
+                    let sealed = if let Some(packet) = history.padding(rtx_ssrc, &mut rtx_sequence, now) {
+                        let bytes = crate::video::WIRE_OVERHEAD + packet.payload.len();
+                        sent += bytes;
+                        crypto.seal_video(&packet.header, bwe.send(now, bytes, kind), &packet.payload, 0)?
+                    } else {
+                        let header = crate::video::padding_header(rtx_sequence, video_timestamp, rtx_ssrc, crate::crypto::RTX_PAYLOAD_TYPE);
+                        rtx_sequence = rtx_sequence.wrapping_add(1);
+                        sent += crate::bwe::PADDING_WIRE;
+                        crypto.seal_video(&header, bwe.send(now, crate::bwe::PADDING_WIRE, kind), &[], crate::bwe::PADDING)?
+                    };
                     udp_failures.send(socket, &sealed, "Camera padding failed")?;
                 }
             }

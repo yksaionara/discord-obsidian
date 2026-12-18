@@ -4418,8 +4418,6 @@
   "ex. {channelName}": "наприклад, {channelName}",
   "ex. {username}": "наприклад, {username}",
   "for \"{query}\"": "за запитом «{query}»",
-  "for {hours}h {minutes}m": "на {hours} год {minutes} хв",
-  "for {minutes}m": "на {minutes} хв",
   "forum channel": "Форум каналу",
   "from {name}": "від {name}",
   "gave 1 boost.": "надає 1 буст.",
@@ -4727,5 +4725,8 @@
   "Show Participants": "Показати учасників",
   "Hide Participants": "Сховати учасників",
   "Watch Alongside": "Дивитися одночасно",
-  "We've paused this preview to save your resources.": "Ми призупинили попередній перегляд, щоб заощадити ваші ресурси."
+  "We've paused this preview to save your resources.": "Ми призупинили попередній перегляд, щоб заощадити ваші ресурси.",
+  "{count} of {max}": "{count} із {max}",
+  "Streaming Now": "Транслює зараз",
+  "Stream just started. Get in here!": "Трансляція щойно розпочалася. Приєднуйся!"
 }

@@ -739,7 +739,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
 
 /// Discord's `--text-feedback-positive` (the speaker of a voice channel with
 /// a call going on): #7dcc94 in the dark themes, #01703b in the light one.
-fn text_positive(t: &Theme) -> Color32 {
+pub(crate) fn text_positive(t: &Theme) -> Color32 {
     if t.light {
         Color32::from_rgb(0x01, 0x70, 0x3b)
     } else {

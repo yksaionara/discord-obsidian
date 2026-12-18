@@ -4407,8 +4407,6 @@
   "ex. {channelName}": "např. {channelName}",
   "ex. {username}": "např. {username}",
   "for \"{query}\"": "pro „{query}“",
-  "for {hours}h {minutes}m": "po dobu {hours} h {minutes} min",
-  "for {minutes}m": "po dobu {minutes} min",
   "forum channel": "Kanál pro fórum",
   "from {name}": "z {name}",
   "gave 1 boost.": "dal/a 1 vylepšení.",
@@ -4711,5 +4709,8 @@
   "Show Participants": "Zobrazit účastníky",
   "Hide Participants": "Skrýt účastníky",
   "Watch Alongside": "Sledovat současně",
-  "We've paused this preview to save your resources.": "Tento náhled jsme pozastavili, abychom šetřili tvé prostředky."
+  "We've paused this preview to save your resources.": "Tento náhled jsme pozastavili, abychom šetřili tvé prostředky.",
+  "{count} of {max}": "{count} z {max}",
+  "Streaming Now": "Právě streamuje",
+  "Stream just started. Get in here!": "Stream právě začal! Rychle dovnitř!"
 }

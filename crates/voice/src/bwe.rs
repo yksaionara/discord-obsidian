@@ -15,19 +15,19 @@
 //!   (near the link's last known capacity, a packet's worth each round trip), holds, or
 //!   drops to 0.85 of the throughput the server confirmed. It never grows past one and a
 //!   half times that throughput plus 10 kbit/s, so a calm screen doesn't run it up.
-//! - Probes: padding sent in short clusters at a higher rate (3.5 and 7 times the start,
-//!   then twice what a successful probe measured, up to the share's cap; and every five
-//!   seconds while the encoder uses under 80% of what it has) shows what the path carries,
-//!   and the estimate jumps there.
+//! - Probes: short clusters sent at a higher rate (3.5 and 7 times the start, then twice
+//!   what a successful probe measured, up to the share's cap; and every five seconds while
+//!   the encoder uses under 80% of what it has) show what the path carries, and the
+//!   estimate jumps there. Like Discord's (its clusters grow by about 1160 bytes a packet),
+//!   each probe packet resends the latest video packet on the retransmission SSRC, with
+//!   padding-only packets when none was sent in the last second.
 //! - Loss: the server's receiver reports. Under 2% lost the loss limit grows 8% a second,
 //!   from 2% to 10% it holds, above 10% it drops by half the share lost.
 //!
-//! The share is sent at the lesser of those, between 500 kbit/s and its cap (a camera in a
-//! call: from 150 kbit/s, without padding to a minimum). Discord's
-//! server's REMB is logged, not followed: it reports what the server received rather than
-//! what the path carries, and following it held shares near 1.5 Mbit/s on paths that
-//! carried far more; delay and loss already cover what it would add. While the
-//! encoder sends under 500 kbit/s, padding makes up the rest, so the server keeps reporting.
+//! The share is sent at the least of those and Discord's server's REMB (the most the server
+//! takes for the share, as libwebrtc's receiver limit), between 500 kbit/s and its cap (a
+//! camera in a call: from 150 kbit/s, without padding to a minimum). While the encoder
+//! sends under 500 kbit/s, padding makes up the rest, so the server keeps reporting.
 //! A server that sends no arrival feedback leaves the loss limit alone, growing half again
 //! each second until loss is seen, as before transport feedback was used.
 use std::collections::VecDeque;
@@ -89,7 +89,7 @@ const LOG_EVERY: u32 = 10;
 pub(crate) enum Kind {
     Media,
     Repair,
-    /// Padding of probe cluster `id`.
+    /// A packet of probe cluster `id`.
     Probe(u32),
     Padding,
 }
@@ -579,7 +579,7 @@ impl Estimator {
                     c.sent_packets += 1;
                 }
             }
-            Kind::Padding => {}
+            Kind::Padding => self.padding_credit -= bytes as f64,
         }
         Extensions { transport: sequence as u16, send_time: abs_send_time(now) }
     }
@@ -740,13 +740,14 @@ impl Estimator {
         }
     }
 
-    /// Discord's server's REMB for the share (logged only).
+    /// Discord's server's REMB for the share: the most it is sent.
     pub fn remb(&mut self, bitrate: u32) {
         self.remb = Some(bitrate);
+        self.recompute();
     }
 
     fn recompute(&mut self) {
-        let target = self.loss.target.min(self.delay);
+        let target = self.loss.target.min(self.delay).min(self.remb.map_or(f64::INFINITY, f64::from));
         let floor = self.floor.min(self.maximum);
         self.target = (target.round() as u32).clamp(floor, self.maximum);
     }
@@ -847,13 +848,14 @@ impl Estimator {
         c.sent_bytes >= c.min_bytes && c.sent_packets >= PROBE_PACKETS
     }
 
-    /// The padding packets to send now, and of which probe cluster.
+    /// The bytes of padding to send now (whole packets, the last one may go over; none
+    /// while it's 0), and of which probe cluster. Each packet sent goes through [`Self::send`].
     pub fn padding_due(&mut self, now: Instant) -> (usize, Kind) {
         if let Some(c) = self.clusters.iter_mut().find(|c| c.started.is_some() && !Self::cluster_sent(c)) {
             let started = c.started.unwrap_or(now);
             let owed = now.saturating_duration_since(started).as_secs_f64() * f64::from(c.bitrate) / 8.0 - c.sent_bytes as f64;
-            let count = (owed / PADDING_WIRE as f64).ceil().clamp(1.0, 64.0) as usize;
-            return (count, Kind::Probe(c.id));
+            let bytes = owed.clamp(1.0, 64.0 * PADDING_WIRE as f64) as usize;
+            return (bytes, Kind::Probe(c.id));
         }
         if let Some(c) = self.clusters.iter_mut().find(|c| c.started.is_none()) {
             c.started = Some(now);
@@ -865,9 +867,10 @@ impl Estimator {
         self.padding_counted = now;
         self.padding_credit = (self.padding_credit + elapsed * gap / 8.0).min(4.0 * PADDING_WIRE as f64);
         self.padding_at = now + Duration::from_millis(10);
-        let count = (self.padding_credit / PADDING_WIRE as f64) as usize;
-        self.padding_credit -= (count * PADDING_WIRE) as f64;
-        (count, Kind::Padding)
+        // (What's sent comes off the credit in `send`; a resent packet larger than the
+        // credit leaves it below zero for a while.)
+        let bytes = if self.padding_credit >= PADDING_WIRE as f64 { self.padding_credit as usize } else { 0 };
+        (bytes, Kind::Padding)
     }
 }
 
@@ -977,10 +980,14 @@ mod tests {
             if let Some(at) = e.padding_at(now)
                 && at <= now
             {
-                let (count, kind) = e.padding_due(now);
-                for _ in 0..count {
-                    let ext = e.send(now, PADDING_WIRE, kind);
-                    pending.push((ext.transport, path.arrive(t, PADDING_WIRE)));
+                // (Resent video packets, as probes are, of the encoder's 1150 bytes.)
+                let size = 1150 + crate::video::WIRE_OVERHEAD;
+                let (budget, kind) = e.padding_due(now);
+                let mut sent = 0;
+                while sent < budget {
+                    let ext = e.send(now, size, kind);
+                    pending.push((ext.transport, path.arrive(t, size)));
+                    sent += size;
                 }
             }
             if t >= next_feedback {
@@ -1049,6 +1056,46 @@ mod tests {
         assert_eq!(e.target, 9_000_000);
     }
 
+    /// Discord's server's REMB caps the share, as it does Discord's client's: its log shows
+    /// the stream sent at the REMB's 6919584 bit/s while its own estimate was 10 Mbit/s.
+    #[test]
+    fn remb_caps_the_target() {
+        let mut path = Path { capacity: 50e6, queue_until: 0.0, base_delay: 0.02 };
+        let start = Instant::now();
+        let mut e = Estimator::new(9_000_000, start);
+        e.remb(4_200_000);
+        assert_eq!(e.target, START_BITRATE);
+        let mut now = start;
+        let mut sequence = Vec::new();
+        for second in 1..=12u64 {
+            for _ in 0..100 {
+                now += Duration::from_millis(10);
+                for _ in 0..(e.target / 800 / 1150).max(1) {
+                    let ext = e.send(now, 1150, Kind::Media);
+                    let t = now.saturating_duration_since(start).as_secs_f64();
+                    sequence.push((ext.transport, Some(path.arrive(t, 1150))));
+                }
+                if e.padding_at(now).is_some_and(|at| at <= now) {
+                    let (budget, kind) = e.padding_due(now);
+                    let mut sent = 0;
+                    while sent < budget {
+                        let ext = e.send(now, 1150, kind);
+                        let t = now.saturating_duration_since(start).as_secs_f64();
+                        sequence.push((ext.transport, Some(path.arrive(t, 1150))));
+                        sent += 1150;
+                    }
+                }
+                e.arrivals(&Arrivals { packets: std::mem::take(&mut sequence) }, now);
+            }
+            e.tick(now);
+            assert!(e.target <= 4_200_000, "second {second}: {}", e.target);
+        }
+        assert_eq!(e.target, 4_200_000);
+        e.remb(9_000_000);
+        e.tick(now + Duration::from_secs(1));
+        assert!(e.target > 4_200_000, "{}", e.target);
+    }
+
     /// Padding fills up to 500 kbit/s while the encoder sends little.
     #[test]
     fn padding_fills_to_the_minimum() {
@@ -1061,9 +1108,14 @@ mod tests {
         for _ in 0..100 {
             now += Duration::from_millis(10);
             if e.padding_at(now).is_some_and(|at| at <= now) {
-                let (count, kind) = e.padding_due(now);
+                let (budget, kind) = e.padding_due(now);
                 assert_eq!(kind, Kind::Padding);
-                bytes += count * PADDING_WIRE;
+                let mut sent = 0;
+                while sent < budget {
+                    e.send(now, PADDING_WIRE, kind);
+                    sent += PADDING_WIRE;
+                }
+                bytes += sent;
             }
         }
         let rate = bytes as f64 * 8.0;

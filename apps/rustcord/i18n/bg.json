@@ -4420,8 +4420,6 @@
   "ex. {channelName}": "напр. {channelName}",
   "ex. {username}": "напр. {username}",
   "for \"{query}\"": "за „{query}“",
-  "for {hours}h {minutes}m": "за {hours} ч {minutes} мин",
-  "for {minutes}m": "за {minutes} мин",
   "forum channel": "Форум на канала",
   "from {name}": "от {name}",
   "gave 1 boost.": "даде 1 усилване.",
@@ -4727,5 +4725,8 @@
   "Show Participants": "Покажи участниците",
   "Hide Participants": "Скрий участниците",
   "Watch Alongside": "Гледай едновременно",
-  "We've paused this preview to save your resources.": "Поставихме този преглед на пауза, за да пестим ресурсите ти."
+  "We've paused this preview to save your resources.": "Поставихме този преглед на пауза, за да пестим ресурсите ти.",
+  "{count} of {max}": "{count} от {max}",
+  "Streaming Now": "Стриймва сега",
+  "Stream just started. Get in here!": "Стриймът е започнал. Побързай!"
 }

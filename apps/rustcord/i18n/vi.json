@@ -4407,8 +4407,6 @@
   "ex. {channelName}": "ví dụ: {channelName}",
   "ex. {username}": "ví dụ: {username}",
   "for \"{query}\"": "cho \"{query}\"",
-  "for {hours}h {minutes}m": "trong {hours} giờ {minutes} phút",
-  "for {minutes}m": "trong {minutes} phút",
   "forum channel": "Kênh Diễn Đàn",
   "from {name}": "từ {name}",
   "gave 1 boost.": "đã cho 1 nâng cấp.",
@@ -4714,5 +4712,8 @@
   "Show Participants": "Hiện người tham gia",
   "Hide Participants": "Ẩn người tham gia",
   "Watch Alongside": "Xem cùng lúc",
-  "We've paused this preview to save your resources.": "Chúng tôi đã tạm dừng bản xem trước này để tiết kiệm tài nguyên của bạn."
+  "We've paused this preview to save your resources.": "Chúng tôi đã tạm dừng bản xem trước này để tiết kiệm tài nguyên của bạn.",
+  "{count} of {max}": "{count} / {max}",
+  "Streaming Now": "Đang Stream",
+  "Stream just started. Get in here!": "Stream vừa bắt đầu. Hãy vào đây!"
 }

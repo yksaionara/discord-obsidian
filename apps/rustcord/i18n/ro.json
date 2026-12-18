@@ -4384,8 +4384,6 @@
   "ex. {channelName}": "de ex. {channelName}",
   "ex. {username}": "de ex. {username}",
   "for \"{query}\"": "pentru „{query}”",
-  "for {hours}h {minutes}m": "timp de {hours} h {minutes} min",
-  "for {minutes}m": "timp de {minutes} min",
   "forum channel": "Canal forum",
   "from {name}": "din {name}",
   "gave 1 boost.": "a oferit 1 boost.",
@@ -4688,5 +4686,8 @@
   "Show Participants": "Arată participanții",
   "Hide Participants": "Ascunde participanții",
   "Watch Alongside": "Urmărește simultan",
-  "We've paused this preview to save your resources.": "Am pus pe pauză această previzualizare pentru a-ți economisi resursele."
+  "We've paused this preview to save your resources.": "Am pus pe pauză această previzualizare pentru a-ți economisi resursele.",
+  "{count} of {max}": "{count} din {max}",
+  "Streaming Now": "Face streaming acum",
+  "Stream just started. Get in here!": "Stream-ul tocmai a început. Hai și tu!"
 }

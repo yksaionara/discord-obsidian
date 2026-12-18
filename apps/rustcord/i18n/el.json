@@ -4405,8 +4405,6 @@
   "ex. {channelName}": "π.χ.: {channelName}",
   "ex. {username}": "π.χ.: {username}",
   "for \"{query}\"": "για «{query}»",
-  "for {hours}h {minutes}m": "για {hours} ώ. {minutes} λ.",
-  "for {minutes}m": "για {minutes} λ.",
   "forum channel": "Κανάλι Φόρουμ",
   "from {name}": "από {name}",
   "gave 1 boost.": "έδωσε 1 ενίσχυση.",
@@ -4712,5 +4710,8 @@
   "Show Participants": "Εμφάνιση συμμετεχόντων",
   "Hide Participants": "Απόκρυψη συμμετεχόντων",
   "Watch Alongside": "Παρακολούθηση ταυτόχρονα",
-  "We've paused this preview to save your resources.": "Θέσαμε σε παύση αυτήν την προεπισκόπηση για να εξοικονομήσουμε πόρους."
+  "We've paused this preview to save your resources.": "Θέσαμε σε παύση αυτήν την προεπισκόπηση για να εξοικονομήσουμε πόρους.",
+  "{count} of {max}": "{count} από {max}",
+  "Streaming Now": "Κάνει ζωντανή μετάδοση τώρα",
+  "Stream just started. Get in here!": "Η ζωντανή μετάδοση μόλις ξεκίνησε. Μπείτε μέσα!"
 }

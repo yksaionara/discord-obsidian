@@ -406,9 +406,10 @@ pub struct StreamControls {
 }
 
 /// Discord's controls over a watched stream under the pointer: a dark fade along the
-/// bottom of `over`, with Mute Stream and Full Screen at its right. Shown while the pointer
-/// is anywhere on the stream (buttons included); a stream that's only a still has none.
-pub fn stream_controls(ui: &mut Ui, over: Rect, id: egui::Id, muted: bool, fullscreen: bool) -> StreamControls {
+/// bottom of `over`, with Mute Stream and (`Some` whether it's on) Full Screen at its
+/// right. Shown while the pointer is anywhere on the stream (buttons included); a stream
+/// that's only a still has none.
+pub fn stream_controls(ui: &mut Ui, over: Rect, id: egui::Id, muted: bool, fullscreen: Option<bool>) -> StreamControls {
     let mut out = StreamControls::default();
     if !ui.rect_contains_pointer(over) || over.width() < 160.0 || over.height() < 90.0 {
         return out;
@@ -434,10 +435,13 @@ pub fn stream_controls(ui: &mut Ui, over: Rect, id: egui::Id, muted: bool, fulls
         ui.painter().text(b.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), Color32::WHITE);
         r.on_hover_text(crate::i18n::tr(tip)).clicked()
     };
-    let right = bar.right() - 10.0;
-    out.fullscreen = button(ui, right, "fullscreen", if fullscreen { EXIT_FULLSCREEN } else { FULLSCREEN }, if fullscreen { "Exit Full Screen" } else { "Full Screen" });
+    let mut right = bar.right() - 10.0;
+    if let Some(on) = fullscreen {
+        out.fullscreen = button(ui, right, "fullscreen", if on { EXIT_FULLSCREEN } else { FULLSCREEN }, if on { "Exit Full Screen" } else { "Full Screen" });
+        right -= 40.0;
+    }
     let mute_glyph = if muted { crate::style::icon::MUTE } else { crate::style::icon::SPEAK };
-    out.mute = button(ui, right - 40.0, "mute", mute_glyph, if muted { "Unmute Stream" } else { "Mute Stream" });
+    out.mute = button(ui, right, "mute", mute_glyph, if muted { "Unmute Stream" } else { "Mute Stream" });
     out
 }
 
@@ -1316,10 +1320,10 @@ impl RustCord {
                 out.close = r.on_hover_text(crate::i18n::tr("Stop Watching")).clicked();
             }
         }
-        // Double-click the picture, or its button: full screen, like Discord.
+        // Double-click the picture (or the call bar's button): full screen, like Discord.
         // Right-click: the stream's menu.
         let muted = self.watch_is_muted(streamer);
-        let controls = if tex.is_some() { stream_controls(ui, video, egui::Id::new(("watch_controls", streamer.0)), muted, false) } else { StreamControls::default() };
+        let controls = if tex.is_some() { stream_controls(ui, video, egui::Id::new(("watch_controls", streamer.0)), muted, None) } else { StreamControls::default() };
         out.double_clicked = resp.double_clicked() || controls.fullscreen;
         out.mute = controls.mute;
         if resp.secondary_clicked() {
@@ -1433,7 +1437,7 @@ impl RustCord {
             }
             if ui.rect_contains_pointer(r) && resting < CONTROLS_LINGER {
                 ui.painter().text(pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
-                let controls = stream_controls(ui, r, egui::Id::new("watch_fullscreen_controls"), muted, true);
+                let controls = stream_controls(ui, r, egui::Id::new("watch_fullscreen_controls"), muted, Some(true));
                 leave |= controls.fullscreen;
                 mute = controls.mute;
             }
@@ -1553,7 +1557,7 @@ impl RustCord {
                     ui.painter().rect_filled(x, 6.0, if xr.hovered() { LIVE_RED } else { Color32::from_black_alpha(120) });
                     ui.painter().text(x.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(11.0), Color32::WHITE);
                     stop = xr.on_hover_text(crate::i18n::tr("Stop Watching")).clicked();
-                    let controls = stream_controls(ui, rect, egui::Id::new("stream_popout_controls"), muted, false);
+                    let controls = stream_controls(ui, rect, egui::Id::new("stream_popout_controls"), muted, Some(false));
                     mute = controls.mute;
                     full = controls.fullscreen;
                 }
@@ -1673,9 +1677,19 @@ impl RustCord {
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let key = stream_key(guild, channel, streamer);
         let preview = self.stream_preview(&key);
-        let activity = self.stream_activity(streamer);
         let watching = self.watching.iter().any(|w| w.streamer == streamer);
+        let user = self.store.users.get(&streamer).cloned();
+        let name = user.as_ref().map(|u| self.store.name_in(guild, Some(channel), u)).unwrap_or_default();
+        let status = self.store.dot_status(streamer).to_string();
+        // What they're doing, as the activity card shows it: the picture, the name, the
+        // details and state, and the time since it began.
+        let doing = self.store.activities_of(streamer).iter().find(|a| a.kind != 4).cloned();
+        let icon = doing.as_ref().and_then(|a| a.large_image_url().or_else(|| a.application_id.and_then(|id| self.apps.get(&id)).and_then(|app| app.icon_url())));
+        if let Some(app) = doing.as_ref().and_then(|a| a.application_id).filter(|id| icon.is_none() && !self.apps.contains_key(id)) {
+            self.apps_wanted.borrow_mut().insert(app);
+        }
         let mut watch = false;
+        let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
         let area = egui::Area::new(egui::Id::new("stream_card")).order(Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
             Frame::none()
                 .fill(t.bg_floating)
@@ -1685,62 +1699,94 @@ impl RustCord {
                 .inner_margin(Margin::same(12.0))
                 .show(ui, |ui| {
                     ui.set_width(256.0);
+                    // Discord's header: who is streaming.
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Streaming Now").font(FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_secondary));
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (av, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                        crate::ui::paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(64)), &name);
+                        crate::ui::paint_status_dot(ui, av.right_bottom() - vec2(5.0, 5.0), 5.0, &status, t.bg_floating);
+                        ui.add(egui::Label::new(RichText::new(&name).font(bold(15.0)).color(t.header_primary)).truncate());
+                    });
+                    ui.add_space(10.0);
+                    let rule = ui.available_rect_before_wrap();
+                    ui.painter().hline(rule.left() - 12.0..=rule.right() + 12.0, rule.top(), Stroke::new(1.0_f32, t.border_subtle));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(crate::i18n::tr("Streaming Now")).size(13.0).color(t.text_muted));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (r, _) = ui.allocate_exact_size(vec2(40.0, 18.0), Sense::hover());
                             paint_live(ui.painter(), r.left_center(), 11.0);
                         });
                     });
                     ui.add_space(8.0);
-                    // The picture watches the stream too, like Discord's (#71).
+                    // The picture watches the stream too, like Discord's (#71). Before
+                    // Discord has a still of it: "Stream just started. Get in here!".
                     let (pic, pic_resp) = ui.allocate_exact_size(vec2(256.0, 144.0), if watching { Sense::hover() } else { Sense::click() });
                     watch |= pic_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                    ui.painter().rect_filled(pic, 8.0, Color32::BLACK);
                     match &preview {
-                        Some(u) => egui::Image::new(u.as_str()).rounding(Rounding::same(8.0)).paint_at(ui, pic),
+                        Some(u) => {
+                            ui.painter().rect_filled(pic, 8.0, Color32::BLACK);
+                            egui::Image::new(u.as_str()).rounding(Rounding::same(8.0)).paint_at(ui, pic);
+                        }
                         None => {
-                            ui.painter().text(pic.center(), Align2::CENTER_CENTER, SCREEN, icon_font(28.0), t.text_muted);
+                            ui.painter().rect_filled(pic, 8.0, overlay(0.08));
+                            let text = ui.painter().layout(crate::i18n::tr("Stream just started. Get in here!").to_string(), FontId::proportional(14.0), t.text_normal, pic.width() - 32.0);
+                            ui.painter().galley(pic.center() - text.size() / 2.0, text, t.text_normal);
                         }
                     }
-                    if let Some((verb, name, icon, start)) = &activity {
-                        ui.add_space(10.0);
+                    if let Some(a) = &doing {
+                        ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-                            match icon {
+                            let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                            match &icon {
                                 Some(u) => egui::Image::new(u.as_str()).rounding(Rounding::same(8.0)).paint_at(ui, r),
                                 None => {
                                     ui.painter().rect_filled(r, 8.0, overlay(0.16));
-                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::style::icon::GAME, icon_font(17.0), t.interactive_normal);
+                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::style::icon::GAME_CONTROLLER, icon_font(18.0), t.interactive_normal);
                                 }
                             }
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.add(egui::Label::new(RichText::new(name).font(FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary)).truncate());
-                                let sub = match start {
-                                    Some(s) => {
-                                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-                                        let secs = now.saturating_sub(*s) / 1000;
-                                        ui.ctx().request_repaint_after(Duration::from_secs(1));
-                                        format!("{} {}:{:02}:{:02}", crate::style::icon::GAME, secs / 3600, secs / 60 % 60, secs % 60)
-                                    }
-                                    None => verb.to_string(),
-                                };
-                                ui.label(RichText::new(sub).font(icon_font(12.5)).color(crate::voice_call::VOICE_GREEN));
+                                ui.add(egui::Label::new(RichText::new(&a.name).font(bold(14.0)).color(t.header_primary)).truncate());
+                                for line in [&a.details, &a.state].into_iter().flatten() {
+                                    ui.add(egui::Label::new(RichText::new(line).size(12.5).color(t.text_muted)).truncate());
+                                }
+                                if let Some(start) = a.timestamps.as_ref().and_then(|ts| ts.start).or(a.created_at) {
+                                    let now = crate::app::now_ms();
+                                    let end = a.timestamps.as_ref().and_then(|ts| ts.end);
+                                    let green = crate::ui::sidebar::text_positive(&t);
+                                    let glyph = match a.kind {
+                                        2 => crate::style::icon::MUSIC,
+                                        3 => crate::style::icon::TV,
+                                        _ => crate::style::icon::GAME_CONTROLLER,
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.label(RichText::new(glyph).font(icon_font(12.0)).color(green));
+                                        ui.label(RichText::new(crate::ui::profile::elapsed(end.map_or(now, |e| e.min(now)).saturating_sub(start))).size(12.0).color(green));
+                                    });
+                                    ui.ctx().request_repaint_after(Duration::from_millis(1000 - now % 1000));
+                                }
                             });
                         });
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
+                    // Discord's green Watch Stream; greyed while you watch it.
                     let label = crate::i18n::tr(if watching { "Watching Stream" } else { "Watch Stream" });
-                    let b = ui.add_enabled(
-                        !watching,
-                        egui::Button::new(RichText::new(format!("{SCREEN}  {label}")).font(icon_font(14.0)).color(Color32::WHITE))
-                            .fill(if watching { overlay(0.12) } else { t.accent })
-                            .rounding(8.0)
-                            .min_size(vec2(256.0, 36.0)),
-                    );
-                    watch |= b.clicked();
+                    let (b, resp) = ui.allocate_exact_size(vec2(256.0, 36.0), if watching { Sense::hover() } else { Sense::click() });
+                    let fill = match (watching, resp.hovered()) {
+                        (true, _) => overlay(0.12),
+                        (false, true) => Color32::from_rgb(0x1a, 0x65, 0x35),
+                        (false, false) => Color32::from_rgb(0x24, 0x80, 0x46),
+                    };
+                    ui.painter().rect_filled(b, 8.0, fill);
+                    let fg = if watching { t.text_muted } else { Color32::WHITE };
+                    let text = ui.painter().layout_no_wrap(label.to_string(), bold(14.0), fg);
+                    let x = b.center().x - (text.size().x + 24.0) / 2.0;
+                    ui.painter().text(pos2(x + 9.0, b.center().y), Align2::CENTER_CENTER, SCREEN, icon_font(17.0), fg);
+                    ui.painter().galley(pos2(x + 24.0, b.center().y - text.size().y / 2.0), text, fg);
+                    watch |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                 });
         });
         let shown = area.response.rect;

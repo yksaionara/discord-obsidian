@@ -636,6 +636,10 @@ pub struct RustCord {
     /// Games (applications) for Game Collection, and which are being fetched.
     pub apps: HashMap<Id, discord::model::AppInfo>,
     pub apps_wanted: std::cell::RefCell<HashSet<Id>>,
+    /// Links and game buttons clicked on activity cards this frame, and the button whose
+    /// link is being asked for (its request's tag, which button).
+    pub activity_links: std::cell::RefCell<Vec<crate::ui::profile::ActivityLink>>,
+    pub activity_button: Option<(String, usize)>,
     /// Profiles hovered this frame (fetched ahead of a click).
     pub profiles_wanted: std::cell::RefCell<Vec<(Id, Option<Id>)>>,
     /// Users whose badges (Discord's badge API) were asked for while drawing.
@@ -1111,6 +1115,8 @@ impl RustCord {
             follow: None,
             apps: HashMap::new(),
             apps_wanted: Default::default(),
+            activity_links: Default::default(),
+            activity_button: None,
             profiles_wanted: Default::default(),
             badges_wanted: Default::default(),
             badge_window: None,
@@ -3317,6 +3323,18 @@ impl RustCord {
                         p.opened_frame += 5;
                     }
                 }
+            }
+            return;
+        }
+        // `stream-card:<part of a username>`: the channel list's "Streaming Now" card for
+        // them, as if they streamed in a voice channel (it stays open).
+        if let Some(name) = dev.strip_prefix("stream-card:") {
+            let name = name.to_lowercase();
+            let user = self.store.users.values().find(|u| u.username.to_lowercase().contains(&name)).map(|u| u.id);
+            let channel = self.store.channels.values().find(|c| c.kind == discord::model::channel_kind::GUILD_VOICE).map(|c| c.id);
+            if let (Some(streamer), Some(channel)) = (user, channel) {
+                let at = Pos2::new(330.0, 120.0);
+                self.golive_ui.card = Some(crate::golive::StreamCard { streamer, channel, at, row: egui::Rect::from_min_size(at, egui::vec2(1.0, 1.0)), seen: 1e9, shown: None });
             }
             return;
         }
@@ -5970,6 +5988,7 @@ impl eframe::App for RustCord {
             self.want_profile(user, guild);
         }
         self.listen_along_tick();
+        self.activity_links_tick();
         self.voice_tick();
         self.last_call_tick();
         self.camera_tick();

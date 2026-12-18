@@ -23,8 +23,8 @@ pub(crate) const MAX_FRAGMENTS: usize = 2048;
 const MAX_DAVE_FRAME: usize = 2 * 1024 * 1024 + 64 * 1024;
 
 /// The RTP header of a padding packet on the retransmission SSRC (probes and the minimum
-/// send rate's fill; the padding bit is set where it is sealed), with the payload type of
-/// the codec's retransmissions.
+/// send rate's fill while no video packet is in [`History`] to resend; the padding bit is set
+/// where it is sealed), with the payload type of the codec's retransmissions.
 pub(crate) fn padding_header(sequence: u16, timestamp: u32, ssrc: u32, payload_type: u8) -> [u8; RTP_HEADER] {
     let mut header = [0u8; RTP_HEADER];
     header[0] = 0x80;
@@ -320,20 +320,36 @@ impl History {
             }
             sent.retries += 1;
             sent.last_retry = Some(now);
-            let mut header = sent.packet.header;
-            // Each codec's retransmissions use the payload type after its own (H.264 101 and
-            // 102, AV1 105 and 106).
-            header[1] = (header[1] & 0x80) | ((header[1] & 0x7f) + 1);
-            header[2..4].copy_from_slice(&sequence.to_be_bytes());
-            header[8..12].copy_from_slice(&ssrc.to_be_bytes());
-            *sequence = sequence.wrapping_add(1);
-            let mut payload = Vec::with_capacity(sent.packet.payload.len() + 2);
-            payload.extend_from_slice(&seq.to_be_bytes());
-            payload.extend_from_slice(&sent.packet.payload);
-            return Some(Packet { header, payload });
+            return Some(rtx(&sent.packet, ssrc, sequence));
         }
         None
     }
+    /// The latest packet sent, again on the retransmission SSRC, as a probe's or the minimum
+    /// send rate's padding (libwebrtc's payload padding, which Discord's client sends): a
+    /// receiver that has it already drops the copy. `None` with nothing sent in the last
+    /// [`HISTORY_AGE`]. Resends for NACKs are counted apart.
+    pub fn padding(&mut self, ssrc: u32, sequence: &mut u16, now: Instant) -> Option<Packet> {
+        self.expire(now);
+        if ssrc == 0 {
+            return None;
+        }
+        Some(rtx(&self.packets.back()?.packet, ssrc, sequence))
+    }
+}
+
+/// `packet` as RFC 4588 retransmission: on `ssrc` at the next of its `sequence` numbers,
+/// the original sequence number before the payload. Each codec's retransmissions use the
+/// payload type after its own (H.264 101 and 102, AV1 105 and 106).
+fn rtx(packet: &Packet, ssrc: u32, sequence: &mut u16) -> Packet {
+    let mut header = packet.header;
+    header[1] = (header[1] & 0x80) | ((header[1] & 0x7f) + 1);
+    header[2..4].copy_from_slice(&sequence.to_be_bytes());
+    header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+    *sequence = sequence.wrapping_add(1);
+    let mut payload = Vec::with_capacity(packet.payload.len() + 2);
+    payload.extend_from_slice(&packet.header[2..4]);
+    payload.extend_from_slice(&packet.payload);
+    Packet { header, payload }
 }
 
 /// Packetize an already DAVE-encrypted Annex-B H.264 frame as RFC 6184 NAL/FU-A RTP.
@@ -543,6 +559,31 @@ mod tests {
         history.clear();
         assert!(!history.request(&[4999], at(15_000)));
         assert!(history.request(&[5001], at(15_000)));
+    }
+
+    /// Padding resends the latest packet as RTX (original sequence number first, the
+    /// retransmission payload type) without using up its resends for NACKs, and there is
+    /// none once nothing was sent for a second.
+    #[test]
+    fn padding_resends_the_latest_packet_apart_from_nack_resends() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut history = History::default();
+        let mut rtx = 7u16;
+        history.remember(packet(1000), start);
+        history.remember(packet(1001), start);
+        for _ in 0..3 {
+            let copy = history.padding(42, &mut rtx, at(10)).unwrap();
+            assert_eq!(copy.payload[..2], 1001u16.to_be_bytes());
+            assert_eq!(copy.payload[2..], packet(1001).payload[..]);
+            assert_eq!(copy.header[1] & 0x7f, (packet(1001).header[1] & 0x7f) + 1);
+            assert_eq!(copy.header[8..12], 42u32.to_be_bytes());
+        }
+        assert_eq!(rtx, 10);
+        assert!(!history.request(&[1001], at(20)));
+        assert!(history.repair(42, &mut rtx, at(20)).is_some());
+        assert!(history.padding(0, &mut rtx, at(30)).is_none());
+        assert!(history.padding(42, &mut rtx, at(1000)).is_none());
     }
 
     /// The log's stream for ten seconds, as the stream's loop handles feedback: one viewer's

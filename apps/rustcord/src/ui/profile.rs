@@ -230,6 +230,87 @@ fn with_shadow(card: egui::Shape, rect: Rect) -> egui::Shape {
 }
 
 /// "01:06", like Discord's song timer (hours only when needed).
+/// Discord's party text after a game's state: "In a lobby (3 of 16)", "(3)" without a
+/// room size, the state alone without a size, nothing without either.
+fn party_line(state: Option<&str>, party: Option<&discord::model::ActivityParty>) -> Option<String> {
+    let party = party?;
+    let (count, max) = match party.size.as_deref() {
+        Some([count, max, ..]) => (Some(*count), Some(*max)),
+        _ => (None, None),
+    };
+    let size = match (count, max) {
+        (Some(c), Some(m)) if c > 0 && m > 0 => Some(crate::i18n::trf("{count} of {max}", &[("count", &c), ("max", &m)])),
+        (Some(c), _) if c > 0 => Some(c.to_string()),
+        _ => None,
+    };
+    match (state, size) {
+        (Some(s), Some(n)) => Some(format!("{s} ({n})")),
+        (Some(s), None) => Some(s.to_string()),
+        (None, n) => n,
+    }
+}
+
+/// The time an activity has been going, as Discord's badge shows it: "4:07", "1:04:07".
+pub(crate) fn elapsed(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Something clicked on an activity card, handled once the frame is drawn
+/// ([`RustCord::activity_links_tick`]): a link of the activity's own (its details, its
+/// state, its large picture's text), or one of a game's buttons, whose link Discord gives
+/// only on request.
+pub(crate) enum ActivityLink {
+    Url(String),
+    Button { user: Id, session: String, application: Option<Id>, index: usize },
+}
+
+impl RustCord {
+    /// Open what the activity cards had clicked: a site that isn't trusted asks first, as
+    /// Discord's "Leaving Discord" does for these. A button's links come from
+    /// `/users/{user}/sessions/{session}/activities/{application}/metadata`.
+    pub(crate) fn activity_links_tick(&mut self) {
+        let clicked = std::mem::take(&mut *self.activity_links.borrow_mut());
+        for link in clicked {
+            match link {
+                ActivityLink::Url(url) => self.open_activity_link(url),
+                ActivityLink::Button { user, session, application, index } => {
+                    let app = application.map_or_else(|| "0".to_string(), |a| a.to_string());
+                    let tag = format!("activity_metadata:{user}:{session}:{app}");
+                    self.api(&tag, reqwest::Method::GET, format!("/users/{user}/sessions/{session}/activities/{app}/metadata"), None);
+                    self.activity_button = Some((tag, index));
+                }
+            }
+        }
+        let Some((tag, index)) = self.activity_button.clone() else { return };
+        let Some(answer) = self.api_take(&tag) else { return };
+        self.activity_button = None;
+        match answer {
+            Ok(v) => match v["button_urls"][index].as_str() {
+                Some(url) => self.open_activity_link(url.to_string()),
+                None => log::info!("activity: no link for button {index}"),
+            },
+            Err(e) => log::warn!("activity: couldn't get a button's link: {e}"),
+        }
+    }
+
+    fn open_activity_link(&mut self, url: String) {
+        // (Discord opens only a link with a scheme and a host.)
+        if super::leaving::host(&url).is_none_or(|h| h.is_empty()) {
+            return;
+        }
+        if self.link_trusted(&url) {
+            self.ctx.open_url(egui::OpenUrl::new_tab(url));
+        } else {
+            self.ask_before_leaving(url);
+        }
+    }
+}
+
 fn clock(ms: u64) -> String {
     let s = ms / 1000;
     if s >= 3600 {
@@ -976,8 +1057,9 @@ impl RustCord {
     pub(crate) fn activity_card(&self, ui: &mut Ui, a: &discord::model::Activity, owner: Id, compact: bool) -> bool {
         let t = &self.theme;
         let mut listen = false;
-        // Just a name (a bot's "Watching ETH: $2,236"): one line, no empty art box.
-        let bare = a.large_image_url().is_none() && a.details.is_none() && a.state.is_none() && a.timestamps.as_ref().and_then(|ts| ts.start).is_none();
+        // Just a name (a bot's "Watching ETH: $2,236"): one line, no empty art box. A game
+        // has its icon and the time since it began, as on Discord.
+        let bare = a.large_image_url().is_none() && a.details.is_none() && a.state.is_none() && a.timestamps.as_ref().and_then(|ts| ts.start).is_none() && a.application_id.is_none();
         if bare {
             let text = match a.kind {
                 2 => crate::i18n::trf("Listening to {name}", &[("name", &a.name)]),
@@ -1064,20 +1146,79 @@ impl RustCord {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let title = if a.kind == 0 { a.name.clone() } else { a.details.clone().unwrap_or_else(|| a.name.clone()) };
-                    ui.add(egui::Label::new(bold(title).size(14.0).color(t.header_primary)).truncate());
+                    // Discord's lines. A game: its name, the details, and the state unless it
+                    // has a party (the state goes with the party's size below). Anything else:
+                    // the details (or the name), the state, and but for Watching the large
+                    // picture's text. Each opens its link, when the activity gives one.
+                    let line = |ui: &mut Ui, text: &str, url: Option<&str>, title: bool| {
+                        let rich = if title { bold(text).size(14.0).color(t.header_primary) } else { RichText::new(text).size(12.5).color(t.text_normal) };
+                        match url.filter(|u| !u.is_empty()) {
+                            Some(u) => {
+                                let r = ui.add(egui::Label::new(rich).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if r.hovered() {
+                                    ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0_f32, if title { t.header_primary } else { t.text_normal }));
+                                }
+                                if r.clicked() {
+                                    self.activity_links.borrow_mut().push(ActivityLink::Url(u.to_string()));
+                                }
+                            }
+                            None => drop(ui.add(egui::Label::new(rich).truncate())),
+                        }
+                    };
+                    let state = a.state.as_deref().map(|s| if spotify { s.replace(';', ",") } else { s.to_string() });
                     if a.kind == 0 {
+                        line(ui, &a.name, None, true);
                         if let Some(d) = &a.details {
-                            ui.add(egui::Label::new(RichText::new(d).size(12.5).color(t.text_normal)).truncate());
+                            line(ui, d, a.details_url.as_deref(), false);
+                        }
+                        if let (Some(s), None) = (&state, &a.party) {
+                            line(ui, s, a.state_url.as_deref(), false);
+                        }
+                    } else {
+                        match &a.details {
+                            Some(d) => line(ui, d, a.details_url.as_deref(), true),
+                            None => line(ui, &a.name, None, true),
+                        }
+                        if let Some(s) = &state {
+                            line(ui, s, a.state_url.as_deref(), false);
+                        }
+                        if a.kind != 3 {
+                            if let Some(text) = assets.and_then(|x| x.large_text.as_deref()) {
+                                line(ui, text, assets.and_then(|x| x.large_url.as_deref()), false);
+                            }
                         }
                     }
-                    if let Some(s) = &a.state {
-                        // Spotify separates artists with ';'.
-                        let s = if spotify { s.replace(';', ",") } else { s.clone() };
-                        ui.add(egui::Label::new(RichText::new(s).size(12.5).color(t.text_normal)).truncate());
+                    // Then Discord's badges: a game's party ("In a lobby (3 of 16)"), and the
+                    // time since it began in green, but for a song or show with an end, which
+                    // gets its progress bar instead.
+                    let badge = |ui: &mut Ui, glyph: &str, text: String, icon_color: Color32, color: Color32| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.label(RichText::new(glyph).font(icon_font(12.0)).color(icon_color));
+                            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).truncate());
+                        });
+                    };
+                    let bar = matches!(a.kind, 2 | 3) && span.is_some();
+                    if a.kind == 0 {
+                        if let Some(text) = party_line(state.as_deref(), a.party.as_ref()) {
+                            ui.add_space(2.0);
+                            badge(ui, icon::FRIENDS, text, t.interactive_normal, t.text_normal);
+                        }
                     }
-                    match span {
-                        Some((start, end)) => {
+                    let began = a.timestamps.as_ref().and_then(|ts| ts.start).or(a.created_at);
+                    if let (false, true, Some(start)) = (bar, matches!(a.kind, 0 | 2 | 3 | 5), began) {
+                        let end = a.timestamps.as_ref().and_then(|ts| ts.end);
+                        let glyph = match a.kind {
+                            2 => icon::MUSIC,
+                            3 => icon::TV,
+                            _ => icon::GAME_CONTROLLER,
+                        };
+                        let green = super::sidebar::text_positive(t);
+                        ui.add_space(2.0);
+                        badge(ui, glyph, elapsed(end.map_or(now, |e| e.min(now)).saturating_sub(start)), green, green);
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000 - now % 1000));
+                    }
+                    if let (true, Some((start, end))) = (bar, span) {
                             ui.add_space(6.0);
                             let total = end - start;
                             let done = now.saturating_sub(start).min(total);
@@ -1099,17 +1240,21 @@ impl RustCord {
                             }
                             // Tick on the next whole second only while a timer is on screen.
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000 - (now - start) % 1000));
-                        }
-                        None => {
-                            if let Some(start) = a.timestamps.as_ref().and_then(|ts| ts.start).filter(|s| now > *s) {
-                                let mins = (now - start) / 60_000;
-                                let text = if mins >= 60 { crate::i18n::trf("for {hours}h {minutes}m", &[("hours", &(mins / 60)), ("minutes", &(mins % 60))]) } else { crate::i18n::trf("for {minutes}m", &[("minutes", &mins.max(1))]) };
-                                ui.label(RichText::new(text).size(12.5).color(t.text_muted));
-                            }
-                        }
-                    }
+                                            }
                 });
             });
+            // The game's own buttons, for someone else's activity (Discord shows yours without).
+            if Some(owner) != self.store.me_id() {
+                for (index, label) in a.buttons.iter().take(2).enumerate() {
+                    ui.add_space(8.0);
+                    let b = ui.add_sized([ui.available_width(), 32.0], Button::new(RichText::new(label).size(14.0).color(t.header_primary)).fill(overlay(0.16)).rounding(8.0));
+                    if b.clicked() {
+                        if let Some(session) = &a.session_id {
+                            self.activity_links.borrow_mut().push(ActivityLink::Button { user: owner, session: session.clone(), application: a.application_id, index });
+                        }
+                    }
+                }
+            }
             if spotify && a.sync_id.is_some() && Some(owner) != self.store.me_id() {
                 ui.add_space(8.0);
                 let on = self.listen_along.as_ref().is_some_and(|(u, _)| *u == owner);

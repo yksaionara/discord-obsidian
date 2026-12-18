@@ -77,12 +77,14 @@ A stream's bitrate is estimated the way Discord's client estimates it (libwebrtc
 with the settings its own log shows; `crates/voice/src/bwe.rs`). Every video packet carries
 Discord's header extensions (send time, a transport-wide sequence number, and that it's a
 screen share), and Discord's server reports when each arrived. The share starts at
-600 kbit/s, probes with short bursts of padding at 2.1 and 4.2 Mbit/s (and higher while they
-succeed), and then follows the delay: when packets start arriving later than they were sent
+600 kbit/s, probes with short bursts at 2.1 and 4.2 Mbit/s (and higher while they succeed;
+each packet of a burst resends the latest video packet, as Discord's client's do), and then
+follows the delay: when packets start arriving later than they were sent
 it backs off to 0.85 of what got through, before anything is lost. Loss over 10% halves the
 fraction lost off it, as before. It stays between 500 kbit/s (padding fills up to that while
 the picture is calm, so the server keeps reporting) and Discord's own ceiling (9 Mbit/s above
-720p or 30 fps, 3.5 Mbit/s otherwise). A server that sends no arrival reports leaves loss
+720p or 30 fps, 3.5 Mbit/s otherwise), and never above the most Discord's server says it
+takes for the share (its REMB). A server that sends no arrival reports leaves loss
 alone in charge, climbing 1.5x a second until the first loss. A camera in a call is
 estimated the same way, from 150 kbit/s and without padding to a minimum.
 Each picture gets at least 0.05 bits a pixel: a frame rate the ceiling can't feed that well
@@ -387,7 +389,10 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
   programs with Discord's list of detectable games: by program name and, where the list asks,
   command line, or for a game the list knows only by its store, by its Steam, Epic, Ubisoft
   Connect or Microsoft Store install; or added in Registered Games), and Rich Presence from
-  games that support Discord's RPC
+  games that support Discord's RPC, checked and sent as Discord's client does (osu!'s beatmap,
+  rank and mode, a lobby's size and who may join it)
+- Activity cards as Discord draws them: a game's party ("In a lobby (2 of 16)"), the green
+  time it has been going, a game's buttons ("View beatmap"), and its links
 - Spotify: see what friends are playing, a Spotify controller and Listen Along
 - Profile editor for your main and server profiles (Settings → Profiles); Settings → Account →
   Account Standing; Settings → Nitro

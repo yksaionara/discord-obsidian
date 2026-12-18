@@ -4391,8 +4391,6 @@
   "ex. {channelName}": "npr. {channelName}",
   "ex. {username}": "npr. {username}",
   "for \"{query}\"": "za „{query}”",
-  "for {hours}h {minutes}m": "{hours} h {minutes} min",
-  "for {minutes}m": "{minutes} min",
   "forum channel": "Kanal foruma",
   "from {name}": "iz {name}",
   "gave 1 boost.": "dao/la je 1 boost.",
@@ -4696,5 +4694,8 @@
   "Show Participants": "Prikaži sudionike",
   "Hide Participants": "Sakrij sudionike",
   "Watch Alongside": "Gledaj istovremeno",
-  "We've paused this preview to save your resources.": "Pauzirali smo ovaj pregled kako bismo uštedjeli tvoje resurse."
+  "We've paused this preview to save your resources.": "Pauzirali smo ovaj pregled kako bismo uštedjeli tvoje resurse.",
+  "{count} of {max}": "{count} od {max}",
+  "Streaming Now": "Upravo streama",
+  "Stream just started. Get in here!": "Stream je baš počeo. Upadaj!"
 }

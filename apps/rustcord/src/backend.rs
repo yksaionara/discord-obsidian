@@ -196,9 +196,10 @@ pub enum Command {
     GatewaySend(serde_json::Value),
     /// Who READY tells Rich Presence programs they talk to.
     RpcUser(serde_json::Value),
-    /// The games' Rich Presence activities now (application ID, RPC activity):
-    /// resolved (name, images) and put in your presence. Empty clears them.
-    RpcActivities(Vec<(String, serde_json::Value)>),
+    /// The games' Rich Presence activities now (application ID, RPC activity), and your
+    /// settings for who may join their parties: resolved (name, images) and put in your
+    /// presence. Empty clears them.
+    RpcActivities(Vec<(String, serde_json::Value)>, crate::rpc::JoinPrivacy),
     /// The game detected running (`crate::games`) as a presence activity; None clears it.
     DetectedGame(Option<serde_json::Value>),
     /// Download Discord's list of detectable games (sending the saved list's ETag) and save it.
@@ -1352,7 +1353,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     *u = user;
                 }
             }
-            Command::RpcActivities(list) => {
+            Command::RpcActivities(list, join) => {
                 let gen = rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 let (http, presence) = (http.clone(), presence.clone());
                 let (gen_now, names, assets) = (rpc_gen.clone(), rpc_names.clone(), rpc_assets.clone());
@@ -1425,7 +1426,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                             };
                             map.extend(ids);
                         }
-                        out.push(crate::rpc::to_gateway(client_id, &name, activity, &map));
+                        out.push(crate::rpc::to_gateway(client_id, &name, activity, &map, join));
                     }
                     // (Checked under the lock a login's fresh presence takes: a
                     // newer list, or another account, has taken over.)

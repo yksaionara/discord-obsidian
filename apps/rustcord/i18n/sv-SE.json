@@ -4396,8 +4396,6 @@
   "ex. {channelName}": "t.ex. {channelName}",
   "ex. {username}": "t.ex. {username}",
   "for \"{query}\"": "för \"{query}\"",
-  "for {hours}h {minutes}m": "i {hours} h {minutes} min",
-  "for {minutes}m": "i {minutes} min",
   "forum channel": "Forumkanal",
   "from {name}": "från {name}",
   "gave 1 boost.": "gav en boost.",
@@ -4699,5 +4697,8 @@
   "Show Participants": "Visa deltagare",
   "Hide Participants": "Dölj deltagare",
   "Watch Alongside": "Titta samtidigt",
-  "We've paused this preview to save your resources.": "Vi har pausat förhandsvisningen för att spara dina resurser."
+  "We've paused this preview to save your resources.": "Vi har pausat förhandsvisningen för att spara dina resurser.",
+  "{count} of {max}": "{count} av {max}",
+  "Streaming Now": "Streamar nu",
+  "Stream just started. Get in here!": "Streamen har just börjat. Kom in!"
 }

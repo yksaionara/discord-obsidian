@@ -318,23 +318,29 @@ pub fn leave_group_path(channel: Id, silent: bool) -> String {
     format!("/channels/{channel}?silent={silent}")
 }
 
-/// A file on disk as a request body, read a piece at a time while it is sent.
-fn file_body(path: std::path::PathBuf) -> reqwest::Body {
+/// The first `size` bytes of a file on disk (the size Discord was told) as a request body,
+/// read a piece at a time while it is sent. A file still being written to (a log) sends
+/// what it held when it was picked, as Discord's client uploads its snapshot of a file:
+/// more than the length given up front, and the storage service answers 400.
+fn file_body(path: std::path::PathBuf, size: u64) -> reqwest::Body {
     use tokio::io::AsyncReadExt;
-    let pieces = futures_util::stream::try_unfold(None::<tokio::fs::File>, move |file| {
+    let pieces = futures_util::stream::try_unfold((None::<tokio::fs::File>, size), move |(file, left)| {
         let path = path.clone();
         async move {
+            if left == 0 {
+                return Ok::<_, std::io::Error>(None);
+            }
             let mut file = match file {
                 Some(f) => f,
                 None => tokio::fs::File::open(&path).await?,
             };
-            let mut buf = vec![0u8; 256 * 1024];
+            let mut buf = vec![0u8; (256 * 1024).min(left as usize)];
             let n = file.read(&mut buf).await?;
             if n == 0 {
-                return Ok::<_, std::io::Error>(None);
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the file got shorter while it was sent"));
             }
             buf.truncate(n);
-            Ok(Some((bytes::Bytes::from(buf), Some(file))))
+            Ok(Some((bytes::Bytes::from(buf), (Some(file), left - n as u64))))
         }
     });
     reqwest::Body::wrap_stream(pieces)
@@ -1375,8 +1381,8 @@ impl Http {
             // size Discord was told, so the storage service knows when it's done.
             let body = match &u.data {
                 UploadData::Memory(b) => reqwest::Body::from(bytes::Bytes::from_owner(b.clone())),
-                UploadData::Disk(p) => file_body(p.clone()),
-                UploadData::Temporary(f) => file_body(f.path().to_path_buf()),
+                UploadData::Disk(p) => file_body(p.clone(), *size),
+                UploadData::Temporary(f) => file_body(f.path().to_path_buf(), *size),
             };
             let resp = self
                 .plain
@@ -2286,13 +2292,15 @@ mod tests {
     }
 
     /// A file from disk goes out whole, with the length given up front
-    /// (storage upload links want Content-Length, not chunks).
+    /// (storage upload links want Content-Length, not chunks). One that grew
+    /// after its size was taken (the app's own log) sends what it held then.
     #[test]
     fn a_file_on_disk_is_sent_whole_with_its_length() {
         use std::io::{Read, Write};
         let data: Vec<u8> = (0..700_000u32).map(|i| (i * 31 % 251) as u8).collect();
         let path = std::env::temp_dir().join(format!("obsidian-upload-test-{}.bin", std::process::id()));
         std::fs::write(&path, &data).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"a line logged since").unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
@@ -2320,7 +2328,7 @@ mod tests {
             reqwest::Client::new()
                 .put(format!("http://127.0.0.1:{port}/upload"))
                 .header("Content-Length", data.len().to_string())
-                .body(file_body(path.clone()))
+                .body(file_body(path.clone(), data.len() as u64))
                 .send()
                 .await
                 .unwrap()

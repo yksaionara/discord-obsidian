@@ -4404,8 +4404,6 @@
   "ex. {channelName}": "p. ej. {channelName}",
   "ex. {username}": "p. ej., {username}",
   "for \"{query}\"": "para «{query}»",
-  "for {hours}h {minutes}m": "desde hace {hours} h {minutes} min",
-  "for {minutes}m": "desde hace {minutes} min",
   "forum channel": "Canal de foro",
   "from {name}": "de {name}",
   "gave 1 boost.": "ha dado 1 mejora.",
@@ -4708,5 +4706,8 @@
   "Show Participants": "Mostrar participantes",
   "Hide Participants": "Ocultar participantes",
   "Watch Alongside": "Ver a la vez",
-  "We've paused this preview to save your resources.": "Hemos pausado esta vista previa para ahorrar tus recursos."
+  "We've paused this preview to save your resources.": "Hemos pausado esta vista previa para ahorrar tus recursos.",
+  "{count} of {max}": "{count} de {max}",
+  "Streaming Now": "Transmitiendo ahora",
+  "Stream just started. Get in here!": "La transmisión acaba de empezar. ¡Vamos, entra!"
 }

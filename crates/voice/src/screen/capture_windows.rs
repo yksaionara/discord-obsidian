@@ -926,8 +926,65 @@ fn start_item<T: Item>(
     Handler::start_free_threaded(native).map_err(|error| start_failure(&error))
 }
 
-/// One still of a source: its first captured frame, within half a second.
+/// A copy of a screen as it shows now (GDI's screen copy, BGRA): Desktop Duplication's first
+/// picture of a screen that isn't changing comes back black, so the picker's stills of
+/// screens come from here.
+#[allow(unsafe_code)]
+fn screen_still(monitor: &Monitor) -> Option<RawFrame> {
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
+        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
+        GetMonitorInfoW, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
+    };
+    let screen = HMONITOR(monitor.as_raw_hmonitor());
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: GDI calls on the screen's device context and objects made here, each released
+    // before returning; GetDIBits writes into a buffer of exactly width * height * 4 bytes.
+    unsafe {
+        if !GetMonitorInfoW(screen, &mut info).as_bool() {
+            return None;
+        }
+        let r = info.rcMonitor;
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let desktop = GetDC(None);
+        let memory = CreateCompatibleDC(Some(desktop));
+        let bitmap = CreateCompatibleBitmap(desktop, width, height);
+        let old = SelectObject(memory, bitmap.into());
+        let copied = BitBlt(memory, 0, 0, width, height, Some(desktop), r.left, r.top, SRCCOPY | CAPTUREBLT).is_ok();
+        SelectObject(memory, old);
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut data = vec![0u8; width as usize * height as usize * 4];
+        let rows = copied.then(|| GetDIBits(memory, bitmap, 0, height as u32, Some(data.as_mut_ptr().cast()), &mut header, DIB_RGB_COLORS));
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, desktop);
+        if rows != Some(height) {
+            return None;
+        }
+        Some(RawFrame { width: width as u32, height: height as u32, stride: width as usize * 4, data })
+    }
+}
+
+/// One still of a source: a screen as it shows, a window's first captured frame (within
+/// half a second).
 pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
+    if let SourceId::Display(id) = id {
+        return screen_still(&find_monitor(id).ok()?);
+    }
     let (send, frames) = std::sync::mpsc::sync_channel(1);
     let stop = Arc::new(AtomicBool::new(false));
     let flags = Flags {
@@ -942,7 +999,7 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
     };
     let cancel = AtomicBool::new(false);
     let started = match id {
-        SourceId::Display(id) => start_display(find_monitor(id).ok()?, false, flags, &cancel),
+        SourceId::Display(_) => return None,
         SourceId::Window(id) => {
             request_access(&cancel).ok()?;
             let hwnd = find_window(id).ok()?.as_raw_hwnd() as usize;

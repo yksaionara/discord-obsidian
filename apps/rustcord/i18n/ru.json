@@ -4421,8 +4421,6 @@
   "ex. {channelName}": "Например, {channelName}",
   "ex. {username}": "Например, {username}",
   "for \"{query}\"": "по запросу «{query}»",
-  "for {hours}h {minutes}m": "на {hours} ч {minutes} мин",
-  "for {minutes}m": "на {minutes} мин",
   "forum channel": "Канал-форум",
   "from {name}": "из {name}",
   "gave 1 boost.": "даёт 1 буст.",
@@ -4731,5 +4729,8 @@
   "Show Participants": "Показать участников",
   "Hide Participants": "Скрыть участников",
   "Watch Alongside": "Смотреть одновременно",
-  "We've paused this preview to save your resources.": "Мы приостановили предпросмотр, чтобы сэкономить ваши ресурсы."
+  "We've paused this preview to save your resources.": "Мы приостановили предпросмотр, чтобы сэкономить ваши ресурсы.",
+  "{count} of {max}": "{count} из {max}",
+  "Streaming Now": "Сейчас стримит",
+  "Stream just started. Get in here!": "Стрим начался. Не пропустите его!"
 }

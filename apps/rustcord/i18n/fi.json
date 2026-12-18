@@ -4411,8 +4411,6 @@
   "ex. {channelName}": "esim. {channelName}",
   "ex. {username}": "esim. {username}",
   "for \"{query}\"": "haulle \"{query}\"",
-  "for {hours}h {minutes}m": "{hours} t {minutes} min ajan",
-  "for {minutes}m": "{minutes} min ajan",
   "forum channel": "Foorumikanava",
   "from {name}": "kohteesta {name}",
   "gave 1 boost.": "antoi yhden nostatuksen.",
@@ -4718,5 +4716,8 @@
   "Show Participants": "Näytä osallistujat",
   "Hide Participants": "Piilota osallistujat",
   "Watch Alongside": "Katso samanaikaisesti",
-  "We've paused this preview to save your resources.": "Keskeytimme tämän esikatselun säästääksemme resurssejasi."
+  "We've paused this preview to save your resources.": "Keskeytimme tämän esikatselun säästääksemme resurssejasi.",
+  "{count} of {max}": "{count}/{max}",
+  "Streaming Now": "Striimaa nyt",
+  "Stream just started. Get in here!": "Striimi on alkanut juuri. Tule katsomaan!"
 }

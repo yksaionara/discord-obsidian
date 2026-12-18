@@ -977,7 +977,12 @@ impl RustCord {
         self.rpc_sends.push_back(at);
         self.rpc_due = None;
         self.rpc_sent = Some(now.clone());
-        self.backend.send(Command::RpcActivities(now));
+        // (Your Activity Privacy settings, as Discord's client reads them for a public party.)
+        let join = crate::rpc::JoinPrivacy {
+            friends: self.discord_setting("allow_activity_party_privacy_friends", true),
+            voice_channel: self.discord_setting("allow_activity_party_privacy_voice_channel", true),
+        };
+        self.backend.send(Command::RpcActivities(now, join));
     }
 
     /// A game's change held back by `sync_rpc_presence`'s limit goes out once it's due.

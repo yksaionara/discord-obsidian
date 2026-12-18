@@ -4416,8 +4416,6 @@
   "ex. {channelName}": "例：{channelName}",
   "ex. {username}": "例：{username}",
   "for \"{query}\"": "搜索“{query}”",
-  "for {hours}h {minutes}m": "{hours} 小时 {minutes} 分钟",
-  "for {minutes}m": "{minutes} 分钟",
   "forum channel": "论坛频道",
   "from {name}": "来自{name}",
   "gave 1 boost.": "提供了 1 个助力。",
@@ -4724,5 +4722,8 @@
   "Show Participants": "显示参与者",
   "Hide Participants": "隐藏参与者",
   "Watch Alongside": "同时观看",
-  "We've paused this preview to save your resources.": "为节省资源，我们已暂停此预览。"
+  "We've paused this preview to save your resources.": "为节省资源，我们已暂停此预览。",
+  "{count} of {max}": "{max} {count}",
+  "Streaming Now": "正在直播",
+  "Stream just started. Get in here!": "直播已经开始，快来！"
 }

@@ -4419,8 +4419,6 @@
   "ex. {channelName}": "예: {channelName}",
   "ex. {username}": "예: {username}",
   "for \"{query}\"": "\"{query}\" 검색 결과",
-  "for {hours}h {minutes}m": "{hours}시간 {minutes}분 동안",
-  "for {minutes}m": "{minutes}분 동안",
   "forum channel": "포럼 채널",
   "from {name}": "출처: {name}",
   "gave 1 boost.": "1회 부스트했어요.",
@@ -4729,5 +4727,8 @@
   "Show Participants": "참가자 표시",
   "Hide Participants": "참가자 숨기기",
   "Watch Alongside": "함께 시청하기",
-  "We've paused this preview to save your resources.": "리소스를 절약하기 위해 이 미리 보기를 일시 정지했어요."
+  "We've paused this preview to save your resources.": "리소스를 절약하기 위해 이 미리 보기를 일시 정지했어요.",
+  "{count} of {max}": "{count}/{max}",
+  "Streaming Now": "방송 중",
+  "Stream just started. Get in here!": "방금 방송이 시작됐어요. 어서 오세요!"
 }

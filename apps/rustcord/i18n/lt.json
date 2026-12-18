@@ -4413,8 +4413,6 @@
   "ex. {channelName}": "pvz., {channelName}",
   "ex. {username}": "pvz., {username}",
   "for \"{query}\"": "pagal „{query}“",
-  "for {hours}h {minutes}m": "{hours} val. {minutes} min.",
-  "for {minutes}m": "{minutes} min.",
   "forum channel": "Forumo kanalas",
   "from {name}": "nuo {name}",
   "gave 1 boost.": "suteikė 1 stiprinimą.",
@@ -4719,5 +4717,8 @@
   "Show Participants": "Rodyti dalyvius",
   "Hide Participants": "Slėpti dalyvius",
   "Watch Alongside": "Žiūrėti kartu",
-  "We've paused this preview to save your resources.": "Pristabdėme šią peržiūrą, kad taupytume tavo išteklius."
+  "We've paused this preview to save your resources.": "Pristabdėme šią peržiūrą, kad taupytume tavo išteklius.",
+  "{count} of {max}": "{count} iš {max}",
+  "Streaming Now": "Dabar transliuojama",
+  "Stream just started. Get in here!": "Transliaciją ką tik prasidėjo. Prisijunk!"
 }

@@ -39,6 +39,13 @@ impl RustCord {
         }
     }
 
+    /// The layer the update's card and question go on: above Settings while it's open (it
+    /// raises itself over everything else in the foreground, and you restart from its About
+    /// page too).
+    fn over_settings(&self) -> egui::Order {
+        if self.settings_open { egui::Order::Tooltip } else { egui::Order::Foreground }
+    }
+
     /// The card that says an update is ready, beside the top of the server list, over
     /// whatever you're doing (a call or a stream included), until you restart into it or
     /// pick Later; the rail's green button stays either way.
@@ -52,7 +59,7 @@ impl RustCord {
         const W: f32 = 300.0;
         let at = pos2(80.0, ctx.screen_rect().top() + 40.0);
         let (mut later, mut restart) = (false, false);
-        egui::Area::new(egui::Id::new("update_ready")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+        egui::Area::new(egui::Id::new("update_ready")).order(self.over_settings()).fixed_pos(at).show(ctx, |ui| {
             let body = crate::i18n::trf("Discord Obsidian {version} is downloaded. Restart to update.", &[("version", &version)]);
             let mut job = egui::text::LayoutJob::single_section(body, egui::TextFormat { font_id: FontId::proportional(14.0), color: t.header_secondary, line_height: Some(18.0), ..Default::default() });
             job.wrap.max_width = W - 32.0 - 36.0;
@@ -95,7 +102,7 @@ impl RustCord {
             return;
         }
         let t = self.theme.clone();
-        let answer = Alert::new("update_confirm", crate::i18n::tr(LEAVE_TITLE), Button::critical(LEAVE_CONFIRM)).subtitle(crate::i18n::tr(LEAVE_BODY)).enter_confirms().show(ctx, &t, |_| {});
+        let answer = Alert::new("update_confirm", crate::i18n::tr(LEAVE_TITLE), Button::critical(LEAVE_CONFIRM)).subtitle(crate::i18n::tr(LEAVE_BODY)).enter_confirms().order(self.over_settings()).show(ctx, &t, |_| {});
         let confirm = answer.confirm;
         if confirm || answer.cancel {
             self.update_confirm = false;

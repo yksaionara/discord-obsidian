@@ -4414,8 +4414,6 @@
   "ex. {channelName}": "ตัวอย่าง {channelName}",
   "ex. {username}": "ตัวอย่าง {username}",
   "for \"{query}\"": "สำหรับ \"{query}\"",
-  "for {hours}h {minutes}m": "เป็นเวลา {hours} ชม. {minutes} นาที",
-  "for {minutes}m": "เป็นเวลา {minutes} นาที",
   "forum channel": "ช่องฟอรั่ม",
   "from {name}": "จาก {name}",
   "gave 1 boost.": "ให้ 1 บูสต์",
@@ -4721,5 +4719,8 @@
   "Show Participants": "แสดงผู้เข้าร่วม",
   "Hide Participants": "ซ่อนผู้เข้าร่วม",
   "Watch Alongside": "ดูพร้อมกัน",
-  "We've paused this preview to save your resources.": "เราหยุดการแสดงตัวอย่างนี้ชั่วคราวเพื่อประหยัดทรัพยากรของคุณ"
+  "We've paused this preview to save your resources.": "เราหยุดการแสดงตัวอย่างนี้ชั่วคราวเพื่อประหยัดทรัพยากรของคุณ",
+  "{count} of {max}": "{count} จาก {max}",
+  "Streaming Now": "กำลังสตรีมอยู่ตอนนี้",
+  "Stream just started. Get in here!": "การถ่ายทอดสดเพิ่งเริ่มต้น เข้ามาเลย!"
 }

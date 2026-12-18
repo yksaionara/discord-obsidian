@@ -4365,8 +4365,6 @@
   "ex. {channelName}": "bijv. {channelName}",
   "ex. {username}": "bijv. {username}",
   "for \"{query}\"": "voor \"{query}\"",
-  "for {hours}h {minutes}m": "gedurende {hours} u {minutes} min",
-  "for {minutes}m": "gedurende {minutes} min",
   "forum channel": "Forumkanaal",
   "from {name}": "van {name}",
   "gave 1 boost.": "gaf 1 boost.",
@@ -4666,5 +4664,8 @@
   "Show Participants": "Deelnemers tonen",
   "Hide Participants": "Deelnemers verbergen",
   "Watch Alongside": "Tegelijk kijken",
-  "We've paused this preview to save your resources.": "We hebben deze voorvertoning gepauzeerd om je middelen te sparen."
+  "We've paused this preview to save your resources.": "We hebben deze voorvertoning gepauzeerd om je middelen te sparen.",
+  "{count} of {max}": "{count} van {max}",
+  "Streaming Now": "Streamt nu",
+  "Stream just started. Get in here!": "Stream net gestart. Kom erbij!"
 }

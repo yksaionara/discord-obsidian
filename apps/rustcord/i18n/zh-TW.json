@@ -4417,8 +4417,6 @@
   "ex. {channelName}": "例如：{channelName}",
   "ex. {username}": "例如：{username}",
   "for \"{query}\"": "搜尋「{query}」",
-  "for {hours}h {minutes}m": "{hours} 小時 {minutes} 分鐘",
-  "for {minutes}m": "{minutes} 分鐘",
   "forum channel": "論壇頻道",
   "from {name}": "來自 {name}",
   "gave 1 boost.": "給予 1 次加成。",
@@ -4725,5 +4723,8 @@
   "Show Participants": "顯示參與者",
   "Hide Participants": "隱藏參與者",
   "Watch Alongside": "同時觀看",
-  "We've paused this preview to save your resources.": "為節省資源，我們已暫停此預覽。"
+  "We've paused this preview to save your resources.": "為節省資源，我們已暫停此預覽。",
+  "{count} of {max}": "已用{count}、共{max}。",
+  "Streaming Now": "正在直播",
+  "Stream just started. Get in here!": "直播剛開始，立刻加入！"
 }

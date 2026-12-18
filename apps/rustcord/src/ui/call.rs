@@ -688,7 +688,7 @@ impl RustCord {
         if tile.me && tile.screen && !tile.paused {
             self.own_stream_info_over(ui, resp.rect);
         }
-        let controls = if playing { crate::golive::stream_controls(ui, resp.rect, egui::Id::new(("tile_controls", tile.id.0)), cx.muted.contains(&tile.id), false) } else { Default::default() };
+        let controls = if playing { crate::golive::stream_controls(ui, resp.rect, egui::Id::new(("tile_controls", tile.id.0)), cx.muted.contains(&tile.id), Some(false)) } else { Default::default() };
         if controls.mute {
             hits.mute = Some(tile.id);
         }

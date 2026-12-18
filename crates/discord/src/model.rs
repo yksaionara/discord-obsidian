@@ -168,6 +168,28 @@ pub struct Activity {
     /// The session it comes from (an invite to it names it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The game's own buttons (at most two), by label: their links aren't in anyone's
+    /// presence but the owner's, and are asked for when one is clicked.
+    #[serde(deserialize_with = "labels", skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<String>,
+    /// Links the details and state lines open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_url: Option<String>,
+    /// When it began (Unix milliseconds): the elapsed time's start without a start time.
+    #[serde(deserialize_with = "lenient_u64", skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
+}
+
+/// Button labels: the strings of a list (anything else in it, or a list that isn't one,
+/// leaves no button rather than the presence unread).
+fn labels<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let Value::Array(list) = Value::deserialize(d)? else { return Ok(Vec::new()) };
+    Ok(list.into_iter().filter_map(|v| match v {
+        Value::String(s) => Some(s),
+        _ => None,
+    }).collect())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -264,6 +286,9 @@ pub struct ActivityAssets {
     /// The picture across the top of this game's invites in chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_cover_image: Option<String>,
+    /// Links the large picture's text opens (shown as a line for songs and the like).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub large_url: Option<String>,
 }
 
 impl Activity {
