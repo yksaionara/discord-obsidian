@@ -43,6 +43,15 @@ mod hardware;
 mod nvenc;
 
 pub(crate) const MAX_RAW_BYTES: usize = 3840 * 2160 * 4;
+
+/// Whether a share can be sent as AV1: NVIDIA's encoder takes it here (an RTX 40 or later),
+/// with video hardware acceleration on. Blocks the first time (it opens the encoder once).
+pub(crate) fn av1_encoding_available() -> bool {
+    #[cfg(target_os = "windows")]
+    return crate::settings::video_hardware_acceleration() && nvenc::av1_available();
+    #[cfg(not(target_os = "windows"))]
+    false
+}
 pub(crate) const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
 /// Widest local preview handed to the application: sharp on a large tile, yet a quarter of
 /// a 1440p frame's pixels.
@@ -301,9 +310,11 @@ pub(crate) struct RawFrame {
 
 /// What the screen encoder gave for one picture.
 struct Encoded {
-    /// H.264 access unit; empty when the picture was dropped.
+    /// H.264 access unit or AV1 temporal unit; empty when the picture was dropped.
     data: Vec<u8>,
     keyframe: bool,
+    /// AV1 (NVIDIA's encoder only) rather than H.264.
+    av1: bool,
     /// A keyframe was asked for with this picture.
     forced: bool,
     /// When its picture was captured, for the stream's timestamp.
@@ -357,6 +368,8 @@ pub(crate) struct EncodedFrame {
     pub data: Vec<u8>,
     pub timestamp: u32,
     pub keyframe: bool,
+    /// AV1 rather than H.264.
+    pub av1: bool,
 }
 
 #[derive(Debug)]
@@ -374,6 +387,8 @@ pub(crate) struct Video {
     pub keyframe: Arc<AtomicBool>,
     /// Transport feedback target in bits per second, bounded by the selected quality.
     pub bitrate: Arc<AtomicU32>,
+    /// Discord's server picked AV1 for the share (offered only with NVIDIA's encoder).
+    pub av1: Arc<AtomicBool>,
     /// Interleaved 48 kHz stereo system audio, present only when the share requested it.
     pub audio: Option<tokio::sync::mpsc::Receiver<AudioChunk>>,
     pub audio_epoch: Arc<AtomicU64>,
@@ -450,6 +465,7 @@ impl Worker {
         let audio_epoch = Arc::new(AtomicU64::new(0));
         let keyframe = Arc::new(AtomicBool::new(true));
         let bitrate = Arc::new(AtomicU32::new(settings.bit_rate()));
+        let av1 = Arc::new(AtomicBool::new(false));
         let failure = Arc::new(std::sync::OnceLock::new());
         let stats = preview.stats.clone();
         stats.set_size(settings.width as usize, settings.height as usize);
@@ -466,6 +482,7 @@ impl Worker {
             ready: ready.clone(),
             keyframe: keyframe.clone(),
             bitrate: bitrate.clone(),
+            av1: av1.clone(),
             audio_epoch: audio_epoch.clone(),
             preview,
             preview_wanted,
@@ -500,6 +517,7 @@ impl Worker {
                 ready,
                 keyframe,
                 bitrate,
+                av1,
                 audio,
                 audio_epoch,
                 failure,
@@ -528,6 +546,7 @@ struct Shared {
     ready: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
     bitrate: Arc<AtomicU32>,
+    av1: Arc<AtomicBool>,
     audio_epoch: Arc<AtomicU64>,
     preview: VideoSink,
     preview_wanted: Arc<AtomicBool>,
@@ -556,6 +575,7 @@ fn encode_loop(
         ready,
         keyframe,
         bitrate,
+        av1,
         audio_epoch,
         preview,
         preview_wanted,
@@ -651,6 +671,7 @@ fn encode_loop(
             data: encoded.data,
             timestamp: rtp_timestamp(encoded.captured),
             keyframe: encoded.keyframe,
+            av1: encoded.av1,
         };
         if send.try_send(frame).is_err() {
             preview.stats.dropped(1);
@@ -772,8 +793,18 @@ fn encode_loop(
             continue;
         }
         unsent = false;
+        // Discord's server picked another codec (a viewer who can't decode AV1 joined, or
+        // left): the encoder opens again in it, the picture still in the old one dropped.
+        let wants_av1 = av1.load(Ordering::Acquire);
+        if encoding.as_ref().is_some_and(|encoder| encoder.av1_asked() != wants_av1) {
+            if let Some(encoder) = encoding.as_mut().filter(|encoder| encoder.pending()) {
+                let _ = encoder.finish()?;
+            }
+            log::info!("Go Live: Discord's server picked {} for the share", if wants_av1 { "AV1" } else { "H.264" });
+            encoding = None;
+        }
         if encoding.is_none() {
-            encoding = Some(ScreenEncoder::new(settings, target)?);
+            encoding = Some(ScreenEncoder::new(settings, target, wants_av1)?);
             given = target;
             buffer_bits = direct_buffer_bits(target);
         }
@@ -919,6 +950,8 @@ struct ScreenEncoder {
     plain: bool,
     /// NVIDIA's encoder may be tried (it wasn't refused, and didn't fail during this share).
     direct: bool,
+    /// Discord's server picked AV1: NVIDIA's encoder is opened in it.
+    av1_asked: bool,
     settings: Settings,
     bitrate: u32,
     /// The rate-control buffer given with `bitrate`.
@@ -982,24 +1015,44 @@ fn direct_buffer_bits(target: u32) -> u32 {
 
 #[cfg(target_os = "windows")]
 impl ScreenEncoder {
-    fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
-        Self::with(settings, bitrate, false, true)
+    fn new(settings: Settings, bitrate: u32, av1: bool) -> Result<Self, &'static str> {
+        Self::with(settings, bitrate, false, true, av1)
+    }
+
+    /// The codec Discord's server picked when this encoder opened.
+    fn av1_asked(&self) -> bool {
+        self.av1_asked
+    }
+
+    /// The encoder is NVIDIA's, encoding AV1.
+    fn av1(&self) -> bool {
+        matches!(&self.hardware, Some(Gpu::Nvenc(encoder)) if encoder.av1)
     }
 
     /// The GPU encoder: NVIDIA's called directly if `direct`, else (or if it's refused)
     /// through Media Foundation, tuned unless `plain`; a refusal of the tuned setup tries the
     /// plain one (what every GPU encoder takes) before OpenH264, which can't keep up with a
     /// fast 1080p share.
-    fn with(settings: Settings, bitrate: u32, mut plain: bool, mut direct: bool) -> Result<Self, &'static str> {
+    fn with(settings: Settings, bitrate: u32, mut plain: bool, mut direct: bool, av1: bool) -> Result<Self, &'static str> {
         let mut hardware = None;
         let buffer_bits = direct_buffer_bits(bitrate);
         if crate::settings::video_hardware_acceleration() && direct && !plain {
             let config = hardware::Config { buffer_bits, ..hardware_config(settings, bitrate, false) };
-            match nvenc::Encoder::new(config) {
-                Ok(encoder) => hardware = Some(Gpu::Nvenc(encoder)),
-                Err(reason) => {
-                    log::info!("Go Live: not encoding on NVIDIA's encoder directly ({reason})");
-                    direct = false;
+            if av1 {
+                match nvenc::Encoder::new(config, true) {
+                    Ok(encoder) => hardware = Some(Gpu::Nvenc(encoder)),
+                    // Viewers expect AV1 now: H.264 from here on shows them nothing until
+                    // the server picks it again.
+                    Err(reason) => log::warn!("Go Live: NVIDIA's encoder refused AV1 ({reason}); sending H.264"),
+                }
+            }
+            if hardware.is_none() {
+                match nvenc::Encoder::new(config, false) {
+                    Ok(encoder) => hardware = Some(Gpu::Nvenc(encoder)),
+                    Err(reason) => {
+                        log::info!("Go Live: not encoding on NVIDIA's encoder directly ({reason})");
+                        direct = false;
+                    }
                 }
             }
         }
@@ -1036,6 +1089,7 @@ impl ScreenEncoder {
             hardware,
             plain,
             direct,
+            av1_asked: av1,
             settings,
             bitrate,
             buffer_bits,
@@ -1065,6 +1119,7 @@ impl ScreenEncoder {
     /// The oldest picture's output from the GPU encoder, unless it's still encoding and
     /// `wait` isn't asked.
     fn take(&mut self, wait: bool) -> Result<Option<Encoded>, &'static str> {
+        let av1 = self.av1();
         let Some(hardware) = self.hardware.as_mut() else { return Ok(None) };
         let output = hardware.take(wait)?;
         Ok(output.map(|output| {
@@ -1073,18 +1128,18 @@ impl ScreenEncoder {
                 // The picture after a dropped one was already submitted, referencing it:
                 // dropped too, up to the keyframe the drop asked for.
                 hardware::Output::Picture(_, false) if self.skipping => {
-                    Encoded { data: Vec::new(), keyframe: false, forced, captured }
+                    Encoded { data: Vec::new(), keyframe: false, av1, forced, captured }
                 }
                 hardware::Output::Picture(data, keyframe) => {
                     self.skipping = false;
-                    Encoded { data, keyframe, forced, captured }
+                    Encoded { data, keyframe, av1, forced, captured }
                 }
                 // One picture over the transport limit is dropped, not a broken encoder.
                 // Later pictures would reference it, so the next one is a keyframe.
                 hardware::Output::Oversized => {
                     self.restart = true;
                     self.skipping = true;
-                    Encoded { data: Vec::new(), keyframe: false, forced, captured }
+                    Encoded { data: Vec::new(), keyframe: false, av1, forced, captured }
                 }
             }
         }))
@@ -1101,11 +1156,11 @@ impl ScreenEncoder {
         );
         self.hardware = None;
         if direct {
-            *self = Self::with(self.settings, self.bitrate, false, false)?;
+            *self = Self::with(self.settings, self.bitrate, false, false, self.av1_asked)?;
         } else if self.plain {
             self.software = Some(encoder(self.settings, self.bitrate)?);
         } else {
-            *self = Self::with(self.settings, self.bitrate, true, false)?;
+            *self = Self::with(self.settings, self.bitrate, true, false, self.av1_asked)?;
         }
         self.forced.clear();
         self.restart = true;
@@ -1139,7 +1194,7 @@ impl ScreenEncoder {
             // Reopen native encoders that refuse a live rate change at the target rate.
             // Release scarce hardware sessions before requesting their replacement.
             self.hardware = None;
-            *self = Self::with(self.settings, bitrate, self.plain, self.direct)?;
+            *self = Self::with(self.settings, bitrate, self.plain, self.direct, self.av1_asked)?;
         }
         Ok(true)
     }
@@ -1189,7 +1244,7 @@ impl ScreenEncoder {
             force_keyframe,
         )?;
         self.restart = false;
-        Ok(Some(Encoded { data, keyframe, forced: force_keyframe, captured }))
+        Ok(Some(Encoded { data, keyframe, av1: false, forced: force_keyframe, captured }))
     }
 }
 
@@ -1205,7 +1260,7 @@ struct ScreenEncoder {
 
 #[cfg(target_os = "macos")]
 impl ScreenEncoder {
-    fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
+    fn new(settings: Settings, bitrate: u32, _av1: bool) -> Result<Self, &'static str> {
         Ok(Self {
             software: encoder(settings, bitrate)?,
             i420: Vec::new(),
@@ -1229,6 +1284,11 @@ impl ScreenEncoder {
         Engine::OpenH264
     }
 
+    /// H.264 only.
+    fn av1_asked(&self) -> bool {
+        false
+    }
+
     fn encode(
         &mut self,
         frame: &RawFrame,
@@ -1238,7 +1298,7 @@ impl ScreenEncoder {
         let size = (self.settings.width as usize, self.settings.height as usize);
         let (data, keyframe) =
             encode_bgra(&mut self.software, &mut self.i420, frame, size, force_keyframe)?;
-        Ok(Some(Encoded { data, keyframe, forced: force_keyframe, captured }))
+        Ok(Some(Encoded { data, keyframe, av1: false, forced: force_keyframe, captured }))
     }
 
     fn pending(&self) -> bool {
@@ -1823,7 +1883,7 @@ mod tests {
     fn screen_encoder_produces_bounded_h264_keyframes_on_request() {
         let settings =
             Settings::new(SourceId::Display(1), (1920, 1080), quality(720, 30), false).unwrap();
-        let mut encoder = ScreenEncoder::new(settings, settings.bit_rate()).unwrap();
+        let mut encoder = ScreenEncoder::new(settings, settings.bit_rate(), false).unwrap();
         eprintln!("GPU encoder: {}", encoder.engine().name());
         let mut data = vec![0u8; 1920 * 4 * 1080];
         for (index, pixel) in data.chunks_exact_mut(4).enumerate() {
@@ -2012,7 +2072,7 @@ mod tests {
             data: vec![0; width * height * 4],
         };
         // Sender side: capture-format conversion, preview, encoding.
-        let mut encoder = ScreenEncoder::new(settings, settings.bit_rate()).unwrap();
+        let mut encoder = ScreenEncoder::new(settings, settings.bit_rate(), false).unwrap();
         eprintln!(
             "encoder: {} at {} kbit/s, {}x{}@{}",
             encoder.engine().name(),

@@ -935,7 +935,7 @@ pub(crate) async fn run(
                 let now = Instant::now();
                 let (count, kind) = bwe.padding_due(now);
                 for _ in 0..count {
-                    let header = crate::video::padding_header(rtx_sequence, video_timestamp, rtx_ssrc);
+                    let header = crate::video::padding_header(rtx_sequence, video_timestamp, rtx_ssrc, crate::crypto::RTX_PAYLOAD_TYPE);
                     rtx_sequence = rtx_sequence.wrapping_add(1);
                     let extensions = bwe.send(now, crate::bwe::PADDING_WIRE, kind);
                     let sealed = crypto.seal_video(&header, extensions, &[], crate::bwe::PADDING)?;

@@ -1019,6 +1019,7 @@ async fn our_camera_is_announced_encrypted_and_sent() {
         ready: ready.clone(),
         keyframe: Arc::new(AtomicBool::new(true)),
         bitrate: Arc::new(AtomicU32::new(settings.bit_rate())),
+        av1: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         audio: None,
         audio_epoch: Arc::new(AtomicU64::new(0)),
         failure: Arc::default(),
@@ -1032,7 +1033,7 @@ async fn our_camera_is_announced_encrypted_and_sent() {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if ready.load(Ordering::Acquire) {
                 timestamp = timestamp.wrapping_add(4_500);
-                if frames_tx.try_send(crate::screen::EncodedFrame { data: picture.clone(), timestamp, keyframe: true }).is_err() && frames_tx.is_closed() {
+                if frames_tx.try_send(crate::screen::EncodedFrame { data: picture.clone(), timestamp, keyframe: true, av1: false }).is_err() && frames_tx.is_closed() {
                     break;
                 }
             }

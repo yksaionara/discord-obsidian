@@ -98,7 +98,11 @@ On an NVIDIA graphics card the stream is encoded the way Discord's client encode
 encoder is called directly (not through Media Foundation), H.264 at preset P4 with low-latency
 tuning and a constant bitrate, and a rate-control buffer of a quarter second of the bitrate,
 renewed with each bitrate change, so a busy picture takes the bits it needs and motion stays
-sharp. The pictures behind such a picture wait in a send queue of half a second instead of
+sharp. On an RTX 40 or later the share also offers AV1, first, as Discord's client does, and
+Discord's server picks it while everyone watching can decode it (switching to H.264 when
+someone who can't joins, and back): AV1 at preset P6 with high-quality tuning and two passes,
+Discord's own setup, up to 60 fps, and P4 with low-latency tuning above. Watching a share is
+H.264 only, so Discord Obsidian viewers keep a share in H.264. The pictures behind such a picture wait in a send queue of half a second instead of
 being skipped. Other graphics cards, or an NVIDIA driver older than 522, use the GPU encoder
 through Media Foundation, whose rate-control buffer holds four frames: it overshoots a larger
 one. Either way packets leave at no more than one and a half times the target. The GPU encoder

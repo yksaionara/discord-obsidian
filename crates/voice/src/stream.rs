@@ -5,7 +5,8 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: H.264 only (no H.265/AV1 negotiation); diagnostics removed; heartbeat
+// RustCord changes: H.264, and AV1 when sending on NVIDIA's encoder (no H.265, and AV1 isn't
+// watched); send-side bandwidth estimation (bwe.rs); diagnostics removed; heartbeat
 // round trips reported; capture failures end the stream with their reason; RustCord's TLS
 // connector and DAVE group helper; larger UDP socket buffers; statistics for the app.
 // Signaling order, pacing, RTX/NACK, PLI, receiver and transport-wide feedback, sink wants
@@ -196,6 +197,7 @@ fn swap_video(
     ready: &mut Option<StreamReady>,
     share_audio: &mut Option<StreamAudio>,
     bwe: &mut crate::bwe::Estimator,
+    av1: bool,
     announced: &mut bool,
     awaiting_keyframe: &mut bool,
 ) -> Result<(), &'static str> {
@@ -209,6 +211,7 @@ fn swap_video(
     // Another quality changes the cap, not what the path carries.
     bwe.set_maximum(next.settings.bit_rate());
     next.bitrate.store(bwe.target, Ordering::Release);
+    next.av1.store(av1, Ordering::Release);
     *video = Some(next);
     *announced = false;
     *awaiting_keyframe = true;
@@ -221,17 +224,29 @@ fn soundshare_announcement(audio: &mut Option<StreamAudio>, ssrc: u32) -> Option
     Some(json!({"op":5,"d":{"speaking":2,"delay":0,"ssrc":ssrc}}))
 }
 
-/// Unofficial Go Live codec signaling; payload assignments are chosen by this client.
-fn stream_codecs(sending: bool, receiving: bool) -> Vec<Value> {
-    vec![
-        json!({"name":"opus","type":"audio","priority":1000,"payload_type":120}),
-        json!({"name":"H264","type":"video","priority":1000,"payload_type":101,"rtx_payload_type":102,"encode":sending,"decode":receiving}),
-    ]
+/// Unofficial Go Live codec signaling; payload assignments are chosen by this client. A
+/// share NVIDIA's encoder can send as AV1 offers it first, as Discord's client does (its
+/// list: AV1, H265, H264, VP8; lower priority first); the server picks AV1 while every
+/// viewer can decode it, H.264 otherwise. Watching is H.264 only.
+fn stream_codecs(sending: bool, receiving: bool, av1: bool) -> Vec<Value> {
+    let mut codecs = vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120})];
+    let av1 = av1 && sending;
+    if av1 {
+        codecs.push(json!({"name":"AV1","type":"video","priority":1000,"payload_type":crate::video_av1::AV1_PAYLOAD_TYPE,"rtx_payload_type":crate::video_av1::AV1_RTX_PAYLOAD_TYPE,"encode":true,"decode":false}));
+    }
+    codecs.push(json!({"name":"H264","type":"video","priority":if av1 { 2000 } else { 1000 },"payload_type":101,"rtx_payload_type":102,"encode":sending,"decode":receiving}));
+    codecs
 }
 fn h264_selected(data: &Value) -> bool {
     data["video_codec"]
         .as_str()
         .is_some_and(|codec| codec.eq_ignore_ascii_case("H264"))
+}
+/// The server picked AV1 (Discord's client calls it AV1X inside).
+fn av1_selected(data: &Value) -> bool {
+    data["video_codec"]
+        .as_str()
+        .is_some_and(|codec| codec.eq_ignore_ascii_case("AV1") || codec.eq_ignore_ascii_case("AV1X"))
 }
 
 /// Route authenticated video by RustCord's advertised receive payload assignments; RTX restores
@@ -533,6 +548,10 @@ pub(crate) async fn run_stream(
     }
     // The last picture's RTP timestamp, for padding on the retransmission SSRC.
     let mut video_timestamp = 0u32;
+    // A share NVIDIA's encoder can send as AV1 offers it; whether the server picked it.
+    let av1_offered = video.is_some() && tokio::task::spawn_blocking(crate::screen::av1_encoding_available).await.unwrap_or(false);
+    let mut av1 = false;
+    let mut wrong_codec = 0u32;
     let mut heartbeat_ms = None;
     let mut heartbeat_at = Instant::now();
     let mut heartbeat_sent = Instant::now();
@@ -639,7 +658,8 @@ pub(crate) async fn run_stream(
                 let now = Instant::now();
                 let (count, kind) = bwe.padding_due(now);
                 for _ in 0..count {
-                    let header = crate::video::padding_header(rtx_sequence, video_timestamp, rtx_ssrc);
+                    let rtx_type = if av1 { crate::video_av1::AV1_RTX_PAYLOAD_TYPE } else { RTX_PAYLOAD_TYPE };
+                    let header = crate::video::padding_header(rtx_sequence, video_timestamp, rtx_ssrc, rtx_type);
                     rtx_sequence = rtx_sequence.wrapping_add(1);
                     let extensions = bwe.send(now, crate::bwe::PADDING_WIRE, kind);
                     let sealed = crypto.seal_video(&header, extensions, &[], crate::bwe::PADDING)?;
@@ -902,7 +922,7 @@ pub(crate) async fn run_stream(
                     None => std::future::pending().await,
                 }
             } => {
-                swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut bwe, &mut announced, &mut awaiting_keyframe)?;
+                swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut bwe, av1, &mut announced, &mut awaiting_keyframe)?;
             }
             frame = async {
                 match video.as_mut() {
@@ -913,7 +933,7 @@ pub(crate) async fn run_stream(
                 let Some(frame) = frame else {
                     // The capture being replaced closes its queue once its successor is queued.
                     if let Some(next) = swaps.as_mut().and_then(|swaps| swaps.try_recv().ok()) {
-                        swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut bwe, &mut announced, &mut awaiting_keyframe)?;
+                        swap_video(&mut video, next, &mut _ready, &mut share_audio, &mut bwe, av1, &mut announced, &mut awaiting_keyframe)?;
                         continue;
                     }
                     // Capture ended; its reason was recorded before the queue closed.
@@ -934,10 +954,24 @@ pub(crate) async fn run_stream(
                     stats.dropped(1);
                     continue;
                 }
-                let normalized = crate::video_sps::normalize(&frame.data)?;
-                let encrypted = dave.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &normalized).map_err(|_| "DAVE H264 encryption failed")?;
+                // A picture from before the server changed codec, or one NVIDIA's encoder
+                // couldn't make in the codec picked, shows viewers nothing: not sent.
+                if frame.av1 != av1 {
+                    wrong_codec += 1;
+                    if wrong_codec == 1 || wrong_codec.is_multiple_of(600) {
+                        log::warn!("Go Live: {wrong_codec} picture(s) not in the codec Discord's server picked ({}) left out", if av1 { "AV1" } else { "H.264" });
+                    }
+                    continue;
+                }
                 let first = sequence;
-                let packets = crate::video::packetize(&encrypted, &mut sequence, frame.timestamp, video_ssrc)?;
+                let packets = if frame.av1 {
+                    let encrypted = dave.session.encrypt(davey::MediaType::VIDEO, davey::Codec::AV1, &frame.data).map_err(|_| "DAVE AV1 encryption failed")?;
+                    crate::video_av1::packetize(&encrypted, &mut sequence, frame.timestamp, video_ssrc, crate::video::MAX_PAYLOAD)?
+                } else {
+                    let normalized = crate::video_sps::normalize(&frame.data)?;
+                    let encrypted = dave.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &normalized).map_err(|_| "DAVE H264 encryption failed")?;
+                    crate::video::packetize(&encrypted, &mut sequence, frame.timestamp, video_ssrc)?
+                };
                 video_timestamp = frame.timestamp;
                 outgoing.queue(packets, Instant::now());
                 outgoing_keyframe = frame.keyframe;
@@ -964,7 +998,7 @@ pub(crate) async fn run_stream(
                     let Ok((address, port)) = discovery(&packet[..length], audio_ssrc) else {
                         continue;
                     };
-                    json_send(&mut ws, json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":stream_codecs(video.is_some(),decoder.is_some())}})).await?;
+                    json_send(&mut ws, json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":stream_codecs(video.is_some(),decoder.is_some(),av1_offered)}})).await?;
                     discovering = false;
                     continue;
                 }
@@ -1154,8 +1188,12 @@ pub(crate) async fn run_stream(
                                 if encryption.is_some() || udp.is_none() || discovering {
                                     return Err("Unexpected stream session description");
                                 }
-                                if !h264_selected(data) {
+                                av1 = av1_offered && av1_selected(data);
+                                if !h264_selected(data) && !av1 {
                                     return Err("Discord selected an unavailable stream codec");
+                                }
+                                if let Some(video) = &video {
+                                    video.av1.store(av1, Ordering::Release);
                                 }
                                 if data["mode"].as_str() != Some(MODE) || data["dave_protocol_version"].as_u64() != Some(1) {
                                     return Err("Discord did not negotiate encrypted stream media");
@@ -1178,8 +1216,20 @@ pub(crate) async fn run_stream(
                                 if encryption.is_none() {
                                     return Err("Stream codec update preceded session description");
                                 }
-                                if data.get("video_codec").is_some() && !h264_selected(data) {
-                                    return Err("Discord selected an unavailable stream codec");
+                                if data.get("video_codec").is_some() {
+                                    let picked = av1_offered && av1_selected(data);
+                                    if !h264_selected(data) && !picked {
+                                        return Err("Discord selected an unavailable stream codec");
+                                    }
+                                    if picked != av1 {
+                                        // The encoder opens again in the new codec; its first
+                                        // picture is a keyframe.
+                                        av1 = picked;
+                                        if let Some(video) = &video {
+                                            video.av1.store(av1, Ordering::Release);
+                                            video.keyframe.store(true, Ordering::Release);
+                                        }
+                                    }
                                 }
                             }
                             11 => {

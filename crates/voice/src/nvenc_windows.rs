@@ -7,6 +7,12 @@
 //! that size and sends up to two and a half times its bitrate (`gpu_encoder_buffers`); called
 //! directly it keeps to it.
 //!
+//! AV1, when Discord's server picks it for the share (an RTX 40 or later), the way the same
+//! log shows: "NVENC config, codec: AV1, latency: Medium, preset: P6, rc_mode: 2, tuning:
+//! Some(1), multi_pass: 2", high-quality tuning with a full-resolution second pass, the same
+//! quarter-second buffer. Discord's client streams at up to 60 fps; above that the share
+//! keeps H.264's single-pass low-latency P4, so 240 fps still keeps up (`nvenc_av1_speed`).
+//!
 //! Pictures come in as NV12 from the processor, like the Media Foundation encoder's, into one
 //! of two input buffers: one encodes while the next is converted. Asynchronous mode: each
 //! output buffer has an event the GPU sets when its picture is done, so an output is read
@@ -58,7 +64,13 @@ const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> sys::GUID {
     sys::GUID { Data1: data1, Data2: data2, Data3: data3, Data4: data4 }
 }
 const H264: sys::GUID = guid(0x6bc8_2762, 0x4e63, 0x4ca4, [0xaa, 0x85, 0x1e, 0x50, 0xf3, 0x21, 0xf6, 0xbf]);
+const AV1: sys::GUID = guid(0x0a35_2289, 0x0aa7, 0x4759, [0x86, 0x2d, 0x5d, 0x15, 0xcd, 0x16, 0xd2, 0x54]);
 const PRESET_P4: sys::GUID = guid(0x90a7_b826, 0xdf06, 0x4862, [0xb9, 0xd2, 0xcd, 0x6d, 0x73, 0xa0, 0x86, 0x81]);
+/// Discord's AV1 preset ("guid: 0x8e75c279-6299-4ab6-8302-0b215a335cf5").
+const PRESET_P6: sys::GUID = guid(0x8e75_c279, 0x6299, 0x4ab6, [0x83, 0x02, 0x0b, 0x21, 0x5a, 0x33, 0x5c, 0xf5]);
+const AV1_PROFILE_MAIN: sys::GUID = guid(0x5f2a_39f5, 0xf14e, 0x4f95, [0x9a, 0x9e, 0xb7, 0x6d, 0x56, 0x8f, 0xcf, 0x97]);
+/// The highest frame rate AV1 gets Discord's two-pass high-quality setup at.
+const AV1_HIGH_QUALITY_FPS: u32 = 60;
 /// Main, as the Media Foundation encoder sends.
 const PROFILE_MAIN: sys::GUID = guid(0x60b5_c1d4, 0x67fe, 0x4790, [0x94, 0xd5, 0xc4, 0x72, 0x6d, 0x7b, 0x6e, 0x6d]);
 
@@ -104,6 +116,8 @@ pub(crate) struct Encoder {
     width: u32,
     height: u32,
     max_bytes: usize,
+    /// AV1 rather than H.264.
+    pub(crate) av1: bool,
     submitted: usize,
     taken: usize,
     /// The packed NV12 picture, when the driver's rows are wider than the picture's.
@@ -113,16 +127,17 @@ pub(crate) struct Encoder {
 }
 
 impl Encoder {
-    /// NVIDIA's encoder for `config`, on the first NVIDIA graphics card. Unavailable without
-    /// one, or with a driver older than SDK 12.0's.
-    pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
+    /// NVIDIA's encoder for `config`, H.264 or `av1`, on the first NVIDIA graphics card.
+    /// Unavailable without one, or with a driver older than SDK 12.0's (or for AV1, a card
+    /// before the RTX 40).
+    pub(crate) fn new(config: Config, av1: bool) -> Result<Self, &'static str> {
         // SAFETY: the library is NVIDIA's encoder API (from System32 only); its two exports
         // have the types the SDK declares, and every structure handed to it has the version
         // the SDK asks for and lives until the call returns.
         unsafe {
             let library = LoadLibraryExW(w!("nvEncodeAPI64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                 .map_err(|_| UNAVAILABLE)?;
-            let opened = Self::open(library, config);
+            let opened = Self::open(library, config, av1);
             if opened.is_err() {
                 let _ = FreeLibrary(library);
             }
@@ -130,7 +145,7 @@ impl Encoder {
         }
     }
 
-    unsafe fn open(library: HMODULE, config: Config) -> Result<Self, &'static str> {
+    unsafe fn open(library: HMODULE, config: Config, av1: bool) -> Result<Self, &'static str> {
         // SAFETY: as `new` says.
         unsafe {
             let max_version: GetMaxVersion =
@@ -168,6 +183,7 @@ impl Encoder {
                 width: config.width,
                 height: config.height,
                 max_bytes: config.max_bytes,
+                av1,
                 submitted: 0,
                 taken: 0,
                 packed: Vec::new(),
@@ -182,21 +198,28 @@ impl Encoder {
     unsafe fn initialize(&mut self, config: Config) -> Result<(), &'static str> {
         // SAFETY: as `new` says; the session is open.
         unsafe {
+            let codec = if self.av1 { AV1 } else { H264 };
+            let high_quality = self.av1 && config.fps <= AV1_HIGH_QUALITY_FPS;
+            let (preset_guid, tuning) = if high_quality {
+                (PRESET_P6, sys::NV_ENC_TUNING_INFO_HIGH_QUALITY)
+            } else {
+                (PRESET_P4, sys::NV_ENC_TUNING_INFO_LOW_LATENCY)
+            };
             let mut preset: sys::NV_ENC_PRESET_CONFIG = std::mem::zeroed();
             preset.version = PRESET_CONFIG_VER;
             preset.presetCfg.version = CONFIG_VER;
             let status = self.api.nvEncGetEncodePresetConfigEx.ok_or(FAILED)?(
                 self.session,
-                H264,
-                PRESET_P4,
-                sys::NV_ENC_TUNING_INFO_LOW_LATENCY,
+                codec,
+                preset_guid,
+                tuning,
                 &mut preset,
             );
-            refused(&self.api, self.session, "preset P4", status)?;
+            refused(&self.api, self.session, if self.av1 { "AV1" } else { "preset P4" }, status)?;
             *self.config = preset.presetCfg;
             let encode = &mut *self.config;
             encode.version = CONFIG_VER;
-            encode.profileGUID = PROFILE_MAIN;
+            encode.profileGUID = if self.av1 { AV1_PROFILE_MAIN } else { PROFILE_MAIN };
             encode.gopLength = config.keyframe_interval.max(1);
             // No B-frames: each picture goes out as soon as it's encoded.
             encode.frameIntervalP = 1;
@@ -206,15 +229,24 @@ impl Encoder {
             rc.maxBitRate = config.bit_rate;
             rc.vbvBufferSize = config.buffer_bits;
             rc.vbvInitialDelay = config.buffer_bits;
-            rc.multiPass = sys::NV_ENC_MULTI_PASS_DISABLED;
-            let h264 = &mut encode.encodeCodecConfig.h264Config;
-            h264.idrPeriod = config.keyframe_interval.max(1);
-            // Every keyframe carries the stream's parameters, for viewers who join later.
-            h264.set_repeatSPSPPS(1);
+            rc.multiPass = if high_quality { sys::NV_ENC_TWO_PASS_FULL_RESOLUTION } else { sys::NV_ENC_MULTI_PASS_DISABLED };
+            if self.av1 {
+                let av1 = &mut encode.encodeCodecConfig.av1Config;
+                av1.idrPeriod = config.keyframe_interval.max(1);
+                // Every keyframe carries the sequence header, for viewers who join later;
+                // OBUs carry their sizes (not Annex B), as DAVE and the packetizer read them.
+                av1.set_repeatSeqHdr(1);
+                av1.set_outputAnnexBFormat(0);
+            } else {
+                let h264 = &mut encode.encodeCodecConfig.h264Config;
+                h264.idrPeriod = config.keyframe_interval.max(1);
+                // Every keyframe carries the stream's parameters, for viewers who join later.
+                h264.set_repeatSPSPPS(1);
+            }
             *self.init = sys::NV_ENC_INITIALIZE_PARAMS {
                 version: INITIALIZE_VER,
-                encodeGUID: H264,
-                presetGUID: PRESET_P4,
+                encodeGUID: codec,
+                presetGUID: preset_guid,
                 encodeWidth: config.width,
                 encodeHeight: config.height,
                 darWidth: config.width,
@@ -226,7 +258,7 @@ impl Encoder {
                 encodeConfig: &mut *self.config,
                 maxEncodeWidth: config.width,
                 maxEncodeHeight: config.height,
-                tuningInfo: sys::NV_ENC_TUNING_INFO_LOW_LATENCY,
+                tuningInfo: tuning,
                 ..std::mem::zeroed()
             };
             let status = self.api.nvEncInitializeEncoder.ok_or(FAILED)?(self.session, &mut *self.init);
@@ -263,10 +295,12 @@ impl Encoder {
                 self.done.push(event);
             }
             log::info!(
-                "Go Live: encoding on NVIDIA's encoder directly: H.264 {}x{}@{}, preset P4, low-latency tuning, constant bitrate {} kbit/s, buffer {} kbit",
+                "Go Live: encoding on NVIDIA's encoder directly: {} {}x{}@{}, {}, constant bitrate {} kbit/s, buffer {} kbit",
+                if self.av1 { "AV1" } else { "H.264" },
                 config.width,
                 config.height,
                 config.fps,
+                if high_quality { "preset P6, high-quality tuning, two passes" } else { "preset P4, low-latency tuning" },
                 config.bit_rate / 1000,
                 config.buffer_bits / 1000,
             );
@@ -390,7 +424,11 @@ impl Encoder {
         };
         self.taken += 1;
         if let Output::Picture(data, _) = &taken {
-            crate::video::validate_source(data).map_err(|_| FAILED)?;
+            if self.av1 {
+                crate::video_av1::validate_source(data).map_err(|_| FAILED)?;
+            } else {
+                crate::video::validate_source(data).map_err(|_| FAILED)?;
+            }
         }
         Ok(Some(taken))
     }
@@ -435,6 +473,27 @@ impl Drop for Encoder {
     }
 }
 
+/// Whether NVIDIA's encoder takes AV1 on this PC (an RTX 40 or later): opened once, small,
+/// the first time a share asks, and remembered.
+pub(crate) fn av1_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let config = Config {
+            width: 1280,
+            height: 720,
+            fps: 60,
+            bit_rate: 2_000_000,
+            max_bytes: crate::screen::MAX_ENCODED_BYTES,
+            keyframe_interval: 3600,
+            buffer_bits: 500_000,
+            tuned: true,
+        };
+        let available = Encoder::new(config, true).is_ok();
+        log::info!("Go Live: NVIDIA's encoder {} AV1", if available { "takes" } else { "doesn't take" });
+        available
+    })
+}
+
 /// A Direct3D 11 device on the first NVIDIA graphics card, for the encoder's session.
 fn nvidia_device() -> Option<ID3D11Device> {
     // SAFETY: DXGI and Direct3D calls with locals for what they return.
@@ -470,6 +529,65 @@ fn nvidia_device() -> Option<ID3D11Device> {
 mod tests {
     use super::*;
 
+    /// How fast NVIDIA's AV1 encoder runs Discord's setup (and above 60 fps the low-latency
+    /// one), and that its pictures are OBUs the packetizer reads:
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture nvenc_av1_speed`.
+    #[test]
+    #[ignore = "needs an NVIDIA RTX 40 or later"]
+    fn nvenc_av1_speed() {
+        assert!(av1_available());
+        for (width, height, fps) in [(1920u32, 1080u32, 60u32), (1920, 1080, 144), (1280, 720, 240), (2560, 1440, 60)] {
+            let bit_rate = 9_000_000;
+            let config = Config {
+                width,
+                height,
+                fps,
+                bit_rate,
+                max_bytes: crate::screen::MAX_ENCODED_BYTES,
+                keyframe_interval: fps * 60,
+                buffer_bits: bit_rate / 4,
+                tuned: true,
+            };
+            let mut encoder = Encoder::new(config, true).unwrap();
+            let length = (width * height * 3 / 2) as usize;
+            let frames = fps * 3;
+            let mut keyframes = 0;
+            let mut bytes = 0;
+            let started = std::time::Instant::now();
+            let mut count = |output: Option<Output>| {
+                if let Some(Output::Picture(data, keyframe)) = output {
+                    keyframes += usize::from(keyframe);
+                    bytes += data.len();
+                    crate::video_av1::validate_source(&data).unwrap();
+                }
+            };
+            for frame in 0..frames {
+                encoder
+                    .submit(length, frame == 0, |nv12| {
+                        let (luma, chroma) = nv12.split_at_mut((width * height) as usize);
+                        for (y, row) in luma.chunks_exact_mut(width as usize).enumerate() {
+                            for (x, value) in row.iter_mut().enumerate() {
+                                *value = ((x as u32 + y as u32 * 3 + frame * 9) % 200) as u8 + 16;
+                            }
+                        }
+                        chroma.fill(128);
+                        Ok(())
+                    })
+                    .unwrap();
+                let wait = encoder.in_flight() > 1;
+                count(encoder.take(wait).unwrap());
+            }
+            while encoder.in_flight() > 0 {
+                count(encoder.take(true).unwrap());
+            }
+            let rate = f64::from(frames) / started.elapsed().as_secs_f64();
+            eprintln!(
+                "AV1 {width}x{height}@{fps}: {rate:.0} pictures a second encoded (with the CPU filling each), {keyframes} keyframe(s), {:.1} Mbit/s",
+                bytes as f64 * 8.0 / (f64::from(frames) / f64::from(fps)) / 1e6
+            );
+        }
+    }
+
     /// What NVIDIA's encoder, called directly, sends with each rate-control buffer, on the
     /// picture `gpu_encoder_buffers` uses (calm for two seconds, then moving) at 9 Mbit/s:
     /// `cargo test -p voice --lib --release -- --ignored --nocapture nvenc_buffers`.
@@ -493,7 +611,7 @@ mod tests {
                     buffer_bits,
                     tuned: true,
                 };
-                let mut encoder = Encoder::new(config).unwrap();
+                let mut encoder = Encoder::new(config, false).unwrap();
                 let length = (width * height * 3 / 2) as usize;
                 let frames = fps * 6;
                 let mut sizes = Vec::with_capacity(frames as usize);

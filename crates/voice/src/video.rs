@@ -18,16 +18,17 @@ const EXTENSIONS: usize = 16;
 /// A packet's bytes on the wire besides its payload.
 pub(crate) const WIRE_OVERHEAD: usize = RTP_HEADER + EXTENSIONS + TRANSPORT_OVERHEAD;
 // Reserve the original sequence number added by RFC 4588 retransmission.
-const MAX_PAYLOAD: usize = MTU - WIRE_OVERHEAD - 2;
+pub(crate) const MAX_PAYLOAD: usize = MTU - WIRE_OVERHEAD - 2;
 pub(crate) const MAX_FRAGMENTS: usize = 2048;
 const MAX_DAVE_FRAME: usize = 2 * 1024 * 1024 + 64 * 1024;
 
 /// The RTP header of a padding packet on the retransmission SSRC (probes and the minimum
-/// send rate's fill; the padding bit is set where it is sealed).
-pub(crate) fn padding_header(sequence: u16, timestamp: u32, ssrc: u32) -> [u8; RTP_HEADER] {
+/// send rate's fill; the padding bit is set where it is sealed), with the payload type of
+/// the codec's retransmissions.
+pub(crate) fn padding_header(sequence: u16, timestamp: u32, ssrc: u32, payload_type: u8) -> [u8; RTP_HEADER] {
     let mut header = [0u8; RTP_HEADER];
     header[0] = 0x80;
-    header[1] = crate::crypto::RTX_PAYLOAD_TYPE;
+    header[1] = payload_type;
     header[2..4].copy_from_slice(&sequence.to_be_bytes());
     header[4..8].copy_from_slice(&timestamp.to_be_bytes());
     header[8..12].copy_from_slice(&ssrc.to_be_bytes());
@@ -320,7 +321,9 @@ impl History {
             sent.retries += 1;
             sent.last_retry = Some(now);
             let mut header = sent.packet.header;
-            header[1] = (header[1] & 0x80) | 102;
+            // Each codec's retransmissions use the payload type after its own (H.264 101 and
+            // 102, AV1 105 and 106).
+            header[1] = (header[1] & 0x80) | ((header[1] & 0x7f) + 1);
             header[2..4].copy_from_slice(&sequence.to_be_bytes());
             header[8..12].copy_from_slice(&ssrc.to_be_bytes());
             *sequence = sequence.wrapping_add(1);

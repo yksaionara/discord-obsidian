@@ -64,6 +64,7 @@ mod timer;
 mod transport;
 mod transport_feedback;
 mod video;
+mod video_av1;
 mod video_codec;
 #[cfg(target_os = "windows")]
 mod video_decode_windows;

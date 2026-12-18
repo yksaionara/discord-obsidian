@@ -1213,7 +1213,7 @@ mod tests {
         assert_eq!(&packet[12..16], &[0xbe, 0xde, 0, 2]);
         assert_eq!(crypto.open(&packet).unwrap().payload, b"part");
         // A probe: padding only, on the retransmission SSRC, 255 bytes.
-        let padding = crate::video::padding_header(7, 1, 10);
+        let padding = crate::video::padding_header(7, 1, 10, RTX_PAYLOAD_TYPE);
         let packet = crypto.seal_video(&padding, extensions, &[], 255).unwrap();
         assert_eq!(packet[0], 0xb0);
         // (The wire size counts room for three extension words; padding uses two.)

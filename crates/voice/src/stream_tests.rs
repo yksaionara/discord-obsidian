@@ -113,9 +113,16 @@ fn credentials(user: u64) -> StreamCredentials {
 fn stream_dave_group_follows_the_rtc_server() {
     assert_eq!(dave_group(4), Ok(3));
     assert!(dave_group(0).is_err() && dave_group(1).is_err());
-    let codecs = stream_codecs(true, false);
+    let codecs = stream_codecs(true, false, false);
     assert_eq!(codecs.len(), 2);
     assert_eq!(codecs[1]["encode"], true);
+    // A share NVIDIA's encoder can send as AV1 offers it first; watching never does.
+    let codecs = stream_codecs(true, false, true);
+    assert_eq!((codecs[1]["name"].as_str(), codecs[1]["priority"].as_u64(), codecs[1]["payload_type"].as_u64()), (Some("AV1"), Some(1000), Some(105)));
+    assert_eq!((codecs[2]["name"].as_str(), codecs[2]["priority"].as_u64()), (Some("H264"), Some(2000)));
+    assert_eq!(stream_codecs(false, true, true).len(), 2);
+    assert!(av1_selected(&json!({"video_codec":"AV1"})) && av1_selected(&json!({"video_codec":"AV1X"})));
+    assert!(!av1_selected(&json!({"video_codec":"H264"})));
     assert!(h264_selected(&json!({"video_codec":"h264"})));
     assert!(!h264_selected(&json!({"video_codec":"H265"})));
     assert!(!h264_selected(&json!({})));
@@ -160,6 +167,7 @@ async fn exchange() {
         ready: ready.clone(),
         keyframe: keyframe.clone(),
         bitrate: Arc::new(AtomicU32::new(4_000_000)),
+        av1: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         audio: Some(audio),
         audio_epoch: epoch.clone(),
         failure: Arc::new(OnceLock::new()),
@@ -387,7 +395,7 @@ async fn exchange() {
                 assert!(ready.load(Ordering::Acquire));
                 let samples = (0..STREAM_AUDIO_FRAME).map(|i| ((i / 2) as f32 * if i % 2 == 0 { 0.06 } else { 0.1 }).sin() * 0.3).collect();
                 let _ = audio_tx.try_send(AudioChunk { samples, epoch: epoch.load(Ordering::Acquire) });
-                let _ = frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp, keyframe: true });
+                let _ = frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp, keyframe: true, av1: false });
                 timestamp += 1800;
                 while let Ok(frame) = playback_rx.try_recv() {
                     heard |= frame.samples.iter().any(|sample| sample.abs() > 0.01);
@@ -452,6 +460,7 @@ async fn exchange() {
         ready: second_ready.clone(),
         keyframe: Arc::new(AtomicBool::new(false)),
         bitrate: Arc::new(AtomicU32::new(4_000_000)),
+        av1: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         audio: None,
         audio_epoch: Arc::new(AtomicU64::new(0)),
         failure: Arc::new(OnceLock::new()),
@@ -545,6 +554,7 @@ async fn capture_failure_ends_the_stream_with_its_reason() {
         ready: Arc::new(AtomicBool::new(false)),
         keyframe: Arc::new(AtomicBool::new(true)),
         bitrate: Arc::new(AtomicU32::new(4_000_000)),
+        av1: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         audio: None,
         audio_epoch: Arc::new(AtomicU64::new(0)),
         failure: failure.clone(),
@@ -596,6 +606,7 @@ async fn a_replacement_capture_takes_over_without_ending_the_stream() {
             ready: Arc::new(AtomicBool::new(false)),
             keyframe: Arc::new(AtomicBool::new(true)),
             bitrate: Arc::new(AtomicU32::new(4_000_000)),
+            av1: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             audio: None,
             audio_epoch: Arc::new(AtomicU64::new(0)),
             failure: failure.clone(),
