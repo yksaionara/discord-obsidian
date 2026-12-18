@@ -12,7 +12,7 @@ use eframe::egui;
 use std::sync::mpsc::{sync_channel, Receiver};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
-use wry::{WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder};
 
 /// Who serves the challenge (Discord's `captcha_service`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +64,8 @@ impl Challenge {
 
 pub struct CaptchaView {
     view: WebView,
+    /// Its WebView2 folder, the login page's, kept for as long as the view.
+    _context: Box<WebContext>,
     answers: Receiver<String>,
     service: Service,
 }
@@ -160,7 +162,8 @@ impl CaptchaView {
         let (send, answers) = sync_channel(1);
         let capability: String = (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect::<String>() + ":";
         let prefix = capability.clone();
-        let view = WebViewBuilder::new()
+        let mut context = crate::login_view::page_context();
+        let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_url("https://discord.com/robots.txt")
             .with_user_agent(discord::fingerprint::user_agent())
             .with_incognito(true)
@@ -184,10 +187,9 @@ impl CaptchaView {
                     let _ = send.try_send(answer.to_string());
                 }
             })
-            .with_bounds(bounds(rect, pixels_per_point))
-            .build_as_child(parent)
-            .map_err(|e| crate::i18n::trf("Couldn't open the captcha: {e}", &[("e", &e)]))?;
-        Ok(Self { view, answers, service: challenge.service })
+            .with_bounds(bounds(rect, pixels_per_point));
+        let view = crate::login_view::build_hidden(builder, parent).map_err(|e| crate::i18n::trf("Couldn't open the captcha: {e}", &[("e", &e)]))?;
+        Ok(Self { view, _context: context, answers, service: challenge.service })
     }
 
     /// The solved captcha's answer, once the person has completed it. `Err` if the

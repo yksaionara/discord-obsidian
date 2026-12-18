@@ -163,6 +163,11 @@ pub struct BadgeWindow {
     pub order: Vec<u32>,
     pub hidden: HashSet<u32>,
     pub dirty: bool,
+    /// The order was changed (only then is it sent: Nitro's alone to change).
+    pub reordered: bool,
+    /// Saved, and Discord hasn't answered yet: `order` and `hidden` stay what
+    /// was sent, not what the badges fetched before it say.
+    pub saving: bool,
     /// The tile being dragged in the customise card, and where it was grabbed.
     pub drag: Option<(u32, egui::Vec2)>,
     /// A tile's "⋯" menu: badge and where it hangs.
@@ -171,7 +176,7 @@ pub struct BadgeWindow {
 
 impl BadgeWindow {
     fn new(sel: Option<u32>) -> Self {
-        BadgeWindow { sel, customize: false, order: Vec::new(), hidden: HashSet::new(), dirty: false, drag: None, menu: None }
+        BadgeWindow { sel, customize: false, order: Vec::new(), hidden: HashSet::new(), dirty: false, reordered: false, saving: false, drag: None, menu: None }
     }
 }
 
@@ -498,9 +503,18 @@ impl RustCord {
                 if let Some(me) = self.store.me_id() {
                     self.api_results.remove(&format!("badges:{me}"));
                 }
-                self.toast(crate::i18n::tr("Badges saved."), false);
+                if let Some(w) = self.badge_window.as_mut() {
+                    (w.saving, w.reordered) = (false, false);
+                }
+                self.toast_success(crate::i18n::tr("Badges saved."));
             }
-            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't save your badges: {e}", &[("e", &e)]), true),
+            Some(Err(e)) => {
+                // (The changes stay, to be saved again.)
+                if let Some(w) = self.badge_window.as_mut() {
+                    (w.saving, w.dirty) = (false, true);
+                }
+                self.toast(crate::i18n::trf("Couldn't save your badges: {e}", &[("e", &e)]), true);
+            }
             None => {}
         }
         let Some(me) = self.store.me_id() else { return };
@@ -760,9 +774,11 @@ impl RustCord {
         }
         if open_customize {
             win.customize = true;
-            win.order.clear();
-            win.hidden.clear();
-            win.dirty = false;
+            if !win.saving {
+                win.order.clear();
+                win.hidden.clear();
+                (win.dirty, win.reordered) = (false, false);
+            }
         }
         if let Some(id) = cta {
             self.badge_window = None;
@@ -792,7 +808,13 @@ impl RustCord {
     /// profile editor.
     fn badges_customize_ui(&mut self, ctx: &egui::Context, all: Option<Vec<BadgeInfo>>) {
         let t = self.theme.clone();
+        // Reordering is a Nitro perk (Discord refuses a `display_order`
+        // without it: "Reordering badges is not available"); hiding isn't.
+        let can_reorder = self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0) > 0;
         let Some(win) = self.badge_window.as_mut() else { return };
+        if !can_reorder {
+            win.drag = None;
+        }
         let owned: Vec<BadgeInfo> = all.as_ref().map(|a| a.iter().filter(|b| b.owned).cloned().collect()).unwrap_or_default();
         if win.order.is_empty() && !owned.is_empty() {
             win.order = owned.iter().map(|b| b.id).collect();
@@ -806,7 +828,7 @@ impl RustCord {
         let tiles: Vec<(BadgeInfo, bool, bool)> = fixed
             .iter()
             .map(|b| (b.clone(), false, false))
-            .chain(shown.iter().map(|b| (b.clone(), true, false)))
+            .chain(shown.iter().map(|b| (b.clone(), can_reorder, false)))
             .chain(hidden_list.iter().map(|b| (b.clone(), false, true)))
             .collect();
         let (dirty, drag, menu) = (win.dirty, win.drag, win.menu);
@@ -928,11 +950,12 @@ impl RustCord {
                         if super::ctx_row(ui, &t, Some(icon::CIRCLE_INFO), "View Badge Details", None, false, true).clicked() {
                             menu_act = Some((id, 0));
                         }
-                        let movable = id != STAFF && !is_hidden;
-                        if super::ctx_row(ui, &t, Some(icon::ARROW_LEFT), "Move to Front", None, false, movable).clicked() {
+                        let movable = id != STAFF && !is_hidden && can_reorder;
+                        let needs_nitro = |r: egui::Response| if can_reorder { r } else { r.on_hover_text(crate::i18n::tr("Reordering badges needs Nitro")) };
+                        if needs_nitro(super::ctx_row(ui, &t, Some(icon::ARROW_LEFT), "Move to Front", None, false, movable)).clicked() {
                             menu_act = Some((id, 1));
                         }
-                        if super::ctx_row(ui, &t, Some(icon::ARROW_RIGHT), "Move to Back", None, false, movable).clicked() {
+                        if needs_nitro(super::ctx_row(ui, &t, Some(icon::ARROW_RIGHT), "Move to Back", None, false, movable)).clicked() {
                             menu_act = Some((id, 2));
                         }
                         let can_hide = !always_visible(id);
@@ -994,7 +1017,7 @@ impl RustCord {
                 let moved = shown_ids.remove(from);
                 shown_ids.insert(target.min(shown_ids.len()), moved);
                 if from != target {
-                    win.dirty = true;
+                    (win.dirty, win.reordered) = (true, true);
                 }
             }
             let rest: Vec<u32> = win.order.iter().copied().filter(|i| *i == STAFF || win.hidden.contains(i)).collect();
@@ -1012,7 +1035,7 @@ impl RustCord {
                     win.order.retain(|x| *x != id);
                     let at = if act == 1 { win.order.iter().position(|x| *x != STAFF).unwrap_or(win.order.len()) } else { win.order.len() };
                     win.order.insert(at, id);
-                    win.dirty = true;
+                    (win.dirty, win.reordered) = (true, true);
                 }
                 _ => {
                     if !win.hidden.remove(&id) {
@@ -1022,22 +1045,24 @@ impl RustCord {
                 }
             }
         }
-        if reset {
+        if reset && !win.saving {
             win.order.clear();
             win.hidden.clear();
-            win.dirty = false;
+            (win.dirty, win.reordered) = (false, false);
         }
         if view_badges {
             win.customize = false;
             win.menu = None;
         }
-        if save {
+        if save && !win.saving {
             let display: Vec<u32> = win.order.iter().copied().filter(|id| *id != STAFF && !win.hidden.contains(id)).collect();
             let hidden: Vec<u32> = win.order.iter().copied().filter(|id| win.hidden.contains(id)).collect();
-            win.dirty = false;
-            win.order.clear();
-            win.hidden.clear();
-            self.api("badges:save", reqwest::Method::PATCH, "/users/@me/badges/settings", Some(serde_json::json!({ "display_order": display, "hidden_badges": hidden })));
+            (win.dirty, win.saving) = (false, true);
+            let mut body = serde_json::json!({ "hidden_badges": hidden });
+            if can_reorder && win.reordered {
+                body["display_order"] = display.into();
+            }
+            self.api("badges:save", reqwest::Method::PATCH, "/users/@me/badges/settings", Some(body));
         }
         if close {
             self.badge_window = None;

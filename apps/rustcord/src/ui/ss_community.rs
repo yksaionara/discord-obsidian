@@ -459,22 +459,43 @@ fn rules_editor(ui: &mut Ui, t: &Theme, g: Id, d: &mut AccessDraft, new_rule: &m
     }
 }
 
+/// When [`save_bar`] was last told to nag (someone tried to leave its page).
+fn nag_id() -> egui::Id {
+    egui::Id::new("ss_access_save_bar_nag")
+}
+
+/// Someone tried to leave a page with unsaved changes: like Discord's, its
+/// [`save_bar`] shakes and turns red for a moment.
+pub(in crate::ui) fn nag_save_bar(ctx: &egui::Context) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(nag_id(), now));
+    ctx.request_repaint();
+}
+
 /// Discord's "Careful — you have unsaved changes!" bar, floating at the
 /// bottom of the page. Returns (Save Changes, Reset) clicks.
 pub(in crate::ui) fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
+    // (The same shake as Server Settings' bar.)
+    let since = ui.input(|i| i.time) - ui.data(|d| d.get_temp::<f64>(nag_id())).unwrap_or(f64::MIN);
+    let nag = since < 0.9;
+    if nag {
+        ui.ctx().request_repaint();
+    }
+    let shake = if nag { ((since * 45.0).sin() * 7.0 * (1.0 - since / 0.9)) as f32 } else { 0.0 };
     let x = ui.max_rect().x_range();
     let bottom = ui.clip_rect().bottom();
-    let bar = Rect::from_min_max(pos2(x.min - 10.0, bottom - 72.0), pos2(x.max + 10.0, bottom - 20.0));
+    let bar = Rect::from_min_max(pos2(x.min - 10.0, bottom - 72.0), pos2(x.max + 10.0, bottom - 20.0)).translate(vec2(shake, 0.0));
     let shadow = Shadow { offset: vec2(0.0, 6.0), blur: 20.0, spread: 0.0, color: Color32::from_black_alpha(120) };
     ui.painter().add(shadow.as_shape(bar, 8.0));
-    ui.painter().rect(bar, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.border_subtle));
+    ui.painter().rect(bar, 8.0, if nag { t.danger } else { t.bg_secondary }, Stroke::new(1.0_f32, t.border_subtle));
     // Clicks on the bar don't reach the page under it.
     ui.interact(bar, egui::Id::new("ss_access_save_bar"), Sense::click());
-    ui.painter_at(bar.shrink(4.0)).text(pos2(bar.left() + 16.0, bar.center().y), Align2::LEFT_CENTER, tr("Careful — you have unsaved changes!"), super::bold_font(15.0), t.header_primary);
+    let text = if nag { Color32::WHITE } else { t.header_primary };
+    ui.painter_at(bar.shrink(4.0)).text(pos2(bar.left() + 16.0, bar.center().y), Align2::LEFT_CENTER, tr("Careful — you have unsaved changes!"), super::bold_font(15.0), text);
     let mut bui = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 8.0))).layout(Layout::right_to_left(Align::Center)));
     let save = super::save_button(&mut bui, t, saving).clicked();
     bui.add_space(4.0);
-    let reset = link(&mut bui, tr("Reset"), t.text_normal).clicked() && !saving;
+    let reset = link(&mut bui, tr("Reset"), if nag { Color32::WHITE } else { t.text_normal }).clicked() && !saving;
     (save, reset)
 }
 

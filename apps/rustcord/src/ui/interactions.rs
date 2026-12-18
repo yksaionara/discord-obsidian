@@ -503,25 +503,10 @@ impl RustCord {
     }
 
     /// Discord's size cap for a form's files (web module 453771 `o2`, and
-    /// 20 MB at least): the larger of your Nitro's and the server's boost
-    /// limit.
+    /// 20 MB at least): the same limit as a message's files.
     fn form_file_cap(&self, channel: Id) -> String {
         const MB: u64 = 1024 * 1024;
-        let mine = match self.store.me.as_ref().and_then(|u| u.premium_type) {
-            Some(2) => 500 * MB,
-            Some(1 | 3) => 50 * MB,
-            _ => 10 * MB,
-        };
-        let features = self.store.channels.get(&channel).and_then(|c| c.guild_id).and_then(|g| self.store.guilds.get(&g)).and_then(|g| g.guild.features.as_ref());
-        let has = |f: &str| features.is_some_and(|l| l.iter().any(|x| x == f));
-        let server = if has("MAX_FILE_SIZE_100_MB") {
-            100 * MB
-        } else if has("MAX_FILE_SIZE_50_MB") {
-            50 * MB
-        } else {
-            10 * MB
-        };
-        let mb = mine.max(server).max(20 * MB).div_ceil(MB);
+        let mb = self.upload_limit(channel).max(20 * MB).div_ceil(MB);
         if mb < 1024 {
             format!("{mb} MB")
         } else {

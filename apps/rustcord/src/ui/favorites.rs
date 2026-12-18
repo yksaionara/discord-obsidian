@@ -684,7 +684,6 @@ impl RustCord {
             FavAct::CopyId => {
                 if let Some(cat) = cat {
                     ctx.copy_text(cat.to_string());
-                    self.toast(crate::i18n::tr("Category ID copied."), false);
                 }
             }
         }

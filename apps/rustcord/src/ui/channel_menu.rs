@@ -418,8 +418,8 @@ impl RustCord {
             ChannelAct::Invite => self.open_invite(ch),
             ChannelAct::CopyLink => {
                 let g = guild.map_or_else(|| "@me".to_string(), |g| g.to_string());
+                // (Copied without a toast, as on Discord; the same for IDs.)
                 self.ctx.copy_text(format!("https://discord.com/channels/{g}/{ch}"));
-                self.toast(crate::i18n::tr("Link copied."), false);
             }
             ChannelAct::OpenChat => {
                 self.guild_pages.open = None;
@@ -442,10 +442,7 @@ impl RustCord {
                 }
             }
             ChannelAct::Delete => self.server_dialog = Some(crate::features::ServerDialog::DeleteChannel { channel: ch, category }),
-            ChannelAct::CopyId => {
-                self.ctx.copy_text(ch.to_string());
-                self.toast(crate::i18n::tr(if category { "Category ID copied." } else { "Channel ID copied." }), false);
-            }
+            ChannelAct::CopyId => self.ctx.copy_text(ch.to_string()),
             ChannelAct::Collapse => self.set_category_collapsed(ch, !self.collapsed.contains(&ch)),
             ChannelAct::CollapseAll => {
                 if let Some(guild) = guild {

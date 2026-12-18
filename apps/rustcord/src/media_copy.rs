@@ -35,10 +35,15 @@ pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
                     *pending = None;
                     let (bytes, ctx) = (bytes.to_vec(), ctx.clone());
                     let _ = std::thread::Builder::new().name("obsidian-media-copy".into()).spawn(move || {
+                        // (Discord's media viewer toasts, in its words; why it
+                        // failed goes to the log.)
                         let done = match kind {
                             Kind::Copy => Some(match copy(&bytes) {
-                                Ok(()) => (crate::i18n::tr("Image copied.").to_string(), false),
-                                Err(e) => (crate::i18n::trf("Couldn't copy that image: {e}", &[("e", &e)]), true),
+                                Ok(()) => (crate::i18n::tr("Image Copied!").to_string(), false),
+                                Err(e) => {
+                                    log::warn!("media copy: couldn't copy the image: {e}");
+                                    (crate::i18n::tr("Unable to copy image").to_string(), true)
+                                }
                             }),
                             Kind::Save => save(&uri, &bytes),
                             Kind::SaveVoice => save_voice(&uri, &bytes),
@@ -52,9 +57,10 @@ pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
                 Ok(egui::load::BytesPoll::Pending { .. }) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
                 Err(e) => {
                     *pending = None;
-                    log::debug!("media copy: {}: {e}", crate::net_images::log_url(&uri));
+                    log::warn!("media copy: {}: {e}", crate::net_images::log_url(&uri));
+                    let text = if matches!(kind, Kind::Copy) { "Unable to copy image" } else { "Unable to save image" };
                     if let Ok(mut list) = DONE.lock() {
-                        list.push((crate::i18n::tr("Couldn't load that image.").into(), true));
+                        list.push((crate::i18n::tr(text).into(), true));
                     }
                 }
             }
@@ -76,8 +82,11 @@ fn copy(bytes: &[u8]) -> Result<(), String> {
 fn save(uri: &str, bytes: &[u8]) -> Option<(String, bool)> {
     let path = rfd::FileDialog::new().set_title(crate::i18n::tr("Save Image")).set_file_name(file_name(uri, bytes)).save_file()?;
     Some(match std::fs::write(&path, bytes) {
-        Ok(()) => (crate::i18n::tr("Image saved.").to_string(), false),
-        Err(e) => (crate::i18n::trf("Couldn't save that image: {e}", &[("e", &e)]), true),
+        Ok(()) => (crate::i18n::tr("Image Saved").to_string(), false),
+        Err(e) => {
+            log::warn!("media copy: couldn't save the image: {e}");
+            (crate::i18n::tr("Unable to save image").to_string(), true)
+        }
     })
 }
 

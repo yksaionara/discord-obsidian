@@ -30,7 +30,8 @@ Elsewhere:
 - **Keyboard shortcuts:** Ctrl + K quick switcher, Ctrl + F search, Ctrl + `,` settings,
   Alt + ← / → back and forward (⌘ + `[` / `]` on macOS), Ctrl + Shift + M mute, Ctrl + Shift + D deafen, ↑ to edit your
   last message, and more. Ctrl + `/` lists them all. Custom keybinds, including push to talk,
-  are under System → Custom Keybinds.
+  are under System → Custom Keybinds. On Windows, Toggle Mute and Toggle Deafen can also be
+  Mouse 4, Mouse 5 or the middle button.
 - **Sounds:** every notification and call sound can be switched off on its own
 
 ## Known limitations
@@ -40,9 +41,10 @@ Elsewhere:
   for assistive technology yet. Narrator, NVDA, JAWS, Orca and VoiceOver therefore see little
   beyond the window. This is the biggest gap. Speak Message can read single messages aloud in the
   meantime.
-- **Keyboard navigation is incomplete.** The shortcuts above work, but moving through every
-  button, list and menu with Tab and the arrow keys doesn't yet, so some things still need a
-  mouse.
+- **Keyboard navigation is incomplete.** The shortcuts above work, and in the chat, Tab in the
+  message box starts Discord's message navigation (↑ / ↓, E edit, R reply, + react…), but moving
+  through every button, list and menu with Tab and the arrow keys doesn't yet, so some things
+  still need a mouse.
 - **Following system settings works on Windows only.** There, Reduced Motion can follow
   "Animation effects", High Contrast can follow Windows' contrast themes, and the theme can follow
   light and dark mode. On Linux and macOS, set them in RustCord.

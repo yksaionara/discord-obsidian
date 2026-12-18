@@ -137,15 +137,15 @@ impl OggOpus {
 }
 
 /// The packets of the first logical stream in an Ogg file, one after another.
-struct Packets {
-    data: Vec<u8>,
+pub(crate) struct Packets {
+    pub(crate) data: Vec<u8>,
     /// Where each packet ends in `data`.
-    ends: Vec<usize>,
+    pub(crate) ends: Vec<usize>,
     /// The granule position of the stream's last page that has one.
     granule: Option<u64>,
 }
 
-fn ogg_packets(bytes: &[u8]) -> Option<Packets> {
+pub(crate) fn ogg_packets(bytes: &[u8]) -> Option<Packets> {
     let mut p = Packets { data: Vec::with_capacity(bytes.len()), ends: Vec::new(), granule: None };
     let mut pos = 0usize;
     let mut serial: Option<u32> = None;

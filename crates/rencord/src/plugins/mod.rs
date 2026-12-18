@@ -7,11 +7,13 @@ pub mod better_folders;
 pub mod better_gif_picker;
 mod better_nsfw_tag;
 mod clear_urls;
+mod compress_to_fit;
 pub mod fake_nitro;
 mod game_activity_toggle;
 mod member_count;
 mod message_logger;
 pub mod message_select;
+pub mod mic_soundboard;
 mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
@@ -21,10 +23,12 @@ mod send_timestamps;
 mod show_hidden_channels;
 mod silent_message_toggle;
 mod silent_typing;
+pub mod spotify_controls;
 mod text_replace;
-mod translate;
+pub mod translate;
 pub mod ui_plugins;
 mod unindent;
+pub mod voice_messages;
 
 pub use always_trust::AlwaysTrust;
 pub use anonymise_file_names::AnonymiseFileNames;
@@ -32,11 +36,13 @@ pub use better_folders::BetterFolders;
 pub use better_gif_picker::BetterGifPicker;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use clear_urls::ClearUrls;
+pub use compress_to_fit::CompressToFit;
 pub use fake_nitro::FakeNitro;
 pub use game_activity_toggle::GameActivityToggle;
 pub use member_count::MemberCount;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
+pub use mic_soundboard::MicSoundboard;
 pub use no_blocked_messages::NoBlockedMessages;
 pub use no_pending_count::NoPendingCount;
 pub use no_reply_mention::NoReplyMention;
@@ -46,10 +52,12 @@ pub use send_timestamps::SendTimestamps;
 pub use show_hidden_channels::ShowHiddenChannels;
 pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
+pub use spotify_controls::SpotifyControls;
 pub use text_replace::TextReplace;
 pub use translate::Translate;
 pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, VolumeBooster, WhosWatching};
 pub use unindent::Unindent;
+pub use voice_messages::VoiceMessages;
 
 use crate::Plugin;
 
@@ -85,5 +93,9 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterGifPicker),
         Box::new(ShowHiddenChannels),
         Box::new(FakeNitro),
+        Box::new(SpotifyControls),
+        Box::new(CompressToFit),
+        Box::new(MicSoundboard),
+        Box::new(VoiceMessages),
     ]
 }

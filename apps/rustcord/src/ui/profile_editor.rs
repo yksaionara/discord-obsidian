@@ -535,7 +535,8 @@ impl RustCord {
             return;
         }
         if self.profile_editor.unsaved() {
-            self.toast(crate::i18n::tr("Careful — you have unsaved changes!"), true);
+            // Discord's save bar shakes and turns red instead.
+            super::server_settings::nag_save_bar(&self.ctx);
             return;
         }
         let owned = self.profile_editor.owned.take();
@@ -737,7 +738,7 @@ impl RustCord {
         if self.profile_editor.failed {
             return;
         }
-        self.toast(crate::i18n::tr("Profile saved."), false);
+        // (No toast: the save bar going away says it, as on Discord.)
         // Fetched again once Discord has it, not when Save is pressed (an
         // earlier answer would hold the old pronouns and bio).
         if let Some(key) = self.profile_editor.key.take() {

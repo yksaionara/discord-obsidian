@@ -4,7 +4,7 @@
 //! names (see `fingerprint::browser_emulation`); everything else goes through
 //! an ordinary client.
 
-use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile};
+use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile, VoiceMessageMeta};
 use crate::{guard, ratelimit, reqlog};
 use anyhow::{anyhow, Result};
 use reqwest::{Method, StatusCode};
@@ -1315,9 +1315,17 @@ impl Http {
 
     /// Send a message whose files go to Discord's storage first.
     async fn send_with_stored_files(&self, path: &str, mut payload: Value, msg: &OutgoingMessage) -> Result<Message> {
-        payload["attachments"] = Value::Array(self.store_files(msg.channel_id, &msg.uploads).await?);
+        let mut attachments = self.store_files(msg.channel_id, &msg.uploads).await?;
+        if let Some(voice) = &msg.voice {
+            describe_voice_message(&mut attachments, voice);
+        }
+        payload["attachments"] = Value::Array(attachments);
         let extra = captcha_headers(msg.captcha.as_ref());
-        Ok(serde_json::from_value(self.request_with(Method::POST, path, Some(payload), &extra).await?)?)
+        let message = self.request_with(Method::POST, path, Some(payload), &extra).await?;
+        if msg.voice.is_some() {
+            log_voice_message(&message);
+        }
+        Ok(serde_json::from_value(message)?)
     }
 
     /// Ask for an upload address per file (`/attachments`) and PUT each file
@@ -1331,6 +1339,7 @@ impl Http {
             sizes.push(match &u.data {
                 UploadData::Memory(b) => b.len() as u64,
                 UploadData::Disk(p) => std::fs::metadata(p).map_err(|e| anyhow!("couldn't read {}: {e}", u.filename))?.len(),
+                UploadData::Temporary(f) => std::fs::metadata(f.path()).map_err(|e| anyhow!("couldn't read {}: {e}", u.filename))?.len(),
             });
         }
         let files: Vec<Value> = uploads
@@ -1367,6 +1376,7 @@ impl Http {
             let body = match &u.data {
                 UploadData::Memory(b) => reqwest::Body::from(bytes::Bytes::from_owner(b.clone())),
                 UploadData::Disk(p) => file_body(p.clone()),
+                UploadData::Temporary(f) => file_body(f.path().to_path_buf()),
             };
             let resp = self
                 .plain
@@ -1386,6 +1396,7 @@ impl Http {
                 }
             };
             reqlog::record_media("PUT", url, sent, Some(resp.status().as_u16()), 0, Some(format!("{:.1} MB sent", *size as f64 / 1_048_576.0)));
+            log::info!("upload {}/{}: storage answered {} ({size} bytes)", i + 1, uploads.len(), resp.status().as_u16());
             if !resp.status().is_success() {
                 return Err(anyhow!("uploading {} failed ({})", u.filename, resp.status().as_u16()));
             }
@@ -1910,6 +1921,30 @@ fn stored_attachment(index: usize, upload: &Upload, stored: &str) -> Value {
     entry
 }
 
+/// What Discord made of a voice message it accepted, for checking one (ids and the
+/// attachment's description; nothing secret).
+fn log_voice_message(message: &Value) {
+    let file = &message["attachments"][0];
+    log::info!(
+        "voice message: Discord accepted message {} (flags {}, {} attachment(s)): content_type {}, duration_secs {}, waveform {}",
+        message["id"],
+        message["flags"],
+        message["attachments"].as_array().map_or(0, Vec::len),
+        file["content_type"],
+        file["duration_secs"],
+        file["waveform"]
+    );
+}
+
+/// A voice message's one file carries its length and waveform, as Discord's own apps
+/// send them (after `uploaded_filename`).
+fn describe_voice_message(attachments: &mut [Value], voice: &VoiceMessageMeta) {
+    if let Some(file) = attachments.first_mut() {
+        file["duration_secs"] = json!(voice.duration_secs);
+        file["waveform"] = json!(voice.waveform);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1976,6 +2011,33 @@ mod tests {
             "id": "1", "filename": "SPOILER_cat.png", "uploaded_filename": "cloud/key",
             "description": "A sleeping cat", "is_spoiler": true
         }));
+    }
+
+    /// A voice message is Discord's: no text, the voice message flag, and the one
+    /// file's length and waveform beside the stored file's name.
+    #[test]
+    fn voice_messages_are_sent_like_discords() {
+        let msg = OutgoingMessage {
+            channel_id: Id(7),
+            nonce: "1450000000000000000".into(),
+            flags: 1 << 13,
+            voice: Some(VoiceMessageMeta { duration_secs: 3.48, waveform: "AAB/".into() }),
+            ..Default::default()
+        };
+        let file = Upload { filename: "voice-message.ogg".into(), description: None, data: UploadData::Memory(vec![1u8, 2].into()) };
+        let mut attachments = vec![stored_attachment(0, &file, "cloud/voice-message.ogg")];
+        describe_voice_message(&mut attachments, msg.voice.as_ref().unwrap());
+        let mut body = serde_json::to_value(&msg).unwrap();
+        body["attachments"] = Value::Array(attachments);
+        assert_eq!(body, json!({
+            "content": "", "nonce": "1450000000000000000", "tts": false, "flags": 8192,
+            "attachments": [{
+                "id": "0", "filename": "voice-message.ogg", "uploaded_filename": "cloud/voice-message.ogg",
+                "duration_secs": 3.48, "waveform": "AAB/"
+            }]
+        }));
+        // Nothing to describe without a file.
+        describe_voice_message(&mut [], msg.voice.as_ref().unwrap());
     }
 
     /// Requests carry what a browser adds to a page's own API calls, and the

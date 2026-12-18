@@ -252,6 +252,16 @@ pub(crate) fn stream_video_packet(
     Some(rtp)
 }
 
+/// Request each announced media SSRC explicitly. Keep the wildcard for sources
+/// that have not been announced yet. RTX follows its primary subscription.
+fn stream_sink_wants(receivers: &Receivers) -> Value {
+    let mut wants = json!({"any":100});
+    for source in receivers.media_sources() {
+        wants[source.to_string()] = json!(100);
+    }
+    json!({"op":15,"d":wants})
+}
+
 /// Bind every video SSRC of a client announcement (opcode 12) to its user; zero clears them.
 fn announce_video(
     receivers: &mut Receivers,
@@ -458,6 +468,9 @@ pub(crate) async fn run_stream(
     let mut mixer = crate::stream_audio_receive::Audio::default();
     let mut sync = crate::stream_sync::Sync::default();
     let mut next_sink_wants = Instant::now();
+    let mut next_receive_stats = Instant::now() + Duration::from_secs(10);
+    let mut rejected_video = 0u64;
+    let mut routed_video = 0u64;
     let mut next_receive_report = Instant::now();
     let mut next_transport_feedback = Instant::now();
     let mut transport_feedback =
@@ -737,7 +750,7 @@ pub(crate) async fn run_stream(
                         video.ready.store(true, Ordering::Release);
                     } else {
                         json_send(&mut ws, json!({"op":12,"d":{"audio_ssrc":audio_ssrc,"video_ssrc":0,"rtx_ssrc":0,"streams":[]}})).await?;
-                        json_send(&mut ws, json!({"op":15,"d":{"any":100}})).await?;
+                        json_send(&mut ws, stream_sink_wants(&receivers)).await?;
                         next_sink_wants = now + SINK_WANTS_INTERVAL;
                         emit(StreamStatus::Ready);
                     }
@@ -789,10 +802,20 @@ pub(crate) async fn run_stream(
                     }
                 }
                 let stalled = watch.tick(&mut receivers, decoder.as_ref(), now);
+                if decoder.is_some() && now >= next_receive_stats {
+                    let outcomes = receivers.take_stats();
+                    if secure && stalled {
+                        log::warn!("Go Live video stalled in the last 10 s: {rejected_video} rejected H264/RTX packets, {routed_video} routed packets ({} unknown SSRC), {} incomplete pictures, {} complete before DAVE",
+                            outcomes.unknown_ssrc, outcomes.incomplete, outcomes.complete);
+                    }
+                    rejected_video = 0;
+                    routed_video = 0;
+                    next_receive_stats = now + Duration::from_secs(10);
+                }
                 // A viewer's subscription lapses silently and video stops with no loss to
                 // observe; refresh the sink wants while watching, and sooner while stalled.
                 if secure && announced && video.is_none() && now >= next_sink_wants {
-                    json_send(&mut ws, json!({"op":15,"d":{"any":100}})).await?;
+                    json_send(&mut ws, stream_sink_wants(&receivers)).await?;
                     next_sink_wants = now + if stalled { SINK_WANTS_STALLED_INTERVAL } else { SINK_WANTS_INTERVAL };
                 }
                 if secure && announced && video.is_none() && now >= next_receive_report {
@@ -945,7 +968,12 @@ pub(crate) async fn run_stream(
                     }
                     continue;
                 }
-                let Some(rtp) = crypto.open(&packet[..length]) else { continue };
+                let Some(rtp) = crypto.open(&packet[..length]) else {
+                    if decoder.is_some() && length >= 12 && matches!(packet[1] & 0x7f, H264_PAYLOAD_TYPE | RTX_PAYLOAD_TYPE) {
+                        rejected_video += 1;
+                    }
+                    continue;
+                };
                 // Transport-wide feedback reports every authenticated arrival whatever the
                 // DAVE state: a packet that arrived during an epoch change or re-announcement
                 // still arrived, and reporting it missing looks like congestion to the
@@ -978,6 +1006,7 @@ pub(crate) async fn run_stream(
                     continue;
                 }
                 let Some(rtp) = stream_video_packet(&mut receivers, rtp) else { continue };
+                routed_video += 1;
                 if video.is_none() && receivers.has_source(rtp.ssrc) {
                     stats.bytes(length);
                     receive_reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, received_at);
@@ -1145,7 +1174,12 @@ pub(crate) async fn run_stream(
                                 let user = id(data, "user_id")?;
                                 if user != credentials.user && dave.contains(user) {
                                     if let Some(decoder) = decoder.as_ref() {
+                                        let previous: Vec<_> = receivers.media_sources().collect();
                                         announce_video(&mut receivers, decoder, user, data)?;
+                                        // A sender can appear after the initial wildcard subscription.
+                                        if receivers.media_sources().ne(previous) {
+                                            next_sink_wants = Instant::now();
+                                        }
                                     }
                                     if audio.is_some() && let Some(value) = data["audio_ssrc"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0) {
                                         mixer.announce(user, value)?;

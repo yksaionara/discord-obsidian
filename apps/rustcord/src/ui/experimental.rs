@@ -21,13 +21,6 @@ impl RustCord {
             changed = true;
         }
 
-        let desc = "A small player above your username that controls Spotify on your PC (or whichever device is playing): play and pause, next and previous, shuffle, repeat, the seek bar, and your playlists. The music still plays in Spotify. Needs Spotify connected to your Discord account (Settings → Connections) and Spotify Premium, which Spotify requires for being controlled from other apps.";
-        if let Some(v) = super::settings::toggle_row(ui, t, "Spotify Controller", desc, ex.spotify_player) {
-            self.prefs.experiments.spotify_player = v;
-            self.spotify_panel = Default::default();
-            changed = true;
-        }
-
         let desc = "Tells Discord which emoji you send and react with and which app commands you run, so Frequently Used is the same in Discord Obsidian and in Discord's apps (Discord Obsidian always reads Discord's lists; this also writes to them). Sent half a minute after your last use, the way Discord's app sends it.";
         if let Some(v) = super::settings::toggle_row(ui, t, "Sync Frequently Used emoji", desc, ex.emoji_sync) {
             self.prefs.experiments.emoji_sync = v;

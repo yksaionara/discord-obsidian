@@ -103,6 +103,13 @@ impl RustCord {
         rights(c, self.store.me_id(), self.store.channel_perms(c).unwrap_or(0))
     }
 
+    /// Follow a forum post from its bar (Discord's "Forum Toolbar"), or
+    /// stop following it.
+    pub(super) fn follow_post(&mut self, id: Id, follow: bool) {
+        let method = if follow { Method::POST } else { Method::DELETE };
+        self.api(&format!("thread-ui:change:{id}"), method, format!("/channels/{id}/thread-members/@me?location=Forum%20Toolbar"), None);
+    }
+
     pub(super) fn thread_options(&mut self, ui: &mut Ui, id: Id) {
         let open = self.channel_menu.is_some_and(|m| m.0 == id);
         let r = super::chat::header_icon(ui, &self.theme, icon::MORE, open, tr("More"));

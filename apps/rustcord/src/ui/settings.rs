@@ -74,7 +74,7 @@ fn value_text(v: &SettingValue) -> String {
 fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: SettingValue, words: &[String]) -> Option<SettingValue> {
     let mut out = None;
     let body = egui::TextStyle::Body.resolve(ui.style());
-    let label = |color: Color32| plugin_search::marked(t, def.label, words, false, body.clone(), color, f32::INFINITY);
+    let label = |color: Color32| plugin_search::marked(t, crate::i18n::tr(def.label), words, false, body.clone(), color, f32::INFINITY);
     match &def.kind {
         SettingKind::Bool { .. } => {
             let mut on = matches!(current, SettingValue::Bool(true));
@@ -123,7 +123,7 @@ fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
         }
     }
     if !def.description.is_empty() {
-        ui.label(plugin_search::marked(t, def.description, words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
+        ui.label(plugin_search::marked(t, crate::i18n::tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
     }
     ui.add_space(8.0);
     out
@@ -1406,8 +1406,8 @@ impl RustCord {
         };
         match self.account_edit.step {
             1 => {
+                // (The dialog closing on the new name says it, as on Discord.)
                 keep_me(self, &v);
-                self.toast(crate::i18n::tr("Username changed."), false);
                 self.account_edit = Default::default();
             }
             10 => self.account_edit.email_sent = true,
@@ -1422,7 +1422,6 @@ impl RustCord {
             }
             3 => {
                 self.account_edit = Default::default();
-                self.toast(crate::i18n::tr("Password changed."), false);
                 // A new password means a new session key: keep it, reconnect with it.
                 if let Some(token) = v["token"].as_str().filter(|t| !t.is_empty()) {
                     self.login_with_token(token.to_string());
@@ -1435,7 +1434,7 @@ impl RustCord {
                         list.retain(|d| d["id_hash"].as_str() != Some(gone.as_str()));
                     }
                 }
-                self.toast(crate::i18n::tr("That device was logged out."), false);
+                // (It leaves the list, as on Discord; the same below.)
             }
             5 => {
                 let gone = std::mem::take(&mut self.account_edit).device;
@@ -1445,7 +1444,6 @@ impl RustCord {
                         list.retain(|d| !d["id_hash"].as_str().is_some_and(|h| gone.contains(h)));
                     }
                 }
-                self.toast(crate::i18n::tr("Your other devices were logged out."), false);
             }
             _ => {}
         }
@@ -1847,7 +1845,7 @@ impl RustCord {
             self.prefs.desktop_notifications = v;
             self.save_prefs();
             if v {
-                crate::tray::notify(crate::APP_NAME, crate::i18n::tr("Notifications are on."));
+                crate::tray::notify(crate::tray::Notification { title: crate::APP_NAME.into(), text: crate::i18n::tr("Notifications are on.").into(), avatar: None, target: None });
             }
         }
         // (Discord's desktop app offers it on Windows only.)
@@ -2328,13 +2326,28 @@ impl RustCord {
         if !self.demo {
             self.api_get_once("us:harvest", "/users/@me/harvest");
         }
+        // Discord's answer comes in a dialog with one "Okay".
+        let answer_id = egui::Id::new("settings_harvest_answer");
         match self.api_take("us:harvest-post") {
             Some(Ok(v)) => {
                 self.api_results.insert("us:harvest".into(), Ok(v));
-                self.toast(crate::i18n::tr("Data requested. Discord will email you when it's ready."), false);
+                ui.data_mut(|d| d.insert_temp::<Result<(), String>>(answer_id, Ok(())));
             }
-            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't request your data: {e}", &[("e", &e)]), true),
+            Some(Err(e)) => {
+                log::warn!("settings: data request refused: {e}");
+                ui.data_mut(|d| d.insert_temp::<Result<(), String>>(answer_id, Err(e)));
+            }
             None => {}
+        }
+        if let Some(answer) = ui.data(|d| d.get_temp::<Result<(), String>>(answer_id)) {
+            let (title, body) = match &answer {
+                Ok(()) => ("Request received", crate::i18n::tr("Data requested. Discord will email you when it's ready.")),
+                Err(e) => ("Oops, something went wrong...", e.as_str()),
+            };
+            let shown = super::button::Alert::new("settings_harvest_answer", crate::i18n::tr(title), super::button::Button::primary("Okay")).subtitle(body).alone().enter_confirms().order(egui::Order::Tooltip).show(ui.ctx(), t, |_| {});
+            if shown.confirm || shown.cancel {
+                ui.data_mut(|d| d.remove::<Result<(), String>>(answer_id));
+            }
         }
         let asked = match self.api_results.get("us:harvest") {
             Some(Ok(v)) => v["created_at"].as_str().map(long_date),
@@ -2820,10 +2833,13 @@ impl RustCord {
             self.prefs.open_animations = v;
             self.save_prefs();
         }
-        let stays = [5u32, 10, 15, 30, 60];
-        let at = stays.iter().position(|s| *s == self.prefs.toast_seconds).unwrap_or(0);
-        if let Some(i) = marks_slider(ui, t, "Minimum notification duration", "Keep Discord Obsidian's pop-up messages (like \"Link copied.\") on screen for at least this long.", &["5s", "10s", "15s", "30s", "60s"], at) {
-            self.prefs.toast_seconds = stays[i];
+        // Discord's: a mark for every second from 3 to 20, labelled at 3, 5,
+        // 10, 15 and 20.
+        use crate::ui::toast::{MAX_SECONDS, MIN_SECONDS};
+        const MARKS: [&str; (MAX_SECONDS - MIN_SECONDS + 1) as usize] = ["3s", "", "5s", "", "", "", "", "10s", "", "", "", "", "15s", "", "", "", "", "20s"];
+        let at = (self.prefs.toast_seconds.clamp(MIN_SECONDS, MAX_SECONDS) - MIN_SECONDS) as usize;
+        if let Some(i) = marks_slider(ui, t, "Minimum notification duration", "Keep pop-up notifications on screen for at least this long. Notifications that already stay longer are unaffected.", &MARKS, at) {
+            self.prefs.toast_seconds = MIN_SECONDS + i as u32;
             self.save_prefs();
         }
         if ready {
@@ -3148,6 +3164,9 @@ impl RustCord {
         ui.label(RichText::new(summary).size(12.0).color(t.text_muted));
         ui.add_space(8.0);
 
+        // The settings a search matched open once typing stops, and shut again
+        // when the search moves on.
+        let reveal = self.plugin_search.reveal(ui.ctx());
         if hits.is_empty() {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
@@ -3164,8 +3183,6 @@ impl RustCord {
             return;
         }
 
-        // A new query opens the settings of the plugins listed for them.
-        let reveal = self.plugin_search.new_query() && !words.is_empty();
         let body = egui::TextStyle::Body.resolve(ui.style());
         let mut toggles = Vec::new();
         let mut changes = Vec::new();
@@ -3185,16 +3202,17 @@ impl RustCord {
                         }
                     });
                 });
-                ui.label(plugin_search::marked(t, e.meta.description, &words, false, body.clone(), t.text_normal, f32::INFINITY));
+                ui.label(plugin_search::marked(t, crate::i18n::tr(e.meta.description), &words, false, body.clone(), t.text_normal, f32::INFINITY));
                 if let Some(c) = &e.crashed {
                     ui.colored_label(t.danger, c);
                 }
                 let by = crate::i18n::trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
                 ui.label(plugin_search::marked(t, &by, &words, false, FontId::proportional(11.5), t.text_muted, f32::INFINITY));
                 if !e.settings.defs().is_empty() {
-                    CollapsingHeader::new(RichText::new(crate::i18n::tr("Settings")).color(t.header_secondary))
+                    let open = if reveal && hit.place == plugin_search::Place::Setting { self.plugin_search.open_for_search(ui.ctx(), i) } else { None };
+                    let header = CollapsingHeader::new(RichText::new(crate::i18n::tr("Settings")).color(t.header_secondary))
                         .id_salt(("plugin_settings", i))
-                        .open((reveal && hit.place == plugin_search::Place::Setting).then_some(true))
+                        .open(open)
                         .show(ui, |ui| {
                             for def in e.settings.defs() {
                                 if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), &words) {
@@ -3202,6 +3220,7 @@ impl RustCord {
                                 }
                             }
                         });
+                    self.plugin_search.header_drawn(i, header.header_response.id);
                 }
             });
             // Picked from the suggestions: a ring that fades.
@@ -3213,6 +3232,10 @@ impl RustCord {
         }
         for (i, on) in toggles {
             self.rencord.set_enabled(i, on);
+            // (Switched off, the Spotify player forgets what it showed.)
+            if !on && self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::spotify_controls::ID) {
+                self.spotify_panel = Default::default();
+            }
         }
         for (i, key, value) in changes {
             self.rencord.set_setting(i, key, value);
@@ -3223,13 +3246,16 @@ impl RustCord {
         heading(ui, t, "Themes");
         ui.label(
             RichText::new(crate::i18n::tr(
-                "Load a Vencord / BetterDiscord theme from a URL or a local .css file. Discord Obsidian applies the theme's \
-                 colour variables (--background-primary, --text-normal, --brand-experiment, …) and the font it names, if it's installed on this PC.",
+                "Discord Obsidian uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), \
+                 the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: Discord Obsidian draws its own.",
             ))
             .color(t.text_muted),
         );
-        ui.add_space(10.0);
+        self.local_themes(ui, t);
 
+        divider(ui, t);
+        subheading(ui, t, "Load a Theme");
+        note(ui, t, "Paste a link to a theme's .css file (GitHub links work), or the full path of a file on this PC.");
         let (mut load, mut reset) = (false, false);
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 140.0).max(120.0);
@@ -3278,15 +3304,147 @@ impl RustCord {
                 });
             }
         }
+        self.theme_wallpaper_settings(ui, t);
 
         divider(ui, t);
         subheading(ui, t, "QuickCSS");
-        ui.label(RichText::new(crate::i18n::tr("Variables and fonts set here override the theme, e.g.  :root { --brand-experiment: #e8590c; --font-primary: Arial; }")).color(t.text_muted));
+        ui.label(
+            RichText::new(crate::i18n::tr("Your own CSS, over the theme: variables, fonts and @import lines, e.g.  :root { --brand-experiment: #e8590c; --font-primary: Arial; }"))
+                .color(t.text_muted),
+        );
         ui.add(TextEdit::multiline(&mut self.quick_css_input).code_editor().desired_rows(8).desired_width(f32::INFINITY));
         if primary_button(ui, t, "Apply QuickCSS").clicked() {
             self.save_quick_css();
         }
+        theme_drop_target(ui, t);
     }
+
+    /// The themes folder: its files as cards, each with a switch (one theme
+    /// is on at a time), and the buttons to open it or add a file to it.
+    fn local_themes(&mut self, ui: &mut Ui, t: &Theme) {
+        // Read again when the page opens, and when RustCord comes back into
+        // focus (a file was just put in the folder).
+        let (pass, focused) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.focused));
+        let extra = &mut self.theme_extra;
+        if extra.drawn + 1 < pass || (focused && !extra.focused) {
+            extra.local = None;
+        }
+        (extra.drawn, extra.focused) = (pass, focused);
+        let themes = extra.local.take().unwrap_or_else(crate::theme_files::list);
+
+        subheading(ui, t, "Local Themes");
+        note(ui, t, "Put theme files (.css) in Discord Obsidian's themes folder, or drop them onto this page.");
+        let mut added = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            if secondary_button(ui, t, "Open Themes Folder").clicked() {
+                match crate::theme_files::ensure_dir() {
+                    Ok(dir) => open_folder(&dir),
+                    Err(e) => self.theme_status = crate::i18n::trf("Couldn't open the themes folder: {e}", &[("e", &e)]),
+                }
+            }
+            if secondary_button(ui, t, "Add a Theme File…").clicked() {
+                added = rfd::FileDialog::new().set_title(crate::i18n::tr("Add a Theme File")).add_filter(crate::i18n::tr("Themes"), &["css"]).pick_file();
+            }
+            if secondary_button(ui, t, "Find Themes").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://betterdiscord.app/themes"));
+            }
+        });
+        ui.add_space(12.0);
+
+        if themes.is_empty() {
+            ui.label(RichText::new(crate::i18n::tr("No themes in the folder yet.")).size(14.0).color(t.text_muted));
+        }
+        let mut switch: Option<Option<String>> = None;
+        for theme in &themes {
+            let path = theme.path.to_string_lossy();
+            let on = self.rencord.theme.source.as_deref() == Some(path.as_ref());
+            Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(theme.name()).font(bold_font(16.0)).color(t.header_primary));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let mut want = on;
+                        if toggle_switch(ui, &mut want, t).changed() {
+                            switch = Some(want.then(|| path.to_string()));
+                        }
+                    });
+                });
+                if let Some(d) = &theme.meta.description {
+                    ui.add(egui::Label::new(RichText::new(d).color(t.text_normal)).wrap());
+                }
+                let mut by: Vec<String> = Vec::with_capacity(3);
+                if let Some(a) = &theme.meta.author {
+                    by.push(crate::i18n::trf("by {authors}", &[("authors", a)]));
+                }
+                if let Some(v) = &theme.meta.version {
+                    by.push(format!("v{v}"));
+                }
+                by.push(theme.file.clone());
+                ui.label(RichText::new(by.join(" · ")).size(11.5).color(t.text_muted));
+            });
+            ui.add_space(8.0);
+        }
+        self.theme_extra.local = Some(themes);
+        match switch {
+            Some(Some(path)) => self.load_theme_source(path),
+            Some(None) => self.clear_theme(),
+            None => {}
+        }
+        // (It's copied in, switched on, and the folder read again next frame.)
+        if let Some(path) = added {
+            self.add_theme_file(&path);
+        }
+    }
+
+    /// Under a theme with a wallpaper: whether it loaded, and how much of it
+    /// shows through the panels (the see-through window's setting).
+    fn theme_wallpaper_settings(&mut self, ui: &mut Ui, t: &Theme) {
+        if self.theme_extra.wallpaper.is_none() {
+            return;
+        }
+        ui.add_space(16.0);
+        subheading(ui, t, "Wallpaper");
+        let status = match (&self.theme_extra.wallpaper_texture, &self.theme_extra.wallpaper_error) {
+            (Some(_), _) => crate::i18n::tr("The theme's wallpaper is shown behind Discord Obsidian.").to_string(),
+            (None, Some(e)) => crate::i18n::trf("Couldn't load the theme's wallpaper: {e}", &[("e", e)]),
+            (None, None) => crate::i18n::tr("Loading the theme's wallpaper…").to_string(),
+        };
+        note(ui, t, &status);
+        if self.theme_extra.wallpaper_texture.is_some() {
+            let (moved, done) = super::voice_menu::slider_row(ui, t, egui::Id::new("theme_wallpaper_clear"), "Transparency", &mut self.prefs.glass_transparency, 100.0);
+            if moved {
+                self.theme.glass_clear = (self.prefs.glass_transparency / 100.0).clamp(0.0, 1.0);
+            }
+            if done {
+                self.save_prefs();
+            }
+            note(ui, t, "How much of the wallpaper shows through Discord Obsidian's panels.");
+        }
+    }
+}
+
+/// While files are dragged over the window: the Themes page says it takes
+/// them (see `handle_dropped_files`).
+fn theme_drop_target(ui: &Ui, t: &Theme) {
+    if !ui.input(|i| !i.raw.hovered_files.is_empty()) {
+        return;
+    }
+    let area = ui.clip_rect().shrink(8.0);
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(Order::Foreground, egui::Id::new("theme_drop"))).with_clip_rect(area.expand(2.0));
+    painter.rect_filled(area, 8.0, t.bg_floating.gamma_multiply(0.92));
+    painter.rect_stroke(area, 8.0, Stroke::new(2.0_f32, t.accent));
+    painter.text(area.center(), Align2::CENTER_CENTER, crate::i18n::tr("Drop to add the theme"), bold_font(20.0), t.header_primary);
+}
+
+/// Open a folder in the system's file manager.
+fn open_folder(dir: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    #[cfg(target_os = "linux")]
+    crate::linux::open_folder(dir);
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(dir).spawn();
 }
 
 impl RustCord {
@@ -3805,12 +3963,7 @@ impl RustCord {
         }
         if button_row(ui, t, "Log files", "This run's log, and the one before it.", "Open Folder", ButtonKind::Secondary) {
             if let Some(dir) = crate::diagnostics::log_path().and_then(|p| p.parent()) {
-                #[cfg(windows)]
-                let _ = std::process::Command::new("explorer").arg(dir).spawn();
-                #[cfg(target_os = "linux")]
-                crate::linux::open_folder(dir);
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(dir).spawn();
+                open_folder(dir);
             }
         }
         let confirm_id = egui::Id::new("settings_voice_reset");
@@ -3821,7 +3974,6 @@ impl RustCord {
                 self.voice_ui.changed();
                 self.prefs.muted_cues.clear();
                 self.save_prefs();
-                self.toast(crate::i18n::tr("Voice & Video settings were reset."), false);
             }
             ui.data_mut(|d| d.insert_temp(confirm_id, !sure));
         }

@@ -5,7 +5,9 @@
 //! list into a Dock that magnifies under the pointer (see `dock.rs`), gives
 //! buttons, rows and fields rounder corners (not the chat), and makes the
 //! window see-through where the system can blur what is behind it (see
-//! `backdrop.rs`), as see-through as its card's cog sets.
+//! `backdrop.rs`), as see-through as its card's cog sets. Horizontal runs
+//! the server list along the top of the window (issue #377), so the channel
+//! list and the chat get its whole width.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -18,23 +20,26 @@ pub enum UiTheme {
     #[default]
     Classic,
     MacOs,
+    Horizontal,
 }
 
 impl UiTheme {
     /// In the order Settings shows them.
-    pub const ALL: [UiTheme; 2] = [UiTheme::Classic, UiTheme::MacOs];
+    pub const ALL: [UiTheme; 3] = [UiTheme::Classic, UiTheme::MacOs, UiTheme::Horizontal];
 
     /// The name saved in prefs.json.
     fn key(self) -> &'static str {
         match self {
             UiTheme::Classic => "classic",
             UiTheme::MacOs => "macos",
+            UiTheme::Horizontal => "horizontal",
         }
     }
 
     fn from_key(key: &str) -> Self {
         match key {
             "macos" => UiTheme::MacOs,
+            "horizontal" => UiTheme::Horizontal,
             _ => UiTheme::Classic,
         }
     }
@@ -44,6 +49,7 @@ impl UiTheme {
         match self {
             UiTheme::Classic => crate::i18n::tr("Classic").to_string(),
             UiTheme::MacOs => "macOS".to_string(),
+            UiTheme::Horizontal => crate::i18n::tr("Horizontal").to_string(),
         }
     }
 
@@ -51,6 +57,7 @@ impl UiTheme {
         match self {
             UiTheme::Classic => "Discord's own look.",
             UiTheme::MacOs => "A see-through window, pill-shaped controls and a server list that magnifies like the Dock.",
+            UiTheme::Horizontal => "The server list runs along the top, leaving the full width to the channels and chat.",
         }
     }
 
@@ -67,6 +74,11 @@ impl UiTheme {
     /// The window is see-through where the system can blur what's behind it.
     pub fn see_through(self) -> bool {
         self == UiTheme::MacOs
+    }
+
+    /// The server list runs along the top of the window.
+    pub fn horizontal(self) -> bool {
+        self == UiTheme::Horizontal
     }
 }
 
@@ -91,6 +103,7 @@ static CURRENT: AtomicU8 = AtomicU8::new(0);
 pub fn current() -> UiTheme {
     match CURRENT.load(Ordering::Relaxed) {
         1 => UiTheme::MacOs,
+        2 => UiTheme::Horizontal,
         _ => UiTheme::Classic,
     }
 }
@@ -285,12 +298,39 @@ const PICTURE: egui::Vec2 = vec2(640.0, 394.0);
 /// on the right or at the bottom, never the server list.
 fn paint_picture(ui: &Ui, theme: UiTheme, window: Rect) {
     let (uri, bytes): (&str, &'static [u8]) = match theme {
-        UiTheme::Classic => ("bytes://ui-theme-classic.webp", include_bytes!("../../assets/ui-themes/classic.webp")),
+        UiTheme::Classic | UiTheme::Horizontal => ("bytes://ui-theme-classic.webp", include_bytes!("../../assets/ui-themes/classic.webp")),
         UiTheme::MacOs => ("bytes://ui-theme-macos.webp", include_bytes!("../../assets/ui-themes/macos.webp")),
     };
     let (picture, shown) = (PICTURE.x / PICTURE.y, window.width() / window.height().max(1.0));
     let uv = if shown < picture { vec2(shown / picture, 1.0) } else { vec2(1.0, picture / shown) };
-    egui::Image::new(egui::ImageSource::Bytes { uri: uri.into(), bytes: egui::load::Bytes::Static(bytes) })
+    let image = egui::Image::new(egui::ImageSource::Bytes { uri: uri.into(), bytes: egui::load::Bytes::Static(bytes) });
+    if theme == UiTheme::Horizontal {
+        // Reuse Classic's texture. Keep the title bar and move the six
+        // tiles above the content, cropping the empty space at the bottom.
+        let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), window.size()) else { return };
+        let scale = window.width() / (uv.x * PICTURE.x);
+        let paint = |x, y, w, h, left, top| {
+            let dst = Rect::from_min_size(window.min + vec2(left, top) * scale, vec2(w, h) * scale).intersect(window);
+            if !dst.is_positive() {
+                return;
+            }
+            let src = Rect::from_min_size(pos2(x / PICTURE.x, y / PICTURE.y), dst.size() / scale / PICTURE);
+            ui.painter().image(texture.id, dst, src, Color32::WHITE);
+        };
+        ui.painter().rect_filled(window, 6.0, Color32::from_rgb(18, 18, 20));
+        paint(0.0, 0.0, 640.0, 15.0, 0.0, 0.0);
+        for (i, y) in [15.0, 42.0, 66.0, 90.0, 114.0, 138.0].into_iter().enumerate() {
+            paint(6.0, y, 24.0, 23.0, 5.0 + i as f32 * 24.0, 21.0);
+        }
+        // Widen the empty centre of the chat. Skip 35 px of blank
+        // space above the welcome message to keep the composer intact.
+        for (y, h, top) in [(15.0, 200.0, 50.0), (250.0, 144.0, 250.0)] {
+            paint(35.0, y, 345.0, h, 0.0, top);
+            paint(345.0, y, 295.0, h, 345.0, top);
+        }
+        return;
+    }
+    image
         .uv(Rect::from_min_size(egui::Pos2::ZERO, uv))
         .rounding(6.0)
         .paint_at(ui, window);
@@ -383,4 +423,18 @@ pub fn dev_wallpaper(ctx: &egui::Context) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 3, 2);
     ctx.layer_painter(egui::LayerId::background()).add(egui::Shape::mesh(mesh));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_ui_themes_round_trip() {
+        for theme in UiTheme::ALL {
+            let saved = serde_json::to_string(&theme).unwrap();
+            assert_eq!(serde_json::from_str::<UiTheme>(&saved).unwrap(), theme);
+        }
+        assert_eq!(UiTheme::from_key("unknown"), UiTheme::Classic);
+    }
 }

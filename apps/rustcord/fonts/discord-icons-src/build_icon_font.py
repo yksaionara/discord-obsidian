@@ -33,7 +33,7 @@ SEGOE = {
     0xE778: 'hang_up', 0xE8FA: 'invite', 0xE8C8: 'copy', 0xE71B: 'link',
     0xE74D: 'trash', 0xE8EC: 'id', 0xEA8F: 'bell', 0xE767: 'speaker',
     0xE995: 'soundboard', 0xF61F: 'waveform', 0xEC3B: 'signal', 0xE714: 'video',
-    0xE73E: 'check', 0xE735: 'star', 0xE72E: 'lock', 0xE7F4: 'screen',
+    0xE73E: 'check', 0xE735: 'star', 0xE734: 'star_outline', 0xE72E: 'lock', 0xE7F4: 'screen',
     0xEA18: 'shield', 0xE945: 'nitro', 0xE7BF: 'shop', 0xE787: 'calendar',
     0xE8B9: 'image', 0xE8A5: 'file', 0xE7E8: 'door_exit',
 }
@@ -54,7 +54,7 @@ EXTRA = {
     0xF102F: 'xbox', 0xF1030: 'playstation', 0xF1031: 'apple', 0xF1032: 'vr_headset', 0xF1033: 'android',
     0xF1034: 'arrows_up_down', 0xF1035: 'chevron_small_left', 0xF1036: 'filters_horizontal',
     0xF1037: 'embed', 0xF1038: 'polls', 0xF1039: 'robot', 0xF103A: 'webhook', 0xF103B: 'user', 0xF103C: 'speaker_low', 0xF103D: 'deny', 0xF103E: 'chat_x', 0xF103F: 'timer', 0xF1040: 'zoom_in', 0xF1041: 'zoom_out', 0xF1042: 'window_launch', 0xF1043: 'download',
-    0xF1044: 'bold', 0xF1045: 'italic', 0xF1046: 'underline', 0xF1047: 'strikethrough', 0xF1048: 'quote', 0xF1049: 'code', 0xF104A: 'hourglass', 0xF104B: 'list_view', 0xF104C: 'x_small_bold', 0xF104D: 'x_small',
+    0xF1044: 'bold', 0xF1045: 'italic', 0xF1046: 'underline', 0xF1047: 'strikethrough', 0xF1048: 'quote', 0xF1049: 'code', 0xF104A: 'hourglass', 0xF104B: 'list_view', 0xF104C: 'x_small_bold', 0xF104D: 'x_small', 0xF104E: 'language',
 }
 # Segoe code points RustCord still draws with Windows' own icon font. Other
 # systems have no Segoe, so Discord's nearest icons stand in for these, in a
@@ -64,7 +64,7 @@ FALLBACK = {
     0xE8A7: 'window_launch', 0xEA86: 'puzzle_piece', 0xE8BD: 'chat', 0xE8D6: 'music',
     0xE8B7: 'folder', 0xE7FC: 'game_controller', 0xE77B: 'user_circle', 0xE768: 'play',
     0xE769: 'pause', 0xE74F: 'speaker_x',
-    0xE707: 'pin', 0xE71D: 'apps', 0xE734: 'star', 0xE76B: ('chevron_down', 90),
+    0xE707: 'pin', 0xE71D: 'apps', 0xE76B: ('chevron_down', 90),
     0xE7B3: 'eye',
 }
 

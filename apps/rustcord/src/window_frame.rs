@@ -12,8 +12,8 @@
 //! driver bug; a framed window is the way out.
 //!
 //! So, once per graphics driver, RustCord paints a small marker in its top-left
-//! corner for a few frames and reads that corner back from the window as
-//! Windows composes it. A marker out of place switches the window to
+//! corner for a few frames and reads that corner back from the desktop.
+//! A marker at the framed offset switches the window to
 //! Windows' title bar (`LocalPrefs::windows_title_bar`); Settings → System
 //! can switch it either way.
 
@@ -24,6 +24,8 @@ use eframe::egui::{self, pos2, vec2, Color32, Id, LayerId, Order, Rect};
 /// The marker, in screen pixels: a magenta block with a green one on its
 /// right, colours RustCord's own UI never puts side by side.
 const BLOCK: [usize; 2] = [8, 6];
+// Stay clear of rounded corners. The screen capture starts at the same inset.
+const INSET: i32 = 12;
 const MAGENTA: Color32 = Color32::from_rgb(255, 0, 255);
 const GREEN: Color32 = Color32::from_rgb(0, 255, 0);
 /// How long the marker is shown before the corner is read back.
@@ -127,8 +129,9 @@ fn paint_marker(ctx: &egui::Context) {
     let px = 1.0 / ctx.pixels_per_point();
     let block = vec2(BLOCK[0] as f32 * px, BLOCK[1] as f32 * px);
     let painter = ctx.layer_painter(LayerId::new(Order::Debug, Id::new("window_frame_check")));
-    painter.rect_filled(Rect::from_min_size(pos2(0.0, 0.0), block), 0.0, MAGENTA);
-    painter.rect_filled(Rect::from_min_size(pos2(block.x, 0.0), block), 0.0, GREEN);
+    let start = pos2(INSET as f32 * px, INSET as f32 * px);
+    painter.rect_filled(Rect::from_min_size(start, block), 0.0, MAGENTA);
+    painter.rect_filled(Rect::from_min_size(start + vec2(block.x, 0.0), block), 0.0, GREEN);
 }
 
 /// Where the marker's top-left corner is in a top-down BGRA picture
@@ -160,24 +163,38 @@ fn find_marker(bgra: &[u8], width: usize) -> Option<(i32, i32)> {
     Some((corner(mx, mw, BLOCK[0]), corner(my, mh, BLOCK[1])))
 }
 
-/// Read the window's top-left corner back (on a thread of its own: Windows
-/// may ask the window to paint, which only the UI thread does) and find the
-/// marker, relative to the client area.
+/// A desktop capture can include other windows. Only accept the expected
+/// positions, allowing for a blended edge at either one.
+#[cfg(any(windows, test))]
+fn screen_offset(picture: &[u8], width: usize, (dx, dy): (i32, i32)) -> Option<(i32, i32)> {
+    let (x, y) = find_marker(picture, width)?;
+    if (x.abs() <= 1 && y.abs() <= 1) || ((x - dx).abs() <= 1 && (y - dy).abs() <= 1) {
+        Some((x, y))
+    } else {
+        None
+    }
+}
+
+/// PrintWindow asks for a rendering of the window. For #440 the position
+/// that matters is where the driver actually presented it on the desktop.
 #[cfg(windows)]
 fn read_back(hwnd: isize) -> Option<(i32, i32)> {
     let geometry = win::geometry(hwnd)?;
-    let (cx, cy) = geometry.client;
     let (dx, dy) = geometry.driver_offset();
     // Room for the marker where it should be and where those drivers put it.
-    let width = cx + dx.max(0) + 3 * BLOCK[0] as i32;
-    let height = cy + dy.max(0) + 2 * BLOCK[1] as i32;
+    let width = dx.max(0) + 3 * BLOCK[0] as i32;
+    let height = dy.max(0) + 2 * BLOCK[1] as i32;
     if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
         return None;
     }
     let (width, height) = (width as usize, height as usize);
-    let picture = win::capture(hwnd, width, height)?;
-    let (x, y) = find_marker(&picture, width)?;
-    let (mut x, mut y) = (x - cx, y - cy);
+    let (left, top) = geometry.origin;
+    let picture = win::capture(left + INSET, top + INSET, width, height)?;
+    // Moving or maximizing during capture can mimic a driver offset.
+    if win::geometry(hwnd)? != geometry {
+        return None;
+    }
+    let (mut x, mut y) = screen_offset(&picture, width, (dx, dy))?;
     // Developer hook: act as one of those drivers would.
     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_FRAME_SHIFT").is_some() {
         (x, y) = (x + dx, y + dy);
@@ -194,11 +211,13 @@ fn read_back(_: isize) -> Option<(i32, i32)> {
 mod win {
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::*;
-    use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GetWindowRect, GWL_EXSTYLE, GWL_STYLE, PW_RENDERFULLCONTENT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GetWindowRect, GWL_EXSTYLE, GWL_STYLE};
 
+    #[derive(PartialEq, Eq)]
     pub struct Geometry {
+        /// Client origin in desktop pixels, possibly on a secondary monitor.
+        pub origin: (i32, i32),
         /// Where the client area starts in the window.
         pub client: (i32, i32),
         /// Where a framed window with the same styles would have it.
@@ -226,16 +245,26 @@ mod win {
             if AdjustWindowRectExForDpi(&mut frame, style, 0, ex_style, GetDpiForWindow(h)) == 0 {
                 return None;
             }
-            Some(Geometry { client: (origin.x - window.left, origin.y - window.top), framed: (-frame.left, -frame.top) })
+            Some(Geometry {
+                origin: (origin.x, origin.y),
+                client: (origin.x - window.left, origin.y - window.top),
+                framed: (-frame.left, -frame.top),
+            })
         }
     }
 
-    /// The window's top-left `width` × `height` pixels as Windows composes
-    /// them (what the screen shows, even under other windows), top-down BGRA.
-    pub fn capture(hwnd: isize, width: usize, height: usize) -> Option<Vec<u8>> {
+    /// Just the visible marker search area, top-down BGRA.
+    pub fn capture(left: i32, top: i32, width: usize, height: usize) -> Option<Vec<u8>> {
         unsafe {
             let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                return None;
+            }
             let dc = CreateCompatibleDC(screen);
+            if dc.is_null() {
+                ReleaseDC(std::ptr::null_mut(), screen);
+                return None;
+            }
             let mut info: BITMAPINFO = std::mem::zeroed();
             info.bmiHeader = BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -251,8 +280,8 @@ mod win {
             let mut picture = None;
             if !bitmap.is_null() && !bits.is_null() {
                 let old = SelectObject(dc, bitmap);
-                if PrintWindow(hwnd as HWND, dc, PW_RENDERFULLCONTENT) != 0 {
-                    GdiFlush();
+                let copied = !old.is_null() && BitBlt(dc, 0, 0, width as i32, height as i32, screen, left, top, SRCCOPY | CAPTUREBLT) != 0;
+                if copied && GdiFlush() != 0 {
                     picture = Some(std::slice::from_raw_parts(bits as *const u8, width * height * 4).to_vec());
                 }
                 SelectObject(dc, old);
@@ -267,7 +296,7 @@ mod win {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_marker, BLOCK};
+    use super::{find_marker, screen_offset, BLOCK};
 
     const W: usize = 64;
     const H: usize = 64;
@@ -283,6 +312,18 @@ mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn desktop_marker_must_match_client_or_frame() {
+        for offset in [(8, 31), (0, 23), (12, 47)] {
+            assert_eq!(screen_offset(&picture(0, 0), W, offset), Some((0, 0)));
+            let shifted = picture(offset.0 as usize, offset.1 as usize);
+            assert_eq!(screen_offset(&shifted, W, offset), Some(offset));
+        }
+        assert_eq!(screen_offset(&picture(8, 31), W, (0, 0)), None);
+        assert_eq!(screen_offset(&picture(5, 15), W, (8, 31)), None);
+        assert_eq!(screen_offset(&[0; W * H * 4], W, (8, 31)), None);
     }
 
     #[test]

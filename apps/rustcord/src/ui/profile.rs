@@ -2685,7 +2685,7 @@ impl RustCord {
             Invite(Id),
             Ignore(bool),
             Block(bool),
-            Copy(String, &'static str),
+            Copy(String),
         }
         let mut pick = None;
         let mut sub = was_sub;
@@ -2761,18 +2761,18 @@ impl RustCord {
                             });
                         }
                         MoreSub::Copy => {
-                            let mut copy = |ui: &mut Ui, label: &str, text: String, done: &'static str| {
+                            let mut copy = |ui: &mut Ui, label: &str, text: String| {
                                 if super::ctx_row(ui, &t, None, label, None, false, true).clicked() {
-                                    pick = Some(Pick::Copy(text, done));
+                                    pick = Some(Pick::Copy(text));
                                 }
                             };
-                            copy(ui, "Copy User ID", user.id.to_string(), crate::i18n::tr("User ID copied."));
-                            copy(ui, "Copy Profile Link", format!("https://discord.com/users/{}", user.id), crate::i18n::tr("Profile link copied."));
+                            copy(ui, "Copy User ID", user.id.to_string());
+                            copy(ui, "Copy Profile Link", format!("https://discord.com/users/{}", user.id));
                             if user.avatar.is_some() {
-                                copy(ui, "Copy Avatar Image Link", user.avatar_animated(1024), crate::i18n::tr("Avatar link copied."));
+                                copy(ui, "Copy Avatar Image Link", user.avatar_animated(1024));
                             }
                             if let Some(b) = &banner {
-                                copy(ui, "Copy Banner Image Link", b.clone(), crate::i18n::tr("Banner link copied."));
+                                copy(ui, "Copy Banner Image Link", b.clone());
                             }
                         }
                     }
@@ -2804,10 +2804,8 @@ impl RustCord {
             Some(Pick::Ignore(on)) => self.backend.send(crate::backend::Command::Ignore { user: user.id, on }),
             Some(Pick::Invite(server)) => self.invite_from_profile(user.id, server),
             Some(Pick::Block(on)) => self.set_blocked(user.id, on),
-            Some(Pick::Copy(text, done)) => {
-                ctx.copy_text(text);
-                self.toast(done, false);
-            }
+            // (Copied without a toast, as on Discord.)
+            Some(Pick::Copy(text)) => ctx.copy_text(text),
             None => {}
         }
     }
@@ -2821,7 +2819,7 @@ impl RustCord {
         let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
         self.backend.send(crate::backend::Command::SendInvite { user, dm, content, nonce });
-        self.toast(if replied { crate::i18n::tr("Reply sent.") } else { crate::i18n::tr("Reaction sent.") }, false);
+        self.toast_success(crate::i18n::tr(if replied { "Reply sent" } else { "Reaction sent" }));
     }
 
     /// "Reply to status" where there's no message box on the card (the DM
@@ -2880,8 +2878,8 @@ impl RustCord {
         };
         let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
+        // (No toast: on Discord the menu closes and the invite shows up in the DM.)
         self.backend.send(crate::backend::Command::SendInvite { user, dm, content: link, nonce });
-        self.toast(crate::i18n::tr("Invite sent."), false);
     }
 
     // ---- account menu (your own card + status) ------------------------------
@@ -3190,7 +3188,6 @@ impl RustCord {
             self.badges_view = Some((my_badges, 0));
         } else if copy_id {
             ctx.copy_text(me.id.to_string());
-            self.toast(crate::i18n::tr("User ID copied."), false);
             self.account_menu = None;
         } else if out.expand {
             self.account_menu = None;

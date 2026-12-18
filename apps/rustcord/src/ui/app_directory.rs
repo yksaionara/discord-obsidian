@@ -40,7 +40,7 @@ impl RustCord {
     pub fn app_directory_ui(&mut self, ctx: &egui::Context) {
         let Some(mut dir) = ctx.data(|d| d.get_temp::<Dir>(state_id())) else { return };
         match self.api_take(AUTHORIZE) {
-            Some(Ok(v)) if v["location"].is_string() || v.is_object() => self.toast(crate::i18n::tr("App added to the server."), false),
+            Some(Ok(v)) if v["location"].is_string() || v.is_object() => self.toast_success(crate::i18n::tr("App added to the server.")),
             Some(Err(e)) => {
                 // Captcha or anything else Discord wants a browser for: its own page.
                 self.toast(format!("Couldn't add the app here ({e}); opening Discord's page for it."), true);

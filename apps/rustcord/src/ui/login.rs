@@ -38,18 +38,33 @@ impl RustCord {
                 }
             }
             match self.login.open_error.clone() {
-                // WebView2 couldn't start: say so, and offer another go.
+                // WebView2 couldn't start: say so, and offer another go (and,
+                // where it isn't installed, Microsoft's installer first).
                 Some(err) => {
                     self.login.webview_rect = None;
-                    let rect = Rect::from_center_size(area.center(), vec2(area.width().min(440.0), 140.0));
+                    let no_runtime = self.login.no_runtime;
+                    let rect = Rect::from_center_size(area.center(), vec2(area.width().min(440.0), if no_runtime { 220.0 } else { 160.0 }));
                     ui.allocate_new_ui(UiBuilder::new().max_rect(rect), |ui| {
                         ui.vertical_centered(|ui| {
                             ui.label(crate::style::bold(crate::i18n::tr("Couldn't open the login page")).size(20.0).color(t.header_primary));
                             ui.add_space(8.0);
-                            ui.label(RichText::new(err).size(14.0).color(t.header_secondary));
+                            let detail = if no_runtime {
+                                crate::i18n::tr("Discord's login page needs Microsoft's WebView2 Runtime, which isn't on this PC. Install it, then choose Try Again.").to_string()
+                            } else {
+                                err
+                            };
+                            ui.label(RichText::new(detail).size(14.0).color(t.header_secondary));
                             ui.add_space(16.0);
-                            if super::button::Button::primary("Try Again").show(ui, &t).clicked() {
+                            if no_runtime {
+                                if super::button::Button::primary("Get WebView2").show(ui, &t).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(crate::login_view::RUNTIME_DOWNLOAD));
+                                }
+                                ui.add_space(8.0);
+                            }
+                            let again = if no_runtime { super::button::Button::secondary("Try Again") } else { super::button::Button::primary("Try Again") };
+                            if again.show(ui, &t).clicked() {
                                 self.login.open_error = None;
+                                self.login.no_runtime = false;
                             }
                         });
                     });

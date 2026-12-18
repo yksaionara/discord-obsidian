@@ -1157,7 +1157,6 @@ impl RustCord {
                 // (Search results don't say their server: the channel does.)
                 let guild = guild.map_or_else(|| "@me".to_string(), |g| g.to_string());
                 ctx.copy_text(format!("https://discord.com/channels/{guild}/{}/{}", m.channel_id, m.id));
-                self.toast(crate::i18n::tr("Message link copied."), false);
             }
             Some(ResultAct::Delete) => self.ask_delete(m),
             Some(ResultAct::CopyId) => ctx.copy_text(m.id.to_string()),

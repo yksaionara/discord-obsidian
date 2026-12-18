@@ -66,8 +66,8 @@ impl RustCord {
 }
 
 /// Discord's server-rail tooltip: a dark bubble with an arrow, right of the
-/// icon, shown straight away on hover (egui's own tooltips wait and follow
-/// the pointer).
+/// icon (under it, with the server list along the top), shown straight away
+/// on hover (egui's own tooltips wait and follow the pointer).
 fn rail_tip(resp: Response, t: &Theme, text: &str) -> Response {
     rail_tip_rows(resp, t, text, &[], None)
 }
@@ -156,11 +156,12 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
     let id = egui::Id::new("rail_tip");
     // (A rail row answers where it's drawn: beside the icon wherever the
     // macOS theme's Dock has moved it.)
-    let anchor = pos2(resp.rect.center().x + 24.0 + 14.0, resp.rect.center().y);
+    let horizontal = RailAxis::current().horizontal;
+    let anchor = resp.rect.center() + if horizontal { vec2(0.0, 42.0) } else { vec2(38.0, 0.0) };
     let area = egui::Area::new(id)
         .order(egui::Order::Tooltip)
         .fixed_pos(anchor)
-        .pivot(Align2::LEFT_CENTER)
+        .pivot(if horizontal { Align2::CENTER_TOP } else { Align2::LEFT_CENTER })
         .interactable(false)
         .show(&resp.ctx, |ui| {
             Frame::none()
@@ -194,7 +195,12 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
         });
     let r = area.response.rect;
     let painter = resp.ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
-    let arrow = vec![pos2(r.left() - 5.0, r.center().y), pos2(r.left() + 1.0, r.center().y - 6.0), pos2(r.left() + 1.0, r.center().y + 6.0)];
+    let arrow = if horizontal {
+        let x = anchor.x.max(r.left() + 8.0).min(r.right() - 8.0);
+        vec![pos2(x, r.top() - 5.0), pos2(x - 6.0, r.top() + 1.0), pos2(x + 6.0, r.top() + 1.0)]
+    } else {
+        vec![pos2(r.left() - 5.0, r.center().y), pos2(r.left() + 1.0, r.center().y - 6.0), pos2(r.left() + 1.0, r.center().y + 6.0)]
+    };
     painter.add(egui::Shape::convex_polygon(arrow, BG, Stroke::NONE));
     resp
 }
@@ -276,24 +282,113 @@ fn rail_tile() -> Color32 {
     crate::style::rgba(150, 150, 160, 51)
 }
 
+/// Rail geometry uses the vertical list's coordinates. Swapping the axes
+/// converts either way, keeping the same gaps, drop zones and folder bounds.
+#[derive(Clone, Copy)]
+struct RailAxis {
+    horizontal: bool,
+}
+
+impl RailAxis {
+    fn current() -> Self {
+        Self { horizontal: super::ui_theme::current().horizontal() }
+    }
+
+    // The top panel lays out vertically too. Use the right edge of the
+    // occupied space as the cursor, avoiding an extra child Ui per frame.
+    fn cursor(self, ui: &Ui) -> egui::Pos2 {
+        if self.horizontal { ui.min_rect().right_top() } else { ui.cursor().min }
+    }
+
+    fn allocate(self, ui: &mut Ui, size: egui::Vec2) -> (egui::Id, Rect) {
+        if self.horizontal {
+            let rect = Rect::from_min_size(self.cursor(ui), size.yx());
+            (ui.advance_cursor_after_rect(rect), rect)
+        } else {
+            ui.allocate_space(size)
+        }
+    }
+
+    fn scroll_area(self, ui: &mut Ui, list_h: f32) -> ScrollArea {
+        // No drag-to-scroll (Discord's rail has none): a drag moves a server or folder.
+        let scroll = if self.horizontal {
+            ui.style_mut().always_scroll_the_only_direction = true;
+            ScrollArea::horizontal()
+        } else {
+            ScrollArea::vertical()
+        };
+        scroll
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, false])
+            .drag_to_scroll(false)
+            .max_height(list_h)
+    }
+
+    fn gap(self, ui: &mut Ui, length: f32) {
+        if self.horizontal {
+            ui.expand_to_include_rect(Rect::from_min_size(self.cursor(ui), vec2(length, 0.0)));
+        } else {
+            ui.add_space(length);
+        }
+    }
+
+    fn vec(self, v: egui::Vec2) -> egui::Vec2 {
+        if self.horizontal { v.yx() } else { v }
+    }
+
+    fn point(self, p: egui::Pos2) -> egui::Pos2 {
+        self.vec(p.to_vec2()).to_pos2()
+    }
+
+    fn rect(self, r: Rect) -> Rect {
+        Rect::from_min_max(self.point(r.min), self.point(r.max))
+    }
+
+    fn icon(self, row: Rect) -> Rect {
+        let r = self.rect(row);
+        self.rect(Rect::from_min_size(pos2(r.center().x - 20.0, r.top()), vec2(40.0, 40.0)))
+    }
+
+    /// The pill on the row's leading edge (left, or top across), centred
+    /// on the icon and `h` long for a 40 px one.
+    fn pill(self, row: Rect, icon: Rect, h: f32) -> Rect {
+        let icon = self.rect(icon);
+        let center = pos2(self.rect(row).left(), icon.center().y);
+        self.rect(Rect::from_center_size(center, vec2(8.0, h * icon.height() / 40.0)))
+    }
+
+    fn folder(self, row: Rect, cursor: egui::Pos2, dock: Option<super::dock::Dock>) -> (Rect, Rect) {
+        let mut span = self.rect(row);
+        span.max.y = self.point(cursor).y;
+        let x = span.center().x;
+        let mut bg = Rect::from_min_max(pos2(x - 24.0, span.top() - 4.0), pos2(x + 24.0, span.bottom() - 4.0));
+        if let Some(d) = dock {
+            let half = 4.0 + 20.0 * d.scale(d.nearest(bg.y_range()));
+            bg = Rect::from_min_max(pos2(x - half, d.map(bg.top())), pos2(x + half, d.map(bg.bottom())));
+        }
+        (self.rect(span), self.rect(bg))
+    }
+}
+
 /// Room for a rail row `size` big, answering the pointer where the row is
 /// drawn: where the list lays it out, or where the macOS theme's Dock has
 /// moved it (so what's under the pointer is what a click picks).
 fn rail_row(ui: &mut Ui, size: egui::Vec2, sense: Sense) -> (Rect, Response) {
-    let (id, rect) = ui.allocate_space(size);
+    let axis = RailAxis::current();
+    let (id, rect) = axis.allocate(ui, size);
     let hit = super::dock::Dock::current(ui.ctx()).map_or(rect, |d| d.row(rect));
     (rect, ui.interact(hit, id, sense))
 }
 
-/// Discord's white pill at the rail's left edge beside an icon: `h` tall
+/// Discord's white pill at the rail's left edge (top edge, along the top)
+/// beside an icon: `h` tall
 /// for a 40 px icon (selected 40, hovered 20, unread 8, else none), taller
 /// with an icon the Dock has grown.
-fn rail_pill(ui: &Ui, t: &Theme, x: f32, icon: Rect, h: f32) {
+fn rail_pill(ui: &Ui, t: &Theme, row: Rect, icon: Rect, h: f32) {
     if h <= 0.0 {
         return;
     }
-    let r = Rect::from_center_size(pos2(x, icon.center().y), vec2(8.0, h * icon.height() / 40.0));
-    ui.painter().rect_filled(r, 4.0, t.header_primary);
+    ui.painter().rect_filled(RailAxis::current().pill(row, icon, h), 4.0, t.header_primary);
 }
 
 /// A server's picture at `icon`. Grown by the Dock it is the bigger picture
@@ -332,7 +427,7 @@ const BADGE_RED: Color32 = Color32::from_rgb(210, 45, 57);
 /// (A long rail has well over a hundred rows, drawn again every frame; the
 /// rest still take their place and answer the pointer.)
 fn rail_row_shown(ui: &Ui, rect: Rect) -> bool {
-    ui.clip_rect().expand2(vec2(0.0, 240.0)).intersects(rect)
+    ui.clip_rect().expand2(RailAxis::current().vec(vec2(0.0, 240.0))).intersects(rect)
 }
 
 /// A server (or Home / Favourites) in the rail: Discord's 40 px squircle,
@@ -343,7 +438,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     if !rail_row_shown(ui, rect) {
         return resp;
     }
-    let rest = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    let rest = RailAxis::current().icon(rect);
     // The macOS theme's Dock grows and moves it (see dock.rs).
     let icon_rect = super::dock::Dock::current(ui.ctx()).map_or(rest, |d| d.icon(rest));
     // (Pressed, the icon shrinks; its selection pill stays.)
@@ -380,7 +475,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     } else {
         0.0
     };
-    rail_pill(ui, t, rect.left(), icon_rect, pill);
+    rail_pill(ui, t, rect, icon_rect, pill);
     rail_badge(ui, t, icon_rect, a.mentions);
     if a.voice {
         // 16 px dark circle in the top-right corner, cut out of the icon.
@@ -433,16 +528,18 @@ fn update_tile(ui: &mut Ui, t: &Theme, status: &crate::updater::Status) -> Optio
 fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str, on: bool) -> Response {
     let (rect, resp) = rail_row(ui, vec2(72.0, 48.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    let tile = RailAxis::current().icon(rect);
     let drawn = super::dock::Dock::current(ui.ctx()).map_or(tile, |d| d.icon(tile));
     super::press::target(resp.id, drawn);
     let fill = if on || resp.hovered() { t.accent } else { crate::style::rgba(151, 151, 159, 31) };
+    // (Made at the size the Dock shows it, so it's sharp there too.)
+    let made = vec2(20.0, 20.0) * super::dock::sharp_step(drawn.width() / tile.width());
     super::dock::scaled(ui, tile, drawn, |ui| {
         super::fill_squircle(ui.painter(), tile, fill);
         // (Discord keeps the icon's colour on hover; only the tile changes.)
-        egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
+        egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).fit_to_exact_size(made).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
     });
-    rail_pill(ui, t, rect.left(), drawn, if on { 40.0 } else if resp.hovered() { 20.0 } else { 0.0 });
+    rail_pill(ui, t, rect, drawn, if on { 40.0 } else if resp.hovered() { 20.0 } else { 0.0 });
     resp
 }
 
@@ -452,7 +549,7 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
     if !rail_row_shown(ui, rect) {
         return resp;
     }
-    let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    let tile = RailAxis::current().icon(rect);
     let drawn = super::dock::Dock::current(ui.ctx()).map_or(tile, |d| d.icon(tile));
     super::press::target(resp.id, drawn);
     let mini_px = super::cdn_size(15.0 * ui.ctx().pixels_per_point());
@@ -479,7 +576,7 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
     } else {
         0.0
     };
-    rail_pill(ui, t, rect.left(), drawn, pill);
+    rail_pill(ui, t, rect, drawn, pill);
     rail_badge(ui, t, drawn, mentions);
     resp
 }
@@ -768,10 +865,10 @@ impl RustCord {
             return None;
         }
         let open = self.applications.open;
-        let top = ui.cursor().top();
+        let axis = RailAxis::current();
         let (rect, r) = rail_row(ui, vec2(72.0, 48.0), Sense::click());
         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+        let tile = axis.icon(rect);
         let drawn = dock.map_or(tile, |d| d.icon(tile));
         super::press::target(r.id, drawn);
         self.applications.folder = Some(drawn);
@@ -782,7 +879,7 @@ impl RustCord {
             ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::HOURGLASS, icon_font(18.0), t.text_normal);
         });
         let selected = !open && self.current_guild.is_some_and(|g| pending.contains(&g));
-        rail_pill(ui, t, rect.left(), drawn, if selected { 40.0 } else if r.hovered() { 20.0 } else { 0.0 });
+        rail_pill(ui, t, rect, drawn, if selected { 40.0 } else if r.hovered() { 20.0 } else { 0.0 });
         if rail_tip(r, t, crate::i18n::tr("Pending Applications")).clicked() {
             self.applications.open = !open;
             self.applications.coachmark = None;
@@ -800,7 +897,7 @@ impl RustCord {
             let r = server_icon(ui, t, IconArgs { home: false, selected: self.current_guild == Some(g), unread: false, mentions: 0, url, label: &acronym(&name), voice: false });
             if self.store.join_requests.get(&g).is_some_and(|q| q.status == "REJECTED") {
                 // Discord's lower badge: a red ✕ in the icon's corner.
-                let rest = Rect::from_min_size(pos2(r.rect.center().x - 20.0, r.rect.top()), vec2(40.0, 40.0));
+                let rest = axis.icon(r.rect);
                 let icon_rect = dock.map_or(rest, |d| d.icon(rest));
                 let c = pos2(icon_rect.right() - 8.0, icon_rect.bottom() - 8.0);
                 let ring = super::theme_surface_color(ui.ctx(), c, super::surface::FRAME, t, t.bg_tertiary);
@@ -817,12 +914,7 @@ impl RustCord {
             }
         }
         // The open folder's background, as the saved folders draw theirs.
-        let bottom = ui.cursor().top();
-        let mut bg = Rect::from_min_max(pos2(rect.center().x - 24.0, top - 4.0), pos2(rect.center().x + 24.0, bottom - 4.0));
-        if let Some(d) = dock {
-            let widest = d.scale(d.nearest(bg.y_range()));
-            bg = Rect::from_min_max(pos2(rect.center().x - 4.0 - 20.0 * widest, d.map(bg.top())), pos2(rect.center().x + 4.0 + 20.0 * widest, d.map(bg.bottom())));
-        }
+        let (_, bg) = axis.folder(rect, axis.cursor(ui), dock);
         ui.painter().set(bg_idx, egui::Shape::rect_filled(bg, 16.0, crate::style::rgba(151, 151, 159, 31)));
         clicked
     }
@@ -850,7 +942,9 @@ impl RustCord {
         let dragging = self.rail_drag.is_some();
         // BetterFolders: with the column on, an open folder's servers move out
         // of the rail into it (`folder_bar`), unless told to keep them here.
-        let bf_column = self
+        // The top rail keeps folders inline to preserve the extra chat width.
+        let axis = RailAxis::current();
+        let bf_column = !axis.horizontal && self
             .rencord
             .enabled(rencord::plugins::better_folders::ID)
             .is_some_and(|p| rencord::plugins::better_folders::shows_column(&p.settings));
@@ -872,7 +966,7 @@ impl RustCord {
 
         // Like Discord's, the list ends 16 px under the user panel's top edge
         // (hidden behind it), so no icon shows beside or below the panel.
-        let list_h = (ui.available_height() - self.lists_bottom_gap()).max(0.0);
+        let list_h = if axis.horizontal { super::GUILD_BAR } else { (ui.available_height() - self.lists_bottom_gap()).max(0.0) };
         // Icons that carry a mention badge (for Discord's red "NEW" pill when
         // one is scrolled out of view).
         let mut mention_rects: Vec<Rect> = Vec::new();
@@ -884,14 +978,13 @@ impl RustCord {
         let docked = super::ui_theme::current().dock() || self.rencord.enabled(rencord::plugins::ui_plugins::DOCK_ID).is_some();
         let dock = super::dock::Dock::update(ui, rail, docked && !dragging);
         super::dock::Dock::set_current(ui.ctx(), dock);
-        // No drag-to-scroll (Discord's rail has none): a drag moves a server or folder.
-        let scroll = ScrollArea::vertical()
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-            .auto_shrink([false, false])
-            .drag_to_scroll(false)
-            .max_height(list_h)
+        let scroll = axis.scroll_area(ui, list_h)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+                if axis.horizontal {
+                    axis.gap(ui, 8.0);
+                } else {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                }
                 // Discord's rail starts flush under the title bar. Home's count is
                 // incoming friend requests + message requests (DM pings get
                 // their own icons below it).
@@ -981,19 +1074,21 @@ impl RustCord {
                 if self.rencord.enabled(rencord::plugins::ui_plugins::READ_ALL_ID).is_some() {
                     // Rencord's ReadAllNotificationsButton (Vencord's): "Read All"
                     // under Home, in the separator's place, always there like Vencord's.
-                    let (rect, resp) = rail_row(ui, vec2(72.0, 22.0), Sense::click());
+                    let (rect, resp) = rail_row(ui, vec2(72.0, if axis.horizontal { 56.0 } else { 22.0 }), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mark all servers as read");
                     let drawn = dock.map_or(rect, |d| d.icon(rect));
                     super::dock::scaled(ui, rect, drawn, |ui| {
                         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Read All", crate::style::medium(12.0), if resp.hovered() { t.header_primary } else { t.text_muted });
                     });
                     read_all |= resp.clicked();
-                    ui.add_space(4.0);
+                    axis.gap(ui, 4.0);
                 } else {
                     // Separator: a 32 px hairline, then 9 px to the first server.
-                    let (rect, _) = ui.allocate_exact_size(vec2(72.0, 9.0), Sense::hover());
+                    let (rect, _) = rail_row(ui, vec2(72.0, 9.0), Sense::hover());
+                    let rect = axis.rect(rect);
                     let (y, half) = dock.map_or((rect.top() + 0.5, 16.0), |d| (d.map(rect.top() + 0.5), 16.0 * d.scale(rect.top())));
-                    ui.painter().hline((rect.center().x - half)..=(rect.center().x + half), y, Stroke::new(1.0_f32, t.border_subtle));
+                    let ends = [pos2(rect.center().x - half, y), pos2(rect.center().x + half, y)];
+                    ui.painter().line_segment(ends.map(|p| axis.point(p)), Stroke::new(1.0_f32, t.border_subtle));
                 }
 
                 // Icons at the size they're drawn (40 px squircles): sharp, like Discord's.
@@ -1011,7 +1106,7 @@ impl RustCord {
                     .rencord
                     .enabled("MemberCount")
                     .is_some_and(|e| e.settings.bool("toolTip"));
-                let next_row = |ui: &Ui| rail_row_shown(ui, Rect::from_min_size(ui.cursor().min, vec2(72.0, 48.0)));
+                let next_row = |ui: &Ui| rail_row_shown(ui, Rect::from_min_size(axis.cursor(ui), axis.vec(vec2(72.0, 48.0))));
                 for (folder_id, name, color, ids) in &rows {
                     // Like Discord: any saved folder (even with one server) is a folder;
                     // loose servers are stored without an id.
@@ -1069,9 +1164,8 @@ impl RustCord {
                     let fname = name.clone().unwrap_or_else(|| crate::i18n::tr("Server Folder").into());
                     let expanded = self.expanded_folders.contains(&fid);
                     if expanded {
-                        let top = ui.cursor().top();
                         let (rect, r) = rail_row(ui, vec2(72.0, 48.0), Sense::click_and_drag());
-                        let header = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+                        let header = axis.icon(rect);
                         let drawn = dock.map_or(header, |d| d.icon(header));
                         super::press::target(r.id, drawn);
                         let bg_idx = ui.painter().add(egui::Shape::Noop);
@@ -1127,17 +1221,9 @@ impl RustCord {
                                 guild_menu_at = Some((*g, r.interact_pointer_pos().unwrap_or(r.rect.right_top())));
                             }
                         }
-                        let bottom = ui.cursor().top();
-                        // Icons are flush with each row's top, 8 px gap below.
-                        let mut bg = Rect::from_min_max(pos2(rect.center().x - 24.0, top - 4.0), pos2(rect.center().x + 24.0, bottom - 4.0));
-                        if let Some(d) = dock {
-                            // As wide as the biggest icon in it, from where its
-                            // first row is drawn to where its last one ends.
-                            let widest = d.scale(d.nearest(bg.y_range()));
-                            bg = Rect::from_min_max(pos2(rect.center().x - 4.0 - 20.0 * widest, d.map(bg.top())), pos2(rect.center().x + 4.0 + 20.0 * widest, d.map(bg.bottom())));
-                        }
+                        let (span, bg) = axis.folder(rect, axis.cursor(ui), dock);
                         ui.painter().set(bg_idx, egui::Shape::rect_filled(bg, 16.0, fcolor.gamma_multiply(0.18)));
-                        spans.push((Rect::from_x_y_ranges(rect.x_range(), top..=bottom), bg, fid));
+                        spans.push((span, bg, fid));
                     } else {
                         let shown = next_row(ui);
                         let unread = shown && ids.iter().any(|g| self.store.guild_unread(*g));
@@ -1148,7 +1234,7 @@ impl RustCord {
                             mention_rects.push(r.rect);
                         }
                         drops.push((r.rect, RailDrop::Folder(fid)));
-                        spans.push((r.rect, Rect::from_min_size(pos2(r.rect.center().x - 20.0, r.rect.top()), vec2(40.0, 40.0)), fid));
+                        spans.push((r.rect, axis.icon(r.rect), fid));
                         if drag_began(ui, &r) {
                             drag_start = Some(RailDrag::Folder(fid));
                         }
@@ -1172,20 +1258,25 @@ impl RustCord {
                 // Discord's bottom padding: the last icon ends 8 px above the panel.
                 // The Dock keeps room for the list to grow into, so the last
                 // rows can still be scrolled to while it's magnified.
-                ui.add_space(24.0 + if docked { super::dock::GROWTH } else { 0.0 });
+                axis.gap(ui, 24.0 + if docked { super::dock::GROWTH } else { 0.0 });
             });
         // Discord's "NEW" pill (2026-11-22): a server with mentions out of view
         // shows a red 56 x 24 pill (12 px corners, 1 px border-subtle, "NEW"
         // 12 px semibold) 8 px in, 8 px under the list's top or 24 px above its
         // bottom; a click scrolls that server into view.
-        let view = scroll.inner_rect;
-        let visible_bottom = view.bottom() - 16.0;
-        let below = mention_rects.iter().filter(|r| r.top() > visible_bottom - 8.0).map(|r| r.top()).reduce(f32::min);
-        let above = mention_rects.iter().filter(|r| r.bottom() < view.top() + 8.0).map(|r| r.top()).reduce(f32::max);
+        // Compare scroll positions and drop targets in vertical coordinates.
+        let view = axis.rect(scroll.inner_rect);
+        let inset = if axis.horizontal { 0.0 } else { 16.0 };
+        let visible_bottom = view.bottom() - inset;
+        let below = mention_rects.iter().map(|r| axis.rect(*r)).filter(|r| r.top() > visible_bottom - 8.0).map(|r| r.top()).reduce(f32::min);
+        let above = mention_rects.iter().map(|r| axis.rect(*r)).filter(|r| r.bottom() < view.top() + 8.0).map(|r| r.top()).reduce(f32::max);
         let mut jump: Option<f32> = None;
         for (target, top) in [(above, true), (below, false)] {
             let Some(y) = target else { continue };
-            let pill = if top {
+            let pill = if axis.horizontal {
+                let x = if top { view.top() + 36.0 } else { view.bottom() - 36.0 };
+                Rect::from_center_size(pos2(x, view.center().x), vec2(56.0, 24.0))
+            } else if top {
                 Rect::from_min_size(pos2(view.left() + 8.0, view.top() + 8.0), vec2(56.0, 24.0))
             } else {
                 Rect::from_min_size(pos2(view.left() + 8.0, view.bottom() - 24.0 - 24.0), vec2(56.0, 24.0))
@@ -1208,7 +1299,8 @@ impl RustCord {
         }
         if let Some(dy) = jump {
             let mut state = scroll.state;
-            state.offset.y = (state.offset.y + dy).clamp(0.0, (scroll.content_size.y - view.height()).max(0.0));
+            let d = usize::from(!axis.horizontal);
+            state.offset[d] = (state.offset[d] + dy).clamp(0.0, (scroll.content_size[d] - view.height()).max(0.0));
             state.store(ui.ctx(), scroll.id);
         }
         if let Some(f) = toggle_folder {
@@ -1429,11 +1521,16 @@ impl RustCord {
         ui.ctx().request_repaint();
         // The landing place: the row under the pointer, above or below its middle, as
         // (what to mark, the move).
+        let axis = RailAxis::current();
+        let pointer = pos;
+        let pos = axis.point(pointer);
+        let drops = || drops.iter().map(move |&(r, drop)| (axis.rect(r), drop));
+        let mut spans = spans.iter().map(|&(r, look, f)| (axis.rect(r), axis.rect(look), f));
         let on_rail = (view.left() - 24.0..=view.right() + 24.0).contains(&pos.x) && view.contains(pos2(view.center().x, pos.y));
         let icon_of = |r: Rect| Rect::from_min_size(pos2(r.center().x - 20.0, r.top()), vec2(40.0, 40.0));
         let target: Option<(Rect, Option<GuildMove>)> = match dragged {
             _ if !on_rail => None,
-            RailDrag::Server(dragged) => drops.iter().find(|(r, _)| (r.top()..r.bottom()).contains(&pos.y)).map(|&(r, drop)| {
+            RailDrag::Server(dragged) => drops().find(|(r, _)| (r.top()..r.bottom()).contains(&pos.y)).map(|(r, drop)| {
                 let upper = pos.y < r.top() + 20.0;
                 let mv = match drop {
                     RailDrop::Server(g) if g == dragged => None,
@@ -1454,13 +1551,13 @@ impl RustCord {
                 (icon_of(r), mv)
             }),
             // A folder lands between folders and loose servers, never inside a folder.
-            RailDrag::Folder(dragged) => match spans.iter().find(|(r, _, _)| (r.top()..r.bottom()).contains(&pos.y)) {
-                Some(&(r, look, f)) => {
+            RailDrag::Folder(dragged) => match spans.find(|(r, _, _)| (r.top()..r.bottom()).contains(&pos.y)) {
+                Some((r, look, f)) => {
                     let upper = pos.y < r.center().y;
                     let mv = (f != dragged).then_some(if upper { GuildMove::BeforeFolder(f) } else { GuildMove::AfterFolder(f) });
                     Some((Rect::from_center_size(look.center(), vec2(40.0, look.height())), mv))
                 }
-                None => drops.iter().find(|(r, _)| (r.top()..r.bottom()).contains(&pos.y)).and_then(|&(r, drop)| match drop {
+                None => drops().find(|(r, _)| (r.top()..r.bottom()).contains(&pos.y)).and_then(|(r, drop)| match drop {
                     RailDrop::Server(g) => Some((icon_of(r), Some(if pos.y < r.top() + 20.0 { GuildMove::Before(g) } else { GuildMove::After(g) }))),
                     _ => None,
                 }),
@@ -1471,18 +1568,18 @@ impl RustCord {
             let line = |y: f32| Rect::from_center_size(pos2(mark.center().x, y), vec2(40.0, 4.0));
             match mv {
                 GuildMove::Folder(_) | GuildMove::Combine(..) => {
-                    layer.rect_stroke(mark.expand(4.0), 16.0, Stroke::new(2.0_f32, t.accent));
+                    layer.rect_stroke(axis.rect(mark.expand(4.0)), 16.0, Stroke::new(2.0_f32, t.accent));
                 }
                 GuildMove::Before(_) | GuildMove::BeforeFolder(_) => {
-                    layer.rect_filled(line(mark.top() - 4.0), 2.0, t.accent);
+                    layer.rect_filled(axis.rect(line(mark.top() - 4.0)), 2.0, t.accent);
                 }
                 _ => {
-                    layer.rect_filled(line(mark.bottom() + 4.0), 2.0, t.accent);
+                    layer.rect_filled(axis.rect(line(mark.bottom() + 4.0)), 2.0, t.accent);
                 }
             }
         }
         // The dragged server or folder, under the pointer.
-        let ghost = Rect::from_center_size(pos, vec2(40.0, 40.0));
+        let ghost = Rect::from_center_size(pointer, vec2(40.0, 40.0));
         egui::Area::new(egui::Id::new("guild_drag_ghost"))
             .order(egui::Order::Tooltip)
             .fixed_pos(ghost.min)
@@ -1510,12 +1607,13 @@ impl RustCord {
         }
         // Held near an edge of the rail: scroll it, faster closer to the edge.
         let edge = 40.0;
+        let end = view.bottom() - if axis.horizontal { 0.0 } else { 16.0 };
         if !(view.left() - 24.0..=view.right() + 24.0).contains(&pos.x) {
             None
         } else if pos.y < view.top() + edge {
             Some(-(view.top() + edge - pos.y).min(edge) / 4.0)
-        } else if pos.y > view.bottom() - 16.0 - edge {
-            Some((pos.y - (view.bottom() - 16.0 - edge)).min(edge) / 4.0)
+        } else if pos.y > end - edge {
+            Some((pos.y - (end - edge)).min(edge) / 4.0)
         } else {
             None
         }
@@ -1572,7 +1670,7 @@ impl RustCord {
                     super::guild_pages::paint_header_shadow(&ui.painter().with_clip_rect(column), hr, banner_shown);
                     if glass > 0.0 {
                         // (egui has no backdrop blur: the sidebar's own surface.)
-                        match super::theme_surface_shapes(ui.ctx(), hr, 0.0, super::surface::FRAME, &t) {
+                        match super::theme_surface_shapes(ui.ctx(), hr, 0.0, super::surface::SIDEBAR, &t) {
                             Some(shapes) => {
                                 for s in shapes {
                                     ui.painter().add(super::fade_shape(s, glass * 0.92));
@@ -2960,10 +3058,7 @@ impl RustCord {
                 let was_open = self.current_channel == Some(id) && !self.friends_open;
                 self.close_dm_channel(id, was_open);
             }
-            Some(5) => {
-                ctx.copy_text(id.to_string());
-                self.toast(crate::i18n::tr("Channel ID copied."), false);
-            }
+            Some(5) => ctx.copy_text(id.to_string()),
             Some(DM_UNMUTE) => self.mute_channel(id, None),
             Some(DM_FAV_ADD) => self.add_to_favorites(&[id], discord::settings_proto::FavoriteTarget::Top),
             Some(DM_FAV_REMOVE) => self.remove_from_favorites(id),
@@ -3170,6 +3265,74 @@ impl RustCord {
         }
         if let Some(at) = open_menu {
             self.toggle_account_menu(at);
+        }
+    }
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::*;
+
+    #[test]
+    fn vertical_rail_keeps_its_geometry_and_horizontal_swaps_it() {
+        let down = RailAxis { horizontal: false };
+        let row = Rect::from_min_size(pos2(0.0, 100.0), vec2(72.0, 48.0));
+        // Down the side nothing moves: the default theme's layout.
+        assert_eq!(down.rect(row), row);
+        assert_eq!(down.icon(row), Rect::from_min_size(pos2(16.0, 100.0), vec2(40.0, 40.0)));
+        let icon = down.icon(row);
+        assert_eq!(down.pill(row, icon, 40.0), Rect::from_center_size(pos2(0.0, 120.0), vec2(8.0, 40.0)));
+        let (span, bg) = down.folder(row, pos2(0.0, 300.0), None);
+        assert_eq!(span, Rect::from_min_max(pos2(0.0, 100.0), pos2(72.0, 300.0)));
+        assert_eq!(bg, Rect::from_min_max(pos2(12.0, 96.0), pos2(60.0, 296.0)));
+
+        // Across the top the same row is 48 wide and 72 tall: the icon sits
+        // 16 px down, and the pill lies flat along the top edge.
+        let across = RailAxis { horizontal: true };
+        let row = Rect::from_min_size(pos2(100.0, 0.0), vec2(48.0, 72.0));
+        let icon = across.icon(row);
+        assert_eq!(icon, Rect::from_min_size(pos2(100.0, 16.0), vec2(40.0, 40.0)));
+        assert_eq!(across.pill(row, icon, 20.0), Rect::from_center_size(pos2(120.0, 0.0), vec2(20.0, 8.0)));
+        let (span, bg) = across.folder(row, pos2(300.0, 0.0), None);
+        assert_eq!(span, Rect::from_min_max(pos2(100.0, 0.0), pos2(300.0, 72.0)));
+        assert_eq!(bg, Rect::from_min_max(pos2(96.0, 12.0), pos2(296.0, 60.0)));
+    }
+
+    #[test]
+    fn horizontal_folders_and_wheel_scroll_share_one_row() {
+        let axis = RailAxis { horizontal: true };
+        let ctx = egui::Context::default();
+        for wheel in [false, true] {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 480.0))),
+                ..Default::default()
+            };
+            input.events.push(egui::Event::PointerMoved(pos2(120.0, 36.0)));
+            if wheel {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -48.0),
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::TopBottomPanel::top("rail").exact_height(72.0).frame(Frame::none()).show(ctx, |ui| {
+                    let scroll = axis.scroll_area(ui, 72.0).show(ui, |ui| {
+                        axis.gap(ui, 8.0);
+                        let (_, first) = axis.allocate(ui, vec2(72.0, 48.0));
+                        for _ in 1..10 {
+                            axis.allocate(ui, vec2(72.0, 48.0));
+                        }
+                        let (span, bg) = axis.folder(first, axis.cursor(ui), None);
+                        assert_eq!(span.size(), vec2(480.0, 72.0));
+                        assert_eq!(bg.size(), vec2(480.0, 48.0));
+                        assert_eq!(bg.left(), axis.icon(first).left() - 4.0);
+                    });
+                    assert_eq!(scroll.content_size, vec2(488.0, 72.0));
+                    assert_eq!(scroll.state.offset.x > 0.0, wheel);
+                    assert_eq!(scroll.state.offset.y, 0.0);
+                });
+            });
         }
     }
 }

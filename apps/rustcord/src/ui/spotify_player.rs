@@ -1,4 +1,4 @@
-//! Settings → Experimental → Spotify Controller: a small player above the
+//! The SpotifyControls plugin (Settings → Rencord Plugins): a small player above the
 //! user panel that controls your Spotify (the app on your PC, or whichever
 //! device is playing) through Spotify Connect: play / pause, next, previous,
 //! shuffle, repeat, the seek bar, volume, and your playlists. The music itself plays
@@ -75,7 +75,7 @@ impl SpotifyPanel {
 
 impl RustCord {
     fn spotify_on(&self) -> bool {
-        self.prefs.experiments.spotify_player
+        self.rencord.enabled(rencord::plugins::spotify_controls::ID).is_some()
     }
 
     /// The controller's height in the panel stack (0 while switched off).

@@ -815,21 +815,7 @@ fn card_colors(t: &Theme) -> [Color32; 5] {
 /// CSS `cubic-bezier(.36, .35, .1, 1.23)`: how Discord's cards open on
 /// hover, overshooting a little.
 fn card_ease(x: f32) -> f32 {
-    cubic_bezier((0.36, 0.35), (0.1, 1.23), x)
-}
-
-fn cubic_bezier(p1: (f32, f32), p2: (f32, f32), x: f32) -> f32 {
-    let curve = |a: f32, b: f32, s: f32| 3.0 * (1.0 - s) * (1.0 - s) * s * a + 3.0 * (1.0 - s) * s * s * b + s * s * s;
-    let slope = |a: f32, b: f32, s: f32| 3.0 * (1.0 - s) * (1.0 - s) * a + 6.0 * (1.0 - s) * s * (b - a) + 3.0 * s * s * (1.0 - b);
-    let mut s = x.clamp(0.0, 1.0);
-    for _ in 0..8 {
-        let d = slope(p1.0, p2.0, s);
-        if d.abs() < 1e-6 {
-            break;
-        }
-        s = (s - (curve(p1.0, p2.0, s) - x) / d).clamp(0.0, 1.0);
-    }
-    curve(p1.1, p2.1, s)
+    motion::cubic_bezier((0.36, 0.35), (0.1, 1.23), x)
 }
 
 /// How far a card is opened by the pointer (0 to 1, a little past 1 as it

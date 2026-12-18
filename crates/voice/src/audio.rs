@@ -132,6 +132,8 @@ impl Gate {
 pub(crate) struct Audio {
     gate: Arc<Gate>,
     thread: std::thread::Thread,
+    /// Soundboard sounds for the microphone (`mic_sound.rs`).
+    sounds: std::sync::Mutex<crate::mic_sound::Sender>,
 }
 impl Audio {
     /// Start the device worker. Devices stay closed until `set_ready(true)`.
@@ -160,6 +162,7 @@ impl Audio {
                 Self {
                     gate: Arc::new(gate),
                     thread: std::thread::current(),
+                    sounds: std::sync::Mutex::new(crate::mic_sound::channel().0),
                 }
             }
         }
@@ -172,14 +175,16 @@ impl Audio {
     ) -> Result<Self, &'static str> {
         let gate = Arc::new(Gate::default());
         let worker_gate = gate.clone();
+        let (sounds, player) = crate::mic_sound::channel();
         let name = if loopback { "obsidian-mic-test" } else { "obsidian-voice-audio" };
         let thread = std::thread::Builder::new()
             .name(name.into())
-            .spawn(move || worker(&worker_gate, &capture, &playback, loopback, fail))
+            .spawn(move || worker(&worker_gate, &capture, &playback, loopback, player, fail))
             .map_err(|_| "Could not start audio device worker")?;
         Ok(Self {
             gate,
             thread: thread.thread().clone(),
+            sounds: std::sync::Mutex::new(sounds),
         })
     }
     /// Mic test level in dBFS; reading it keeps the test running.
@@ -210,6 +215,14 @@ impl Audio {
         }
         self.thread.unpark();
     }
+    /// Play `sound` (mono 48 kHz, its volume applied) into the outgoing voice; false if too
+    /// many sounds wait already. See `mic_sound.rs`.
+    pub fn play_mic_sound(&self, sound: crate::mic_sound::MicSound) -> bool {
+        self.sounds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .play(sound)
+    }
     /// Idempotent. Each gate invalidates only its own direction, so a burst of mute clicks
     /// never drops what you hear. Deafening implies muting.
     pub fn set_controls(&self, muted: bool, deafened: bool) {
@@ -239,6 +252,7 @@ fn worker(
     capture: &mpsc::SyncSender<Frame>,
     playback: &mpsc::Receiver<Frame>,
     loopback: bool,
+    mut sounds: crate::mic_sound::Player,
     fail: impl Fn(&'static str),
 ) {
     // Relays every frame between the devices and the media loop: late here is heard.
@@ -417,6 +431,8 @@ fn worker(
         }
         if gate.flush.swap(false, Ordering::AcqRel) {
             active.send_gate = crate::activity::InputGate::default();
+            // (Unmuted, reopened or rekeyed: a soundboard sound cut off by it stays off.)
+            sounds.stop();
             // What played meanwhile goes too, so the echo canceller's two streams stay in step.
             for _ in 0..QUEUE {
                 let _ = active.input.pop();
@@ -478,7 +494,12 @@ fn worker(
             } else {
                 threshold.saturating_add(raised.round() as i16)
             };
-            if active.send_gate.apply(&mut frame, Some(threshold)) {
+            // A soundboard sound for the call (MicSoundboard) is added here: after the
+            // processing and the microphone volume, so noise suppression can't take it out;
+            // after "Listen to Microphone" and the meters, which are your own voice; and after
+            // the send gate, so it goes out whatever the input sensitivity or Push to Talk
+            // say while the microphone itself only goes where the gate lets it.
+            if sounds.mix_after_gate(&mut active.send_gate, &mut frame, threshold) {
                 let lead = active.send_gate.take_lead();
                 for mut frame in lead.into_iter().chain([frame]) {
                     if loopback {
@@ -644,7 +665,7 @@ impl Streams {
     }
 }
 /// A device chosen in settings, if it is plugged in (and of the right direction).
-fn chosen_device(host: &cpal::Host, id: &str, input: bool) -> Option<cpal::Device> {
+pub(crate) fn chosen_device(host: &cpal::Host, id: &str, input: bool) -> Option<cpal::Device> {
     let id: cpal::DeviceId = id.parse().ok()?;
     host.device_by_id(&id).filter(|device| {
         if input {
@@ -731,7 +752,7 @@ fn build_output(
     })
 }
 /// A device's name for the log.
-fn label(device: &cpal::Device) -> String {
+pub(crate) fn label(device: &cpal::Device) -> String {
     device
         .description()
         .ok()
@@ -796,7 +817,7 @@ fn open_input_on(
     );
     Ok((stream, input_read, input_id))
 }
-fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, &'static str> {
+pub(crate) fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, &'static str> {
     let supported: Vec<_> = device
         .supported_input_configs()
         .map_err(|_| "Microphone formats are unavailable")?
@@ -879,7 +900,7 @@ fn supported_format(format: cpal::SampleFormat) -> bool {
             | cpal::SampleFormat::U16
     )
 }
-fn is_fatal_error(error: &cpal::Error) -> bool {
+pub(crate) fn is_fatal_error(error: &cpal::Error) -> bool {
     !matches!(
         error.kind(),
         cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged
@@ -971,7 +992,7 @@ where
         })
 }
 /// Finite samples clipped to [-1, 1]; invalid PCM becomes silence.
-fn sanitize(sample: f32) -> f32 {
+pub(crate) fn sanitize(sample: f32) -> f32 {
     if sample.is_finite() {
         sample.clamp(-1.0, 1.0)
     } else {
@@ -1230,6 +1251,7 @@ mod tests {
         Audio {
             gate: Arc::new(Gate::default()),
             thread: std::thread::current(),
+            sounds: std::sync::Mutex::new(crate::mic_sound::channel().0),
         }
     }
 

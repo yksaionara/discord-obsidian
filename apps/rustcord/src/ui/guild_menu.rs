@@ -555,10 +555,8 @@ impl RustCord {
                 self.open_discover();
             }
             GuildAct::Leave => self.server_dialog = Some(crate::features::ServerDialog::LeaveServer { guild: g }),
-            GuildAct::CopyId => {
-                self.ctx.copy_text(g.to_string());
-                self.toast(crate::i18n::tr("Server ID copied."), false);
-            }
+            // (Copied without a toast, as on Discord; the same for the links.)
+            GuildAct::CopyId => self.ctx.copy_text(g.to_string()),
             GuildAct::CopyIconLink | GuildAct::CopyBannerLink => {
                 let Some(guild) = self.store.guilds.get(&g).map(|gs| &gs.guild) else { return };
                 // Discord web's links: WebP, animated ones flagged, 1024 px
@@ -570,7 +568,6 @@ impl RustCord {
                 let Some(hash) = hash else { return };
                 let animated = if hash.starts_with("a_") { "&animated=true" } else { "" };
                 self.ctx.copy_text(format!("https://cdn.discordapp.com/{path}/{g}/{hash}.webp?size={size}{animated}"));
-                self.toast(crate::i18n::tr("Link copied."), false);
             }
         }
     }
@@ -707,7 +704,8 @@ impl RustCord {
                         gv["incidents_data"] = v;
                     }
                 }
-                Some(Ok(_)) if tag == "gm:raid" => self.toast(crate::i18n::tr("Raid report submitted"), false),
+                // (Discord only tells a screen reader.)
+                Some(Ok(_)) if tag == "gm:raid" => log::info!("server menu: raid report submitted"),
                 _ => {}
             }
         }
@@ -1101,7 +1099,7 @@ impl RustCord {
             if has_channel {
                 self.api("gm:raid", Method::POST, format!("/guilds/{g}/auto-moderation/report-raid"), None);
             } else {
-                self.toast(crate::i18n::tr("Raid report submitted"), false);
+                log::info!("server menu: raid report not filed (no safety alerts channel)");
             }
         }
         submit || cancel || out

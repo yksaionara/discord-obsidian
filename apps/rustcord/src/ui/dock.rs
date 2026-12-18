@@ -10,7 +10,9 @@
 //! is drawn right under the pointer, and rows answer the pointer where they
 //! are drawn (`row`), so what is under the pointer is what a click picks.
 //! Only the drawing and the hit areas move; the list's layout, scrolling
-//! and dragging are the same as in Classic.
+//! and dragging are the same as in Classic. In the Horizontal UI theme the
+//! list runs along the top, and the same curve runs along it from its left
+//! edge.
 
 use std::f32::consts::PI;
 
@@ -37,6 +39,9 @@ pub struct Dock {
     /// How much bigger than 1 the scale gets: (MAX - 1) × how far eased in.
     grow: f32,
     reach: f32,
+    /// Which way the list runs: 1 down (y), 0 across (x, the Horizontal UI
+    /// theme's).
+    axis: usize,
 }
 
 impl Dock {
@@ -48,7 +53,7 @@ impl Dock {
 
     /// The same with a different reach (the small preview in Settings).
     pub fn with_reach(pointer: f32, top: f32, amount: f32, reach: f32) -> Self {
-        let mut dock = Self { at: pointer, top, grow: (MAX - 1.0) * amount.clamp(0.0, 1.0), reach: reach.max(1.0) };
+        let mut dock = Self { at: pointer, top, grow: (MAX - 1.0) * amount.clamp(0.0, 1.0), reach: reach.max(1.0), axis: 1 };
         // The spot drawn under the pointer: Y(at) = at + grow·∫ from the top
         // rises steadily with `at`, so halving finds it (well under a
         // point after 24 steps over the most it can be off).
@@ -96,24 +101,30 @@ impl Dock {
 
     /// An icon laid out at `rest`, as drawn: moved and grown about its centre.
     pub fn icon(&self, rest: Rect) -> Rect {
-        let c = rest.center();
-        Rect::from_center_size(egui::pos2(c.x, self.map(c.y)), rest.size() * self.scale(c.y))
+        let mut c = rest.center();
+        let at = c[self.axis];
+        c[self.axis] = self.map(at);
+        Rect::from_center_size(c, rest.size() * self.scale(at))
     }
 
     /// A row laid out at `rest`, as drawn: where it answers the pointer.
     /// Rows drawn this way meet edge to edge, as they are laid out.
     pub fn row(&self, rest: Rect) -> Rect {
-        Rect::from_x_y_ranges(rest.x_range(), self.map(rest.top())..=self.map(rest.bottom()))
+        let mut drawn = rest;
+        drawn.min[self.axis] = self.map(rest.min[self.axis]);
+        drawn.max[self.axis] = self.map(rest.max[self.axis]);
+        drawn
     }
 
     /// This frame's Dock for the server list shown in `rail`, or None while
     /// it rests. `on` is false when the theme has no Dock or a server is
     /// being dragged.
     pub fn update(ui: &Ui, rail: Rect, on: bool) -> Option<Dock> {
-        let id = egui::Id::new("server_dock");
+        let axis = usize::from(!super::ui_theme::current().horizontal());
+        let id = egui::Id::new(("server_dock", axis));
         let pointer = ui.ctx().pointer_hover_pos().filter(|_| on && ui.rect_contains_pointer(rail));
         if let Some(p) = pointer {
-            ui.data_mut(|d| d.insert_temp(id, p.y));
+            ui.data_mut(|d| d.insert_temp(id, p[axis]));
         }
         let ease = if crate::ui::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { EASE };
         let t = ui.ctx().animate_bool_with_time(id, pointer.is_some(), ease);
@@ -122,8 +133,8 @@ impl Dock {
         }
         // Eased at both ends, like the Dock's own.
         let amount = t * t * (3.0 - 2.0 * t);
-        let y = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(rail.center().y);
-        Some(Dock::new(y, rail.top(), amount))
+        let y = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(rail.center()[axis]);
+        Some(Dock { axis, ..Dock::new(y, rail.min[axis], amount) })
     }
 
     /// The Dock the server list set for this frame.
@@ -136,26 +147,70 @@ impl Dock {
     }
 }
 
-/// Paints what `paint` draws for an icon at `rest` grown onto `drawn`
-/// (glyphs, letters and small pictures are scaled as drawn, so no new font
-/// size or picture size is made for every step of the magnification). The
-/// clip stays the list's own.
+/// The size an icon grown `scale` times has its glyphs, letters and
+/// pictures made at: the next quarter step up (1, 1.25 or 1.5). Made at
+/// about the size they're shown, they stay sharp, and there are only a few
+/// sizes of each (not one for every step of the magnification).
+pub fn sharp_step(scale: f32) -> f32 {
+    (scale.max(1.0) * 4.0).ceil() / 4.0
+}
+
+/// Paints what `paint` draws for an icon at `rest` grown onto `drawn`. Its
+/// shapes are moved and grown as drawn; text (glyphs and a server's
+/// letters) is laid out again at [`sharp_step`] times its size and shrunk
+/// to fit, so it isn't blown up from small pixels. A picture in it should
+/// be loaded at `sharp_step` times its size for the same reason. The list's
+/// clip stays as it is; a tighter clip of the icon's own (a server's letters
+/// are cut off at its tile) grows and moves with it, inside the list's.
 pub fn scaled<R>(ui: &mut Ui, rest: Rect, drawn: Rect, paint: impl FnOnce(&mut Ui) -> R) -> R {
     if drawn == rest {
         return paint(ui);
     }
     let s = drawn.width() / rest.width().max(1.0);
     let transform = TSTransform::new(drawn.center().to_vec2() - rest.center().to_vec2() * s, s);
+    let step = sharp_step(s);
+    // (A handle of their own: laying text out takes the fonts' lock, not the context's.)
+    let fonts = ui.fonts(|f| f.clone());
     let layer = ui.layer_id();
+    let list_clip = ui.clip_rect();
     let start = ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
     let out = paint(ui);
     ui.ctx().graphics_mut(|g| {
         let list = g.entry(layer);
         for i in start..list.next_idx().0 {
-            list.mutate_shape(egui::layers::ShapeIdx(i), |s| s.shape.transform(transform));
+            list.mutate_shape(egui::layers::ShapeIdx(i), |clipped| {
+                match &mut clipped.shape {
+                    egui::Shape::Text(text) if step > 1.0 => {
+                        text.galley = fonts.layout_job(bigger(&text.galley.job, step));
+                        // Where `transform` puts it, at `step` times the size already.
+                        let shrink = s / step;
+                        let at = transform * text.pos;
+                        let pos = text.pos;
+                        clipped.shape.transform(TSTransform::new(at.to_vec2() - pos.to_vec2() * shrink, shrink));
+                    }
+                    shape => shape.transform(transform),
+                }
+                if clipped.clip_rect != list_clip {
+                    clipped.clip_rect = (transform * clipped.clip_rect).intersect(list_clip);
+                }
+            });
         }
     });
     out
+}
+
+/// `job` laid out `step` times as big.
+fn bigger(job: &egui::text::LayoutJob, step: f32) -> egui::text::LayoutJob {
+    let mut job = job.clone();
+    for section in &mut job.sections {
+        section.leading_space *= step;
+        section.format.font_id.size *= step;
+        section.format.extra_letter_spacing *= step;
+        section.format.line_height = section.format.line_height.map(|h| h * step);
+    }
+    job.wrap.max_width *= step;
+    job.first_row_min_height *= step;
+    job
 }
 
 #[cfg(test)]
@@ -207,8 +262,27 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_dock_moves_hit_areas_with_icons() {
+        let dock = Dock { axis: 0, ..Dock::new(140.0, 0.0, 1.0) };
+        let row = Rect::from_min_size(egui::pos2(96.0, 32.0), egui::vec2(48.0, 72.0));
+        let tile = Rect::from_min_size(egui::pos2(96.0, 48.0), egui::vec2(40.0, 40.0));
+        let drawn = dock.icon(tile);
+        assert!(drawn.width() > 40.0);
+        assert_eq!(drawn.center().y, tile.center().y);
+        assert!(dock.row(row).contains(drawn.center()));
+        assert_eq!(dock.row(row).right(), dock.row(row.translate(egui::vec2(48.0, 0.0))).left());
+    }
+
+    #[test]
     fn at_rest_nothing_moves() {
         let d = Dock::new(120.0, 0.0, 0.0);
         assert_eq!(d.icon(icon(3)), icon(3));
+    }
+
+    #[test]
+    fn grown_icons_are_made_at_a_few_sizes_at_least_as_big() {
+        for (scale, step) in [(1.0, 1.0), (1.01, 1.25), (1.25, 1.25), (1.3, 1.5), (MAX, MAX)] {
+            assert_eq!(sharp_step(scale), step, "{scale}");
+        }
     }
 }

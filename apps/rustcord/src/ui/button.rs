@@ -150,12 +150,17 @@ pub struct Button<'a> {
     loading: bool,
     width: Option<f32>,
     icon: Option<&'a str>,
+    /// Discord's ArrowLargeLeft before the label (true) or ArrowLargeRight
+    /// after it (false), its onboarding's Back and Next.
+    arrow: Option<bool>,
+    /// An emoji's picture after the label (Discord's "Finish 🎉").
+    emoji: Option<&'a str>,
 }
 
 impl<'a> Button<'a> {
     /// A `look` button reading `label` (English: it's translated here), `Md`.
     pub fn new(look: Look, label: &'a str) -> Self {
-        Self { label, look, size: Size::Md, enabled: true, loading: false, width: None, icon: None }
+        Self { label, look, size: Size::Md, enabled: true, loading: false, width: None, icon: None, arrow: None, emoji: None }
     }
 
     pub fn primary(label: &'a str) -> Self {
@@ -199,6 +204,25 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Discord's large arrow: before the label pointing left (`left`),
+    /// else after it pointing right.
+    pub fn arrow(mut self, left: bool) -> Self {
+        self.arrow = Some(left);
+        self
+    }
+
+    /// An emoji (its picture's URI) after the label, as big as the text.
+    pub fn emoji(mut self, uri: &'a str) -> Self {
+        self.emoji = Some(uri);
+        self
+    }
+
+    /// Room the icons and the emoji take beside the label.
+    fn extras(&self, label_empty: bool) -> f32 {
+        let icon = self.icon.or(self.arrow.map(|_| "")).map_or(0.0, |_| self.size.icon() + if label_empty { 0.0 } else { 4.0 });
+        icon + self.emoji.map_or(0.0, |_| 4.0 + self.size.text())
+    }
+
     /// The width it takes unless told otherwise: its label and padding, at
     /// least the size's minimum.
     pub fn measure(&self, ui: &Ui) -> f32 {
@@ -207,8 +231,7 @@ impl<'a> Button<'a> {
     }
 
     fn natural_width(&self, label: &Galley) -> f32 {
-        let icon = self.icon.map_or(0.0, |_| self.size.icon() + if label.is_empty() { 0.0 } else { 4.0 });
-        (label.size().x + icon + 2.0 * self.size.pad()).max(self.size.min_width()).ceil()
+        (label.size().x + self.extras(label.is_empty()) + 2.0 * self.size.pad()).max(self.size.min_width()).ceil()
     }
 
     /// Lay it out where the layout puts it.
@@ -240,7 +263,7 @@ impl<'a> Button<'a> {
 
     /// Room for the label in a button `w` wide.
     fn label_room(&self, w: f32) -> f32 {
-        (w - 2.0 * self.size.pad() - self.icon.map_or(0.0, |_| self.size.icon() + 4.0)).max(1.0)
+        (w - 2.0 * self.size.pad() - self.extras(false)).max(1.0)
     }
 
     fn sense(&self) -> Sense {
@@ -271,7 +294,7 @@ impl<'a> Button<'a> {
             if self.loading {
                 super::interactions::loading_dots(ui, rect.center(), label);
             } else {
-                paint_label(ui, rect, self.size, self.icon, galley, label);
+                paint_label(ui, rect, self.size, (self.icon, self.arrow, self.emoji), galley, label);
             }
         }
         if live {
@@ -303,18 +326,45 @@ pub fn paint(p: &egui::Painter, rect: Rect, size: Size, fill: Color32, edge: Col
 }
 
 /// The icon and label, centred together.
-fn paint_label(ui: &Ui, rect: Rect, size: Size, icon: Option<&str>, galley: Arc<Galley>, color: Color32) {
-    let icon_w = icon.map_or(0.0, |_| size.icon() + if galley.is_empty() { 0.0 } else { 4.0 });
-    let w = icon_w + galley.size().x;
+fn paint_label(ui: &Ui, rect: Rect, size: Size, (icon, arrow, emoji): (Option<&str>, Option<bool>, Option<&str>), galley: Arc<Galley>, color: Color32) {
+    let icon_w = icon.or(arrow.map(|_| "")).map_or(0.0, |_| size.icon() + if galley.is_empty() { 0.0 } else { 4.0 });
+    let emoji_w = emoji.map_or(0.0, |_| 4.0 + size.text());
+    let w = icon_w + galley.size().x + emoji_w;
     let left = rect.center().x - w / 2.0;
     let p = ui.painter();
+    let icon_rect = |x: f32| Rect::from_center_size(pos2(x + size.icon() / 2.0, rect.center().y), vec2(size.icon(), size.icon()));
     if let Some(g) = icon {
-        let r = Rect::from_center_size(pos2(left + size.icon() / 2.0, rect.center().y), vec2(size.icon(), size.icon()));
-        super::paint_icon(p, r, g, color);
+        super::paint_icon(p, icon_rect(left), g, color);
+    }
+    // (A right arrow goes after the label.)
+    let text_left = if arrow == Some(false) { left } else { left + icon_w };
+    match arrow {
+        Some(true) => paint_arrow(p, icon_rect(left), true, color),
+        Some(false) => paint_arrow(p, icon_rect(left + w - emoji_w - size.icon()), false, color),
+        None => {}
+    }
+    if let Some(uri) = emoji {
+        let r = Rect::from_min_size(pos2(text_left + galley.size().x + 4.0, rect.center().y - size.text() / 2.0), vec2(size.text(), size.text()));
+        let fade = Color32::WHITE.gamma_multiply(f32::from(color.a()) / 255.0);
+        egui::Image::new(uri.to_owned()).tint(fade).show_loading_spinner(false).paint_at(ui, r);
     }
     // (Whole pixels, a hair up: gg sans's line box sits low.)
-    let at = pos2(left + icon_w, rect.center().y - galley.size().y / 2.0 - 0.5).round();
+    let at = pos2(text_left, rect.center().y - galley.size().y / 2.0 - 0.5).round();
     p.galley(at, galley, color);
+}
+
+/// Discord's ArrowLargeLeftIcon / ArrowLargeRightIcon in `rect` (its 24 px
+/// box: a 2 px shaft from 3 to 21 and a head 7 px deep, round ends).
+fn paint_arrow(p: &egui::Painter, rect: Rect, left: bool, color: Color32) {
+    let k = rect.width() / 24.0;
+    let at = |x: f32, y: f32| pos2(rect.left() + k * if left { 24.0 - x } else { x }, rect.top() + k * y);
+    let stroke = egui::epaint::PathStroke::new(2.0 * k, color);
+    p.line_segment([at(3.0, 12.0), at(21.0, 12.0)], Stroke::new(2.0 * k, color));
+    p.add(egui::Shape::line(vec![at(14.0, 5.0), at(21.0, 12.0), at(14.0, 19.0)], stroke));
+    // (Round ends and joins, as the icon's path has them.)
+    for (x, y) in [(3.0, 12.0), (14.0, 5.0), (21.0, 12.0), (14.0, 19.0)] {
+        p.circle_filled(at(x, y), k, color);
+    }
 }
 
 /// Discord's TextButton: just its label in `size` px gg sans Medium,
@@ -414,6 +464,8 @@ pub struct Alert<'a> {
     action: Button<'a>,
     order: Order,
     enter: bool,
+    /// Only the action, across the card (Discord's alerts with one "Okay").
+    alone: bool,
 }
 
 /// The card's width inside its 1 px edge, and its padding.
@@ -424,7 +476,13 @@ impl<'a> Alert<'a> {
     /// `title` (shown as given: translate it first), with Cancel and
     /// `action` (drawn `Md`, as wide as Cancel).
     pub fn new(id: &'a str, title: &'a str, action: Button<'a>) -> Self {
-        Self { id, title, subtitle: None, cancel: "Cancel", action, order: Order::Foreground, enter: false }
+        Self { id, title, subtitle: None, cancel: "Cancel", action, order: Order::Foreground, enter: false, alone: false }
+    }
+
+    /// No Cancel: the action alone, across the card.
+    pub fn alone(mut self) -> Self {
+        self.alone = true;
+        self
     }
 
     /// Text under the title (shown as given, like the title).
@@ -486,10 +544,15 @@ impl<'a> Alert<'a> {
                 ui.add_space(24.0);
             }
             let (foot, _) = ui.allocate_exact_size(vec2(ALERT_W, 40.0 + ALERT_PAD), Sense::hover());
-            let bw = (inner - 8.0) / 2.0;
-            let no = Rect::from_min_size(pos2(foot.left() + ALERT_PAD, foot.top()), vec2(bw, 40.0));
-            answer.cancel |= Button::secondary(self.cancel).show_at(ui, t, no, Id::new((self.id, "cancel"))).clicked();
-            answer.confirm |= self.action.size(Size::Md).show_at(ui, t, no.translate(vec2(bw + 8.0, 0.0)), ok_id).clicked();
+            if self.alone {
+                let ok = Rect::from_min_size(pos2(foot.left() + ALERT_PAD, foot.top()), vec2(inner, 40.0));
+                answer.confirm |= self.action.size(Size::Md).show_at(ui, t, ok, ok_id).clicked();
+            } else {
+                let bw = (inner - 8.0) / 2.0;
+                let no = Rect::from_min_size(pos2(foot.left() + ALERT_PAD, foot.top()), vec2(bw, 40.0));
+                answer.cancel |= Button::secondary(self.cancel).show_at(ui, t, no, Id::new((self.id, "cancel"))).clicked();
+                answer.confirm |= self.action.size(Size::Md).show_at(ui, t, no.translate(vec2(bw + 8.0, 0.0)), ok_id).clicked();
+            }
         });
         if self.enter {
             if answer.confirm || answer.cancel {

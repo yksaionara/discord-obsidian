@@ -1636,7 +1636,7 @@ impl RustCord {
                             self.guild_pages.boosts.modal = Some((gid, Modal::Enabled(sku)));
                         } else {
                             self.guild_pages.boosts.modal = None;
-                            self.toast(crate::i18n::trf("{title} is disabled. Its Boosts are available again.", &[("title", &title)]), false);
+                            self.toast_success(crate::i18n::trf("{title} is disabled. Its Boosts are available again.", &[("title", &title)]));
                         }
                     }
                     Err(e) => self.toast(crate::i18n::trf(if on { "Discord didn't enable {title}: {e}" } else { "Discord didn't disable {title}: {e}" }, &[("title", &title), ("e", &e)]), true),
@@ -1649,7 +1649,7 @@ impl RustCord {
                     self.guild_pages.boosts.modal = None;
                     self.api_take("gp:boost-slots");
                     self.api(&subs_tag(gid), Method::GET, format!("/guilds/{gid}/premium/subscriptions?include_ended=true"), None);
-                    self.toast(crate::i18n::tr("Boosted! Thanks for supporting this server."), false);
+                    self.toast_success(crate::i18n::tr("Boosted! Thanks for supporting this server."));
                 }
                 Err(e) => self.toast(crate::i18n::trf("Discord didn't apply the Boost: {e}", &[("e", &e)]), true),
             }

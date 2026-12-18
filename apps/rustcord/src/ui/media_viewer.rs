@@ -384,7 +384,7 @@ impl RustCord {
                 Some(MoreAct::CopyImage) => crate::media_copy::request(&v.image, crate::media_copy::Kind::Copy),
                 Some(MoreAct::CopyLink) => {
                     ctx.copy_text(v.link.clone());
-                    self.toast(crate::i18n::tr("Link Copied!"), false);
+                    self.toast_success(crate::i18n::tr("Link Copied!"));
                 }
                 Some(MoreAct::CopyDetail(which)) => {
                     let value = rows.iter().find_map(|r| match r {
@@ -396,7 +396,7 @@ impl RustCord {
                     });
                     if let Some(value) = value {
                         ctx.copy_text(value);
-                        self.toast(crate::i18n::tr("Copied to clipboard."), false);
+                        self.toast_success(crate::i18n::tr("Copied to clipboard."));
                     }
                 }
                 Some(MoreAct::CopyId) => {

@@ -22,7 +22,7 @@ const FETCH: &str = "applications:guilds";
 const CARD_MAX: f32 = 400.0;
 const PAD: f32 = 24.0;
 /// Discord's --primary-800, the shade over a server's splash.
-const PRIMARY_800: Color32 = Color32::from_rgb(18, 18, 20);
+pub(super) const PRIMARY_800: Color32 = Color32::from_rgb(18, 18, 20);
 /// Discord's --red-400 behind the rail's "denied" mark.
 pub(super) const RED_400: Color32 = Color32::from_rgb(218, 55, 60);
 
@@ -257,8 +257,10 @@ impl RustCord {
             return;
         }
         let Some(folder) = self.applications.folder else { return };
-        // Discord's popout: 16 px right of the folder's 48 px anchor, its top.
-        let pos = pos2(folder.center().x + 24.0 + 16.0, folder.top());
+        // Discord's popout: 16 px right of the folder's 48 px anchor, its top
+        // (16 px under it, with the server list along the top).
+        let below = super::ui_theme::current().horizontal();
+        let pos = if below { pos2(folder.left(), folder.bottom() + 16.0) } else { pos2(folder.center().x + 24.0 + 16.0, folder.top()) };
         let mut got_it = false;
         egui::Area::new(egui::Id::new("application_coachmark")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
             let frame = egui::Frame::none()
@@ -277,10 +279,16 @@ impl RustCord {
                 ui.add_space(16.0);
                 got_it = Button::primary("Got it").size(Size::Sm).width(224.0).show(ui, t).clicked();
             });
-            // The caret on its left, 18 px down.
-            let left = r.response.rect.left();
-            let y = r.response.rect.top() + 24.0;
-            ui.painter().add(Shape::convex_polygon(vec![pos2(left + 1.0, y - 8.5), pos2(left - 7.5, y), pos2(left + 1.0, y + 8.5)], t.bg_floating, Stroke::NONE));
+            // The caret on its left, 18 px down (on its top, over the folder).
+            let (left, top) = (r.response.rect.left(), r.response.rect.top());
+            let caret = if below {
+                let x = folder.center().x;
+                vec![pos2(x - 8.5, top + 1.0), pos2(x, top - 7.5), pos2(x + 8.5, top + 1.0)]
+            } else {
+                let y = top + 24.0;
+                vec![pos2(left + 1.0, y - 8.5), pos2(left - 7.5, y), pos2(left + 1.0, y + 8.5)]
+            };
+            ui.painter().add(Shape::convex_polygon(caret, t.bg_floating, Stroke::NONE));
         });
         if got_it {
             self.applications.coachmark = None;
@@ -322,10 +330,7 @@ impl RustCord {
             }
             Some(Act::Withdraw) => self.applications.confirm = Some((g, Confirm::Withdraw)),
             Some(Act::Discard) => self.applications.confirm = Some((g, Confirm::Discard)),
-            Some(Act::CopyId) => {
-                ctx.copy_text(g.to_string());
-                self.toast(crate::i18n::tr("Server ID copied."), false);
-            }
+            Some(Act::CopyId) => ctx.copy_text(g.to_string()),
             None => {}
         }
     }
@@ -366,7 +371,7 @@ fn corner_mask(p: &egui::Painter, corner: Pos2, radius: f32, color: Color32) {
 }
 
 /// A top-to-bottom gradient over `rect`.
-fn vertical(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
+pub(super) fn vertical(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), top);
     mesh.colored_vertex(rect.right_top(), top);

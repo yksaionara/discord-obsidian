@@ -472,24 +472,30 @@ impl FontImpl {
 
     /// RustCord: shapes a run of text the way HarfBuzz does (its letters take
     /// the forms their neighbours call for, marks go on their letters) and
-    /// draws each cluster as one picture. The clusters come in the text's
-    /// order, whichever way the script runs; `None` if the font can't be
-    /// read for shaping.
-    pub(crate) fn shape_run(&self, text: &str) -> Option<Vec<ShapedCluster>> {
+    /// draws each cluster as one picture. `before` and `after` are the text
+    /// around the run, drawn apart from it (in another font or another run);
+    /// only their nearest few characters count. The letters at the run's
+    /// ends join those as a browser joins them. The clusters come in the
+    /// text's order, whichever way the script runs; `None` if the font can't
+    /// be read for shaping.
+    pub(crate) fn shape_run(&self, text: &str, before: &str, after: &str) -> Option<Vec<ShapedCluster>> {
         use ab_glyph::Font as _;
         let shaper = self.shaper.get_or_init(|| self.hinting.and_then(|(bytes, index, _)| rustybuzz::Face::from_slice(bytes, index)));
         match shaper {
-            Some(face) => Some(self.shape_with(face, text)),
+            Some(face) => Some(self.shape_with(face, text, before, after)),
             // A font whose bytes aren't `'static` is read for each run.
-            None => rustybuzz::Face::from_slice(self.ab_glyph_font.font_data(), self.index).map(|face| self.shape_with(&face, text)),
+            None => rustybuzz::Face::from_slice(self.ab_glyph_font.font_data(), self.index).map(|face| self.shape_with(&face, text, before, after)),
         }
     }
 
-    fn shape_with(&self, face: &rustybuzz::Face<'_>, text: &str) -> Vec<ShapedCluster> {
+    fn shape_with(&self, face: &rustybuzz::Face<'_>, text: &str, before: &str, after: &str) -> Vec<ShapedCluster> {
         use ab_glyph::Font as _;
 
         let mut buffer = rustybuzz::UnicodeBuffer::new();
         buffer.push_str(text);
+        // (Read from the run outwards, a few characters each way.)
+        buffer.set_pre_context(before);
+        buffer.set_post_context(after);
         buffer.guess_segment_properties();
         let shaped = rustybuzz::shape(face, &[], buffer);
 

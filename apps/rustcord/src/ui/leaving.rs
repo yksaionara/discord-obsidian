@@ -177,11 +177,11 @@ impl RustCord {
 
     /// May `url` open without asking? Discord's sites and trusted ones may,
     /// and so may RustCord's own pages (its About and update buttons), as
-    /// Discord's own links do. Those match exactly: anything else on GitHub
-    /// still asks.
+    /// Discord's own links do, and the login screen's WebView2 download.
+    /// Those match exactly: anything else on GitHub still asks.
     pub fn link_trusted(&self, url: &str) -> bool {
         use crate::updater::{RELEASES_PAGE, REPO_PAGE};
-        if [REPO_PAGE, RELEASES_PAGE].contains(&url) {
+        if [REPO_PAGE, RELEASES_PAGE, crate::login_view::RUNTIME_DOWNLOAD].contains(&url) {
             return true;
         }
         let Some(h) = host(url) else { return false };

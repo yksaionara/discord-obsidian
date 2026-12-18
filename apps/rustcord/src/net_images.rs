@@ -669,6 +669,120 @@ fn keep_on_disk(url: &str) -> bool {
 /// The downloaded-files cache, for the two functions below.
 static FILES: std::sync::OnceLock<Arc<Mutex<HashMap<String, Entry>>>> = std::sync::OnceLock::new();
 
+/// What [`fetch_uncached`] downloads with (see [`Fetcher`]).
+static FETCHER: std::sync::OnceLock<Fetcher> = std::sync::OnceLock::new();
+
+/// How often a wait in [`fetch_uncached`] looks whether it was called off.
+const CALL_OFF_CHECK: Duration = Duration::from_millis(25);
+
+/// A picture for use outside egui that must not be kept anywhere (a
+/// notification's avatar): the bytes RustCord already holds for it, in memory
+/// or in the disk cache, or else a download that is neither cached nor written
+/// to disk, so nothing of it outlives its use. A download the loader already
+/// has under way is waited for, not made twice. None if it isn't there by
+/// `deadline`, or as soon as `cancelled` says so. It blocks: never call it on
+/// the UI thread.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn fetch_uncached(url: &str, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Option<Arc<[u8]>> {
+    let url = without_fragment(url);
+    // (Never plain http, as for every picture.)
+    if !url.starts_with("https://") {
+        return None;
+    }
+    while let Some(files) = FILES.get() {
+        let loading = match files.lock().ok()?.get(url) {
+            Some(Entry::Ready(bytes, _, _)) => return Some(bytes.clone()),
+            Some(Entry::Pending) => true,
+            // (It failed a moment ago: not asked for again so soon.)
+            Some(Entry::Failed(_, at)) if at.elapsed() < RETRY_AFTER => return None,
+            Some(Entry::Failed(..)) | None => false,
+        };
+        if !loading {
+            break;
+        }
+        if Instant::now() >= deadline || cancelled() {
+            return None;
+        }
+        std::thread::sleep(CALL_OFF_CHECK);
+    }
+    FETCHER.get()?.fetch(url, deadline, cancelled)
+}
+
+/// The image loader's client and runtime, and its disk cache folder.
+struct Fetcher {
+    client: reqwest::Client,
+    runtime: tokio::runtime::Handle,
+    disk: Option<Arc<std::path::Path>>,
+}
+
+impl Fetcher {
+    /// [`fetch_uncached`] past the loader's memory: the disk cache, or else a
+    /// download kept nowhere. Called from a plain thread, not one of tokio's.
+    fn fetch(&self, url: &str, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Option<Arc<[u8]>> {
+        let file = self.disk.as_ref().filter(|_| keep_on_disk(url)).map(|d| d.join(disk_name(url)));
+        if let Some(bytes) = file.and_then(|f| read_file(&f)).filter(|b| !b.is_empty()) {
+            return Some(bytes);
+        }
+        if Instant::now() >= deadline || cancelled() {
+            return None;
+        }
+        let sent = Instant::now();
+        let download = async {
+            let mut resp = self.client.get(url).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
+            if resp.content_length().is_some_and(|n| n > MAX_DOWNLOAD as u64) {
+                return Err(Fetch::TooBig);
+            }
+            read_body(&mut resp).await
+        };
+        let called_off = async {
+            while !cancelled() {
+                tokio::time::sleep(CALL_OFF_CHECK).await;
+            }
+        };
+        // The timers are made in here, inside the runtime: made outside it,
+        // on a plain thread, tokio panics.
+        let result = self.runtime.block_on(async {
+            tokio::select! {
+                result = download => Some(result),
+                () = tokio::time::sleep_until(deadline.into()) => None,
+                () = called_off => None,
+            }
+        });
+        match result {
+            Some(Ok(bytes)) => {
+                discord::reqlog::record_media("GET", url, sent, Some(200), bytes.len() as u64, None);
+                Some(bytes)
+            }
+            Some(Err(Fetch::TooBig)) => {
+                discord::reqlog::record_media("GET", url, sent, Some(200), 0, Some("too big; not loaded".into()));
+                None
+            }
+            Some(Err(Fetch::Net(e))) => {
+                let why = if e.status().is_some() { None } else { Some("couldn't connect".to_string()) };
+                discord::reqlog::record_media("GET", url, sent, e.status().map(|s| s.as_u16()), 0, why);
+                None
+            }
+            None => {
+                let why = if cancelled() { "called off" } else { "timed out" };
+                discord::reqlog::record_media("GET", url, sent, None, 0, Some(why.into()));
+                None
+            }
+        }
+    }
+}
+
+/// The client pictures are downloaded with.
+fn image_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("DiscordObsidian/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(MAX_CONCURRENT)
+        // Only https addresses are fetched; a redirect can't lead to http.
+        .redirect(discord::http::https_only_redirects())
+        .build()
+        .expect("image client")
+}
+
 /// Drop downloaded files nobody has asked for lately. The cache used to be
 /// swept only when another image was requested, so an idle window kept
 /// tens of MB of already-decoded files for as long as it stayed idle.
@@ -762,14 +876,7 @@ impl NetImages {
             .enable_all()
             .build()
             .expect("image runtime");
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("DiscordObsidian/", env!("CARGO_PKG_VERSION")))
-            .timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(MAX_CONCURRENT)
-            // Only https addresses are fetched; a redirect can't lead to http.
-            .redirect(discord::http::https_only_redirects())
-            .build()
-            .expect("image client");
+        let client = image_client();
         let root = crate::paths::cache_dir();
         let disk = root.as_ref().map(|r| r.join(DISK_DIR)).filter(|d| std::fs::create_dir_all(d).is_ok());
         if let Some(d) = disk.clone() {
@@ -785,12 +892,14 @@ impl NetImages {
         }
         let cache: Arc<Mutex<HashMap<String, Entry>>> = Default::default();
         let _ = FILES.set(cache.clone());
+        let disk: Option<Arc<std::path::Path>> = disk.map(Arc::from);
+        let _ = FETCHER.set(Fetcher { client: client.clone(), runtime: runtime.handle().clone(), disk: disk.clone() });
         ctx.add_bytes_loader(Arc::new(Self {
             client,
             runtime,
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT)),
             cache,
-            disk: disk.map(Arc::from),
+            disk,
             last_sweep: Mutex::new(Instant::now()),
         }));
     }
@@ -989,5 +1098,49 @@ mod tests {
         let px: Vec<[u8; 4]> = image.pixels.iter().map(|c| c.to_array()).collect();
         // (In linear light the faint white would come out as 13, not 1.)
         assert_eq!(px, vec![[1, 1, 1, 1], [100, 50, 25, 128], [10, 20, 30, 255]]);
+    }
+
+    /// A fetcher like the loader's, with its own runtime and no disk cache.
+    fn fetcher() -> (tokio::runtime::Runtime, super::Fetcher) {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let fetcher = super::Fetcher { client: super::image_client(), runtime: runtime.handle().clone(), disk: None };
+        (runtime, fetcher)
+    }
+
+    #[test]
+    fn a_picture_fetched_from_a_plain_thread_fails_without_a_panic() {
+        let (_runtime, fetcher) = fetcher();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // (Nothing listens on port 9: the connection is refused at once.)
+        let plain_thread = std::thread::spawn(move || fetcher.fetch("https://127.0.0.1:9/x.png", deadline, &|| false));
+        assert_eq!(plain_thread.join().expect("the fetch panicked"), None);
+    }
+
+    #[test]
+    fn a_fetch_that_hangs_ends_at_its_deadline_or_when_called_off() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        // A server that takes the connection and never answers.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/x.png", silent.local_addr().unwrap());
+        let (_runtime, fetcher) = fetcher();
+        let fetcher = std::sync::Arc::new(fetcher);
+
+        let started = Instant::now();
+        let (f, u) = (fetcher.clone(), url.clone());
+        let timed = std::thread::spawn(move || f.fetch(&u, Instant::now() + Duration::from_millis(300), &|| false));
+        assert_eq!(timed.join().unwrap(), None);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+
+        let off = std::sync::Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let flag = off.clone();
+        let cancelled = std::thread::spawn(move || {
+            fetcher.fetch(&url, Instant::now() + Duration::from_secs(60), &|| flag.load(Ordering::Relaxed))
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        off.store(true, Ordering::Relaxed);
+        assert_eq!(cancelled.join().unwrap(), None);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
 }

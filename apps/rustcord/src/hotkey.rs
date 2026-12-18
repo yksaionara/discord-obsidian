@@ -63,9 +63,12 @@ pub fn poll(ctx: &eframe::egui::Context, typing: bool) -> Vec<Action> {
 }
 
 /// Whether the keybind `keys` is held now: all its keys, and no modifier it
-/// doesn't have (so V doesn't fire on Ctrl+V).
+/// doesn't have (so V doesn't fire on Ctrl+V). A mouse button set on its own
+/// counts with any held: Shift held to run in a game mustn't stop it.
 fn held(keys: &[u32]) -> bool {
-    !keys.is_empty() && keys.iter().all(|k| pressed(*k)) && MODIFIERS.iter().all(|m| keys.contains(m) || !pressed(*m))
+    !keys.is_empty()
+        && keys.iter().all(|k| pressed(*k))
+        && (matches!(keys, [k] if is_mouse_button(*k)) || MODIFIERS.iter().all(|m| keys.contains(m) || !pressed(*m)))
 }
 
 /// The keys held together for a keybind being recorded: once a key that isn't
@@ -107,6 +110,14 @@ pub fn any_pressed() -> Option<u32> {
 
 /// The middle mouse button's code.
 pub const MIDDLE_BUTTON: u32 = 4;
+
+/// The middle and side mouse buttons' codes (Windows' VK_MBUTTON,
+/// VK_XBUTTON1 "Mouse 4", VK_XBUTTON2 "Mouse 5").
+const MOUSE_BUTTONS: [u32; 3] = [MIDDLE_BUTTON, 5, 6];
+
+fn is_mouse_button(vk: u32) -> bool {
+    MOUSE_BUTTONS.contains(&vk)
+}
 
 /// Whether `vk` is the Push-to-Talk key right now.
 pub fn is_push_to_talk(vk: u32) -> bool {

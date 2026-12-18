@@ -54,6 +54,7 @@ pub mod super_reactions;
 pub mod switcher;
 pub mod emoji_popout;
 pub mod expression_favorites;
+mod gif_pulse;
 pub mod inbox;
 pub use guild_badge::GuildBadge;
 pub mod tag_adopt;
@@ -102,6 +103,8 @@ pub mod discover;
 pub mod voice_notice;
 pub mod updates;
 pub mod typed_shortcuts;
+pub mod toast;
+pub mod voice_message;
 
 use crate::app::{RustCord, Screen};
 use crate::dates::{Format, Relative, Shown};
@@ -111,7 +114,6 @@ use eframe::egui::{
     self, pos2, vec2, viewport::ResizeDirection, Align2, CentralPanel, Color32, CursorIcon, FontId, Frame, Margin,
     Order, Rect, Response, Sense, SidePanel, Stroke, TopBottomPanel, Ui, ViewportCommand,
 };
-use std::time::Duration;
 
 /// Layout sizes from Discord's own CSS (visual refresh).
 pub const TITLE_BAR: f32 = 32.0;
@@ -204,7 +206,9 @@ impl RustCord {
                             ui.painter().rect_filled(r, 4.0, t.bg_hover);
                         }
                         let c = if b.hovered() || active { t.header_primary } else { t.interactive_normal };
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), c);
+                        // (Inbox notices hang from the Inbox button, which pulses for each.)
+                        let grow = if which == 1 { self.toasts.inbox_button(r) } else { 1.0 };
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0 * grow), c);
                         if b.on_hover_text(crate::i18n::tr(tip)).clicked() {
                             if which == 0 {
                                 ctx.open_url(egui::OpenUrl::new_tab("https://support.discord.com"));
@@ -344,15 +348,25 @@ impl RustCord {
             self.better_folders_switched();
         }
         self.applications_tick();
-        SidePanel::left("guild_bar")
-            .exact_width(GUILD_BAR)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::none().fill(fill(t.bg_tertiary)))
-            .show(ctx, |ui| {
-                paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::FRAME, &t);
-                self.guild_bar(ui)
-            });
+        self.onboarding_tick();
+        // The Horizontal UI theme: the server list runs along the top, over
+        // the channel list and the chat.
+        let horizontal = ui_theme::current().horizontal();
+        let rail_frame = Frame::none().fill(fill(t.bg_tertiary));
+        let guild_bar = |ui: &mut Ui| {
+            paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::FRAME, &t);
+            self.guild_bar(ui)
+        };
+        if horizontal {
+            TopBottomPanel::top("guild_row").exact_height(GUILD_BAR).show_separator_line(false).frame(rail_frame).show(ctx, guild_bar);
+        } else {
+            SidePanel::left("guild_bar")
+                .exact_width(GUILD_BAR)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(rail_frame)
+                .show(ctx, guild_bar);
+        }
         self.perf.add("servers", start);
         // BetterFolders: the servers of the folders that are open, in a column
         // of their own between the server list and the channel list. It is
@@ -365,7 +379,7 @@ impl RustCord {
             )
         });
         if let Some((column, anim)) = bf {
-            if column {
+            if column && !horizontal {
                 let open = self.store.folders.iter().any(|f| {
                     f.id.is_some_and(|id| self.expanded_folders.contains(&id))
                         && f.guild_ids.iter().any(|g| self.store.guilds.contains_key(g))
@@ -411,8 +425,11 @@ impl RustCord {
         self.view_as_notice_ui(ctx);
         let start = std::time::Instant::now();
         // Like Discord's, the channel list's right edge drags (the whole
-        // sidebar 264–432 wide); the width is remembered.
-        let saved = self.prefs.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX) - GUILD_BAR;
+        // sidebar 264–432 wide); the width is remembered. (Under the
+        // Horizontal UI theme the channel list alone is at least 264 wide,
+        // so the user panel under it keeps room for its buttons.)
+        let least = if horizontal { SIDEBAR_MIN } else { SIDEBAR_MIN - GUILD_BAR };
+        let saved = (self.prefs.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX) - GUILD_BAR).max(least);
         // The saved width is the truth: egui keeps the panel's last rect and
         // shrinks it for good whenever the window is momentarily smaller
         // (minimised, hidden to the tray, the first frames of a start), so
@@ -424,21 +441,24 @@ impl RustCord {
             ctx.data_mut(|d| d.insert_persisted(panel_id, egui::containers::panel::PanelState { rect }));
         }
         // An application's page takes the channel list's place too, as in
-        // Discord (the user panel keeps its width over it).
+        // Discord (the user panel keeps its width over it), and so does a
+        // new member's onboarding (with no user panel).
         let application = self.application_guild();
-        let sidebar_rect = if application.is_some() {
+        let onboarding = self.onboarding_shown();
+        let full_page = application.is_some() || onboarding.is_some();
+        let sidebar_rect = if full_page {
             let left = ctx.available_rect();
             Rect::from_min_size(left.min, vec2(0.0, left.height()))
         } else {
             let sidebar = SidePanel::left(panel_id)
                 .default_width(saved)
-                .width_range((SIDEBAR_MIN - GUILD_BAR)..=(SIDEBAR_MAX - GUILD_BAR))
+                .width_range(least..=(SIDEBAR_MAX - GUILD_BAR))
                 .resizable(true)
                 .show_separator_line(false)
                 .frame(Frame::none().fill(fill(t.bg_secondary)))
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
-                    paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::FRAME, &t);
+                    paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::SIDEBAR, &t);
                     // Contents in a child that can't widen the panel: a resizable
                     // panel keeps any overflow and would grow every frame.
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(*ui.layout()));
@@ -458,11 +478,12 @@ impl RustCord {
         self.perf.add("sidebar", start);
         let start = std::time::Instant::now();
         // Members / Server Boosts / Server Shop replace the chat.
-        let guild_page = self.guild_page_active() && application.is_none();
+        let guild_page = self.guild_page_active() && !full_page;
         // (The member list and the DM profile sit under the chat header, as in
         // Discord: see `chat_side_panel`.)
-        if application.is_some() {
-            // (Nothing beside an application's page.)
+        if full_page || self.onboarding_blocked().is_some() {
+            // (Nothing beside an application's page or onboarding: not a
+            // split thread of a server whose onboarding holds it back.)
         } else if self.search.is_some() {
             SidePanel::right("search_panel")
                 .exact_width(420.0)
@@ -500,10 +521,16 @@ impl RustCord {
             .frame(Frame::none().fill(fill(t.bg_primary)))
             .show(ctx, |ui| {
                 paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
-                if let Some(g) = application {
+                if let Some(g) = onboarding {
+                    self.onboarding_page_ui(ui, g)
+                } else if let Some(g) = application {
                     self.application_page_ui(ui, g)
                 } else if guild_page {
                     self.guild_page_ui(ui)
+                } else if let Some(g) = self.onboarding_blocked() {
+                    // (Before a voice channel's view too: its Open Chat
+                    // would show the chat onboarding holds back.)
+                    self.onboarding_blocked_ui(ui, g)
                 } else if self.showing_call_view() {
                     self.call_view_ui(ui)
                 } else {
@@ -517,22 +544,31 @@ impl RustCord {
         let content = Rect::from_min_max(sidebar_rect.min, ctx.screen_rect().max + vec2(2.0, 2.0));
         // (Stopping above the floating user panel: this layer can end up over that
         // card, and its left edge then ran down between your avatar and your name.)
-        let above_panel = ctx.screen_rect().with_max_y(ctx.screen_rect().bottom() - 8.0 - self.user_panel_height());
+        let above_panel = if onboarding.is_some() { ctx.screen_rect() } else { ctx.screen_rect().with_max_y(ctx.screen_rect().bottom() - 8.0 - self.user_panel_height()) };
         let frame = ctx.layer_painter(egui::LayerId::new(Order::Middle, egui::Id::new("content_frame"))).with_clip_rect(above_panel);
         let border = Stroke::new(1.0_f32, t.border_subtle);
         if notice {
             // Under a notice (Discord): square corners, and the line under the
             // notice runs along the channel list only.
             let (l, top) = (content.left() + 0.5, content.top() + 0.5);
-            frame.line_segment([pos2(l, content.top()), pos2(l, content.bottom())], border);
+            if !horizontal {
+                frame.line_segment([pos2(l, content.top()), pos2(l, content.bottom())], border);
+            }
             frame.line_segment([pos2(content.left(), top), pos2(sidebar_rect.right(), top)], border);
+        } else if horizontal {
+            // (Under the Horizontal UI theme's server list: the content meets
+            // the window's left edge, so only its top has a line.)
+            let top = content.top() + 0.5;
+            frame.line_segment([pos2(content.left(), top), pos2(content.right(), top)], border);
         } else {
             frame.rect_stroke(content, egui::Rounding { nw: 8.0, ..Default::default() }, border);
         }
 
         // (Over an application's page: as wide as over the channel list.)
         let panel_right = if application.is_some() { sidebar_rect.right() + saved } else { sidebar_rect.right() };
-        self.floating_user_panel(ctx, panel_right);
+        if onboarding.is_none() {
+            self.floating_user_panel(ctx, panel_right);
+        }
         self.applications_ui(ctx);
         self.voice_menu_ui(ctx);
         self.soundboard_ui(ctx);
@@ -643,7 +679,7 @@ impl RustCord {
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                     self.mod_view_ui(ui);
                 });
-        } else if let Some(ch) = group.filter(|_| self.show_group_members) {
+        } else if let Some(ch) = group.filter(|_| self.prefs.show_group_members) {
             SidePanel::right("group_members")
                 .exact_width(MEMBERS)
                 .resizable(false)
@@ -658,7 +694,7 @@ impl RustCord {
                     })
                 });
         } else if in_guild_text && self.current_channel.is_some_and(|ch| {
-            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.show_members }
+            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.prefs.show_members }
         }) {
             SidePanel::right("member_list")
                 .exact_width(MEMBERS)
@@ -678,7 +714,7 @@ impl RustCord {
                         }
                     })
                 });
-        } else if let Some(user) = self.dm_recipient().filter(|_| self.show_dm_profile && dm_profile_fits(&ctx)) {
+        } else if let Some(user) = self.dm_recipient().filter(|_| self.prefs.show_dm_profile && dm_profile_fits(&ctx)) {
             // Discord's 320 px aside over the chat's own background, the
             // profile card floating inside it.
             SidePanel::right("dm_profile")
@@ -785,7 +821,7 @@ impl RustCord {
 
     /// While files are dragged over the window: "Upload to #channel".
     fn drop_overlay(&self, ctx: &egui::Context) {
-        if ctx.input(|i| i.raw.hovered_files.is_empty()) || self.bot_modal.is_some() {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) || self.bot_modal.is_some() || self.onboarding_covers_chat() {
             return;
         }
         let Some(ch) = self.current_channel else { return };
@@ -798,33 +834,6 @@ impl RustCord {
         let name = self.destination_name(ch);
         painter.text(card.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, crate::i18n::trf("Upload to {name}", &[("name", &name)]), bold_font(20.0), Color32::WHITE);
         painter.text(card.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, crate::i18n::tr("Up to 10 files"), FontId::proportional(14.0), Color32::WHITE);
-    }
-
-    pub fn toasts_ui(&mut self, ctx: &egui::Context) {
-        let stay = Duration::from_secs(self.prefs.toast_seconds.clamp(5, 60) as u64);
-        self.toasts.retain(|t| t.at.elapsed() < stay);
-        if self.toasts.is_empty() {
-            return;
-        }
-        let t = self.theme.clone();
-        egui::Area::new(egui::Id::new("toasts"))
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -96.0))
-            .order(Order::Tooltip)
-            .interactable(false)
-            .show(ctx, |ui| {
-                for toast in &self.toasts {
-                    Frame::none()
-                        .fill(t.bg_floating)
-                        .rounding(6.0)
-                        .inner_margin(Margin::symmetric(12.0, 8.0))
-                        .stroke(Stroke::new(1.0_f32,if toast.error { t.danger } else { t.accent }))
-                        .show(ui, |ui| {
-                            ui.set_max_width(360.0);
-                            ui.label(egui::RichText::new(crate::i18n::tr(&toast.text)).color(t.text_normal));
-                        });
-                    ui.add_space(6.0);
-                }
-            });
     }
 }
 
@@ -992,28 +1001,36 @@ pub fn anim(url: &str) -> String {
 /// The surfaces Discord lays its client-theme overlays on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
-    /// Server list, channel list, title bar (Discord's app frame).
+    /// Server list, title bar (Discord's app frame).
     Frame,
+    /// The channel list: the frame, except under a see-through CSS theme
+    /// that gives it its own colour.
+    Sidebar,
     /// Chat, member list and other main pages.
     Chat,
-    /// The floating user panel and the composer (--background-gradient-highest).
+    /// The floating user panel (--background-gradient-highest).
     Panel,
+    /// The message box: the panel's, except under a see-through CSS theme
+    /// that gives it its own colour.
+    Input,
 }
 
 /// Names for the surfaces (`surface::FRAME`, …).
 pub mod surface {
     pub const FRAME: super::Surface = super::Surface::Frame;
+    pub const SIDEBAR: super::Surface = super::Surface::Sidebar;
     pub const CHAT: super::Surface = super::Surface::Chat;
     pub const PANEL: super::Surface = super::Surface::Panel;
+    pub const INPUT: super::Surface = super::Surface::Input;
 }
 
 /// The overlay colour (black / white at the theme's strength) for `s`.
 fn overlay_color(t: &crate::style::Theme, s: Surface) -> Color32 {
     let o = &t.overlays;
     let a = match s {
-        Surface::Frame => o.frame,
+        Surface::Frame | Surface::Sidebar => o.frame,
         Surface::Chat => o.chat,
-        Surface::Panel => o.panel,
+        Surface::Panel | Surface::Input => o.panel,
     };
     let c = o.color;
     crate::style::rgba(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0).round() as u8)
@@ -1073,6 +1090,20 @@ pub fn paint_theme_surface(ctx: &egui::Context, painter: &egui::Painter, rect: R
     }
 }
 
+/// A theme's wallpaper behind everything, covering the window as CSS's
+/// `background-size: cover` does (centred, cut to the window's shape).
+pub fn paint_wallpaper(ctx: &egui::Context, picture: &egui::TextureHandle) {
+    let screen = ctx.screen_rect();
+    let size = picture.size_vec2();
+    if size.x < 1.0 || size.y < 1.0 || screen.width() < 1.0 || screen.height() < 1.0 {
+        return;
+    }
+    let scale = (screen.width() / size.x).max(screen.height() / size.y);
+    let shown = vec2(screen.width() / (size.x * scale), screen.height() / (size.y * scale));
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+    ctx.layer_painter(egui::LayerId::background()).image(picture.id(), screen, uv, Color32::WHITE);
+}
+
 /// [`paint_theme_surface`]'s shapes (for a slot reserved under a frame).
 pub fn theme_surface_shapes(ctx: &egui::Context, rect: Rect, rounding: f32, surface: Surface, t: &crate::style::Theme) -> Option<Vec<egui::Shape>> {
     if t.gradient.is_none() && t.glass {
@@ -1085,14 +1116,25 @@ pub fn theme_surface_shapes(ctx: &egui::Context, rect: Rect, rounding: f32, surf
 /// backdrop through. The frame lets the most through, the chat less (for
 /// reading). At the default transparency (50 %) the frame is half solid, the
 /// chat 72 % and panels 60 %; the macOS card's setting scales all three.
+/// A see-through CSS theme's surfaces are its own colours instead.
 fn glass_color(t: &crate::style::Theme, s: Surface) -> Color32 {
     let clear = t.glass_clear;
+    if let Some(g) = &t.theme_glass {
+        let c = match s {
+            Surface::Frame => g.frame,
+            Surface::Sidebar => g.sidebar,
+            Surface::Chat => g.chat,
+            Surface::Panel => g.panel,
+            Surface::Input => g.input,
+        };
+        return crate::style::ThemeGlass::at(c, clear);
+    }
     match s {
-        Surface::Frame => t.bg_tertiary.gamma_multiply(1.0 - clear),
+        Surface::Frame | Surface::Sidebar => t.bg_tertiary.gamma_multiply(1.0 - clear),
         Surface::Chat => t.bg_primary.gamma_multiply(1.0 - clear * 0.56),
         // (Panels lie on another surface, so they stack: the floating
         // account card over the lists comes out about 80 % solid.)
-        Surface::Panel => t.bg_secondary_alt.gamma_multiply(1.0 - clear * 0.8),
+        Surface::Panel | Surface::Input => t.bg_secondary_alt.gamma_multiply(1.0 - clear * 0.8),
     }
 }
 
@@ -1254,68 +1296,72 @@ fn emoji_at(chars: &[char], i: usize, custom: bool) -> Option<(usize, Option<(di
     Some((crate::emoji::emoji_len(chars, i)?, None))
 }
 
+/// A piece of a line [`paint_emoji_line`] draws: text, an emoji (its
+/// picture's URL), or a separator it draws itself (see [`bracket_separator`]
+/// and [`separator_bar`]).
+enum LinePiece {
+    Text(String),
+    Emoji(String),
+    Bracket { closing: bool },
+    Bar { stroke: f32 },
+}
+
 fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &str, font: FontId, color: Color32, custom: bool) -> Rect {
     let chars: Vec<char> = text.chars().collect();
     let size = font.size * 1.15;
-    let mut x = pos.x;
+    // With right-to-left text, each character's bidi level: the pieces are
+    // drawn in the order a browser lays the line out (an emoji between two
+    // Arabic words goes between them, right to left). None for other text,
+    // which is drawn in its own order.
+    let levels = emoji_line_levels(text, &chars, custom);
+    let level = |i: usize| levels.as_ref().map_or(0, |l| l[i]);
+    // Each piece with its bidi level; text is cut where its direction changes.
+    let mut pieces: Vec<(LinePiece, u8)> = Vec::new();
     let mut run = String::new();
-    let flush = |run: &mut String, x: &mut f32| {
-        if run.is_empty() {
-            return;
+    let mut run_level = 0;
+    let flush = |run: &mut String, run_level: u8, pieces: &mut Vec<(LinePiece, u8)>| {
+        if !run.is_empty() {
+            pieces.push((LinePiece::Text(std::mem::take(run)), run_level));
         }
-        let r = painter.text(pos2(*x, pos.y), Align2::LEFT_CENTER, std::mem::take(run), font.clone(), color);
-        *x = r.right();
     };
     let mut i = 0;
     let mut after_emoji = false;
     while i < chars.len() {
         if let Some((n, found)) = emoji_at(&chars, i, custom) {
-            flush(&mut run, &mut x);
+            flush(&mut run, run_level, &mut pieces);
             let url = match found {
                 Some((id, animated)) => emoji_img(id, animated, 48),
                 None => crate::emoji::twemoji_url(&chars[i..i + n].iter().collect::<String>()),
             };
-            let r = Rect::from_min_size(pos2(x + 1.0, pos.y - size / 2.0), vec2(size, size));
-            if painter.clip_rect().contains_rect(r) {
-                egui::Image::new(url).paint_at(ui, r);
-            }
-            x = r.right() + 1.0;
+            pieces.push((LinePiece::Emoji(url), level(i)));
             i += n;
             after_emoji = true;
             continue;
         }
         let c = chars[i];
         if let Some(closing) = bracket_separator(&chars, i, after_emoji) {
-            // A corner bracket beside an emoji ("📢」news"): the CJK font draws
-            // it small, pressed against the emoji, with a full-width gap after
-            // it, so it reads as "┘". Discord shows a bracket with room on both
-            // sides, drawn here the same way.
-            flush(&mut run, &mut x);
-            let adv = font.size * BRACKET_ADVANCE;
-            let (h, hook) = (font.size * 0.8, font.size * 0.22);
-            let cx = x + adv / 2.0;
-            let (top, bottom) = (pos.y - h / 2.0, pos.y + h / 2.0);
-            let s = egui::Stroke::new(1.3_f32, color);
-            painter.line_segment([pos2(cx, top), pos2(cx, bottom)], s);
-            if closing {
-                painter.line_segment([pos2(cx - hook, bottom), pos2(cx, bottom)], s);
-            } else {
-                painter.line_segment([pos2(cx, top), pos2(cx + hook, top)], s);
-            }
-            x += adv;
+            flush(&mut run, run_level, &mut pieces);
+            pieces.push((LinePiece::Bracket { closing }, level(i)));
         } else if let Some(stroke) = separator_bar(c) {
-            // The vertical bars servers put between an emoji and the name
-            // ("📢┃news"): the fallback font hangs them below the line, beside
-            // the emoji like a corner. Discord shows a bar centred on the text.
-            flush(&mut run, &mut x);
-            let adv = font.size * BAR_ADVANCE;
-            let (h, cx) = (font.size * 0.95, x + adv / 2.0);
-            painter.line_segment([pos2(cx, pos.y - h / 2.0), pos2(cx, pos.y + h / 2.0)], egui::Stroke::new(stroke, color));
-            x += adv;
+            flush(&mut run, run_level, &mut pieces);
+            pieces.push((LinePiece::Bar { stroke }, level(i)));
         } else {
+            // A joiner goes with the letter it joins: the one after it when
+            // it starts a word (see `joins_next_letter`), else the one before.
+            let piece_level = match c {
+                _ if joins_next_letter(&chars, i) => level(i + 1),
+                '\u{200C}' | '\u{200D}' => run_level,
+                _ => level(i),
+            };
+            if piece_level != run_level {
+                flush(&mut run, run_level, &mut pieces);
+                run_level = piece_level;
+            }
             match c {
-                // Joiners / variation selectors on their own have no glyph.
-                '\u{FE0F}' | '\u{FE0E}' | '\u{200D}' => {}
+                // Variation selectors on their own have no glyph. (Joiners
+                // have none either, but they stay: they choose the forms of
+                // the Arabic letters beside them, as they do when measured.)
+                '\u{FE0F}' | '\u{FE0E}' => {}
                 // The full-width "・" servers use as a separator: the fallback
                 // font draws it small and high; Discord shows a centred dot.
                 '\u{30FB}' | '\u{FF65}' => run.push_str(" · "),
@@ -1325,8 +1371,109 @@ fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &st
         after_emoji = false;
         i += 1;
     }
-    flush(&mut run, &mut x);
+    flush(&mut run, run_level, &mut pieces);
+
+    let mut x = pos.x;
+    // A galley's size is rounded to a whole point. With right-to-left text,
+    // cut where its direction changes, the pieces go by their exact widths
+    // instead, so the cuts add no gaps and the line is as wide as measured.
+    let exact = levels.is_some();
+    let mut draw = |(piece, level): &mut (LinePiece, u8)| match piece {
+        LinePiece::Text(run) => {
+            // A right-to-left piece between right-to-left marks, so the
+            // spaces at its ends stay on its right-to-left sides.
+            let run = if *level % 2 == 1 { format!("\u{200F}{run}\u{200F}") } else { std::mem::take(run) };
+            if exact {
+                let galley = painter.layout_no_wrap(run, font.clone(), color);
+                let width = galley.rows.iter().map(|row| row.rect.width()).fold(0.0, f32::max);
+                painter.galley(Align2::LEFT_CENTER.anchor_size(pos2(x, pos.y), galley.size()).min, galley, color);
+                x += width;
+            } else {
+                x = painter.text(pos2(x, pos.y), Align2::LEFT_CENTER, run, font.clone(), color).right();
+            }
+        }
+        LinePiece::Emoji(url) => {
+            let r = Rect::from_min_size(pos2(x + 1.0, pos.y - size / 2.0), vec2(size, size));
+            if painter.clip_rect().contains_rect(r) {
+                egui::Image::new(std::mem::take(url)).paint_at(ui, r);
+            }
+            x = r.right() + 1.0;
+        }
+        // A corner bracket beside an emoji ("📢」news"): the CJK font draws
+        // it small, pressed against the emoji, with a full-width gap after
+        // it, so it reads as "┘". Discord shows a bracket with room on both
+        // sides, drawn here the same way.
+        LinePiece::Bracket { closing } => {
+            let adv = font.size * BRACKET_ADVANCE;
+            let (h, hook) = (font.size * 0.8, font.size * 0.22);
+            let cx = x + adv / 2.0;
+            let (top, bottom) = (pos.y - h / 2.0, pos.y + h / 2.0);
+            let s = egui::Stroke::new(1.3_f32, color);
+            painter.line_segment([pos2(cx, top), pos2(cx, bottom)], s);
+            if *closing {
+                painter.line_segment([pos2(cx - hook, bottom), pos2(cx, bottom)], s);
+            } else {
+                painter.line_segment([pos2(cx, top), pos2(cx + hook, top)], s);
+            }
+            x += adv;
+        }
+        // The vertical bars servers put between an emoji and the name
+        // ("📢┃news"): the fallback font hangs them below the line, beside
+        // the emoji like a corner. Discord shows a bar centred on the text.
+        LinePiece::Bar { stroke } => {
+            let adv = font.size * BAR_ADVANCE;
+            let (h, cx) = (font.size * 0.95, x + adv / 2.0);
+            painter.line_segment([pos2(cx, pos.y - h / 2.0), pos2(cx, pos.y + h / 2.0)], egui::Stroke::new(*stroke, color));
+            x += adv;
+        }
+    };
+    match levels {
+        Some(_) => {
+            for k in egui::epaint::text::visual_order(&pieces.iter().map(|(_, level)| *level).collect::<Vec<_>>()) {
+                draw(&mut pieces[k]);
+            }
+        }
+        None => pieces.iter_mut().for_each(&mut draw),
+    }
     Rect::from_min_max(pos2(pos.x, pos.y - size / 2.0), pos2(x, pos.y + size / 2.0))
+}
+
+/// Each character's bidi level in a line [`paint_emoji_line`] draws, `None`
+/// when nothing in it runs right to left (see
+/// [`egui::epaint::text::bidi_levels`]). Each emoji counts as one neutral
+/// object (U+FFFC), as a browser counts a picture: the name and ID in a
+/// custom emoji's `<:name:id>`, or a flag's letters, would run left to right
+/// and split the right-to-left text around it.
+fn emoji_line_levels(text: &str, chars: &[char], custom: bool) -> Option<Vec<u8>> {
+    if !egui::epaint::text::has_right_to_left(text) {
+        return None;
+    }
+    // The line as the algorithm reads it, and where each character is in it.
+    let (mut line, mut at) = (String::with_capacity(text.len()), Vec::with_capacity(chars.len()));
+    let (mut i, mut n) = (0, 0);
+    while i < chars.len() {
+        match emoji_at(chars, i, custom) {
+            Some((len, _)) => {
+                line.push('\u{FFFC}');
+                at.extend(std::iter::repeat_n(n, len));
+                i += len;
+            }
+            None => {
+                line.push(chars[i]);
+                at.push(n);
+                i += 1;
+            }
+        }
+        n += 1;
+    }
+    let levels = egui::epaint::text::bidi_levels(&line)?;
+    Some(at.into_iter().map(|k| levels[k]).collect())
+}
+
+/// A joiner (ZWJ, ZWNJ) before a letter that joins (Arabic): it chooses that
+/// letter's form, so it goes with it, measured and drawn as one word.
+fn joins_next_letter(chars: &[char], i: usize) -> bool {
+    matches!(chars[i], '\u{200C}' | '\u{200D}') && chars.get(i + 1).is_some_and(|&c| egui::epaint::text::starts_shaped_run(c))
 }
 
 /// How wide a corner-bracket separator is drawn, in multiples of the font size.
@@ -1358,10 +1505,12 @@ fn separator_bar(c: char) -> Option<f32> {
 }
 
 /// Lays `chars` out the way `paint_text_emoji` draws them, without drawing:
-/// calls `step(end, x)` after each emoji or character with the index reached
-/// and the width so far, and returns the whole width. Every measurement of
+/// calls `step(end, x, split)` after each emoji or character with the index
+/// reached and the width so far, and returns the whole width. `split` says
+/// the step cuts a word whose letters join or combine: cut there, its last
+/// letter takes another form, and so another width. Every measurement of
 /// such text goes through here, so measuring and drawing can't drift apart.
-fn text_emoji_layout(f: &egui::text::Fonts, chars: &[char], font: &FontId, custom: bool, mut step: impl FnMut(usize, f32)) -> f32 {
+fn text_emoji_layout(f: &egui::text::Fonts, chars: &[char], font: &FontId, custom: bool, mut step: impl FnMut(usize, f32, bool)) -> f32 {
     let emoji_w = font.size * 1.15 + 2.0;
     let (mut x, mut i, mut after_emoji) = (0.0, 0, false);
     while i < chars.len() {
@@ -1369,6 +1518,24 @@ fn text_emoji_layout(f: &egui::text::Fonts, chars: &[char], font: &FontId, custo
             x += emoji_w;
             i += n;
             after_emoji = true;
+        } else if egui::epaint::text::starts_shaped_run(chars[i]) || joins_next_letter(chars, i) {
+            // Letters that join (Arabic) or combine (Bengali…) are as wide as
+            // their word shapes them, not as each one alone.
+            let end = i + chars[i..].iter().take_while(|&&c| egui::epaint::text::continues_shaped_run(c)).count();
+            let galley = shaped_word(f, &chars[i..end], font);
+            let glyphs = galley.rows.first().map_or(&[][..], |row| &row.glyphs[..]);
+            let start_x = x;
+            for (k, glyph) in glyphs.iter().enumerate() {
+                x += glyph.advance_width;
+                // A step after each cluster (a letter with its marks; the
+                // others take no room), so "…" never cuts one, nor a joiner
+                // from its letter. (The word's end gets its step below.)
+                if x > start_x && glyphs.get(k + 1).is_some_and(|next| next.advance_width > 0.0) {
+                    step(i + k + 1, x, true);
+                }
+            }
+            i = end;
+            after_emoji = false;
         } else {
             x += match chars[i] {
                 _ if bracket_separator(chars, i, after_emoji).is_some() => font.size * BRACKET_ADVANCE,
@@ -1385,9 +1552,15 @@ fn text_emoji_layout(f: &egui::text::Fonts, chars: &[char], font: &FontId, custo
                 i += 1;
             }
         }
-        step(i, x);
+        step(i, x, false);
     }
     x
+}
+
+/// A word whose letters join or combine, laid out as one (a galley from the
+/// cache): its glyphs' advances are its letters' widths.
+fn shaped_word(f: &egui::text::Fonts, word: &[char], font: &FontId) -> std::sync::Arc<egui::Galley> {
+    f.layout_no_wrap(word.iter().collect(), font.clone(), Color32::WHITE)
 }
 
 /// The combining diacritical mark blocks (accents, stacked "Zalgo" marks),
@@ -1399,7 +1572,7 @@ fn is_combining_diacritic(c: char) -> bool {
 /// Width of `text` as `paint_text_emoji` draws it on one line.
 pub fn text_emoji_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     let chars: Vec<char> = text.chars().collect();
-    ui.fonts(|f| text_emoji_layout(f, &chars, font, false, |_, _| {}))
+    ui.fonts(|f| text_emoji_layout(f, &chars, font, false, |_, _, _| {}))
 }
 
 /// `text` as `paint_text_emoji` draws it, cut with "…" to fit `max_w`
@@ -1411,14 +1584,34 @@ pub fn elide_text_emoji<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32) -
 
 fn elide_emoji_line<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32, custom: bool) -> std::borrow::Cow<'a, str> {
     let chars: Vec<char> = text.chars().collect();
-    // (end index in `chars`, width up to there)
-    let mut ends: Vec<(usize, f32)> = Vec::with_capacity(chars.len());
-    let (dots, total) = ui.fonts(|f| (f.glyph_width(font, '…'), text_emoji_layout(f, &chars, font, custom, |end, x| ends.push((end, x)))));
+    // (end index in `chars`, width up to there, whether it cuts a word whose
+    // letters join, see `text_emoji_layout`)
+    let mut ends: Vec<(usize, f32, bool)> = Vec::with_capacity(chars.len());
+    let (dots, total) = ui.fonts(|f| (f.glyph_width(font, '…'), text_emoji_layout(f, &chars, font, custom, |end, x, split| ends.push((end, x, split)))));
     // (Half a pixel of slack: kerning and rounding.)
     if total <= max_w + 0.5 {
         return text.into();
     }
-    let keep = ends.iter().take_while(|(_, w)| w + dots <= max_w).last().map_or(0, |(i, _)| *i);
+    let fit = ends.iter().take_while(|(_, w, _)| w + dots <= max_w).count();
+    let mut keep = fit.checked_sub(1).map_or(0, |k| ends[k].0);
+    if fit > 0 && ends[fit - 1].2 {
+        // Cut inside a word whose letters join, its last letter kept takes
+        // its end form, often a wider one (a final beh is far wider than a
+        // middle one). The cut word is measured again, a step back at a time
+        // (a few steps at most); failing that, the cut goes before the word.
+        let word = ends[..fit].iter().rposition(|e| !e.2);
+        let (start, x) = word.map_or((0, 0.0), |k| (ends[k].0, ends[k].1));
+        keep = start;
+        ui.fonts(|f| {
+            for &(end, _, _) in ends[word.map_or(0, |k| k + 1)..fit].iter().rev().take(3) {
+                let cut = shaped_word(f, &chars[start..end], font);
+                if x + cut.rows.iter().flat_map(|row| &row.glyphs).map(|g| g.advance_width).sum::<f32>() + dots <= max_w {
+                    keep = end;
+                    break;
+                }
+            }
+        });
+    }
     let head: String = chars[..keep].iter().collect();
     format!("{}…", head.trim_end()).into()
 }
@@ -2873,6 +3066,252 @@ mod name_gradient_tests {
         assert!(near(to_right_bottom(egui::pos2(0.0, 24.0), size), 0.5));
         // Halfway down a wide name, it runs a quarter to three quarters.
         assert!(near(to_right_bottom(egui::pos2(0.0, 12.0), size), 0.25));
+    }
+}
+
+#[cfg(test)]
+mod arabic_text_tests {
+    /// An Arabic name in a Nitro display-name font, coloured letter by
+    /// letter (a section per letter, as `name_job` lays every styled name
+    /// out), joins and runs right to left exactly like the same name in one
+    /// colour. The DM list drew such a name as standalone letters.
+    #[cfg(windows)]
+    #[test]
+    fn arabic_names_join_in_display_name_fonts() {
+        use eframe::egui::{self, Color32, FontId};
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        // "اخر حباية كوسه"
+        let name = "\u{627}\u{62e}\u{631} \u{62d}\u{628}\u{627}\u{64a}\u{629} \u{643}\u{648}\u{633}\u{647}";
+        let colors = [Color32::RED, Color32::GREEN, Color32::BLUE];
+        let fonts: Vec<(u32, egui::FontFamily)> = (0..32).filter_map(|id| Some((id, crate::style::dns_family(id)?))).collect();
+        assert!(fonts.len() >= 10, "display-name fonts: {fonts:?}");
+        for (id, family) in fonts {
+            let font = FontId::new(16.0, family);
+            let spacing = crate::style::dns_letter_spacing(id) * font.size;
+            let styled = ctx.fonts(|f| f.layout_job(super::name_job(name, &font, spacing, |i, _| colors[i % colors.len()])));
+            let plain = ctx.fonts(|f| f.layout_job(egui::text::LayoutJob::single_section(name.into(), egui::TextFormat::simple(font.clone(), Color32::WHITE))));
+            let (styled, plain) = (&styled.rows[0], &plain.rows[0]);
+            assert_eq!(styled.text(), name);
+            for (i, (a, b)) in plain.glyphs.iter().zip(&styled.glyphs).enumerate() {
+                assert_eq!(b.section_index as usize, i, "font {id}: {:?} keeps its colour", b.chr);
+                assert_eq!((a.pos.x, a.advance_width, a.uv_rect), (b.pos.x, b.advance_width, b.uv_rect), "font {id}: {:?}", b.chr);
+                assert!(b.is_rtl(), "font {id}: {:?} is right to left", b.chr);
+            }
+            // Words and letters run right to left.
+            let x = |i: usize| styled.glyphs[i].pos.x;
+            assert!(x(0) > x(1) && x(1) > x(2) && x(2) > x(4) && x(4) > x(10), "font {id}");
+            // Beh between two letters takes its joined form, far narrower than alone.
+            let alone = ctx.fonts(|f| f.layout_job(egui::text::LayoutJob::single_section("\u{628}".into(), egui::TextFormat::simple(font.clone(), Color32::WHITE))));
+            let alone = alone.rows[0].glyphs[0].advance_width;
+            assert!(styled.glyphs[5].advance_width < alone - 2.0, "font {id}: beh joined {}, alone {alone}", styled.glyphs[5].advance_width);
+        }
+    }
+
+    /// Arabic words are measured as they are drawn, joined: elision and the
+    /// widths of chips and pills used to add up each letter alone.
+    #[cfg(windows)]
+    #[test]
+    fn arabic_is_measured_joined() {
+        use eframe::egui::{self, Color32};
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let font = crate::style::medium(16.0);
+        // "اخر حباية كوسه", alone and in Latin text.
+        let name = "\u{627}\u{62e}\u{631} \u{62d}\u{628}\u{627}\u{64a}\u{629} \u{643}\u{648}\u{633}\u{647}";
+        for text in [name.to_string(), format!("ab {name} cd")] {
+            let chars: Vec<char> = text.chars().collect();
+            let mut steps = Vec::new();
+            let measured = ctx.fonts(|f| super::text_emoji_layout(f, &chars, &font, false, |end, x, _| steps.push((end, x))));
+            let drawn = ctx.fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE)).rect.width();
+            let alone: f32 = ctx.fonts(|f| chars.iter().map(|&c| f.glyph_width(&font, c)).sum());
+            assert!((measured - drawn).abs() < 1.5, "{text}: measured {measured}, drawn {drawn} (letters alone {alone})");
+            assert!((alone - drawn).abs() > 3.0, "{text}: alone {alone}, drawn {drawn}");
+            // Steps only ever grow, and end with the text.
+            assert!(steps.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1), "{steps:?}");
+            assert_eq!(steps.last().map(|s| s.0), Some(chars.len()));
+        }
+        // "…" doesn't cut between a letter and its vowel mark: "بِسم".
+        let marked: Vec<char> = "\u{628}\u{650}\u{633}\u{645}".chars().collect();
+        let mut ends = Vec::new();
+        ctx.fonts(|f| super::text_emoji_layout(f, &marked, &font, false, |end, _, _| ends.push(end)));
+        assert!(!ends.contains(&1), "{ends:?}");
+    }
+
+    /// An emoji between two Arabic words is drawn between them, the words
+    /// right to left (the first on the right), as a browser lays the line
+    /// out; it used to put the first word on the left. The line is as wide
+    /// as it is measured.
+    #[cfg(windows)]
+    #[test]
+    fn emoji_between_arabic_words_keeps_their_order() {
+        use eframe::egui::{self, pos2, Color32};
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        // "اخر 🌻 حباية"
+        let (first, second) = ("\u{627}\u{62e}\u{631}", "\u{62d}\u{628}\u{627}\u{64a}\u{629}");
+        let text = format!("{first} \u{1f33b} {second}");
+        let font = crate::style::medium(16.0);
+        let mut drawn = egui::Rect::NOTHING;
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                drawn = super::paint_text_emoji(ui, ui.painter(), pos2(10.0, 50.0), &text, font.clone(), Color32::WHITE);
+            });
+        });
+        let x_of = |word: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(word) => Some(t.pos.x),
+                _ => None,
+            })
+        };
+        let (first_x, second_x) = (x_of(first).expect("first word"), x_of(second).expect("second word"));
+        assert!(second_x < first_x, "second word at {second_x}, first at {first_x}");
+        let chars: Vec<char> = text.chars().collect();
+        let measured = ctx.fonts(|f| super::text_emoji_layout(f, &chars, &font, false, |_, _, _| {}));
+        assert!((drawn.width() - measured).abs() < 1.0, "drawn {}, measured {measured}", drawn.width());
+
+        // Left-to-right text keeps its order.
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::paint_text_emoji(ui, ui.painter(), pos2(10.0, 50.0), "ab \u{1f33b} cd", font.clone(), Color32::WHITE);
+            });
+        });
+        let x: Vec<f32> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("ab") || t.galley.text().contains("cd") => Some(t.pos.x),
+            _ => None,
+        }).collect();
+        assert_eq!(x.len(), 2);
+        assert!(x[0] < x[1], "{x:?}");
+    }
+
+    /// Text cut with "…" inside an Arabic word is never drawn wider than
+    /// allowed. Cut, the word's last letter takes its end form, wider than
+    /// the joined one it was measured as: where two joined behs and "…" just
+    /// fit, "بب…" used to overflow.
+    #[cfg(windows)]
+    #[test]
+    fn arabic_elision_never_overflows() {
+        use eframe::egui::{self, pos2, Color32};
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let font = crate::style::medium(16.0);
+        let behs = "\u{628}".repeat(8);
+        let chars: Vec<char> = behs.chars().collect();
+        let mut steps = Vec::new();
+        ctx.fonts(|f| super::text_emoji_layout(f, &chars, &font, false, |end, x, _| steps.push((end, x))));
+        let two_joined = steps.iter().find(|s| s.0 == 2).expect("a step after two letters").1;
+        let two_cut = ctx.fonts(|f| super::text_emoji_layout(f, &chars[..2], &font, false, |_, _, _| {}));
+        assert!(two_cut > two_joined + 0.5, "two behs cut {two_cut}, joined {two_joined}");
+        let dots = ctx.fonts(|f| f.glyph_width(&font, '…'));
+        // "اخر حباية كوسه"
+        let name = "\u{627}\u{62e}\u{631} \u{62d}\u{628}\u{627}\u{64a}\u{629} \u{643}\u{648}\u{633}\u{647}";
+        let latin = format!("ab {name}");
+        for text in [behs.as_str(), name, latin.as_str()] {
+            let full = ctx.fonts(|f| super::text_emoji_layout(f, &text.chars().collect::<Vec<_>>(), &font, false, |_, _, _| {}));
+            // Every width from "…" alone to the whole text, and the one above.
+            let widths = (0..).map(|k| dots.ceil() + k as f32 * 0.5).take_while(|&w| w < full).chain([two_joined + dots]);
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for max_w in widths.clone() {
+                        let shown = super::elide_text_emoji(ui, text, &font, max_w);
+                        let drawn = super::paint_text_emoji(ui, ui.painter(), pos2(10.0, 50.0), &shown, font.clone(), Color32::WHITE).width();
+                        assert!(drawn <= max_w + 0.5, "{text:?} in {max_w}: {shown:?} drawn {drawn} wide");
+                    }
+                });
+            });
+        }
+    }
+
+    /// A custom emoji between two Arabic words in a topic goes between them,
+    /// the words right to left: the picture counts as one neutral object, not
+    /// the letters and digits of its `<:name:id>` (which split the Arabic in
+    /// two). A flag's letters don't count either.
+    #[cfg(windows)]
+    #[test]
+    fn custom_emoji_between_arabic_words_keeps_their_order() {
+        use eframe::egui::{self, pos2, Color32};
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        // "مرحبا <:wave:123456789> عالم"
+        let (first, second) = ("\u{645}\u{631}\u{62d}\u{628}\u{627}", "\u{639}\u{627}\u{644}\u{645}");
+        let topic = format!("{first} <:wave:123456789> {second}");
+        let font = crate::style::medium(16.0);
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::paint_topic(ui, ui.painter(), pos2(10.0, 50.0), &topic, font.clone(), Color32::WHITE, 1000.0);
+            });
+        });
+        let x_of = |word: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(word) => Some(t.pos.x),
+                _ => None,
+            })
+        };
+        let (first_x, second_x) = (x_of(first).expect("first word"), x_of(second).expect("second word"));
+        assert!(second_x < first_x, "second word at {second_x}, first at {first_x}");
+        assert!(x_of("wave").is_none(), "the emoji is drawn as a picture");
+        // Every character is right to left, the emoji's too.
+        for (text, custom) in [(topic.clone(), true), (format!("{first} \u{1f1f8}\u{1f1e6} {second}"), false)] {
+            let chars: Vec<char> = text.chars().collect();
+            let levels = super::emoji_line_levels(&text, &chars, custom).expect("right-to-left text");
+            assert_eq!(levels.len(), chars.len());
+            assert!(levels.iter().all(|l| l % 2 == 1), "{text:?}: {levels:?}");
+        }
+        // Text with no right-to-left letters has no levels.
+        let latin: Vec<char> = "ab <:wave:123456789> cd".chars().collect();
+        assert_eq!(super::emoji_line_levels("ab <:wave:123456789> cd", &latin, true), None);
+    }
+
+    /// Joiners (ZWJ, ZWNJ) are drawn as they are measured. "ب\u{200D}" is a
+    /// beh in its first form both times; drawing used to drop the joiner
+    /// and draw a lone beh. A joiner in an emoji sequence still goes with it.
+    #[cfg(windows)]
+    #[test]
+    fn joiners_are_drawn_as_measured() {
+        use eframe::egui::{self, pos2, Color32};
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let font = crate::style::medium(16.0);
+        let draw = |text: &str| {
+            let mut drawn = 0.0;
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    drawn = super::paint_text_emoji(ui, ui.painter(), pos2(10.0, 50.0), text, font.clone(), Color32::WHITE).width();
+                });
+            });
+            (drawn, output.shapes)
+        };
+        for text in [
+            "\u{628}\u{200D}",
+            "\u{200D}\u{628}",
+            "a\u{200D}\u{628}",
+            "\u{628}\u{200D}a",
+            "\u{628}\u{200C}\u{628}",
+            "\u{628} \u{200D}\u{628}",
+            "\u{628}\u{200D}\u{1f33b}",
+            "a\u{200D}b",
+        ] {
+            let chars: Vec<char> = text.chars().collect();
+            let measured = ctx.fonts(|f| super::text_emoji_layout(f, &chars, &font, false, |_, _, _| {}));
+            let (drawn, _) = draw(text);
+            assert!((drawn - measured).abs() < 0.5, "{text:?}: drawn {drawn}, measured {measured}");
+        }
+        // The joiner gives the beh another form (so the check above means something).
+        let (joined, _) = draw("\u{628}\u{200D}");
+        let (alone, _) = draw("\u{628}");
+        assert!((joined - alone).abs() > 0.5, "joined {joined}, alone {alone}");
+        // A family emoji is one picture, its joiners with it: one picture
+        // wide, no joiner in any text drawn. (Without image loaders, egui
+        // draws a "⚠" where the picture goes.)
+        let (drawn, shapes) = draw("\u{1f468}\u{200D}\u{1f469}\u{200D}\u{1f467}");
+        assert!((drawn - (font.size * 1.15 + 2.0)).abs() < 0.01, "drawn {drawn}");
+        assert!(!shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains('\u{200D}'))));
     }
 }
 

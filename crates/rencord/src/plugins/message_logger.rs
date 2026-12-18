@@ -79,10 +79,10 @@ impl Plugin for MessageLogger {
     fn message_actions(&self, _cx: &Cx, msg: &Message) -> Vec<MessageAction> {
         let mut actions = Vec::new();
         if msg.meta.deleted {
-            actions.push(MessageAction { id: "remove", label: "Remove deleted message".into(), danger: true });
+            actions.push(MessageAction { id: "remove", label: "Remove deleted message".into(), danger: true, hover_bar: None });
         }
         if !msg.meta.edit_history.is_empty() {
-            actions.push(MessageAction { id: "clear-history", label: "Clear edit history".into(), danger: false });
+            actions.push(MessageAction { id: "clear-history", label: "Clear edit history".into(), danger: false, hover_bar: None });
         }
         actions
     }

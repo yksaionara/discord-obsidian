@@ -311,12 +311,11 @@ pub(crate) struct Receivers {
     rtx: Vec<(u32, u32)>,
     /// Users whose decoder lost a reference picture; only a keyframe restarts their video.
     awaiting_keyframe: Vec<u64>,
-    /// Depacketizer outcomes since the last `take_stats` (tests only).
+    /// Depacketizer outcomes since the last `take_stats`.
     stats: ReceiveStats,
 }
 
 #[derive(Clone, Copy, Default)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ReceiveStats {
     pub unknown_ssrc: u64,
     pub incomplete: u64,
@@ -460,6 +459,9 @@ impl Receivers {
     pub fn has_sources(&self) -> bool {
         !self.sources.is_empty()
     }
+    pub fn media_sources(&self) -> impl Iterator<Item = u32> + '_ {
+        self.sources.iter().map(|(ssrc, _, _)| *ssrc)
+    }
     /// The video SSRCs announced for `user`.
     pub fn sources_of(&self, user: u64) -> impl Iterator<Item = u32> + '_ {
         self.sources.iter().filter(move |(_, u, _)| *u == user).map(|(ssrc, _, _)| *ssrc)
@@ -481,7 +483,6 @@ impl Receivers {
         }
     }
     /// Drains the depacketizer counters.
-    #[cfg(test)]
     pub fn take_stats(&mut self) -> ReceiveStats {
         std::mem::take(&mut self.stats)
     }

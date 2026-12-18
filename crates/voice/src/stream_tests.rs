@@ -121,6 +121,17 @@ fn stream_dave_group_follows_the_rtc_server() {
     assert!(!h264_selected(&json!({})));
 }
 
+#[test]
+fn stream_wants_follow_primary_sources_only() {
+    let mut receivers = Receivers::default();
+    receivers.announce(1, 51).unwrap();
+    receivers.announce_rtx(51, 52).unwrap();
+    receivers.announce(1, 53).unwrap();
+    assert_eq!(stream_sink_wants(&receivers)["d"], json!({"any":100,"51":100,"53":100}));
+    receivers.retain_user_sources(1, &[53]);
+    assert_eq!(stream_sink_wants(&receivers)["d"], json!({"any":100,"53":100}));
+}
+
 #[tokio::test]
 async fn local_stream_sender_and_viewer_deliver_audio_and_video() {
     timeout(Duration::from_secs(20), exchange())
@@ -225,6 +236,16 @@ async fn exchange() {
         ))
         .await
         .unwrap();
+    // Subscribe before the sender announces its video source.
+    let receiver = message(&mut view_ws).await;
+    let receiver: Value = serde_json::from_str(receiver.to_text().unwrap()).unwrap();
+    assert_eq!(
+        receiver,
+        json!({"op":12,"d":{"audio_ssrc":42,"video_ssrc":0,"rtx_ssrc":0,"streams":[]}})
+    );
+    let subscription = message(&mut view_ws).await;
+    let subscription: Value = serde_json::from_str(subscription.to_text().unwrap()).unwrap();
+    assert_eq!(subscription, json!({"op":15,"d":{"any":100}}));
     loop {
         let announcement = message(&mut send_ws).await;
         let mut value: Value = serde_json::from_str(announcement.to_text().unwrap()).unwrap();
@@ -245,24 +266,10 @@ async fn exchange() {
             break;
         }
     }
-    // Fence the viewer's SSRC mapping before forwarding UDP; arrival order of the
-    // independent WebSocket and UDP transports is not otherwise guaranteed.
-    let receiver = message(&mut view_ws).await;
-    let receiver: Value = serde_json::from_str(receiver.to_text().unwrap()).unwrap();
-    assert_eq!(
-        receiver,
-        json!({"op":12,"d":{"audio_ssrc":42,"video_ssrc":0,"rtx_ssrc":0,"streams":[]}})
-    );
+    // Forward video only once the viewer explicitly requests the announced source.
     let subscription = message(&mut view_ws).await;
     let subscription: Value = serde_json::from_str(subscription.to_text().unwrap()).unwrap();
-    assert_eq!(subscription, json!({"op":15,"d":{"any":100}}));
-    view_ws
-        .send(Message::Ping(b"mapped".to_vec().into()))
-        .await
-        .unwrap();
-    assert!(
-        matches!(message(&mut view_ws).await, Message::Pong(data) if data.as_ref() == b"mapped")
-    );
+    assert_eq!(subscription, json!({"op":15,"d":{"any":100,"51":100}}));
     // An SFU probe has authenticated transport timing, but no valid DAVE media.
     // Exercise the actual UDP -> extension -> feedback path without admitting it
     // to media reconstruction or the primary source's reception report.

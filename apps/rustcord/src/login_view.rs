@@ -21,7 +21,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
-use wry::{WebView, WebViewBuilder};
+use wry::{WebContext, WebView, WebViewBuilder};
 
 /// The biggest request the page may pass on (a captcha's answer and a login
 /// form are a few KB; `login-handoff.js` keeps to the same limit).
@@ -206,6 +206,10 @@ impl Answers {
 
 pub struct LoginView {
     view: WebView,
+    /// Its WebView2 folder (see [`page_context`]), kept for as long as the view.
+    _context: Box<WebContext>,
+    /// WebView2's browser or the page's process stopped: the page is gone.
+    failed: Receiver<()>,
     tokens: Receiver<String>,
     /// Problems the page reports that need the person's attention.
     notes: Receiver<String>,
@@ -254,6 +258,166 @@ fn bounds(rect: egui::Rect, pixels_per_point: f32) -> wry::Rect {
     }
 }
 
+/// The WebView2 folder of the login and captcha pages, in RustCord's cache.
+/// (Both are incognito: nothing of theirs is kept in it.) WebView2's own pick
+/// is a folder next to the program, which fails to start where that folder
+/// can't be written to, and which the uninstaller doesn't know of.
+pub fn page_context() -> Box<WebContext> {
+    Box::new(WebContext::new(crate::paths::cache_dir().map(|d| d.join("discord-pages"))))
+}
+
+/// Removes the folder WebView2 kept next to the program before
+/// [`page_context`] (`rustcord.exe.WebView2`, about 30 MB), which only ever
+/// held those pages' empty profile.
+pub fn remove_old_data() {
+    // (Without a cache folder, or with a folder set for every WebView2,
+    // that one may still be the one in use.)
+    if crate::paths::cache_dir().is_none() || std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(name) = exe.file_name().and_then(|n| n.to_str()) else { return };
+    let old = exe.with_file_name(format!("{name}.WebView2"));
+    let going = exe.with_file_name(format!("{name}.WebView2.old"));
+    // Moved aside first, which fails while anything in it is still open (an
+    // earlier RustCord's WebView2 that hasn't ended yet): then it stays whole
+    // until a later start. What was moved aside is deleted, even half.
+    if old.is_dir() {
+        if let Err(e) = std::fs::rename(&old, &going) {
+            log::info!("login: WebView2's old folder next to the program is still in use ({e}); it goes at a later start");
+            return;
+        }
+    }
+    if going.is_dir() {
+        match std::fs::remove_dir_all(&going) {
+            Ok(()) => log::info!("login: removed WebView2's old folder next to the program"),
+            Err(e) => log::info!("login: WebView2's old folder next to the program goes at a later start ({e})"),
+        }
+    }
+}
+
+/// Microsoft's WebView2 Runtime installer (the Evergreen bootstrapper).
+pub const RUNTIME_DOWNLOAD: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+/// Whether this PC lacks the WebView2 Runtime the login page needs (some
+/// Windows editions, and some with Edge taken out, have none).
+pub fn runtime_missing() -> bool {
+    // Missing is ERROR_FILE_NOT_FOUND (or no version at all); any other
+    // failure is something else, which the page's own error tells.
+    #[cfg(windows)]
+    return match wry::webview_version() {
+        Ok(version) => version.is_empty(),
+        Err(wry::Error::WebView2Error(webview2_com::Error::WindowsError(e))) => e.code().0 == 0x8007_0002_u32 as i32,
+        Err(_) => false,
+    };
+    #[cfg(not(windows))]
+    false
+}
+
+/// Builds a page into `parent`, shown only once it has been made. On Windows,
+/// wry makes the page's window before WebView2 starts; when WebView2 then
+/// fails, that window stays behind, empty, over everything RustCord draws in
+/// its place (the error that says so included). It is made hidden here, and
+/// destroyed if the page couldn't be made.
+pub fn build_hidden(builder: WebViewBuilder, parent: &impl HasWindowHandle) -> wry::Result<WebView> {
+    #[cfg(windows)]
+    {
+        let before = page_windows(parent);
+        // (A page that can't be shown is no page either: dropped, its window goes with it.)
+        let built = builder.with_visible(false).with_focused(false).build_as_child(parent).and_then(|view| {
+            view.set_visible(true)?;
+            let _ = view.focus();
+            Ok(view)
+        });
+        if built.is_err() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+            for hwnd in page_windows(parent).into_iter().filter(|w| !before.contains(w)) {
+                // SAFETY: a window of this thread that no view owns (its view failed to be made).
+                unsafe { DestroyWindow(hwnd as _) };
+                log::info!("webview: removed the window a failed page left behind");
+            }
+        }
+        built
+    }
+    #[cfg(not(windows))]
+    builder.build_as_child(parent)
+}
+
+/// The windows wry has made for pages directly in `parent`.
+#[cfg(windows)]
+fn page_windows(parent: &impl HasWindowHandle) -> Vec<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW;
+    use wry::raw_window_handle::RawWindowHandle;
+    let Some(parent) = parent.window_handle().ok().and_then(|h| match h.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let class: Vec<u16> = "WRY_WEBVIEW\0".encode_utf16().collect();
+    let mut found = Vec::new();
+    let mut after = std::ptr::null_mut();
+    // (Bounded: a handful exist at most.)
+    while found.len() < 64 {
+        // SAFETY: `class` is NUL-terminated and outlives the call.
+        let next = unsafe { FindWindowExW(parent as _, after, class.as_ptr(), std::ptr::null()) };
+        if next.is_null() {
+            break;
+        }
+        found.push(next as isize);
+        after = next;
+    }
+    found
+}
+
+/// Logs what goes wrong in the page's WebView2, and tells `failed` when the
+/// page is gone for good: its browser process or its page's process stopped
+/// (a GPU process that stops is started again by WebView2 itself).
+#[cfg(windows)]
+fn watch_processes(view: &WebView, failed: SyncSender<()>, ctx: egui::Context) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        COREWEBVIEW2_WEB_ERROR_STATUS,
+    };
+    use webview2_com::{NavigationCompletedEventHandler, ProcessFailedEventHandler};
+    use wry::WebViewExtWindows;
+    let webview = view.webview();
+    let mut token = 0;
+    let stopped = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        // SAFETY: a WebView2 call with a valid out-pointer.
+        unsafe { args.ProcessFailedKind(&mut kind)? };
+        let gone = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+        log::warn!("login page: a WebView2 process stopped (kind {}){}", kind.0, if gone { ", the page is gone" } else { "" });
+        if gone {
+            let _ = failed.try_send(());
+            ctx.request_repaint();
+        }
+        Ok(())
+    }));
+    let loaded = NavigationCompletedEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut ok = Default::default();
+        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+        // SAFETY: WebView2 calls with valid out-pointers.
+        unsafe {
+            args.IsSuccess(&mut ok)?;
+            args.WebErrorStatus(&mut status)?;
+        }
+        if !ok.as_bool() {
+            log::warn!("login page: a page didn't load (WebView2 web error {})", status.0);
+        }
+        Ok(())
+    }));
+    // SAFETY: WebView2 calls on the thread that made the view, with live handlers.
+    unsafe {
+        if webview.add_ProcessFailed(&stopped, &mut token).is_err() || webview.add_NavigationCompleted(&loaded, &mut token).is_err() {
+            log::info!("login page: WebView2's process events aren't available");
+        }
+    }
+}
+
 impl LoginView {
     /// `background` shows until the page draws (no white flash). Anything the
     /// page sends wakes `ctx`, so a login is picked up at once. `proxy` makes
@@ -286,7 +450,8 @@ impl LoginView {
         let replies = Answers { send: send_answer, tokens: send.clone(), calls: calls.clone(), in_flight: Default::default(), ctx: ctx.clone() };
         let nav_link = send_link.clone();
         let (nav_ctx, popup_ctx, ipc_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
-        let view = WebViewBuilder::new()
+        let mut context = page_context();
+        let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_url("https://discord.com/login")
             .with_user_agent(discord::fingerprint::user_agent())
             .with_incognito(true)
@@ -382,10 +547,14 @@ impl LoginView {
                     }
                 }
             })
-            .with_bounds(bounds(rect, pixels_per_point))
-            .build_as_child(parent)
-            .map_err(|e| format!("Couldn't open Discord's login page: {e}"))?;
-        Ok(Self { view, tokens, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
+            .with_bounds(bounds(rect, pixels_per_point));
+        let view = build_hidden(builder, parent).map_err(|e| format!("Couldn't open Discord's login page: {e}"))?;
+        let (send_failed, failed) = sync_channel(1);
+        #[cfg(windows)]
+        watch_processes(&view, send_failed, ctx.clone());
+        #[cfg(not(windows))]
+        drop(send_failed);
+        Ok(Self { view, _context: context, failed, tokens, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
     }
 
     /// Give the page the answers Discord has sent it since the last frame.
@@ -421,6 +590,11 @@ impl LoginView {
 
     pub fn token(&self) -> Option<String> {
         self.tokens.try_recv().ok()
+    }
+
+    /// Whether the page has gone for good (see `watch_processes`).
+    pub fn failed(&self) -> bool {
+        self.failed.try_recv().is_ok()
     }
 
     /// Latest problem the page reported, if any arrived.

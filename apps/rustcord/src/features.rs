@@ -164,8 +164,10 @@ pub struct ComposeTools {
     /// You clicked away from this channel's message box: it stays without the
     /// cursor until you click it again, type, or change channel.
     pub blurred: Option<Id>,
-    /// Discord's "Your message is too long." alert: (the message's length, the limit).
-    pub too_long: Option<(usize, usize)>,
+    /// Discord's "Your message is too long." alert: (the message's length,
+    /// the limit, and the channel whose message "Upload as File" turns into
+    /// message.txt, offered without Nitro where files may be attached).
+    pub too_long: Option<(usize, usize, Option<Id>)>,
     /// The expression picker (GIFs / Stickers / Emoji tabs) over the composer.
     pub expression: Option<ExpressionPicker>,
     /// The composer's GIF, sticker and emoji buttons this frame: a click
@@ -551,6 +553,13 @@ pub struct LocalPrefs {
     /// Self mute / deafen, kept across restarts like Discord's client.
     pub self_mute: bool,
     pub self_deaf: bool,
+    /// The panels on the right of a chat, shown or hidden with the header's
+    /// button and kept across restarts like Discord's client (#430): the
+    /// member list in servers, the one in group DMs (Discord keeps the two
+    /// apart) and the profile in 1:1 DMs.
+    pub show_members: bool,
+    pub show_group_members: bool,
+    pub show_dm_profile: bool,
     /// Tell the RustCord registry you use RustCord (the RustCord badge on
     /// your profile, as other RustCord users see it).
     pub share_rustcord: bool,
@@ -566,8 +575,8 @@ pub struct LocalPrefs {
     /// graphics driver drawing the frameless window out of place (see
     /// window_frame.rs), which makes it Some(true).
     pub windows_title_bar: Option<bool>,
-    /// The graphics driver ("renderer, OpenGL version") last seen drawing the
-    /// frameless window in place: no check while it stays the same.
+    /// Capture method and graphics driver last seen drawing the frameless
+    /// window in place. A change to either triggers a new check.
     pub frame_checked: String,
     /// Discord's "Start Minimized": started at sign-in, RustCord goes
     /// straight to the tray (Windows, see autostart.rs). Kept while opening
@@ -675,7 +684,8 @@ pub struct LocalPrefs {
     pub debug_logging: bool,
     /// List rows (channels, DMs, members): 0 compact, 1 default, 2 spacious.
     pub ui_density: u8,
-    /// How long RustCord's pop-up messages stay, in seconds (5 by default).
+    /// How long toasts stay at least, in seconds: 3 to 20, 3 by default, as
+    /// Discord's Accessibility setting (older settings' 30 and 60 count as 20).
     pub toast_seconds: u32,
     /// Settings → Experimental.
     pub experiments: Experiments,
@@ -711,7 +721,9 @@ pub struct Experiments {
     pub spam_warnings: bool,
     /// Record every request RustCord sends (the Request Log window).
     pub request_log: bool,
-    /// The Spotify controller above the user panel.
+    /// The Spotify controller, from when it was an experiment: switched on
+    /// then, the SpotifyControls plugin is switched on in its place once
+    /// (see `RustCord::new`), and this goes back to false.
     pub spotify_player: bool,
     /// Send your emoji use to Discord (Frequently Used, as in Discord's apps).
     #[serde(default)]
@@ -759,6 +771,9 @@ impl Default for LocalPrefs {
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
+            show_members: true,
+            show_group_members: true,
+            show_dm_profile: true,
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             skin_tone: 0,
@@ -816,7 +831,7 @@ impl Default for LocalPrefs {
             legacy_chat_input: false,
             debug_logging: false,
             ui_density: 1,
-            toast_seconds: 5,
+            toast_seconds: crate::ui::toast::DEFAULT_SECONDS,
             animate_stickers: 0,
             experiments: Experiments::default(),
             trusted_domains: Vec::new(),
@@ -1077,6 +1092,11 @@ impl RustCord {
         self.rencord.enabled(rencord::plugins::fake_nitro::ID).map(|p| rencord::plugins::fake_nitro::Options::new(&p.settings))
     }
 
+    /// MicSoundboard's settings, while it's on.
+    pub fn mic_soundboard(&self) -> Option<rencord::plugins::mic_soundboard::Options> {
+        self.rencord.enabled(rencord::plugins::mic_soundboard::ID).map(|p| rencord::plugins::mic_soundboard::Options::new(&p.settings))
+    }
+
     /// Whether the server emoji `id` can be used in `channel`. An emoji not
     /// found in any server you're in can't be.
     pub fn custom_emoji_access(&self, id: Id, channel: Option<Id>) -> EmojiAccess {
@@ -1323,8 +1343,7 @@ impl RustCord {
     pub fn add_upload(&mut self, channel: Id, name: String, data: discord::model::UploadData, size: u64) {
         // Like Discord: no files where you can't attach them (the message
         // would be refused with "Missing Permissions" once sent).
-        let perms = self.store.channels.get(&channel).and_then(|c| self.store.channel_perms(c));
-        if perms.is_some_and(|p| p & discord::model::permissions::ATTACH_FILES == 0) {
+        if !self.may_attach(channel) {
             self.toast(crate::i18n::tr("You don't have permission to attach files"), true);
             return;
         }
@@ -1344,6 +1363,13 @@ impl RustCord {
             data,
             size,
         });
+    }
+
+    /// Files may be attached in `channel`: always in DMs, in a server with
+    /// Attach Files.
+    pub fn may_attach(&self, channel: Id) -> bool {
+        let perms = self.store.channels.get(&channel).and_then(|c| self.store.channel_perms(c));
+        perms.is_none_or(|p| p & discord::model::permissions::ATTACH_FILES != 0)
     }
 
     /// Bytes already in memory (a pasted picture).
@@ -1474,7 +1500,7 @@ impl RustCord {
                 self.backend.send(Command::Send(note));
             }
         }
-        self.toast(crate::i18n::trf("Forwarded to {name}", &[("name", &self.destination_name(target))]), false);
+        self.toast_success(crate::i18n::tr("Message forwarded!"));
     }
 
     pub fn destination_name(&self, channel: Id) -> String {
@@ -1751,8 +1777,8 @@ impl RustCord {
 
     pub fn copy_link(&mut self, channel: Id, msg: Id) {
         if let Some(m) = self.store.message(channel, msg) {
+            // (Without a toast, as on Discord.)
             self.ctx.copy_text(m.link());
-            self.toast(crate::i18n::tr("Message link copied."), false);
         }
     }
 
@@ -1853,7 +1879,7 @@ impl RustCord {
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             let _ = text;
-            self.toast(crate::i18n::tr("Speak Message isn't available on this system yet."), false);
+            self.toast(crate::i18n::tr("Speak Message isn't available on this system yet."), true);
         }
     }
 
@@ -1994,10 +2020,25 @@ impl RustCord {
     }
 
     /// Files dropped onto the window go to the current channel (a bot's
-    /// form, while open, takes them instead).
+    /// form, while open, takes them instead, and Settings → Themes takes
+    /// theme files).
     pub fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if dropped.is_empty() || self.bot_modal.is_some() {
+            return;
+        }
+        if self.settings_open && self.settings_tab == crate::app::SettingsTab::Themes {
+            let (css, other): (Vec<_>, Vec<_>) = dropped.into_iter().filter_map(|f| f.path).partition(|p| crate::theme_files::is_css(p));
+            if !other.is_empty() && css.is_empty() {
+                self.theme_status = crate::i18n::tr("Only .css files are themes.").into();
+            }
+            // (Each is copied into the themes folder; the last one is switched on.)
+            for path in css {
+                self.add_theme_file(&path);
+            }
+            return;
+        }
+        if self.onboarding_covers_chat() {
             return;
         }
         let Some(channel) = self.current_channel else { return };
@@ -2155,6 +2196,18 @@ mod tests {
         let back = super::load_prefs(Some(&dir));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(back.self_mute && back.self_deaf);
+    }
+
+    #[test]
+    fn a_hidden_side_panel_stays_hidden_after_a_restart() {
+        // A file from before they were kept: all shown.
+        let old: super::LocalPrefs = serde_json::from_str(r#"{"zoom":1.1}"#).unwrap();
+        assert!(old.show_members && old.show_group_members && old.show_dm_profile);
+        let hidden = super::LocalPrefs { show_dm_profile: false, ..Default::default() };
+        let back: super::LocalPrefs = serde_json::from_value(serde_json::to_value(&hidden).unwrap()).unwrap();
+        assert!(!back.show_dm_profile);
+        // Each panel is kept apart from the others.
+        assert!(back.show_members && back.show_group_members);
     }
 
     #[test]

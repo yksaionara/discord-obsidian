@@ -272,6 +272,27 @@ pub(super) fn blurred(url: &str) -> String {
     format!("{base}{}format=webp&width=24&height=24", if base.contains('?') { '&' } else { '?' })
 }
 
+/// Where an embed card's colour bar (or a component container's accent bar)
+/// goes, for the card's rectangle `card` and the width of its outline: the
+/// shape to fill and the 4 px strip of it that shows. An opaque bar covers
+/// the outline beside it, like Discord's left border (from the outline's
+/// outer edge, as tall as the outline), instead of leaving the outline
+/// showing as a thin line. A see-through one (the no-colour fallback) stays
+/// inside the outline, where the two don't add up to a brighter line.
+fn embed_bar(card: Rect, outline: f32, opaque: bool) -> (Rect, Rect) {
+    let shape = if opaque { card.expand(outline) } else { card };
+    (shape, Rect::from_min_size(shape.min, vec2(4.0, shape.height())))
+}
+
+/// Paints the bar `embed_bar` places: the card's own rounded shape (corner
+/// radius `radius`) cut to its left 4 px, so the bar's corners follow the
+/// card's curve (a 4 px wide rectangle can't be rounded more than 2 px).
+fn paint_embed_bar(p: &egui::Painter, card: Rect, radius: f32, outline: f32, colour: Color32) {
+    let opaque = colour.is_opaque();
+    let (shape, strip) = embed_bar(card, outline, opaque);
+    p.with_clip_rect(strip).rect_filled(shape, if opaque { radius + outline } else { radius }, colour);
+}
+
 impl RustCord {
     /// All of a message's embeds, below its text.
     pub(super) fn embeds_ui(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<UiAction>) {
@@ -742,9 +763,10 @@ impl RustCord {
         let mut local = Vec::new();
         // Discord: --background-surface-high, or --background-mod-subtle over a
         // client theme; 4 px corners.
+        let outline = Stroke::new(1.0_f32, t.border_subtle);
         let frame = Frame::none()
-            .fill(if t.layered() { t.bg_hover } else { t.surface_high })
-            .stroke(Stroke::new(1.0_f32, t.border_subtle))
+            .fill(t.card.unwrap_or(if t.layered() { t.bg_hover } else { t.surface_high }))
+            .stroke(outline)
             .rounding(4.0)
             // Discord: 2 px of grid padding (+1 border) above the first part's 8 px margin.
             .inner_margin(Margin { left: 16.0, right: 17.0, top: 3.0, bottom: 17.0 })
@@ -870,7 +892,7 @@ impl RustCord {
             return;
         }
         actions.append(&mut local);
-        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), Rounding { nw: 4.0, sw: 4.0, ne: 0.0, se: 0.0 }, bar);
+        paint_embed_bar(ui.painter(), r, 4.0, outline.width, bar);
         // Discord's "remove all embeds" ✕, just right of the card while hovered.
         if can_suppress {
             let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
@@ -1062,6 +1084,7 @@ impl RustCord {
             super::paint_cover(ui, r, &super::anim(&shown), rounding);
             let resp = ui.interact(r, ui.id().with(("gallery", i, &img.url)), Sense::click());
             super::note_media(ui, &resp, &url, &img.url);
+            self.favorite_star(ui, r, &img.url, &url, false, dims(img, (400.0, 300.0)), actions);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: img.url.clone(), size: Some(dims(img, (400.0, 300.0))), file: None }));
             }
@@ -1203,7 +1226,7 @@ impl RustCord {
                 let items: Vec<EmbedMedia> = c
                     .items
                     .iter()
-                    .map(|i| EmbedMedia { url: i.media.url.clone(), proxy_url: i.media.proxy_url.clone(), width: i.media.width, height: i.media.height, placeholder: None })
+                    .map(|i| EmbedMedia { url: i.media.url.clone(), proxy_url: i.media.proxy_url.clone(), width: i.media.width, height: i.media.height, placeholder: None, flags: 0 })
                     .collect();
                 let mask = self.sensitive_mask(m);
                 let covers: Vec<Cover> = c.items.iter().map(|i| self.component_cover(m, &i.media, mask)).collect();
@@ -1255,9 +1278,10 @@ impl RustCord {
             17 => {
                 ui.add_space(4.0);
                 let w = ui.available_width().min(600.0);
+                let outline = Stroke::new(1.0_f32, t.border_subtle);
                 let frame = Frame::none()
                     .fill(t.surface_high)
-                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                    .stroke(outline)
                     .rounding(8.0)
                     .inner_margin(Margin { left: if c.accent_color.is_some() { 20.0 } else { 16.0 }, right: 16.0, top: 16.0, bottom: 16.0 })
                     .show(ui, |ui| {
@@ -1270,7 +1294,7 @@ impl RustCord {
                 if let Some(col) = c.accent_color {
                     let r = frame.response.rect;
                     let bar = Color32::from_rgb((col >> 16) as u8, (col >> 8) as u8, col as u8);
-                    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), Rounding { nw: 8.0, sw: 8.0, ne: 0.0, se: 0.0 }, bar);
+                    paint_embed_bar(ui.painter(), r, 8.0, outline.width, bar);
                 }
             }
             _ => {}
@@ -1690,6 +1714,25 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_colour_bar_covers_the_outline_beside_it() {
+        let card = Rect::from_min_max(pos2(64.0, 66.0), pos2(400.0, 356.0));
+        let (shape, strip) = embed_bar(card, 1.0, true);
+        // From the outline's outer edge, 4 px wide, as tall as the outline.
+        assert_eq!(strip, Rect::from_min_max(pos2(63.0, 65.0), pos2(67.0, 357.0)));
+        assert_eq!(shape, card.expand(1.0));
+    }
+
+    #[test]
+    fn a_see_through_bar_stays_inside_the_outline() {
+        let card = Rect::from_min_max(pos2(64.0, 66.0), pos2(400.0, 356.0));
+        let (shape, strip) = embed_bar(card, 1.0, false);
+        assert_eq!(shape, card);
+        assert_eq!(strip, Rect::from_min_max(pos2(64.0, 66.0), pos2(68.0, 356.0)));
+        // The no-colour fallback is see-through.
+        assert!(!overlay(0.2).is_opaque());
+    }
 
     /// Discord's component states: in a server you only preview (or while an
     /// interaction is on its way) buttons and select menus are off; link

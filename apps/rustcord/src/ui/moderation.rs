@@ -155,8 +155,10 @@ enum Op {
     Timeout { guild: Id, user: Id, until: Option<i64>, name: String },
     Kick { guild: Id, user: Id, name: String },
     Ban { guild: Id, user: Id, name: String },
-    /// Server mute / deafen / disconnect, block: only failures are told.
+    /// Server mute / deafen / disconnect / move: only failures are told.
     Quiet(&'static str),
+    /// Blocked or unblocked: a success toast says so, as on Discord.
+    Block { on: bool, name: String },
     PruneCount { guild: Id, days: u32 },
     Prune { guild: Id, count: u64 },
     /// The server handed to `user` (with the emailed `code`, if any).
@@ -741,9 +743,9 @@ impl RustCord {
                 if v.get("user").is_some() {
                     self.store.remember_member(guild, &v);
                 }
+                // (The dialog closing on the new name says it, as on Discord.)
                 let nick = v["nick"].clone();
                 self.mod_edit_search(guild, user, |m| m["nick"] = nick);
-                self.toast(tr("Nickname changed"), false);
             }
             Op::Role { guild, user, role, add } => {
                 self.mod_edit_search(guild, user, |m| {
@@ -761,22 +763,24 @@ impl RustCord {
                 };
                 let iso = until.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.to_rfc3339());
                 self.mod_edit_search(guild, user, |m| m["communication_disabled_until"] = json!(iso));
-                let text = if until.is_some() { trf("{name} timed out", &[("name", &name)]) } else { trf("Removed timeout from {name}", &[("name", &name)]) };
-                self.toast(text, false);
+                let text = if until.is_some() { trf("{user} timed out", &[("user", &name)]) } else { trf("Removed timeout from {name}", &[("name", &name)]) };
+                self.toast_success(text);
             }
+            // (They leave the member list without a toast, as on Discord.)
             Op::Kick { guild, user, name } => {
+                log::info!("moderation: kicked {name}");
                 self.mod_view_left(guild, user);
                 self.mod_drop_from_search(guild, user);
-                self.toast(trf("Kicked {name}", &[("name", &name)]), false);
             }
             Op::Ban { guild, user, name } => {
                 self.mod_view_left(guild, user);
                 self.mod_drop_from_search(guild, user);
                 // Bans page: fetched again when it next shows.
                 self.api_results.remove(&format!("ss:bans:{guild}"));
-                self.toast(trf("Banned {name}", &[("name", &name)]), false);
+                log::info!("moderation: banned {name}");
             }
             Op::Quiet(_) => {}
+            Op::Block { on, name } => self.toast_success(trf(if on { "{username} blocked" } else { "{username} unblocked" }, &[("username", &name)])),
             Op::PruneCount { guild, days } => {
                 if let Some(Dialog::Prune { guild: g, days: d, count }) = self.moderation.dialog.as_mut() {
                     if *g == guild && *d == days {
@@ -787,7 +791,7 @@ impl RustCord {
             Op::Prune { guild, count } => {
                 // The Members page searches again.
                 self.api_results.remove(&member_search_tag(guild));
-                self.toast(trf(if count == 1 { "Pruned {count} member" } else { "Pruned {count} members" }, &[("count", &count)]), false);
+                log::info!("moderation: pruned {count} members");
             }
             Op::Transfer { guild, user, code } => {
                 if let Some(mfa) = v.get("__mfa") {
@@ -812,7 +816,7 @@ impl RustCord {
             }
             Op::TransferCode { guild, user, resend } => {
                 if resend {
-                    self.toast(tr("Verification code sent."), false);
+                    self.toast_success(tr("Verification code sent."));
                 } else {
                     self.moderation.dialog = Some(Dialog::TransferCode { guild, user, code: String::new(), error: None });
                 }
@@ -850,6 +854,8 @@ impl RustCord {
             Op::Kick { .. } => "kick them",
             Op::Ban { .. } => "ban them",
             Op::Quiet(what) => what,
+            Op::Block { on: true, .. } => "block them",
+            Op::Block { on: false, .. } => "unblock them",
             Op::PruneCount { guild, days } => {
                 if let Some(Dialog::Prune { guild: g, days: d, count }) = self.moderation.dialog.as_mut() {
                     if *g == guild && *d == days {
@@ -1289,10 +1295,11 @@ impl RustCord {
     /// Block `user`, or unblock them.
     pub(crate) fn set_blocked(&mut self, user: Id, on: bool) {
         let path = format!("/users/@me/relationships/{user}");
+        let name = self.store.users.get(&user).map(|u| u.display_name().to_string()).unwrap_or_default();
         if on {
-            self.mod_send(Op::Quiet("block them"), Method::PUT, path, Some(json!({ "type": 2 })), "");
+            self.mod_send(Op::Block { on, name }, Method::PUT, path, Some(json!({ "type": 2 })), "");
         } else {
-            self.mod_send(Op::Quiet("unblock them"), Method::DELETE, path, None, "");
+            self.mod_send(Op::Block { on, name }, Method::DELETE, path, None, "");
         }
     }
 

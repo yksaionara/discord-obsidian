@@ -31,6 +31,8 @@ pub const TOO_MANY_SAVED_MESSAGES: u64 = 30074;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     ContextMenu,
+    /// The message's hover bar (with Shift held).
+    Toolbar,
     Inbox,
 }
 
@@ -38,6 +40,7 @@ impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
             Source::ContextMenu => "context_menu",
+            Source::Toolbar => "message_toolbar",
             Source::Inbox => "for_later_list",
         }
     }

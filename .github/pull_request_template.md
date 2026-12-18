@@ -7,7 +7,7 @@
 <!--
 Which platform(s), demo mode or a real account, and the steps you took.
 UI change: screenshots of RustCord next to Discord's web client.
-Could it cost RAM or CPU? Numbers before and after (Settings → Performance → Process Viewer).
+Could it cost RAM or CPU? Numbers before and after (Settings → Process Viewer).
 -->
 
 ## Checklist

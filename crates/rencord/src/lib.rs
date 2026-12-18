@@ -51,6 +51,15 @@ pub struct MessageAction {
     pub id: &'static str,
     pub label: String,
     pub danger: bool,
+    /// Also a button on the message's hover bar (Vencord's message popover
+    /// buttons), drawn with this icon.
+    pub hover_bar: Option<ActionIcon>,
+}
+
+/// The icons a plugin's message action can have on the hover bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionIcon {
+    Translate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +68,10 @@ pub enum ActionOutcome {
     RemoveMessage,
     /// Open this address in the browser (the client opens https ones only).
     OpenUrl(String),
+    /// Translate the message's text on this PC: from a language tag ("pt")
+    /// or the one it's in (`None`), into one or RustCord's language
+    /// (`None`). It takes the text's place, or with `below` shows under it.
+    Translate { from: Option<String>, to: Option<String>, below: bool },
 }
 
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only

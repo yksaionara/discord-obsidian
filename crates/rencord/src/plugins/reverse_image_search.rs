@@ -43,7 +43,7 @@ impl Plugin for ReverseImageSearch {
             return Vec::new();
         }
         let engine = engine(&cx.settings.text("engine"));
-        vec![MessageAction { id: "search", label: format!("Reverse Image Search ({})", engine.1), danger: false }]
+        vec![MessageAction { id: "search", label: format!("Reverse Image Search ({})", engine.1), danger: false, hover_bar: None }]
     }
 
     fn run_message_action(&mut self, cx: &Cx, action: &str, msg: &mut Message) -> ActionOutcome {

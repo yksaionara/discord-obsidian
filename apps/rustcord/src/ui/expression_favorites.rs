@@ -146,16 +146,26 @@ impl RustCord {
         let known = self.all_guilds_known();
         let Some(f) = self.compose.frecency.as_mut() else { return };
         let patch = match &edit {
-            FavEdit::Gif(gif, add) => match discord::settings_proto::encode_favorite_gif_patch(f, gif, *add) {
-                Ok(p) => {
-                    f.set_favorite_gif(gif, *add);
-                    p
-                }
-                Err(e) => {
-                    self.toast(crate::i18n::trf("Couldn't update your favourite GIFs: {error}", &[("error", &e)]), true);
+            FavEdit::Gif(gif, add) => {
+                if *add && !f.favorite_gif_fits(gif) {
+                    self.gif_favorites_full();
                     return;
                 }
-            },
+                match discord::settings_proto::encode_favorite_gif_patch(f, gif, *add) {
+                    Ok(p) => {
+                        f.set_favorite_gif(gif, *add);
+                        // (Discord's GIF button makes a little fuss about it.)
+                        if *add && !retried {
+                            super::gif_pulse::note_added(&self.ctx);
+                        }
+                        p
+                    }
+                    Err(e) => {
+                        self.toast(crate::i18n::trf("Couldn't update your favourite GIFs: {error}", &[("error", &e)]), true);
+                        return;
+                    }
+                }
+            }
             FavEdit::Emoji(key, add) => {
                 let mut list = f.favorite_emoji.clone();
                 // (Discord drops favourites that no longer exist when it
@@ -210,6 +220,12 @@ impl RustCord {
     fn favorites_full(&mut self) {
         let body = crate::i18n::trf("You cannot have more than {count} favorites.", &[("count", &MAX_FAVORITES)]);
         self.toast(format!("{} {body}", crate::i18n::tr("Oh no!")), true);
+    }
+
+    /// Discord's answer when the favourite GIFs would grow past its limit
+    /// (see [`discord::settings_proto::MAX_FAVORITE_GIFS_BYTES`]).
+    fn gif_favorites_full(&mut self) {
+        self.toast(format!("{} {}", crate::i18n::tr("Oh no!"), crate::i18n::tr("You cannot have more favourites.")), true);
     }
 }
 

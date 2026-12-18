@@ -3251,24 +3251,15 @@ impl Store {
 
     pub fn reaction_event(&mut self, event: &str, v: &Value) {
         let (Some(ch), Some(mid)) = (Id::from_value(&v["channel_id"]), Id::from_value(&v["message_id"])) else { return };
-        let mine = self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id();
-        let emoji = ReactionEmoji::deserialize(&v["emoji"]).unwrap_or_default();
-        let burst = v["burst"] == true || v["type"] == 1;
-        let Some(m) = self.message_mut(ch, mid) else { return };
-        match event {
-            "MESSAGE_REACTION_ADD" => {
-                count_reaction(m, emoji.clone(), true, mine, burst);
-                // A Super Reaction brings its colours.
-                let colors = v["burst_colors"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>());
-                if let (true, Some(colors), Some(r)) = (burst, colors.filter(|c| !c.is_empty()), m.reactions.iter_mut().find(|r| r.emoji.same(&emoji))) {
-                    r.burst_colors = colors;
-                }
-            }
-            "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine, burst),
-            "MESSAGE_REACTION_REMOVE_ALL" => m.reactions.clear(),
-            "MESSAGE_REACTION_REMOVE_EMOJI" => m.reactions.retain(|r| !r.emoji.same(&emoji)),
-            _ => {}
+        let mine = self.reaction_is_mine(v);
+        if let Some(m) = self.message_mut(ch, mid) {
+            apply_reaction_event(m, event, v, mine);
         }
+    }
+
+    /// Whether a reaction event is about your own reaction.
+    pub fn reaction_is_mine(&self, v: &Value) -> bool {
+        self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id()
     }
 
     /// Your reaction added or taken away at once, before Discord answers
@@ -3319,6 +3310,27 @@ impl Store {
     }
 }
 
+/// A reaction event (`event`, Discord's payload `v`) on one copy of its
+/// message: the chat's, or a forum card's.
+pub fn apply_reaction_event(m: &mut Message, event: &str, v: &Value, mine: bool) {
+    let emoji = ReactionEmoji::deserialize(&v["emoji"]).unwrap_or_default();
+    let burst = v["burst"] == true || v["type"] == 1;
+    match event {
+        "MESSAGE_REACTION_ADD" => {
+            count_reaction(m, emoji.clone(), true, mine, burst);
+            // A Super Reaction brings its colours.
+            let colors = v["burst_colors"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>());
+            if let (true, Some(colors), Some(r)) = (burst, colors.filter(|c| !c.is_empty()), m.reactions.iter_mut().find(|r| r.emoji.same(&emoji))) {
+                r.burst_colors = colors;
+            }
+        }
+        "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine, burst),
+        "MESSAGE_REACTION_REMOVE_ALL" => m.reactions.clear(),
+        "MESSAGE_REACTION_REMOVE_EMOJI" => m.reactions.retain(|r| !r.emoji.same(&emoji)),
+        _ => {}
+    }
+}
+
 /// One reaction added to or taken from `m` (`mine`: yours, which counts
 /// once however often it's reported).
 fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool, burst: bool) {
@@ -3361,6 +3373,22 @@ fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool, 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_reaction_event_counts_on_any_copy_of_the_message() {
+        // (A forum card keeps its own copy of a post's first message.)
+        let mut m = Message { id: Id(5), channel_id: Id(5), ..Default::default() };
+        let from = |user: &str| json!({"channel_id": "5", "message_id": "5", "user_id": user, "emoji": {"id": null, "name": "\u{2705}"}});
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("9"), false);
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("10"), true);
+        // (Yours, reported twice, counts once.)
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("10"), true);
+        assert_eq!((m.reactions.len(), m.reactions[0].count, m.reactions[0].me), (1, 2, true));
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_REMOVE", &from("9"), false);
+        assert_eq!(m.reactions[0].count, 1);
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_REMOVE_ALL", &json!({}), false);
+        assert!(m.reactions.is_empty());
+    }
 
     #[test]
     fn late_echo_replaces_only_the_matching_failed_send() {

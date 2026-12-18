@@ -2301,15 +2301,12 @@ impl RustCord {
         // too): shown at once, nothing asked again.
         if let Some(result) = self.api_take("gp:event-create") {
             match result {
+                // (The new or changed event shows in the list: no toast, as on Discord.)
                 Ok(v) => {
-                    let edited = pop.create.as_ref().is_some_and(|d| d.editing.is_some());
                     if let Some(d) = &pop.create {
                         forget_cover(ctx, d);
                     }
                     pop.create = None;
-                    if !edited {
-                        self.toast(crate::i18n::tr("Event created."), false);
-                    }
                     self.store.scheduled_event_upsert(&v);
                 }
                 Err(e) => {
@@ -3022,7 +3019,7 @@ impl RustCord {
             }
             Some(EventMenuAct::CopyLink) => {
                 self.ctx.copy_text(format!("https://discord.com/events/{}/{id}", pop.guild));
-                self.toast(crate::i18n::tr("Link Copied!"), false);
+                self.toast_success(crate::i18n::tr("Link Copied!"));
             }
             Some(EventMenuAct::CopyId) => self.ctx.copy_text(id.to_string()),
             None => {}

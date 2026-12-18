@@ -1218,8 +1218,13 @@ pub(crate) async fn run(
                 local_activity = if (enabled || waiting) && !control.muted && !control.deafened && !stalled {
                     let energy = latest.as_ref().map_or(0.0, |frame| frame.iter().filter(|s| s.is_finite()).map(|s| s * s).sum());
                     // The speaking indicator follows the send gate's sensitivity; with the
-                    // automatic one, whatever the gate let through (speech) counts.
-                    let threshold = crate::settings::gate_threshold_db(false, crate::settings::auto_sensitivity().then_some(true));
+                    // automatic one, or a soundboard sound through the mic, whatever the gate
+                    // let through (speech) counts.
+                    let threshold = if crate::mic_sound::playing() {
+                        -80
+                    } else {
+                        crate::settings::gate_threshold_db(false, crate::settings::auto_sensitivity().then_some(true))
+                    };
                     crate::activity::hold_at(energy, local_activity, threshold)
                 } else {
                     0

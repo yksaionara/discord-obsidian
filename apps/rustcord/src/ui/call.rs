@@ -111,16 +111,17 @@ enum TileClick {
     /// A stream you watch goes onto the stage.
     Stage,
     Watch,
+    /// Your own stream: onto the stage, or back off it.
+    OwnStream,
     Camera,
     Profile,
-    Nothing,
 }
 
 fn tile_click(screen: bool, watched: bool, me: bool, picture: bool) -> TileClick {
     match screen {
         true if watched => TileClick::Stage,
         true if !me => TileClick::Watch,
-        true => TileClick::Nothing,
+        true => TileClick::OwnStream,
         false if picture => TileClick::Camera,
         false => TileClick::Profile,
     }
@@ -663,7 +664,7 @@ impl RustCord {
                         self.open_profile(user, gid, at + vec2(12.0, -60.0));
                     }
                 }
-                TileClick::Nothing => {}
+                TileClick::OwnStream => self.focus_own_stream(),
             }
         }
         if alone && can_invite {
@@ -1366,7 +1367,7 @@ mod tests {
 
     #[test]
     fn camera_and_stream_tiles_click_apart() {
-        use TileClick::{Camera, Nothing, Profile, Stage, Watch};
+        use TileClick::{Camera, OwnStream, Profile, Stage, Watch};
         // (stream tile, watched, yours, has a picture)
         assert_eq!(tile_click(false, true, false, true), Camera, "their camera, while you watch their stream");
         assert_eq!(tile_click(false, false, false, true), Camera, "their camera, while they're live");
@@ -1374,7 +1375,7 @@ mod tests {
         assert_eq!(tile_click(false, false, false, false), Profile);
         assert_eq!(tile_click(true, true, false, true), Stage);
         assert_eq!(tile_click(true, false, false, false), Watch);
-        assert_eq!(tile_click(true, false, true, true), Nothing);
+        assert_eq!(tile_click(true, false, true, true), OwnStream);
     }
 
     #[test]

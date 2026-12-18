@@ -1901,11 +1901,14 @@ pub struct Frecency {
     pub favorite_sounds_ordered: Vec<Id>,
     /// Raw field-2 body (`FavoriteGIFs`), so patches keep what RustCord doesn't read.
     gifs_wire: Vec<u8>,
+    /// Every favourite GIF's key, so a GIF's star asks in constant time.
+    gif_keys: std::collections::HashSet<String>,
 }
 
 impl Frecency {
+    /// Whether `url` (a favourite's key, as stored) is a favourite GIF.
     pub fn is_favorite_gif(&self, url: &str) -> bool {
-        self.favorite_gifs.iter().any(|g| g.url == url)
+        self.gif_keys.contains(url)
     }
 
     /// Frequently Used: the most used emoji keys, best first, as many as
@@ -1953,12 +1956,24 @@ impl Frecency {
             self.gifs_wire = body;
         }
         self.favorite_gifs.retain(|g| g.url != gif.url);
+        self.gif_keys.remove(&gif.url);
         if add {
             let order = self.favorite_gifs.iter().map(|g| g.order).max().unwrap_or(0) + 1;
             self.favorite_gifs.insert(0, FavoriteGif { order, ..gif.clone() });
+            self.gif_keys.insert(gif.url.clone());
         }
     }
+
+    /// Whether adding `gif` keeps the favourite GIFs within Discord's limit
+    /// (its GIF favourites store, module 497685, refuses a list that would
+    /// pass [`MAX_FAVORITE_GIFS_BYTES`] with "You cannot have more favorites.").
+    pub fn favorite_gif_fits(&self, gif: &FavoriteGif) -> bool {
+        favorite_gifs_body(self, gif, true).is_ok_and(|body| body.len() <= MAX_FAVORITE_GIFS_BYTES)
+    }
 }
+
+/// The most bytes Discord lets `FavoriteGIFs` take (its 762880).
+pub const MAX_FAVORITE_GIFS_BYTES: usize = 762_880;
 
 const MAX_FRECENCY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -2141,6 +2156,7 @@ pub fn decode_frecency(settings_b64: &str) -> Result<Frecency, DecodeError> {
                     if let (Some(key), Some(value)) = map_entry(g.message()?)? {
                         let url = String::from_utf8_lossy(key.message()?).into_owned();
                         if !url.is_empty() {
+                            out.gif_keys.insert(url.clone());
                             out.favorite_gifs.push(decode_favorite_gif(url, value)?);
                         }
                     }
@@ -2476,6 +2492,24 @@ mod frecency_tests {
         let re = decode_frecency(&STANDARD.encode(&patch)).unwrap();
         let urls: Vec<_> = re.favorite_gifs.iter().map(|g| g.url.as_str()).collect();
         assert_eq!(urls, vec!["x", "https://tenor.com/b"]);
+        // The key set follows every change, and a decode.
+        assert!(re.is_favorite_gif("x") && re.is_favorite_gif("https://tenor.com/b"));
+        f.set_favorite_gif(&x, true);
+        assert!(f.is_favorite_gif("x"));
+        f.set_favorite_gif(&x, false);
+        assert!(!f.is_favorite_gif("x") && f.is_favorite_gif("https://tenor.com/b"));
+    }
+
+    #[test]
+    fn favourite_gifs_stop_at_discords_size_limit() {
+        let mut f = Frecency::default();
+        let big = FavoriteGif { url: "https://tenor.com/a".into(), src: "s".repeat(MAX_FAVORITE_GIFS_BYTES / 2), format: 1, width: 1, height: 1, order: 0 };
+        assert!(f.favorite_gif_fits(&big));
+        f.set_favorite_gif(&big, true);
+        let next = FavoriteGif { url: "https://tenor.com/b".into(), ..big.clone() };
+        assert!(!f.favorite_gif_fits(&next));
+        // Replacing the same favourite doesn't count it twice.
+        assert!(f.favorite_gif_fits(&big));
     }
 
     /// A FrecencyItem the way Discord sends it.

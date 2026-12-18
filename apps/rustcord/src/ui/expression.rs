@@ -1126,10 +1126,15 @@ impl RustCord {
 
     // ---- Discord's frecency settings (favourite GIFs, sticker use) -------
 
-    /// Fetch settings-proto 2 unless it's fresh or on its way.
+    /// Fetch settings-proto 2 unless it's fresh or on its way. (The demo
+    /// has no account: its favourites start empty and stay on this PC.)
     pub fn want_frecency(&mut self) {
+        if self.demo {
+            self.compose.frecency.get_or_insert_with(Frecency::default);
+            return;
+        }
         let fresh = self.compose.frecency_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120));
-        if self.demo || fresh || self.api_busy("expr:frecency") || self.api_busy("expr:fav") {
+        if fresh || self.api_busy("expr:frecency") || self.api_busy("expr:fav") {
             return;
         }
         self.compose.frecency_at = Some(Instant::now());
@@ -1824,7 +1829,7 @@ impl RustCord {
                     sections.push(Section { key: (1 << 62) + 1, title: crate::i18n::trf("Top Emoji in {name}", &[("name", &g.guild.name)]), badge: guild_badge(&g.guild), guild: Some(g.guild.id), locked: false, items });
                 }
             }
-            let items: Vec<EmojiItem> = match frecency {
+            let items: Vec<EmojiItem> = match frecency.filter(|_| !self.demo) {
                 Some(f) => {
                     let now = minute * 60_000;
                     let keys = if reacting { f.frequent_reactions(now) } else { f.frequent_emoji(now) };

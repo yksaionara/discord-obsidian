@@ -207,6 +207,9 @@ pub struct GoLiveUi {
     /// Stream, Stream Quality, Share Stream Audio): what it becomes, once the
     /// new capture has started.
     changing: Option<std::sync::mpsc::Receiver<Result<(voice::ScreenSource, voice::StreamQuality, bool), &'static str>>>,
+    /// Your own stream on the stage (its tile clicked, as in Discord). It
+    /// shares the stage, and its full screen, with a focused camera.
+    pub own_stage: bool,
     /// The call's "Show New Message Previews".
     pub message_previews: MessagePreviews,
     /// Watched streams whose connection dropped, to be asked for again.
@@ -715,6 +718,7 @@ impl RustCord {
         let key = stream_key(guild, channel, me);
         log::info!("go live: requesting {key}");
         self.backend.send(Command::StreamCreate { guild, channel });
+        self.golive_ui.own_stage = false;
         self.go_live = Some(GoLive {
             key,
             channel,
@@ -1193,6 +1197,18 @@ impl RustCord {
             self.golive_ui.focused = streamer;
             // The stage holds one picture: the stream takes it from a camera.
             self.camera.focused = None;
+            self.golive_ui.own_stage = false;
+        }
+    }
+
+    /// Your own stream onto the stage, big (clicking its tile, as in Discord),
+    /// or back off it. Double-click it there for full screen.
+    pub fn focus_own_stream(&mut self) {
+        self.golive_ui.own_stage = !self.golive_ui.own_stage && self.go_live.is_some();
+        if self.golive_ui.own_stage {
+            // The stage holds one picture; a stream you watch plays on in its tile.
+            self.camera.focused = None;
+            self.golive_ui.stream_grid = true;
         }
     }
 

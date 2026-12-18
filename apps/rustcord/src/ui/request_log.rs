@@ -285,7 +285,7 @@ impl RustCord {
         });
         if let Some(text) = copy {
             ui.ctx().copy_text(text);
-            self.toast(crate::i18n::tr("Copied."), false);
+            self.toast_success(crate::i18n::tr("Copied."));
         }
     }
 }

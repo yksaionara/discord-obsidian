@@ -91,8 +91,11 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
     // For most of this we ignore the y coordinate:
 
     let mut paragraphs = vec![Paragraph::from_section_index(0)];
+    // RustCord: where the last shaped run ends in the job's text (a run can
+    // go on into the sections after its own, see `layout_shaped_run`).
+    let mut shaped_end = 0;
     for (section_index, section) in job.sections.iter().enumerate() {
-        layout_section(fonts, &job, section_index as u32, section, &mut paragraphs);
+        layout_section(fonts, &job, section_index as u32, section, &mut paragraphs, &mut shaped_end);
     }
     for paragraph in &mut paragraphs {
         resolve_bidi_levels(fonts, &job, paragraph);
@@ -142,6 +145,7 @@ fn layout_section(
     section_index: u32,
     section: &LayoutSection,
     out_paragraphs: &mut Vec<Paragraph>,
+    shaped_end: &mut usize,
 ) {
     let LayoutSection {
         leading_space,
@@ -176,16 +180,15 @@ fn layout_section(
     let emoji_chars: Vec<char> = if emoji { section_text.chars().collect() } else { Vec::new() };
     // Characters left of the sequence being skipped.
     let mut emoji_rest = 0usize;
-    // RustCord: where the shaped run being skipped ends.
-    let mut shaped_end = 0;
+    let section_start = byte_range.start;
 
     for (chr_index, (byte, chr)) in section_text.char_indices().enumerate() {
-        if byte < shaped_end {
+        if section_start + byte < *shaped_end {
             continue; // laid out with its run
         }
         if emoji_rest == 0 && starts_shaped_run(chr) {
-            if let Some(end) = layout_shaped_run(font, section_text, byte, paragraph, line_height, section_index, pixels_per_point) {
-                shaped_end = end;
+            if let Some(end) = layout_shaped_run(font, job, section_index, section_start + byte, paragraph, line_height, pixels_per_point) {
+                *shaped_end = end;
                 last_glyph_id = None;
                 continue;
             }
@@ -222,8 +225,8 @@ fn layout_section(
             last_glyph_id = None;
         } else {
             if next_is_combining_mark(section_text, byte + chr.len_utf8()) && !is_combining_mark(chr) && !chr.is_control() {
-                if let Some(end) = layout_combining_cluster(font, section_text, byte, paragraph, line_height, section_index, pixels_per_point) {
-                    shaped_end = end;
+                if let Some(end) = layout_combining_cluster(font, job, section_index, section_start + byte, paragraph, line_height, pixels_per_point) {
+                    *shaped_end = end;
                     last_glyph_id = None;
                     continue;
                 }
@@ -284,14 +287,16 @@ fn place_on_pixel_grid(x_pixels: f32, uv_rect: &mut UvRect) -> f32 {
 
 /// RustCord: a letter of a script whose letters join (bidi class AL: Arabic,
 /// Syriac, Thaana, N'Ko) or of a Brahmic script (see [`is_brahmic`]), which
-/// starts a run laid out by [`layout_shaped_run`].
-fn starts_shaped_run(c: char) -> bool {
+/// starts a run laid out by [`layout_shaped_run`]. Such letters are as wide
+/// as their word shapes them: [`crate::text::Fonts::glyph_width`] gives a letter's
+/// width alone.
+pub fn starts_shaped_run(c: char) -> bool {
     is_brahmic(c) || c >= '\u{600}' && unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::AL
 }
 
 /// RustCord: what a shaped run goes on with: more such letters, the marks on
 /// them and the joiners between them.
-fn continues_shaped_run(c: char) -> bool {
+pub fn continues_shaped_run(c: char) -> bool {
     use unicode_bidi::BidiClass::{AL, NSM};
     matches!(c, '\u{200C}' | '\u{200D}') || is_brahmic(c) || matches!(unicode_bidi::bidi_class(c), AL | NSM)
 }
@@ -329,27 +334,54 @@ fn next_is_combining_mark(text: &str, after: usize) -> bool {
 /// the rest none, at the cluster's end (so a row's last glyph ends where its
 /// ink does). Left-to-right clusters go on the pixel grid here, like other
 /// glyphs; right-to-left ones once [`reorder_bidi_row`] has put them in
-/// visual order. Returns where the run ends, or `None` when no font draws its
-/// first letter.
+/// visual order.
+///
+/// `start` is a byte of the job's text. The run goes on into the sections
+/// after its own while they are in the same font, so a name coloured letter
+/// by letter (a section per letter) joins as one word; each character keeps
+/// its own section, and so its colour. Where the font changes inside a word
+/// (a bold part), the letters on both sides take the forms their neighbours
+/// call for, as in a browser. Returns where the run ends in the job's text,
+/// or `None` when no font draws its first letter.
 fn layout_shaped_run(
     font: &Font,
-    text: &str,
+    job: &LayoutJob,
+    section_index: u32,
     start: usize,
     paragraph: &mut Paragraph,
     line_height: f32,
-    section_index: u32,
     pixels_per_point: f32,
 ) -> Option<usize> {
+    let text = job.text.as_str();
     let first = text[start..].chars().next()?;
     let font_impl = font.font_impl_for(first)?;
     let ltr = is_brahmic(first);
-    // As far as this font draws it.
-    let end = text[start..]
-        .char_indices()
-        .find(|&(_, c)| !(continues_shaped_run(c) && font_impl.covers(c)))
-        .map_or(text.len(), |(i, _)| start + i);
-    let clusters = font_impl.shape_run(&text[start..end])?;
-    push_shaped_clusters(font, font_impl, text, start..end, clusters, ltr, paragraph, line_height, section_index, pixels_per_point);
+    let sections = &job.sections;
+    let format = &sections.get(section_index as usize)?.format;
+    // As far as this font draws it, through the sections after this one
+    // that go on in the same font.
+    let mut limit = sections[section_index as usize].byte_range.end;
+    let mut next = section_index as usize + 1;
+    let mut end = start;
+    loop {
+        if let Some((i, _)) = text[end..limit].char_indices().find(|&(_, c)| !(continues_shaped_run(c) && font_impl.covers(c))) {
+            end += i;
+            break;
+        }
+        end = limit;
+        let same_font = |s: &&LayoutSection| {
+            s.byte_range.start == limit && s.leading_space == 0.0 && s.format.font_id == format.font_id && s.format.line_height == format.line_height
+        };
+        match sections.get(next).filter(same_font) {
+            Some(section) => {
+                limit = section.byte_range.end;
+                next += 1;
+            }
+            None => break,
+        }
+    }
+    let clusters = font_impl.shape_run(&text[start..end], &text[..start], &text[end..])?;
+    push_shaped_clusters(font, font_impl, job, start..end, section_index, clusters, ltr, paragraph, line_height, pixels_per_point);
     Some(end)
 }
 
@@ -357,17 +389,20 @@ fn layout_shaped_run(
 /// shaped cluster, so the font's mark positioning puts the marks on the
 /// letter and stacks them on each other (laid out a character at a time they
 /// would all land in the same spot). Like a browser, it takes the whole
-/// cluster from the first font that draws every character of it. Returns
-/// where the cluster ends, or `None` when no one font draws all of it.
+/// cluster from the first font that draws every character of it. `start` is
+/// a byte of the job's text, in section `section_index`. Returns where the
+/// cluster ends in the job's text, or `None` when no one font draws all of it.
 fn layout_combining_cluster(
     font: &Font,
-    text: &str,
+    job: &LayoutJob,
+    section_index: u32,
     start: usize,
     paragraph: &mut Paragraph,
     line_height: f32,
-    section_index: u32,
     pixels_per_point: f32,
 ) -> Option<usize> {
+    let section_end = job.sections.get(section_index as usize)?.byte_range.end;
+    let text = &job.text[..section_end];
     let base = text[start..].chars().next()?;
     let after_base = start + base.len_utf8();
     let end = text[after_base..]
@@ -375,28 +410,29 @@ fn layout_combining_cluster(
         .find(|&(_, c)| !is_combining_mark(c))
         .map_or(text.len(), |(i, _)| after_base + i);
     let font_impl = font.font_impl_for_all(&text[start..end])?;
-    let clusters = font_impl.shape_run(&text[start..end])?;
+    let clusters = font_impl.shape_run(&text[start..end], "", "")?;
     let ltr = !(base >= '\u{590}' && matches!(unicode_bidi::bidi_class(base), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL));
-    push_shaped_clusters(font, font_impl, text, start..end, clusters, ltr, paragraph, line_height, section_index, pixels_per_point);
+    push_shaped_clusters(font, font_impl, job, start..end, section_index, clusters, ltr, paragraph, line_height, pixels_per_point);
     Some(end)
 }
 
-/// RustCord: puts shaped clusters of `text[range]` in the paragraph (see
-/// [`layout_shaped_run`]).
+/// RustCord: puts shaped clusters of `job.text[range]`, which starts in
+/// section `section_index`, in the paragraph (see [`layout_shaped_run`]).
 #[allow(clippy::too_many_arguments)]
 fn push_shaped_clusters(
     font: &Font,
     font_impl: &crate::text::font::FontImpl,
-    text: &str,
+    job: &LayoutJob,
     range: std::ops::Range<usize>,
+    mut section_index: u32,
     clusters: Vec<crate::text::font::ShapedCluster>,
     ltr: bool,
     paragraph: &mut Paragraph,
     line_height: f32,
-    section_index: u32,
     pixels_per_point: f32,
 ) {
     let (start, end) = (range.start, range.end);
+    let text = job.text.as_str();
     let mut byte = start;
     for cluster in clusters {
         let cluster_end = (byte + cluster.byte_len).min(end);
@@ -406,7 +442,11 @@ fn push_shaped_clusters(
         } else {
             paragraph.cursor_x
         };
-        for (i, chr) in text[byte..cluster_end].chars().enumerate() {
+        for (i, (offset, chr)) in text[byte..cluster_end].char_indices().enumerate() {
+            // (A run that goes on into the next sections: each character in its own.)
+            while job.sections[section_index as usize].byte_range.end <= byte + offset && section_index as usize + 1 < job.sections.len() {
+                section_index += 1;
+            }
             let first = i == 0;
             paragraph.glyphs.push(Glyph {
                 chr,
@@ -435,9 +475,7 @@ fn push_shaped_clusters(
 /// mirrored, as browsers do (rule L4). Other paragraphs keep level 0 and cost
 /// one compare per character.
 fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut Paragraph) {
-    use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
-    let rtl = |c: char| c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLO | RLI);
-    if !paragraph.glyphs.iter().any(|g| rtl(g.chr)) {
+    if !paragraph.glyphs.iter().any(|g| turns_right_to_left(g.chr)) {
         return;
     }
     let text: String = paragraph.glyphs.iter().map(|g| g.chr).collect();
@@ -452,6 +490,40 @@ fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut P
         // Placed on the pixel grid again when the row is put in visual order.
         glyph.unsnapped = true;
     }
+}
+
+/// RustCord: a character that makes the text around it run right to left
+/// (a Hebrew or Arabic letter, or a right-to-left embedding).
+fn turns_right_to_left(c: char) -> bool {
+    use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
+    c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLO | RLI)
+}
+
+/// RustCord: whether anything in `text` runs right to left (see
+/// [`bidi_levels`]); a byte compare for most text.
+pub fn has_right_to_left(text: &str) -> bool {
+    // (Characters from U+0580 on start with a byte from 0xD6 on in UTF-8.)
+    text.bytes().any(|b| b >= 0xD6) && text.chars().any(turns_right_to_left)
+}
+
+/// RustCord: each character's level in the bidirectional algorithm (odd:
+/// right to left) in a left-to-right line, as [`layout`] resolves them, for
+/// text drawn in pieces (text between pictures) that have to be put in
+/// visual order. `None` when nothing in `text` runs right to left, which
+/// costs a byte compare for most text.
+pub fn bidi_levels(text: &str) -> Option<Vec<u8>> {
+    if !has_right_to_left(text) {
+        return None;
+    }
+    let info = unicode_bidi::BidiInfo::new(text, Some(unicode_bidi::Level::ltr()));
+    Some(text.char_indices().map(|(byte, _)| info.levels[byte].number()).collect())
+}
+
+/// RustCord: the order to draw runs at `levels` in, left to right (rule L2
+/// of the bidirectional algorithm).
+pub fn visual_order(levels: &[u8]) -> Vec<usize> {
+    let levels: Vec<unicode_bidi::Level> = levels.iter().map(|&l| unicode_bidi::Level::new(l).unwrap_or_else(|_| unicode_bidi::Level::ltr())).collect();
+    unicode_bidi::BidiInfo::reorder_visual(&levels)
 }
 
 /// RustCord: the other half of a bracket pair (Unicode's Bidi_Mirroring_Glyph,

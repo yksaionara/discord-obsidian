@@ -38,12 +38,14 @@ mod activity;
 mod agc;
 mod audio;
 mod ogg_opus;
+mod ogg_writer;
 mod capture;
 mod crypto;
 mod echo;
 mod health;
 mod jitter;
 mod mic;
+mod mic_sound;
 mod mixer;
 mod presentation;
 pub mod regions;
@@ -69,6 +71,7 @@ mod video_playout;
 mod video_receive;
 mod video_rgba;
 mod video_sps;
+mod voice_message;
 // Exercise the exact vendored HPKE SHAKE adapter (see vendor/hpke-rs/SEREIN-PATCH.md).
 #[cfg(test)]
 #[path = "../vendor/hpke-rs/src/serein_sha3.rs"]
@@ -84,10 +87,12 @@ use zeroize::Zeroizing;
 
 pub use audio::call_input_level_db;
 pub use ogg_opus::{OPUS_RATE, OggOpus};
+pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
-    set_audio_settings, set_macos_cameras, set_push_to_talk, set_video_hardware_acceleration,
+    set_audio_settings, set_macos_cameras, set_push_to_talk,
+    set_video_hardware_acceleration,
 };
 
 /// The browser user agent voice sockets open with (the app's, set once at
@@ -290,6 +295,21 @@ impl VoiceHandle {
     /// Stop sending (the media loop sends trailing silence and `speaking: 0`).
     pub fn set_self_mute(&self, mute: bool) {
         self.shared.update(|controls| controls.muted = mute);
+    }
+
+    /// Play a soundboard sound into your outgoing voice (RustCord's MicSoundboard plugin):
+    /// `sound` is mono 48 kHz samples ([`OPUS_RATE`]) with its volume applied. It is mixed
+    /// in after echo cancellation, noise suppression and the microphone volume, sent as
+    /// speech whatever the input sensitivity or Push to Talk say (the microphone itself
+    /// only where they let it through), and goes out through the call's normal encrypted
+    /// path. Nothing is sent while you are muted or deafened, and a
+    /// sound cut off by muting is not resumed. False when the call has no audio or too many
+    /// sounds wait.
+    pub fn play_mic_sound(&self, sound: Arc<[f32]>) -> bool {
+        self.shared
+            .lock_audio()
+            .as_ref()
+            .is_some_and(|audio| audio.play_mic_sound(sound))
     }
 
     /// Stop playback; while deafened nothing is sent either. Undeafening restores the

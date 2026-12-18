@@ -45,7 +45,7 @@ mod forum_settings;
 mod mod_view_page;
 pub(super) use mod_view_page::WIDTH as MOD_VIEW_WIDTH;
 pub(super) use forum_settings::{choice, ARCHIVE_CHOICES};
-pub(super) use community_pages::save_bar as page_save_bar;
+pub(super) use community_pages::{nag_save_bar, save_bar as page_save_bar};
 use forum_settings::TagForm;
 use roles_page::{tag_role_members, AddMembers};
 use tag_page::{TagDraft, TagUi};
@@ -1312,10 +1312,8 @@ impl RustCord {
                 let Some(g) = guild else { return };
                 self.ss_list_remove(&tag_bans(g), |b| vid(&b["user"], "id") == Some(user));
             }
-            Pending::DeleteGuild => {
-                self.toast(tr("Server deleted."), false);
-                st.close = true;
-            }
+            // (Gone from the list without a toast, as on Discord.)
+            Pending::DeleteGuild => st.close = true,
             Pending::SaveChannel => {
                 let Some(c) = channel else { return };
                 self.store.upsert_channel(&v);
@@ -1364,10 +1362,7 @@ impl RustCord {
                     (e.cur.allow, e.cur.deny) = tri_set(e.cur.allow, e.cur.deny, VIEW_CHANNEL, s);
                 }
             }
-            Pending::DeleteChannel => {
-                self.toast(tr("Channel deleted."), false);
-                st.close = true;
-            }
+            Pending::DeleteChannel => st.close = true,
             Pending::ForumTag { removed } => {
                 let Some(c) = channel else { return };
                 // Discord answers with the forum and its tags.

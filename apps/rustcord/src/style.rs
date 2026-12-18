@@ -50,10 +50,68 @@ pub struct Theme {
     pub glass: bool,
     /// How see-through the glass is, 0 (solid) to 1.
     pub glass_clear: f32,
+    /// A CSS theme's own surfaces over its wallpaper (None: the glass is
+    /// the theme's colours at RustCord's shades).
+    pub theme_glass: Option<ThemeGlass>,
+    /// What a CSS theme lays behind each message (Discord: nothing).
+    pub bg_message: Color32,
+    /// A CSS theme's embed cards (None: Discord's).
+    pub card: Option<Color32>,
     /// Code-block highlighting colours (Discord's --text-code-*).
     pub syntax: Syntax,
     /// Button colours that differ by theme (Discord's --control-*).
     pub controls: Controls,
+    /// Toast colours (Discord's design system toast).
+    pub toast: ToastColors,
+}
+
+/// What a toast is painted with ([`crate::ui::toast`]): Discord's
+/// --background-surface-highest, --border-normal, --icon-feedback-*,
+/// --toast-*-background / --toast-*-border and --shadow-high. A success or
+/// failure toast lays its tint over --background-base-low (`bg_secondary_alt`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToastColors {
+    /// A plain toast's background and edge.
+    pub surface: Color32,
+    pub border: Color32,
+    /// The success check and the failure mark.
+    pub positive: Color32,
+    pub critical: Color32,
+    /// The tints laid over a success / failure toast, `tint_alpha` strong.
+    pub positive_tint: Color32,
+    pub critical_tint: Color32,
+    pub tint_alpha: f32,
+    /// A success / failure toast's edge.
+    pub positive_border: Color32,
+    pub critical_border: Color32,
+    /// --status-positive: the green clock or bookmark of an Inbox notice.
+    pub status_positive: Color32,
+    pub shadow: egui::epaint::Shadow,
+}
+
+/// A see-through CSS theme's surfaces (straight alpha), as its rules paint
+/// them over its wallpaper: see `rencord::theme::Translation::see_through`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeGlass {
+    /// The server list and the title bar.
+    pub frame: [u8; 4],
+    /// The channel list.
+    pub sidebar: [u8; 4],
+    pub chat: [u8; 4],
+    /// The floating user panel.
+    pub panel: [u8; 4],
+    /// The message box.
+    pub input: [u8; 4],
+}
+
+impl ThemeGlass {
+    /// `c` at the Transparency setting `clear`: the theme's own alpha at
+    /// the default (50 %), solid at 0 and gone at 100.
+    pub fn at(c: [u8; 4], clear: f32) -> Color32 {
+        let a = c[3] as f32 / 255.0;
+        let k = if clear <= 0.5 { a + (1.0 - a) * (1.0 - clear * 2.0) } else { a * (2.0 - clear * 2.0) };
+        rgba(c[0], c[1], c[2], (k.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
 }
 
 /// The theme's share of Discord's button tokens (--control-secondary-* and
@@ -401,6 +459,12 @@ struct Tokens {
     notice_text: u32,
     control_border: f32,
     critical_text: u32,
+    /// --background-surface-highest, --border-normal's opacity,
+    /// --icon-feedback-positive and the toasts' tint opacity.
+    surface_highest: u32,
+    border_normal: f32,
+    positive_icon: u32,
+    toast_tint: f32,
 }
 
 fn tokens(name: &str) -> Tokens {
@@ -411,24 +475,28 @@ fn tokens(name: &str) -> Tokens {
             chat_input: 0xf7f7f8, text_default: 0x2e2e34, text_muted: 0x6d6f78, text_strong: 0x28282d,
             channels: 0x666872, interactive: 0x595a63, link: 0x006dd4, mod_normal: 0.16, mod_strong: 0.24, notice_bg: 0xc8ffd8, notice_text: 0x00461f,
             control_border: 0.2, critical_text: 0xb92733,
+            surface_highest: 0xffffff, border_normal: 0.4, positive_icon: 0x01713a, toast_tint: 0.12,
         },
         "ash" => Tokens {
             lowest: 0x2c2d32, lower: 0x323339, low: 0x36373e, surface_high: 0x393a41, surface_higher: 0x3c3d45,
             chat_input: 0x393a41, text_default: 0xf3f3f4, text_muted: 0xabacb2, text_strong: 0xffffff,
             channels: 0x999aa1, interactive: 0xc5c6ca, link: 0x76aff6, mod_normal: 0.16, mod_strong: 0.2, notice_bg: 0x00431e, notice_text: 0xc1fcd1,
             control_border: 0.04, critical_text: 0xffa09b,
+            surface_highest: 0x3f4048, border_normal: 0.2, positive_icon: 0x7ecb94, toast_tint: 0.2,
         },
         "onyx" => Tokens {
             lowest: 0x000000, lower: 0x000000, low: 0x000000, surface_high: 0x0a0a0c, surface_higher: 0x121214,
             chat_input: 0x101013, text_default: 0xd4d5d8, text_muted: 0x81828a, text_strong: 0xdcdcdf,
             channels: 0x7a7b83, interactive: 0x96979e, link: 0x2781e7, mod_normal: 0.2, mod_strong: 0.24, notice_bg: 0x001002, notice_text: 0x7ecb94,
             control_border: 0.16, critical_text: 0xeb5f5e,
+            surface_highest: 0x17181b, border_normal: 0.24, positive_icon: 0x41a063, toast_tint: 0.12,
         },
         _ => Tokens {
             lowest: 0x121214, lower: 0x1a1a1e, low: 0x202024, surface_high: 0x242429, surface_higher: 0x28282d,
             chat_input: 0x222327, text_default: 0xefeff1, text_muted: 0x96979e, text_strong: 0xfbfbfb,
             channels: 0x81828a, interactive: 0xabacb2, link: 0x4d96ee, mod_normal: 0.16, mod_strong: 0.2, notice_bg: 0x002b0e, notice_text: 0x99e0ad,
             control_border: 0.04, critical_text: 0xf87e7a,
+            surface_highest: 0x2c2d32, border_normal: 0.2, positive_icon: 0x5eb479, toast_tint: 0.12,
         },
     }
 }
@@ -474,8 +542,30 @@ impl Theme {
             light: name == "light",
             glass: false,
             glass_clear: crate::ui::ui_theme::TRANSPARENCY / 100.0,
+            theme_glass: None,
+            bg_message: Color32::TRANSPARENT,
+            card: None,
             syntax: Syntax::for_theme(name),
             controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: rgb(k.critical_text) },
+            toast: ToastColors {
+                surface: rgb(k.surface_highest),
+                border: modc(k.border_normal),
+                positive: rgb(k.positive_icon),
+                critical: rgb(k.critical_text),
+                // (--opacity-green-* / --opacity-red-*, --green-new-42 / --red-new-42.)
+                positive_tint: rgb(0x008545),
+                critical_tint: rgb(0xd22d39),
+                tint_alpha: k.toast_tint,
+                positive_border: rgb(0x34995b),
+                critical_border: rgb(0xe24d50),
+                // (--green-360, --green-400 in Light.)
+                status_positive: rgb(if name == "light" { 0x24934e } else { 0x23a55a }),
+                shadow: if name == "light" {
+                    egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 36.0, spread: 0.0, color: Color32::from_black_alpha(31) }
+                } else {
+                    egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) }
+                },
+            },
         }
     }
 
@@ -553,6 +643,9 @@ impl Theme {
         self.bg_floating = surf(self.bg_floating);
         self.input_bg = surf(self.input_bg);
         self.surface_high = surf(self.surface_high);
+        self.toast.surface = surf(self.toast.surface);
+        self.toast.positive = txt(self.toast.positive);
+        self.toast.critical = txt(self.toast.critical);
         self.text_normal = txt(self.text_normal);
         self.text_muted = txt(self.text_muted);
         self.header_primary = txt(self.header_primary);
@@ -602,8 +695,26 @@ impl Theme {
             &mut self.channel_default,
             &mut self.border_subtle,
             &mut self.surface_high,
+            &mut self.bg_message,
+            &mut self.toast.surface,
+            &mut self.toast.positive,
+            &mut self.toast.critical,
+            &mut self.toast.positive_tint,
+            &mut self.toast.critical_tint,
+            &mut self.toast.positive_border,
+            &mut self.toast.critical_border,
+            &mut self.toast.status_positive,
         ] {
             f(c);
+        }
+        if let Some(c) = &mut self.card {
+            f(c);
+        }
+        if let Some(g) = &mut self.theme_glass {
+            for c in [&mut g.frame, &mut g.sidebar, &mut g.chat, &mut g.panel, &mut g.input] {
+                let [r, gr, b, a] = *c;
+                *c = desaturate(Color32::from_rgba_unmultiplied(r, gr, b, a), amount).to_srgba_unmultiplied();
+            }
         }
         self
     }
@@ -707,9 +818,38 @@ impl Theme {
         set!(
             bg_hover, bg_selected, bg_message_hover, bg_mentioned, text_normal, text_muted,
             header_primary, header_secondary, interactive_normal, interactive_hover,
-            interactive_active, interactive_muted, text_link, accent, danger
+            interactive_active, interactive_muted, text_link, accent, danger, bg_message
         );
+        t.card = get("bg_card");
         t
+    }
+
+    /// A see-through CSS theme over its wallpaper, whose average colour is
+    /// `under`: the panels keep the theme's alpha (see [`ThemeGlass`]), and
+    /// the solid colours (menus, popouts, settings) become what each surface
+    /// looks like over that average.
+    pub fn with_theme_glass(mut self, p: &Palette, under: [u8; 3]) -> Self {
+        let slot = |s: &str| p.get(s).unwrap_or([0, 0, 0, 0]);
+        let panel = slot("bg_secondary_alt");
+        let g = ThemeGlass { frame: slot("bg_tertiary"), sidebar: slot("bg_secondary"), chat: slot("bg_primary"), panel, input: p.get("input_bg").unwrap_or(panel) };
+        let over = |below: Color32, c: [u8; 4]| {
+            let a = c[3] as f32 / 255.0;
+            let mix = |b: u8, v: u8| (b as f32 * (1.0 - a) + v as f32 * a).round() as u8;
+            Color32::from_rgb(mix(below.r(), c[0]), mix(below.g(), c[1]), mix(below.b(), c[2]))
+        };
+        let picture = Color32::from_rgb(under[0], under[1], under[2]);
+        self.bg_tertiary = over(picture, g.frame);
+        self.bg_secondary = over(picture, g.sidebar);
+        self.bg_primary = over(picture, g.chat);
+        // (The user panel lies on the channel list, the message box on the chat.)
+        self.bg_secondary_alt = over(self.bg_secondary, g.panel);
+        self.input_bg = over(self.bg_primary, g.input);
+        if let Some(c) = p.get("bg_floating") {
+            self.bg_floating = over(self.bg_primary, c);
+            self.surface_high = self.bg_floating;
+        }
+        self.theme_glass = Some(g);
+        self
     }
 
     pub fn apply(&self, ctx: &egui::Context) {
@@ -1848,6 +1988,8 @@ pub mod icon {
     pub const LIST_VIEW: &str = "\u{F104B}";
     pub const X_SMALL_BOLD: &str = "\u{F104C}";
     pub const X_SMALL: &str = "\u{F104D}";
+    /// LanguageIcon (Translate).
+    pub const LANGUAGE: &str = "\u{F104E}";
     /// CircleInformationIcon, ArrowSmallLeft/Right, EyeSlashIcon.
     pub const CIRCLE_INFO: &str = "\u{F101D}";
     pub const ARROW_LEFT: &str = "\u{F101E}";
@@ -2429,6 +2571,79 @@ mod tests {
         // Discord web: 30.188 px).
         let galley = layout("\u{645}\u{631}\u{62d}\u{628}\u{627}");
         assert!((galley.rows[0].rect.width() - 30.188).abs() < 0.6, "{}", galley.rows[0].rect.width());
+    }
+
+    /// Arabic still joins when its colour changes letter by letter: a styled
+    /// display name is a section per letter (`ui::name_job`), and each letter
+    /// was shaped alone, so a name came out as standalone letters. Now a word
+    /// lays out exactly as in one section, right to left inside
+    /// left-to-right text, and each letter keeps its own section (colour).
+    #[cfg(windows)]
+    #[test]
+    fn arabic_joins_across_sections() {
+        use eframe::egui::Color32;
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let font = FontId::proportional(16.0);
+        let format = |color| TextFormat::simple(font.clone(), color);
+        // "ab اخر حباية cd"
+        let text = "ab \u{627}\u{62e}\u{631} \u{62d}\u{628}\u{627}\u{64a}\u{629} cd";
+        let whole = ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format(Color32::WHITE))));
+        let mut job = LayoutJob::default();
+        for (i, c) in text.chars().enumerate() {
+            job.append(&c.to_string(), 0.0, format(if i % 2 == 0 { Color32::RED } else { Color32::BLUE }));
+        }
+        let split = ctx.fonts(|f| f.layout_job(job));
+        let (one, per_letter) = (&whole.rows[0], &split.rows[0]);
+        assert_eq!(per_letter.text(), text);
+        for (i, (a, b)) in one.glyphs.iter().zip(&per_letter.glyphs).enumerate() {
+            assert_eq!(b.section_index as usize, i, "{:?} keeps its own colour", b.chr);
+            assert_eq!(a.bidi_level, b.bidi_level, "{:?}", b.chr);
+            // (Latin letters in sections of their own aren't kerned, so only
+            // the right-to-left run is compared picture for picture.)
+            if b.is_rtl() {
+                assert_eq!((a.pos.x, a.advance_width, a.uv_rect), (b.pos.x, b.advance_width, b.uv_rect), "{:?}", b.chr);
+            }
+        }
+        // The Arabic is right to left (level 1), the rest left to right, and
+        // a word's first letter is its rightmost.
+        let level = |c: char| per_letter.glyphs[text.chars().position(|x| x == c).unwrap()].bidi_level;
+        assert_eq!((level('a'), level('\u{627}'), level('\u{62d}'), level('c')), (0, 1, 1, 0));
+        let x = |i: usize| per_letter.glyphs[i].pos.x;
+        assert!(x(3) > x(4) && x(4) > x(5) && x(7) > x(8), "{:?}", per_letter.glyphs.iter().map(|g| g.pos.x).collect::<Vec<_>>());
+        // Joined forms: beh between two letters is far narrower than alone.
+        let alone = ctx.fonts(|f| f.layout_job(LayoutJob::single_section("\u{628}".into(), format(Color32::WHITE)))).rows[0].glyphs[0].advance_width;
+        assert!(per_letter.glyphs[8].advance_width < alone - 2.0, "beh joined {}, alone {alone}", per_letter.glyphs[8].advance_width);
+    }
+
+    /// Where the font changes inside an Arabic word (part of it bold), the
+    /// letters on both sides keep the forms the whole word gives them, as in
+    /// a browser, instead of ending and starting the word there.
+    #[cfg(windows)]
+    #[test]
+    fn arabic_joins_across_a_font_change() {
+        use eframe::egui::Color32;
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let regular = TextFormat::simple(FontId::proportional(16.0), Color32::WHITE);
+        let bold = TextFormat::simple(super::bold_font(16.0), Color32::WHITE);
+        // "كلمة", its last two letters bold.
+        let (head, tail) = ("\u{643}\u{644}", "\u{645}\u{629}");
+        let mut job = LayoutJob::default();
+        job.append(head, 0.0, regular.clone());
+        job.append(tail, 0.0, bold.clone());
+        let advances = |job: LayoutJob| ctx.fonts(|f| f.layout_job(job)).rows[0].glyphs.iter().map(|g| g.advance_width).collect::<Vec<f32>>();
+        let mixed = advances(job);
+        let word = |format: &TextFormat| advances(LayoutJob::single_section(format!("{head}{tail}"), format.clone()));
+        let (all_regular, all_bold) = (word(&regular), word(&bold));
+        // Lam joins on to meem, meem on to lam (their forms inside the word).
+        assert_eq!(mixed[1], all_regular[1], "{mixed:?} {all_regular:?}");
+        assert_eq!(mixed[2], all_bold[2], "{mixed:?} {all_bold:?}");
+        // At a word's end the same letters take other forms.
+        let ended = advances(LayoutJob::single_section(head.into(), regular.clone()));
+        assert_ne!(ended[1], mixed[1]);
     }
 
     /// Bengali and the other scripts of South and South-East Asia are shaped
