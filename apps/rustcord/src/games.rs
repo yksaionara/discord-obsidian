@@ -8,13 +8,23 @@
 //! a browser can't see programs): `detectables/games-v1.json` from Discord's
 //! CDN, asked for again at most once a day, with its ETag. Discord web never
 //! asks the API for `/applications/detectable`, and neither does RustCord.
-//! RustCord keeps only this system's executables from the list, in a small
-//! file in the cache folder, and looks at the running programs every
-//! [`SCAN_EVERY`] on a thread of its own. Each game can be switched off in
-//! Registered Games, and "Share my activity" keeps it out of your presence.
+//! RustCord keeps this system's games from the list in a file in the cache
+//! folder, and looks at the running programs every [`SCAN_EVERY`] on a
+//! thread of its own. As in Discord's app, a program is a game by its file
+//! name (and its path's end, when the list names folders), with the
+//! arguments the list asks for on its command line (Minecraft is `javaw.exe`
+//! running `net.minecraft.client.main.Main`); and a game the list has no
+//! executables for, only its store's ID (most of the list), by where the
+//! store installed it: Steam's library manifests, Epic's manifests, Ubisoft
+//! Connect's installs, or the Microsoft Store package it runs from (by name,
+//! as packages don't carry the Store's IDs). Only the executables are kept
+//! in memory; the store IDs are read from the file when a store's game runs.
+//! Each game can be switched off in Registered Games, and "Share my
+//! activity" keeps it out of your presence.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,7 +44,7 @@ const LIST_FILE: &str = "detectable-games.tsv";
 /// The config folder's Registered Games.
 const GAMES_FILE: &str = "games.json";
 /// The list file's first line starts with this.
-const LIST_HEADER: &str = "Discord Obsidian detectable games";
+const LIST_HEADER: &str = "Discord Obsidian detectable games 2";
 
 /// Discord's name for this system in the list's executables.
 const OS: &str = if cfg!(windows) {
@@ -116,9 +126,20 @@ fn unix_now() -> Duration {
 
 // ---- Discord's list ---------------------------------------------------------
 
-/// Discord's list, as RustCord keeps it: this system's games in one text, a
-/// line each ("id\tname\texecutable\t…", the executables lowercase with `/`
-/// between folders), and the executables sorted by file name.
+/// A list-file field that isn't an executable starts with this (a store's SKU,
+/// `*steam:<app ID>`, or another name of the game, `*alias:<name>`).
+const STORE: char = '*';
+/// Between an executable and the arguments its command line needs.
+const ARGS: char = '\u{1f}';
+/// The stores whose games Discord's list knows by the store's own ID: a game
+/// installed by one is found by where it's installed, as Discord's app finds it.
+const STORES: [&str; 5] = ["steam", "epic", "uplay", "xbox", "microsoft"];
+
+/// Discord's list, as RustCord keeps it in memory: the games with this
+/// system's executables in one text, a line each ("id\tname\texecutable\t…",
+/// the executables lowercase with `/` between folders), and the executables
+/// sorted by file name. The stores' IDs stay in the list file, read when a
+/// game installed by a store runs ([`Stores`]).
 #[derive(Debug, Default)]
 struct Catalog {
     text: String,
@@ -140,7 +161,11 @@ struct Detectable {
     id: String,
     name: String,
     #[serde(default)]
-    executables: Vec<Executable>,
+    executables: Option<Vec<Executable>>,
+    #[serde(default)]
+    third_party_skus: Option<Vec<Sku>>,
+    #[serde(default)]
+    aliases: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -151,15 +176,33 @@ struct Executable {
     name: String,
     #[serde(default)]
     is_launcher: bool,
-    /// Needed on the program's command line, which RustCord doesn't read:
-    /// such an executable is left out rather than matched too often.
+    /// What the program's command line must have in it (Minecraft is
+    /// `javaw.exe` running `net.minecraft.client.main.Main`).
     #[serde(default)]
     arguments: Option<String>,
+}
+
+/// The game in a store: Steam's app ID, Epic's app name, Ubisoft Connect's
+/// install ID, the Microsoft Store's product ID.
+#[derive(Deserialize)]
+struct Sku {
+    #[serde(default)]
+    distributor: String,
+    #[serde(default)]
+    id: String,
 }
 
 /// An executable's file name (after its last `/`).
 fn file_name(exe: &str) -> &str {
     exe.rsplit('/').next().unwrap_or(exe)
+}
+
+/// A list executable field: the executable, and the arguments its command line needs.
+fn program(field: &str) -> (&str, Option<&str>) {
+    match field.split_once(ARGS) {
+        Some((exe, args)) => (exe, Some(args)),
+        None => (field, None),
+    }
 }
 
 /// A program's path in the list's form: lowercase, `/` between folders.
@@ -177,95 +220,126 @@ fn tsv_field(s: &str) -> String {
     s.replace(['\t', '\r', '\n'], " ")
 }
 
-impl Catalog {
-    /// Discord's list (its JSON), keeping this system's games: entries are
-    /// read one at a time, so the whole list is never held parsed.
-    fn from_discord(json: &[u8]) -> serde_json::Result<Self> {
-        struct Entries<'a>(&'a mut Catalog);
-        impl<'de> serde::de::Visitor<'de> for Entries<'_> {
-            type Value = ();
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("Discord's list of detectable games")
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-                while let Some(game) = seq.next_element::<Detectable>()? {
-                    self.0.add(game);
-                }
-                Ok(())
-            }
+/// Discord's list (its JSON) as the list file's lines, this system's games
+/// only: entries are read one at a time, so the whole list is never held parsed.
+fn list_text(json: &[u8]) -> serde_json::Result<String> {
+    struct Entries<'a>(&'a mut String);
+    impl<'de> serde::de::Visitor<'de> for Entries<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("Discord's list of detectable games")
         }
-        let mut catalog = Catalog::default();
-        let mut de = serde_json::Deserializer::from_slice(json);
-        serde::Deserializer::deserialize_seq(&mut de, Entries(&mut catalog))?;
-        de.end()?;
-        catalog.text.shrink_to_fit();
-        catalog.sort();
-        Ok(catalog)
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while let Some(game) = seq.next_element::<Detectable>()? {
+                add_line(self.0, game);
+            }
+            Ok(())
+        }
     }
+    let mut text = String::new();
+    let mut de = serde_json::Deserializer::from_slice(json);
+    serde::Deserializer::deserialize_seq(&mut de, Entries(&mut text))?;
+    de.end()?;
+    Ok(text)
+}
 
-    fn add(&mut self, game: Detectable) {
-        let line = self.text.len() as u32;
-        let mut kept = false;
-        for e in game.executables.iter().filter(|e| e.os == OS && !e.is_launcher && e.arguments.is_none() && !e.name.is_empty()) {
-            if !kept {
-                self.text.push_str(&tsv_field(&game.id));
-                self.text.push('\t');
-                self.text.push_str(&tsv_field(&game.name));
-                kept = true;
+/// One game's line: its executables for this system (launchers left out, as
+/// they never show as playing), then the stores' IDs and, for a Microsoft
+/// Store game, its other names. A game with neither is left out.
+fn add_line(text: &mut String, game: Detectable) {
+    let mut fields: Vec<String> = Vec::new();
+    for e in game.executables.iter().flatten().filter(|e| e.os == OS && !e.is_launcher && !e.name.is_empty()) {
+        // (">hl2.exe": the program by its file name.)
+        let exe = list_form(e.name.trim_start_matches('>'));
+        fields.push(match e.arguments.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+            Some(args) => format!("{exe}{ARGS}{}", args.to_lowercase()),
+            None => exe,
+        });
+    }
+    let skus: Vec<&Sku> = game.third_party_skus.iter().flatten().filter(|s| STORES.contains(&s.distributor.as_str()) && !s.id.is_empty()).collect();
+    fields.extend(skus.iter().map(|s| format!("{STORE}{}:{}", s.distributor, s.id)));
+    if skus.iter().any(|s| matches!(s.distributor.as_str(), "xbox" | "microsoft")) {
+        fields.extend(game.aliases.iter().flatten().map(|a| format!("{STORE}alias:{a}")));
+    }
+    if fields.is_empty() {
+        return;
+    }
+    text.push_str(&tsv_field(&game.id));
+    text.push('\t');
+    text.push_str(&tsv_field(&game.name));
+    for f in fields {
+        text.push('\t');
+        text.push_str(&tsv_field(&f));
+    }
+    text.push('\n');
+}
+
+/// The list file: a first line (header, ETag, when it was downloaded), then the games.
+fn list_file(text: &str, etag: Option<&str>, fetched: u64) -> String {
+    format!("{LIST_HEADER}\t{}\t{fetched}\n{text}", tsv_field(etag.unwrap_or("")))
+}
+
+/// The list file's first line: its ETag, when it was downloaded (Unix
+/// seconds), and where the games start. `None`: not a list file of this version.
+fn list_header(file: &str) -> Option<(Option<String>, u64, usize)> {
+    let head_len = file.find('\n')? + 1;
+    let mut head = file[..head_len].trim_end().split('\t');
+    if head.next()? != LIST_HEADER {
+        return None;
+    }
+    let etag = head.next().filter(|e| !e.is_empty()).map(String::from);
+    let fetched = head.next()?.parse().ok()?;
+    Some((etag, fetched, head_len))
+}
+
+impl Catalog {
+    /// The games with executables, from the list file's lines.
+    fn from_lines(lines: &str) -> Self {
+        let mut c = Catalog::default();
+        for l in lines.lines() {
+            let mut fields = l.split('\t');
+            let (Some(id), Some(name)) = (fields.next(), fields.next()) else { continue };
+            let mut exes = fields.filter(|f| !f.is_empty() && !f.starts_with(STORE)).peekable();
+            if exes.peek().is_none() {
+                continue;
             }
-            self.text.push('\t');
-            let at = self.text.len();
-            self.text.push_str(&tsv_field(&list_form(&e.name)));
-            self.exes.push(Exe { at: at as u32, len: (self.text.len() - at) as u32, line });
+            let line = c.text.len() as u32;
+            c.text.push_str(id);
+            c.text.push('\t');
+            c.text.push_str(name);
+            for e in exes {
+                c.text.push('\t');
+                let at = c.text.len();
+                c.text.push_str(e);
+                c.exes.push(Exe { at: at as u32, len: e.len() as u32, line });
+            }
+            c.text.push('\n');
+            c.games += 1;
         }
-        if kept {
-            self.text.push('\n');
-            self.games += 1;
-        }
+        c.text.shrink_to_fit();
+        c.sort();
+        c
     }
 
     fn exe(&self, e: &Exe) -> &str {
         &self.text[e.at as usize..(e.at + e.len) as usize]
     }
 
+    fn file_of(&self, e: &Exe) -> &str {
+        file_name(program(self.exe(e)).0)
+    }
+
     fn sort(&mut self) {
         let mut exes = std::mem::take(&mut self.exes);
-        exes.sort_by(|a, b| file_name(self.exe(a)).cmp(file_name(self.exe(b))));
+        exes.sort_by(|a, b| self.file_of(a).cmp(self.file_of(b)));
         exes.shrink_to_fit();
         self.exes = exes;
     }
 
-    /// The list file: a first line (header, ETag, when it was downloaded), then the games.
-    fn to_tsv(&self, etag: Option<&str>, fetched: u64) -> String {
-        format!("{LIST_HEADER}\t{}\t{fetched}\n{}", tsv_field(etag.unwrap_or("")), self.text)
-    }
-
     /// The list file back: the list, its ETag, and when it was downloaded (Unix seconds).
-    fn from_tsv(mut file: String) -> Option<(Self, Option<String>, u64)> {
-        let head_len = file.find('\n')? + 1;
-        let head: String = file.drain(..head_len).collect();
-        let mut head = head.trim_end().split('\t');
-        if head.next()? != LIST_HEADER {
-            return None;
-        }
-        let etag = head.next().filter(|e| !e.is_empty()).map(String::from);
-        let fetched = head.next()?.parse().ok()?;
-        let mut catalog = Catalog { text: file, ..Default::default() };
-        let mut line = 0;
-        for l in catalog.text.split_inclusive('\n') {
-            let mut at = line;
-            let before = catalog.exes.len();
-            for (i, field) in l.trim_end_matches('\n').split('\t').enumerate() {
-                if i >= 2 && !field.is_empty() {
-                    catalog.exes.push(Exe { at: at as u32, len: field.len() as u32, line: line as u32 });
-                }
-                at += field.len() + 1;
-            }
-            catalog.games += usize::from(catalog.exes.len() > before);
-            line += l.len();
-        }
-        catalog.sort();
-        Some((catalog, etag, fetched))
+    fn from_tsv(file: &str) -> Option<(Self, Option<String>, u64)> {
+        let (etag, fetched, head) = list_header(file)?;
+        Some((Self::from_lines(&file[head..]), etag, fetched))
     }
 
     fn len(&self) -> usize {
@@ -274,16 +348,22 @@ impl Catalog {
 
     /// The game a running program is, (Discord's ID, name): by its file name
     /// (lowercase), asking for its whole path (in the list's form) only when
-    /// an executable of that name names folders too.
-    fn find(&self, name: &str, path: &mut impl FnMut() -> Option<String>) -> Option<(&str, &str)> {
-        let from = self.exes.partition_point(|e| file_name(self.exe(e)) < name);
+    /// an executable of that name names folders too, and for its command
+    /// line (lowercase) only when the executable needs arguments.
+    fn find(&self, name: &str, path: &mut impl FnMut() -> Option<String>, command_line: &mut impl FnMut() -> Option<String>) -> Option<(&str, &str)> {
+        let from = self.exes.partition_point(|e| self.file_of(e) < name);
         let mut full: Option<Option<String>> = None;
-        for e in self.exes[from..].iter().take_while(|e| file_name(self.exe(e)) == name) {
-            let exe = self.exe(e);
-            if exe.len() == name.len() || full.get_or_insert_with(&mut *path).as_deref().is_some_and(|p| path_is(p, exe)) {
-                let mut fields = self.text[e.line as usize..].splitn(3, '\t');
-                return Some((fields.next()?, fields.next()?));
+        let mut line: Option<Option<String>> = None;
+        for e in self.exes[from..].iter().take_while(|e| self.file_of(e) == name) {
+            let (exe, args) = program(self.exe(e));
+            if exe.len() != name.len() && !full.get_or_insert_with(&mut *path).as_deref().is_some_and(|p| path_is(p, exe)) {
+                continue;
             }
+            if args.is_some_and(|a| !line.get_or_insert_with(&mut *command_line).as_deref().is_some_and(|l| l.contains(a))) {
+                continue;
+            }
+            let mut fields = self.text[e.line as usize..].splitn(3, '\t');
+            return Some((fields.next()?, fields.next()?));
         }
         None
     }
@@ -297,7 +377,7 @@ fn list_path() -> Option<PathBuf> {
 /// The saved list, its ETag and when it was downloaded (nothing saved: an empty list, never).
 fn load_list() -> (Catalog, Option<String>, u64) {
     let file = list_path().and_then(|p| std::fs::read_to_string(p).ok());
-    file.and_then(Catalog::from_tsv).unwrap_or_default()
+    file.and_then(|f| Catalog::from_tsv(&f)).unwrap_or_default()
 }
 
 /// Discord's answer to the list request: the new list (saved in the cache
@@ -309,22 +389,210 @@ pub fn save_list(answer: Option<(&[u8], Option<&str>)>) -> Result<usize, String>
         let _ = std::fs::create_dir_all(dir);
     }
     let fetched = unix_now().as_secs();
-    let (catalog, etag) = match answer {
-        Some((json, etag)) => (Catalog::from_discord(json).map_err(|e| format!("Discord's list didn't read: {e}"))?, etag.map(String::from)),
+    let (games, etag) = match answer {
+        Some((json, etag)) => (list_text(json).map_err(|e| format!("Discord's list didn't read: {e}"))?, etag.map(String::from)),
         // (Not changed, but the saved list is gone, say the cache folder was
         // cleared: nothing to keep. The next try asks without the ETag.)
         None => {
-            let (catalog, etag, _) = std::fs::read_to_string(&path).ok().and_then(Catalog::from_tsv).ok_or("the saved list is gone")?;
-            (catalog, etag)
+            let mut file = std::fs::read_to_string(&path).map_err(|_| "the saved list is gone")?;
+            let (etag, _, head) = list_header(&file).ok_or("the saved list is gone")?;
+            file.drain(..head);
+            (file, etag)
         }
     };
     // (A list that couldn't be saved is a failed try: asked for again an
     // hour later, not at once.)
-    write_replacing(&path, catalog.to_tsv(etag.as_deref(), fetched).as_bytes()).map_err(|e| format!("couldn't save the list: {e}"))?;
-    let games = catalog.len();
-    drop(catalog);
+    write_replacing(&path, list_file(&games, etag.as_deref(), fetched).as_bytes()).map_err(|e| format!("couldn't save the list: {e}"))?;
+    let count = games.lines().count();
+    drop(games);
     crate::diagnostics::release_this_threads_memory();
-    Ok(games)
+    Ok(count)
+}
+
+// ---- Games installed by a store ---------------------------------------------------
+
+/// A game's ID in a store: (store, ID) as the list has it, or a Microsoft Store
+/// package's name (the list has the Store's product IDs, which a package doesn't
+/// carry, so its game is found by name).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum StoreKey {
+    Sku(&'static str, String),
+    Package(String),
+}
+
+/// How long what was read of a store's installs is trusted before a program
+/// it doesn't know reads it again.
+const STORES_REREAD: Duration = Duration::from_secs(60);
+
+/// The stores' installs, as Discord's app reads them to find the games its list
+/// knows only by the store's ID: Steam's libraries (`appmanifest_<id>.acf`, by
+/// the game's folder under `steamapps/common`), Epic's manifests, Ubisoft
+/// Connect's installs, and the Microsoft Store's packages (`AppxManifest.xml`,
+/// in `WindowsApps` or `XboxGames`).
+#[derive(Default)]
+struct Stores {
+    /// Each Steam library's games: its steamapps folder (lowercase) → when it
+    /// was read, and each game's folder (lowercase) → app ID.
+    steam: HashMap<String, (Instant, HashMap<String, String>)>,
+    /// Epic's and Ubisoft's installs: folder (list form, ending in `/`) → game, and when read.
+    installs: Option<(Instant, Vec<(String, StoreKey)>)>,
+    /// A package folder's display name.
+    packages: HashMap<String, Option<String>>,
+    /// What each store's game is in Discord's list (Discord's ID, name), read from the list file once.
+    games: HashMap<StoreKey, Option<(String, String)>>,
+}
+
+impl Stores {
+    /// The store game a program at `path` belongs to.
+    fn key_for(&mut self, path: &str) -> Option<StoreKey> {
+        let slashed = path.replace('\\', "/");
+        // (ASCII lowercase keeps every byte where it was, so `slashed` slices alike.)
+        let lower = slashed.to_ascii_lowercase();
+        if let Some(i) = lower.find("/steamapps/common/") {
+            let steamapps = &slashed[..i + "/steamapps".len()];
+            let folder = lower[i + "/steamapps/common/".len()..].split('/').next().filter(|f| !f.is_empty())?;
+            return self.steam_app(steamapps, folder).map(|id| StoreKey::Sku("steam", id));
+        }
+        for (marker, inside) in [("/windowsapps/", ""), ("/xboxgames/", "/content")] {
+            if let Some(i) = lower.find(marker) {
+                let start = i + marker.len();
+                let end = start + lower[start..].find('/')?;
+                let folder = format!("{}{inside}", &slashed[..end]);
+                return self.package(&folder).map(StoreKey::Package);
+            }
+        }
+        let form = list_form(path);
+        let fresh = self.installs.as_ref().is_some_and(|(at, _)| at.elapsed() < STORES_REREAD);
+        if !fresh {
+            self.installs = Some((Instant::now(), installs()));
+        }
+        self.installs.as_ref()?.1.iter().find(|(folder, _)| form.starts_with(folder.as_str())).map(|(_, key)| key.clone())
+    }
+
+    /// The app ID of the game in `folder` of a Steam library.
+    fn steam_app(&mut self, steamapps: &str, folder: &str) -> Option<String> {
+        let key = steamapps.to_ascii_lowercase();
+        let known = self.steam.get(&key).is_some_and(|(at, apps)| apps.contains_key(folder) || at.elapsed() < STORES_REREAD);
+        if !known {
+            self.steam.insert(key.clone(), (Instant::now(), steam_library(Path::new(steamapps))));
+        }
+        self.steam.get(&key)?.1.get(folder).cloned()
+    }
+
+    /// A package folder's display name.
+    fn package(&mut self, folder: &str) -> Option<String> {
+        self.packages
+            .entry(folder.to_ascii_lowercase())
+            .or_insert_with(|| std::fs::read_to_string(Path::new(folder).join("AppxManifest.xml")).ok().and_then(|x| package_name(&x)))
+            .clone()
+    }
+
+    /// The game of Discord's list a store's game is (Discord's ID, name).
+    fn game(&mut self, key: &StoreKey) -> Option<(String, String)> {
+        if let Some(found) = self.games.get(key) {
+            return found.clone();
+        }
+        let found = list_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|f| store_game(&f, key));
+        self.games.insert(key.clone(), found.clone());
+        found
+    }
+}
+
+/// A Steam library's games: each one's folder (lowercase) → app ID.
+fn steam_library(steamapps: &Path) -> HashMap<String, String> {
+    let Ok(dir) = std::fs::read_dir(steamapps) else { return HashMap::new() };
+    dir.flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("appmanifest_") && n.ends_with(".acf")))
+        .filter_map(|e| {
+            let acf = std::fs::read_to_string(e.path()).ok()?;
+            Some((vdf_value(&acf, "installdir")?.to_lowercase(), vdf_value(&acf, "appid")?.to_string()))
+        })
+        .collect()
+}
+
+/// A `"key"  "value"` line's value in a Steam (VDF) file.
+fn vdf_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| {
+        let mut quoted = l.split('"').skip(1).step_by(2);
+        let k = quoted.next()?;
+        let v = quoted.next()?;
+        k.eq_ignore_ascii_case(key).then_some(v)
+    })
+}
+
+/// Epic's and Ubisoft Connect's installs: folder (list form, ending in `/`) → game.
+fn installs() -> Vec<(String, StoreKey)> {
+    let folder = |f: &str| {
+        let f = list_form(f.trim());
+        if f.ends_with('/') {
+            f
+        } else {
+            format!("{f}/")
+        }
+    };
+    let mut out = Vec::new();
+    // Epic Games Launcher: a manifest (JSON) a game.
+    if let Some(data) = std::env::var_os("ProgramData") {
+        let manifests = Path::new(&data).join("Epic/EpicGamesLauncher/Data/Manifests");
+        for e in std::fs::read_dir(manifests).into_iter().flatten().flatten() {
+            if e.path().extension().is_none_or(|x| x != "item") {
+                continue;
+            }
+            let Some(m) = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { continue };
+            let app = m["MainGameAppName"].as_str().filter(|a| !a.is_empty()).or_else(|| m["AppName"].as_str());
+            if let (Some(at), Some(app)) = (m["InstallLocation"].as_str().filter(|l| !l.trim().is_empty()), app) {
+                out.push((folder(at), StoreKey::Sku("epic", app.to_string())));
+            }
+        }
+    }
+    for (id, at) in os::ubisoft_installs() {
+        if !at.trim().is_empty() {
+            out.push((folder(&at), StoreKey::Sku("uplay", id)));
+        }
+    }
+    // The deepest folder first, for one install inside another.
+    out.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    out
+}
+
+/// A package's name from its `AppxManifest.xml`: its display name, or the end of
+/// its identity ("ROBLOXCORPORATION.ROBLOX") when that is a resource reference.
+fn package_name(xml: &str) -> Option<String> {
+    let properties = &xml[xml.find("<Properties")?..];
+    let shown = properties.split("<DisplayName>").nth(1)?.split("</DisplayName>").next()?.trim();
+    if !shown.is_empty() && !shown.starts_with("ms-resource:") {
+        return Some(shown.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">"));
+    }
+    let identity = &xml[xml.find("<Identity")?..];
+    let name = identity.split(" Name=\"").nth(1)?.split('"').next()?;
+    name.rsplit('.').next().filter(|n| !n.is_empty()).map(String::from)
+}
+
+/// A store's game in the list file's lines: by its store ID, or (a package) by
+/// the name or another name of a Microsoft Store game.
+fn store_game(file: &str, key: &StoreKey) -> Option<(String, String)> {
+    let (_, _, head) = list_header(file)?;
+    for l in file[head..].lines() {
+        let mut fields = l.split('\t');
+        let (Some(id), Some(name)) = (fields.next(), fields.next()) else { continue };
+        let mut stores = fields.filter_map(|f| f.strip_prefix(STORE)?.split_once(':'));
+        let hit = match key {
+            StoreKey::Sku(store, sku) => stores.any(|(s, i)| s == *store && i.eq_ignore_ascii_case(sku)),
+            StoreKey::Package(package) => {
+                let same = |n: &str| n.to_lowercase() == package.to_lowercase();
+                let (mut microsoft, mut alias) = (false, false);
+                for (s, value) in stores {
+                    microsoft |= matches!(s, "xbox" | "microsoft");
+                    alias |= s == "alias" && same(value);
+                }
+                microsoft && (alias || same(name))
+            }
+        };
+        if hit {
+            return Some((id.to_string(), name.to_string()));
+        }
+    }
+    None
 }
 
 // ---- The running programs -----------------------------------------------------
@@ -351,15 +619,27 @@ fn switched_off(games: &[Registered], exe: &str, application_id: Option<&str>) -
     games.iter().any(|g| g.off && if g.application_id.is_some() { g.application_id.as_deref() == application_id } else { g.exe == exe })
 }
 
+/// The paths of the running processes looked at so far (Windows lists
+/// processes by file name only, and asking each one's path every scan would
+/// open every process every time): pid → (file name, path).
+type Paths = HashMap<u32, (String, Option<String>)>;
+
 /// The game running now: the one already playing while it runs, else the
-/// first program that is a game added by hand or one in Discord's list.
-fn scan(catalog: &Catalog, games: &[Registered], before: Option<&Playing>) -> Option<Playing> {
+/// first program that is a game added by hand or one in Discord's list by
+/// its executable, else the first one a store installed that the list has
+/// by the store's ID.
+fn scan(catalog: &Catalog, games: &[Registered], before: Option<&Playing>, stores: &mut Stores, paths: &mut Paths) -> Option<Playing> {
     let processes = os::processes();
+    paths.retain(|pid, (name, _)| processes.iter().any(|p| p.pid == *pid && p.name == *name));
     let still = |b: &&Playing| processes.iter().any(|p| p.name == b.exe) && !switched_off(games, &b.exe, b.application_id.as_deref());
     if let Some(b) = before.filter(still) {
         return Some(b.clone());
     }
     let since_ms = unix_now().as_millis() as u64;
+    let mut path_of = |p: &Process| match &p.path {
+        Some(path) => Some(path.clone()),
+        None => paths.entry(p.pid).or_insert_with(|| (p.name.clone(), os::path(p.pid))).1.clone(),
+    };
     for p in &processes {
         if let Some(g) = games.iter().find(|g| g.application_id.is_none() && g.exe == p.name) {
             if g.off {
@@ -367,12 +647,20 @@ fn scan(catalog: &Catalog, games: &[Registered], before: Option<&Playing>) -> Op
             }
             return Some(Playing { name: g.name.clone(), application_id: None, exe: p.name.clone(), since_ms });
         }
-        let mut path = || p.path.as_deref().map(list_form).or_else(|| os::path(p.pid).map(|s| list_form(&s)));
-        if let Some((id, name)) = catalog.find(&p.name, &mut path) {
+        let mut path = || path_of(p).map(|s| list_form(&s));
+        let mut command_line = || os::command_line(p.pid).map(|c| c.to_lowercase());
+        if let Some((id, name)) = catalog.find(&p.name, &mut path, &mut command_line) {
             if switched_off(games, &p.name, Some(id)) {
                 continue;
             }
             return Some(Playing { name: name.to_string(), application_id: Some(id.to_string()), exe: p.name.clone(), since_ms });
+        }
+    }
+    for p in &processes {
+        let Some(key) = path_of(p).and_then(|path| stores.key_for(&path)) else { continue };
+        let Some((id, name)) = stores.game(&key) else { continue };
+        if !switched_off(games, &p.name, Some(&id)) {
+            return Some(Playing { name, application_id: Some(id), exe: p.name.clone(), since_ms });
         }
     }
     None
@@ -463,6 +751,87 @@ mod os {
         };
         ok.then(|| String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]))
     }
+
+    /// A process's command line (asked for only when a game's executable
+    /// needs arguments): `NtQueryInformationProcess`'s ProcessCommandLineInformation.
+    pub fn command_line(pid: u32) -> Option<String> {
+        use std::sync::OnceLock;
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        type Query = unsafe extern "system" fn(windows_sys::Win32::Foundation::HANDLE, u32, *mut core::ffi::c_void, u32, *mut u32) -> i32;
+        /// A UNICODE_STRING, which the answer starts with.
+        #[repr(C)]
+        struct Text {
+            length: u16,
+            maximum: u16,
+            buffer: *const u16,
+        }
+        const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+        static QUERY: OnceLock<Option<Query>> = OnceLock::new();
+        let query = (*QUERY.get_or_init(|| {
+            let ntdll: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+            // SAFETY: ntdll is always loaded; the function is looked up by
+            // its exported name and has this signature.
+            unsafe {
+                let module = GetModuleHandleW(ntdll.as_ptr());
+                GetProcAddress(module, c"NtQueryInformationProcess".as_ptr().cast()).map(|f| std::mem::transmute::<_, Query>(f))
+            }
+        }))?;
+        // SAFETY: the handle is checked and closed; the buffer (8-byte
+        // aligned) is the size Windows asked for, and the string it points
+        // into lies within it.
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let mut size = 0u32;
+            query(h, PROCESS_COMMAND_LINE_INFORMATION, std::ptr::null_mut(), 0, &mut size);
+            let mut buf = vec![0u64; (size as usize).div_ceil(8).max(2)];
+            let status = query(h, PROCESS_COMMAND_LINE_INFORMATION, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut size);
+            CloseHandle(h);
+            if status < 0 {
+                return None;
+            }
+            let text = &*(buf.as_ptr() as *const Text);
+            if text.buffer.is_null() {
+                return None;
+            }
+            Some(String::from_utf16_lossy(std::slice::from_raw_parts(text.buffer, usize::from(text.length) / 2)))
+        }
+    }
+
+    /// Ubisoft Connect's installs: (install ID, folder), from the registry.
+    pub fn ubisoft_installs() -> Vec<(String, String)> {
+        use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let mut out = Vec::new();
+        let root = wide(r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs");
+        let value = wide("InstallDir");
+        let mut key: HKEY = std::ptr::null_mut();
+        // SAFETY: the key is opened read-only, walked with buffers whose sizes
+        // Windows is told, and closed.
+        unsafe {
+            if RegOpenKeyExW(HKEY_LOCAL_MACHINE, root.as_ptr(), 0, KEY_READ, &mut key) != 0 {
+                return out;
+            }
+            for i in 0.. {
+                let mut name = [0u16; 256];
+                let mut len = name.len() as u32;
+                if RegEnumKeyExW(key, i, name.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
+                    break;
+                }
+                let mut dir = [0u16; 1024];
+                let mut bytes = (dir.len() * 2) as u32;
+                if RegGetValueW(key, name.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), dir.as_mut_ptr().cast(), &mut bytes) == 0 {
+                    let chars = (bytes as usize / 2).min(dir.len());
+                    let dir = String::from_utf16_lossy(&dir[..chars]).trim_end_matches('\0').to_string();
+                    out.push((String::from_utf16_lossy(&name[..len as usize]), dir));
+                }
+            }
+            RegCloseKey(key);
+        }
+        out
+    }
 }
 
 /// The program file of process `pid` (Windows).
@@ -493,6 +862,16 @@ mod os {
 
     pub fn path(_pid: u32) -> Option<String> {
         None
+    }
+
+    /// `/proc/<pid>/cmdline`, its arguments joined by spaces.
+    pub fn command_line(pid: u32) -> Option<String> {
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        Some(String::from_utf8_lossy(&raw).replace('\0', " ").trim_end().to_string())
+    }
+
+    pub fn ubisoft_installs() -> Vec<(String, String)> {
+        Vec::new()
     }
 }
 
@@ -531,6 +910,14 @@ mod os {
     pub fn path(_pid: u32) -> Option<String> {
         None
     }
+
+    pub fn command_line(_pid: u32) -> Option<String> {
+        None
+    }
+
+    pub fn ubisoft_installs() -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// Elsewhere: no programs are seen.
@@ -544,6 +931,14 @@ mod os {
 
     pub fn path(_pid: u32) -> Option<String> {
         None
+    }
+
+    pub fn command_line(_pid: u32) -> Option<String> {
+        None
+    }
+
+    pub fn ubisoft_installs() -> Vec<(String, String)> {
+        Vec::new()
     }
 }
 
@@ -597,6 +992,8 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
     let can_save = list_path().is_some();
     let mut asked_for_list: Option<Instant> = None;
     let mut playing: Option<Playing> = None;
+    let mut stores = Stores::default();
+    let mut paths = Paths::new();
     loop {
         // Discord's list, once a day (a download that didn't come is asked
         // for again an hour later).
@@ -608,7 +1005,7 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
             let saved = list_path().is_some_and(|p| p.is_file());
             tell(Report::ListDue(etag.clone().filter(|_| saved)));
         }
-        let now = scan(&catalog, &games, playing.as_ref());
+        let now = scan(&catalog, &games, playing.as_ref(), &mut stores, &mut paths);
         if now != playing {
             playing = now;
             tell(Report::Playing(playing.clone()));
@@ -617,6 +1014,7 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
             Ok(Ask::Games(g)) => games = g,
             Ok(Ask::Reload) => {
                 (catalog, etag, fetched) = load_list();
+                stores.games.clear();
                 asked_for_list = None;
                 crate::diagnostics::release_this_threads_memory();
             }
@@ -742,7 +1140,12 @@ mod tests {
             {"os": "win32", "name": "game.exe", "is_launcher": false, "arguments": "--picky"},
             {"os": "linux", "name": "game", "is_launcher": false, "arguments": "--picky"},
             {"os": "darwin", "name": "game", "is_launcher": false, "arguments": "--picky"}]},
-        {"id": "5", "name": "Elsewhere", "executables": [{"os": "nintendo", "name": "x.exe"}]}
+        {"id": "5", "name": "Elsewhere", "executables": [{"os": "nintendo", "name": "x.exe"}]},
+        {"id": "6", "name": "Steam Only", "third_party_skus": [{"distributor": "steam", "id": "4262460"}, {"distributor": "google_play", "id": "x"}]},
+        {"id": "7", "name": "ROBLOX", "aliases": ["Roblox"], "executables": [{"os": "win32", "name": "robloxplayerbeta.exe"}],
+            "third_party_skus": [{"distributor": "xbox", "id": "9NBLGGGZM6WM"}]},
+        {"id": "8", "name": "Epic Only", "executables": null, "third_party_skus": [{"distributor": "epic", "id": "Carnation"}]},
+        {"id": "9", "name": "Phone Only", "third_party_skus": [{"distributor": "google_play", "id": "y"}]}
     ]"#;
 
     fn exe(name: &str) -> String {
@@ -753,42 +1156,86 @@ mod tests {
         }
     }
 
-    /// The list keeps this system's games, launchers and argument-only
-    /// executables left out, and matches by file name, a folder-naming
-    /// executable by its path's end only.
+    fn file(etag: Option<&str>) -> String {
+        list_file(&list_text(LIST.as_bytes()).unwrap(), etag, 1_700_000_000)
+    }
+
+    /// The list keeps this system's games, launchers left out, and matches by
+    /// file name, a folder-naming executable by its path's end only, and one
+    /// that needs arguments by its command line too.
     #[test]
     fn the_list_matches_programs() {
-        let catalog = Catalog::from_discord(LIST.as_bytes()).unwrap();
-        assert_eq!(catalog.len(), 2, "{catalog:?}");
+        let (catalog, _, _) = Catalog::from_tsv(&file(None)).unwrap();
+        let with_exes = if cfg!(windows) { 4 } else { 3 };
+        assert_eq!(catalog.len(), with_exes, "{catalog:?}");
         let no_path = &mut || None;
+        let no_line = &mut || None;
         if cfg!(target_os = "macos") {
             let mut solo = || Some("/applications/solo.app/contents/macos/solo".to_string());
-            assert_eq!(catalog.find("solo", &mut solo), Some(("1", "Solo Game")));
+            assert_eq!(catalog.find("solo", &mut solo, no_line), Some(("1", "Solo Game")));
         } else {
-            assert_eq!(catalog.find(&exe("solo"), no_path), Some(("1", "Solo Game")));
+            assert_eq!(catalog.find(&exe("solo"), no_path, no_line), Some(("1", "Solo Game")));
         }
-        assert_eq!(catalog.find(&exe("launcher"), no_path), None);
-        // "game" names folders: the path decides.
-        assert_eq!(catalog.find(&exe("game"), no_path), None);
+        assert_eq!(catalog.find(&exe("launcher"), no_path, no_line), None);
+        // "game" names folders: the path decides; or the command line for Picky Game.
+        assert_eq!(catalog.find(&exe("game"), no_path, no_line), None);
         let mut deep = || Some(format!("c:/games/deep/bin/{}", exe("game")));
-        assert_eq!(catalog.find(&exe("game"), &mut deep), Some(("2", "Deep Game")));
+        assert_eq!(catalog.find(&exe("game"), &mut deep, no_line), Some(("2", "Deep Game")));
         let mut elsewhere = || Some(format!("c:/games/notdeep/bin/{}", exe("game")));
-        assert_eq!(catalog.find(&exe("game"), &mut elsewhere), None);
+        assert_eq!(catalog.find(&exe("game"), &mut elsewhere, no_line), None);
+        let mut picky = || Some("game --picky --fullscreen".to_string());
+        assert_eq!(catalog.find(&exe("game"), &mut elsewhere, &mut picky), Some(("4", "Picky Game")));
         assert!(path_is("c:/x/deep/bin/game.exe", "deep/bin/game.exe"));
         assert!(!path_is("c:/x/undeep/bin/game.exe", "deep/bin/game.exe"));
         assert_eq!(list_form(r"C:\Games\Deep\Bin\Game.exe"), "c:/games/deep/bin/game.exe");
     }
 
+    /// Games a store installed are found by their store's ID (Steam's app ID,
+    /// Epic's app name) or, a Microsoft Store package, by name; a game the list
+    /// has for phones only isn't kept.
+    #[test]
+    fn store_games_are_found_by_their_ids() {
+        let file = file(None);
+        let steam = StoreKey::Sku("steam", "4262460".into());
+        assert_eq!(store_game(&file, &steam), Some(("6".into(), "Steam Only".into())));
+        assert_eq!(store_game(&file, &StoreKey::Sku("epic", "CARNATION".into())), Some(("8".into(), "Epic Only".into())));
+        assert_eq!(store_game(&file, &StoreKey::Package("Roblox".into())), Some(("7".into(), "ROBLOX".into())));
+        assert_eq!(store_game(&file, &StoreKey::Package("Steam Only".into())), None, "not a Microsoft Store game");
+        assert_eq!(store_game(&file, &StoreKey::Sku("google_play", "y".into())), None);
+        assert!(!file.contains("Phone Only"));
+        let manifest = r#"<Package><Identity Name="ROBLOXCORPORATION.ROBLOX" Version="2.0.0.0"/><Properties><DisplayName>ms-resource:AppName</DisplayName></Properties></Package>"#;
+        assert_eq!(package_name(manifest).as_deref(), Some("ROBLOX"));
+        let manifest = r#"<Package><Identity Name="A.B"/><Properties><DisplayName>Tom &amp; Jerry</DisplayName></Properties></Package>"#;
+        assert_eq!(package_name(manifest).as_deref(), Some("Tom & Jerry"));
+        let acf = "\"AppState\"\n{\n\t\"appid\"\t\t\"4262460\"\n\t\"installdir\"\t\t\"Rob Run\"\n}";
+        assert_eq!((vdf_value(acf, "appid"), vdf_value(acf, "installdir")), (Some("4262460"), Some("Rob Run")));
+    }
+
+    /// A Steam game's program is found through its library's manifests.
+    #[test]
+    fn steam_libraries_name_their_games() {
+        let dir = std::env::temp_dir().join(format!("obsidian-steam-test-{}", std::process::id()));
+        let steamapps = dir.join("steamapps");
+        std::fs::create_dir_all(steamapps.join("common/Rob Run")).unwrap();
+        std::fs::write(steamapps.join("appmanifest_4262460.acf"), "\"AppState\"\n{\n\t\"appid\"\t\t\"4262460\"\n\t\"installdir\"\t\t\"Rob Run\"\n}\n").unwrap();
+        let mut stores = Stores::default();
+        let exe = steamapps.join("common/Rob Run/Binaries/Win64/RobRun-Win64-Shipping.exe");
+        assert_eq!(stores.key_for(&exe.to_string_lossy()), Some(StoreKey::Sku("steam", "4262460".into())));
+        assert_eq!(stores.key_for(&steamapps.join("common/Other/x.exe").to_string_lossy()), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The list file reads back as it was written, ETag and age included,
-    /// and a file that isn't one reads as nothing.
+    /// and a file that isn't one (or of an older version) reads as nothing.
     #[test]
     fn the_list_file_reads_back() {
-        let catalog = Catalog::from_discord(LIST.as_bytes()).unwrap();
-        let tsv = catalog.to_tsv(Some("\"abc\""), 1_700_000_000);
-        let (back, etag, fetched) = Catalog::from_tsv(tsv).expect("a list file");
-        assert_eq!((&back.text, &back.exes, back.games, etag.as_deref(), fetched), (&catalog.text, &catalog.exes, 2, Some("\"abc\""), 1_700_000_000));
-        assert!(Catalog::from_tsv("something else\t1\t2\n".into()).is_none());
-        assert!(Catalog::from_discord(b"{\"not\": \"a list\"}").is_err());
+        let (back, etag, fetched) = Catalog::from_tsv(&file(Some("\"abc\""))).expect("a list file");
+        let (direct, _, _) = Catalog::from_tsv(&file(None)).unwrap();
+        assert_eq!((&back.text, &back.exes, etag.as_deref(), fetched), (&direct.text, &direct.exes, Some("\"abc\""), 1_700_000_000));
+        assert!(!back.text.contains('*'), "store IDs stay in the file: {}", back.text);
+        assert!(Catalog::from_tsv("something else\t1\t2\n").is_none());
+        assert!(Catalog::from_tsv("Discord Obsidian detectable games\t\t1\n1\tx\tx.exe\n").is_none(), "the old version");
+        assert!(list_text(b"{\"not\": \"a list\"}").is_err());
     }
 
     /// A game switched off stays undetected: one added by hand by its

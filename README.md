@@ -372,8 +372,10 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Names in role colours, role icons, server tags, avatar decorations, nameplates
 - Statuses, custom statuses and activities; set your own from the account menu
 - Your activity as in Discord's desktop app: the game you're playing (found among the running
-  programs with Discord's list of detectable games, or added in Registered Games), and Rich
-  Presence from games that support Discord's RPC
+  programs with Discord's list of detectable games: by program name and, where the list asks,
+  command line, or for a game the list knows only by its store, by its Steam, Epic, Ubisoft
+  Connect or Microsoft Store install; or added in Registered Games), and Rich Presence from
+  games that support Discord's RPC
 - Spotify: see what friends are playing, a Spotify controller and Listen Along
 - Profile editor for your main and server profiles (Settings → Profiles); Settings → Account →
   Account Standing; Settings → Nitro
