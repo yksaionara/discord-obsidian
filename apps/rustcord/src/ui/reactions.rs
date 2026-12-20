@@ -5,7 +5,7 @@ use crate::app::RustCord;
 use crate::i18n::tr;
 use crate::style::{bold_font, icon, icon_font};
 use discord::model::{Id, Message, ReactionEmoji, User};
-use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke};
+use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::Value;
@@ -286,7 +286,7 @@ impl RustCord {
                     ui.allocate_ui_with_layout(vec2(left, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(left);
                         ui.set_height(body_h);
-                        ScrollArea::vertical().id_salt(("reactions_left", dialog.opened)).max_width(left).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+                        crate::ui::scroll::vertical().id_salt(("reactions_left", dialog.opened)).max_width(left).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                             ui.add_space(8.0);
                             for (i, tab) in dialog.tabs.iter().enumerate() {
                                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if votes { 44.0 } else { 36.0 }), Sense::click());
@@ -367,7 +367,7 @@ impl RustCord {
                             }
                             return;
                         }
-                        let list = ScrollArea::vertical().id_salt(("reactions_right", dialog.opened, selected))
+                        let list = crate::ui::scroll::vertical().id_salt(("reactions_right", dialog.opened, selected))
                             .max_width(right_w).max_height(body_h).auto_shrink([false, false])
                             .show_rows(ui, 44.0, tab.users.len(), |ui, range| {
                                 for i in range {
@@ -394,7 +394,7 @@ impl RustCord {
                                     let shown = self.store.name_in(guild, Some(channel), u);
                                     let p = ui.painter_at(row.with_max_x(row.right() - if manage { 44.0 } else { 12.0 }));
                                     let name = super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, row.center().y), &shown, crate::style::medium(16.0), t.header_primary);
-                                    p.text(pos2(name.right() + 6.0, row.center().y + 1.0), Align2::LEFT_CENTER, &u.username, FontId::proportional(14.0), t.text_muted);
+                                    p.text(pos2(name.right() + 6.0, row.center().y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(u), FontId::proportional(14.0), t.text_muted);
                                     if resp.clicked() {
                                         if delete {
                                             remove = Some(u.id);

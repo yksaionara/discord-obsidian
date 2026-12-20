@@ -48,9 +48,12 @@ impl Drop for QuestVideo {
 }
 
 /// Largest frame kept (the window is at most this big).
+#[cfg(windows)]
 const MAX_W: usize = 960;
+#[cfg(windows)]
 const MAX_H: usize = 540;
 
+#[cfg(windows)]
 fn fit(frame: &crate::video::FrameRows) -> ColorImage {
     crate::video::fit_within(frame, MAX_W, MAX_H)
 }

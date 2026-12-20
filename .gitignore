@@ -5,6 +5,8 @@
 /.local
 **/*.rs.bk
 *.log
+/result
+/result-*
 
 # Kept on the building PC: the registry's address and its Cloudflare
 # deployment (server/README.md), and wrangler's local state.

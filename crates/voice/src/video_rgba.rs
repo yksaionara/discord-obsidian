@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 /// The chroma plane(s) of a 4:2:0 picture.
 pub(crate) enum Chroma<'a> {
     /// NV12: one plane of interleaved U/V pairs (Media Foundation).
+    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
     Interleaved { uv: &'a [u8], stride: usize },
     /// I420: separate U and V planes (OpenH264).
     Planar {

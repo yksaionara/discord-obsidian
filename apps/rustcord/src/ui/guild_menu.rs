@@ -9,7 +9,7 @@ use crate::style::{bold, icon, POPOUT_SHADOW, Theme};
 use discord::model::{channel_kind, permissions, Id};
 use discord::settings_proto::GuildMove;
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea,
+    self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Order, Pos2, Rect, RichText,
     Sense, Stroke, Ui,
 };
 use reqwest::Method;
@@ -791,7 +791,7 @@ impl RustCord {
         let mut channel_patch: Option<(Id, Value)> = None;
         let mut done = false;
         let out = dialog(ctx, &t, "Notification Settings", Some(&name), 560.0, |ui| {
-            ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
+            crate::ui::scroll::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
                 let label = crate::i18n::trf("Mute {name}", &[("name", &name)]);
                 if switch(ui, &t, &label, Some("Muting a server prevents unread indicators and notifications from appearing unless you are mentioned."), muted) {
                     acts.push(if muted { GuildAct::Unmute } else { GuildAct::Mute(-1) });
@@ -1128,7 +1128,7 @@ impl RustCord {
                 ui.label(RichText::new(crate::i18n::tr("There are no active threads.")).color(t.text_muted));
                 return;
             }
-            ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).show(ui, |ui| {
+            crate::ui::scroll::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).show(ui, |ui| {
                 let mut last = String::new();
                 for (parent, id, name, count) in &threads {
                     if *parent != last {

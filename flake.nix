@@ -14,10 +14,10 @@
             libGL
             libxkbcommon
             wayland
-            xorg.libX11
-            xorg.libXcursor
-            xorg.libXi
-            xorg.libXrandr
+            libx11
+            libxcursor
+            libxi
+            libxrandr
             alsa-lib
             openssl
             # Go Live's sound: loaded when a share starts, not linked.
@@ -34,7 +34,8 @@
             doCheck = false;
 
             # bindgenHook: libclang for BoringSSL's bindings (Discord's traffic uses Chrome's TLS).
-            nativeBuildInputs = with pkgs; [ pkg-config cmake nasm rustPlatform.bindgenHook wrapGAppsHook3 ];
+            # btls-sys runs git init and git apply on its bundled BoringSSL tree.
+            nativeBuildInputs = with pkgs; [ pkg-config cmake nasm git rustPlatform.bindgenHook wrapGAppsHook3 ];
             buildInputs = runtimeLibs ++ (with pkgs; [
               glib
               gtk3
@@ -61,7 +62,7 @@
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.system}.default ];
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
           packages = with pkgs; [ cargo rustc rust-analyzer clippy ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
             pkgs.libGL pkgs.libxkbcommon pkgs.wayland

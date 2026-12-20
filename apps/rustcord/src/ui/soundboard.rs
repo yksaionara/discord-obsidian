@@ -13,7 +13,7 @@ use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::model::Id;
 use rencord::plugins::mic_soundboard::{self as mic, Blocked, Facts, Route};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, ScrollArea, Sense, Stroke, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, Sense, Stroke, TextEdit, Ui};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -747,7 +747,7 @@ impl RustCord {
                         });
                         ui.add_space(8.0);
                     }
-                    ScrollArea::vertical().id_salt("soundboard_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    crate::ui::scroll::vertical().id_salt("soundboard_scroll").auto_shrink([false, false]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                         let mut section = |ui: &mut Ui, title: &str, icon_url: Option<String>, glyph: Option<&str>, sounds: Vec<&Sound>| {
                             let sounds: Vec<&Sound> = sounds.into_iter().filter(|s| matches(s) && !hidden(s)).collect();

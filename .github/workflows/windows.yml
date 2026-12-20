@@ -48,9 +48,15 @@ jobs:
 
       - name: Build
         run: cargo build --locked --release -p rustcord
+        env:
+          # The registry behind the Discord Obsidian badge (server/README.md).
+          RUSTCORD_REGISTRY_URL: ${{ secrets.RUSTCORD_REGISTRY_URL }}
 
       - name: Test
-        run: cargo test --locked --workspace
+        run: |
+          cargo test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p egui-winit
 
       - name: Make Discord-Setup.exe
         id: setup

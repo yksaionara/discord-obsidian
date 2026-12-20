@@ -457,7 +457,7 @@ impl RustCord {
                 verify = self.verification_row(ui, t, g);
                 ui.add_space(16.0);
             }
-            egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 320.0).max(200.0)).auto_shrink([false, true]).show(ui, |ui| {
+            crate::ui::scroll::vertical().max_height((ctx.screen_rect().height() - 320.0).max(200.0)).auto_shrink([false, true]).show(ui, |ui| {
                 for (i, f) in form.fields.iter_mut().enumerate() {
                     if f.kind == Kind::Other {
                         continue;

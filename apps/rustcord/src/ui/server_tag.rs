@@ -336,7 +336,7 @@ impl RustCord {
         let profile_visible = self.api_result(&tag_profile(g)).and_then(|r| r.as_ref().ok()).map_or(true, |v| matches!(v["visibility"].as_u64(), Some(1 | 3)));
         let me = self.store.me.as_ref();
         let wearing = me.and_then(|m| m.primary_guild.as_ref().or(m.clan.as_ref())).is_some_and(|pg| pg.identity_guild_id == Some(g) && pg.identity_enabled == Some(true));
-        let my_name = me.map(|u| self.store.members.get(&(g, u.id)).and_then(|m| m.nick.clone()).unwrap_or_else(|| u.display_name().to_string())).unwrap_or_default();
+        let my_name = me.map(|u| self.store.members.get(&(g, u.id)).and_then(|m| m.nick.clone()).unwrap_or_else(|| crate::streamer::name(u).into_owned())).unwrap_or_default();
         let (unlocked, locked) = badge_lists(&gs.guild);
         let adopting = self.api_busy("set_server_tag");
 

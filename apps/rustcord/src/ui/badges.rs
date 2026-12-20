@@ -7,7 +7,7 @@
 use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::model::Id;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Rounding, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Rounding, Sense, Stroke, Ui};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -625,7 +625,7 @@ impl RustCord {
                 let inner = Rect::from_min_max(pos2(right.left() + 24.0, right.top()), pos2(right.right() - 24.0, right.bottom()));
                 let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
                 rui.set_clip_rect(right.shrink(1.0));
-                ScrollArea::vertical().id_salt("badge_details").auto_shrink([false, false]).show(&mut rui, |ui| {
+                crate::ui::scroll::vertical().id_salt("badge_details").auto_shrink([false, false]).show(&mut rui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     ui.add_space(16.0 + 24.0);
                     let row = |ui: &mut Ui, h: f32| ui.allocate_exact_size(vec2(right.width(), h), Sense::hover()).0;

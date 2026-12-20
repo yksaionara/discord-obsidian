@@ -38,6 +38,14 @@ impl RustCord {
         if polled.playing {
             self.sync_detected_game();
         }
+        // Discord's "Automatically enable Streamer Mode if OBS or XSplit are
+        // running": on when one starts, off when the last one quits.
+        if let Some(running) = polled.streamer_tools.filter(|_| self.prefs.streamer_auto) {
+            if self.prefs.streamer_mode != running {
+                self.prefs.streamer_mode = running;
+                self.save_prefs();
+            }
+        }
     }
 
     /// Put the game detected running in your presence, unless "Share my

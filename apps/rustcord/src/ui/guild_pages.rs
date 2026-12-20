@@ -13,7 +13,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
 use discord::model::{channel_kind, permissions, Guild, Id, Role, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, Response,
-    RichText, Rounding, ScrollArea, Sense, Stroke, TextEdit, TopBottomPanel, Ui,
+    RichText, Rounding, Sense, Stroke, TextEdit, TopBottomPanel, Ui,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -969,7 +969,7 @@ fn interested_rows(v: &Value) -> Vec<(User, String)> {
         .flatten()
         .filter_map(|row| {
             let user = User::deserialize(&row["user"]).ok().filter(|u| u.id.0 != 0)?;
-            let name = row["member"]["nick"].as_str().filter(|n| !n.is_empty()).map_or_else(|| user.display_name().to_string(), String::from);
+            let name = row["member"]["nick"].as_str().filter(|n| !n.is_empty()).map_or_else(|| crate::streamer::name(&user).into_owned(), String::from);
             Some((user, name))
         })
         .collect()
@@ -1787,7 +1787,7 @@ impl RustCord {
             let Some(m) = self.guild_pages.members.as_mut() else { return };
             let roles: &[Role] = store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
             CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
-                ScrollArea::vertical().id_salt("gp_members_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                crate::ui::scroll::vertical().id_salt("gp_members_scroll").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(16.0);
                     let full = ui.available_width();
@@ -1903,14 +1903,14 @@ impl RustCord {
                         ui.painter().hline(rr.x_range(), rr.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
                         let cy = r.center().y;
                         // Name: avatar, display name in the role colour, username.
-                        let display = row.nick.clone().unwrap_or_else(|| row.user.display_name().to_string());
+                        let display = row.nick.clone().unwrap_or_else(|| crate::streamer::name(&row.user).into_owned());
                         let av = Rect::from_center_size(pos2(col(0) + 24.0, cy), vec2(32.0, 32.0));
                         paint_avatar(ui, av, Some(row.user.avatar_or_default(64)), &display);
                         let color = roles.iter().filter(|r| r.color != 0 && row.roles.contains(&r.id)).max_by_key(|r| r.position).map(|r| rgb(r.color)).unwrap_or(t.header_primary);
                         let np = ui.painter_at(Rect::from_x_y_ranges((av.right() + 8.0)..=(col(1) - 10.0), r.y_range()));
                         let nr = np.text(pos2(av.right() + 10.0, cy - 8.0), Align2::LEFT_CENTER, &display, bold_font(14.0), color);
                         super::paint_bot_badge(&np, nr.right() + 4.0, cy - 8.0, &row.user, &t);
-                        np.text(pos2(av.right() + 10.0, cy + 10.0), Align2::LEFT_CENTER, &row.user.username, FontId::proportional(12.0), t.text_muted);
+                        np.text(pos2(av.right() + 10.0, cy + 10.0), Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(12.0), t.text_muted);
                         // Member since / joined Discord (full date on hover).
                         let created = DateTime::from_timestamp_millis(row.user.id.timestamp_ms() as i64);
                         for (i, when) in [(1usize, row.joined), (2, created)] {
@@ -2145,7 +2145,7 @@ impl RustCord {
             }
         });
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
-            ScrollArea::vertical().id_salt("gp_shop_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::scroll::vertical().id_salt("gp_shop_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let full = ui.available_width();
                 let w = (full - 48.0).min(920.0);
@@ -2532,13 +2532,13 @@ impl RustCord {
                                     ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("No one's interested in this event yet."), bold_font(16.0), t.header_primary);
                                 }
                                 Some(Ok(list)) => {
-                                    ScrollArea::vertical().id_salt("event_interested").max_height(260.0).min_scrolled_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                                    crate::ui::scroll::vertical().id_salt("event_interested").max_height(260.0).min_scrolled_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
                                         ui.spacing_mut().item_spacing.y = 0.0;
                                         for (u, name) in list {
                                             let (r, _) = ui.allocate_exact_size(vec2(iw, 48.0), Sense::hover());
                                             paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(32.0, 32.0)), Some(u.avatar_or_default(64)), name);
                                             let g = ui.painter().text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, name, bold_font(15.0), t.header_primary);
-                                            ui.painter().text(pos2(g.right() + 6.0, r.center().y), Align2::LEFT_CENTER, &u.username, FontId::proportional(13.0), t.text_muted);
+                                            ui.painter().text(pos2(g.right() + 6.0, r.center().y), Align2::LEFT_CENTER, crate::streamer::username(u), FontId::proportional(13.0), t.text_muted);
                                         }
                                     });
                                 }
@@ -2571,7 +2571,7 @@ impl RustCord {
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
                 // (min_scrolled_height: a popup's list could otherwise only
                 // be as tall as the popup was the frame before.)
-                ScrollArea::vertical().id_salt("events_list").max_height(list_h).min_scrolled_height(list_h.min(480.0)).auto_shrink([false, true]).show(ui, |ui| {
+                crate::ui::scroll::vertical().id_salt("events_list").max_height(list_h).min_scrolled_height(list_h.min(480.0)).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if pop.cards.is_empty() {
                         let (r, _) = ui.allocate_exact_size(vec2(width, 230.0), Sense::hover());

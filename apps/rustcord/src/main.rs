@@ -3,6 +3,7 @@
 mod accounts;
 mod apex;
 mod app;
+mod app_links;
 mod cache;
 mod clipboard;
 mod i18n;
@@ -11,9 +12,12 @@ mod registry;
 mod rgb;
 mod rpc;
 mod rtc_regions;
+mod soundcloud;
 mod saved;
 mod sensitive;
+mod social_watch;
 mod tray;
+mod typing_signal;
 mod voice_call;
 mod voice_message;
 mod camera;
@@ -56,6 +60,7 @@ mod linux;
 mod markdown;
 mod media_copy;
 mod store;
+mod streamer;
 mod style;
 mod svg;
 mod system_fonts;
@@ -124,6 +129,14 @@ fn main() -> eframe::Result<()> {
         && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
         && !autostart::started_minimized()
         && tray::ask_other_to_show()
+    {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if app::single_instance()
+        && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
+        && !autostart::started_minimized()
+        && linux::ask_other_to_show()
     {
         return Ok(());
     }

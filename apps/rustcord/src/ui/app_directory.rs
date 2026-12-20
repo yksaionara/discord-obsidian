@@ -5,7 +5,7 @@
 use crate::app::RustCord;
 use crate::style::{bold, icon, Theme};
 use discord::model::Id;
-use eframe::egui::{self, pos2, vec2, Align, Align2, FontId, Frame, Key, Layout, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Align2, FontId, Frame, Key, Layout, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -106,7 +106,7 @@ impl RustCord {
                         dir.typed_at = now;
                     }
                     ui.add_space(14.0);
-                    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         if dir.sent.is_empty() {
                             match self.api_result(COLLECTIONS) {
                                 Some(Ok(v)) => {
@@ -260,7 +260,7 @@ fn app_page(ui: &mut Ui, t: &Theme, app: &Value, can_add: bool, busy: bool) -> b
         });
     });
     ui.add_space(16.0);
-    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add(egui::Label::new(RichText::new(app["description"].as_str().unwrap_or_default()).size(14.0).color(t.text_normal)).wrap());
         ui.add_space(14.0);
         for (key, label) in [("terms_of_service_url", "Terms of Service"), ("privacy_policy_url", "Privacy Policy")] {

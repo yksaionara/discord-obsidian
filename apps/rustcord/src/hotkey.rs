@@ -1,92 +1,152 @@
-//! Keys read system-wide, also while a game or any other app is in front, as
-//! Discord's keybinds are: Push to Talk's shortcut, and the Toggle Mute and
-//! Toggle Deafen keybinds (a key, or keys held together such as Ctrl+Shift+M).
+//! Keys read system-wide (also while Discord Obsidian isn't the focused window):
+//! Push-to-Talk's shortcut, and the Toggle Mute / Toggle Deafen / Toggle
+//! Screen Share / Toggle Streamer Mode keybinds.
 //! Windows only; elsewhere nothing is ever pressed.
 //!
-//! While any of them is set, a small thread looks at the keys every 8 ms: it
-//! tells the voice engine whether to send, and hands a pressed keybind to the
-//! app (waking it). The key still reaches the app in front, as with Discord.
-//! A keybind without Ctrl, Alt, Shift or the Windows key doesn't fire while
-//! you're typing in Discord Obsidian. With nothing set the thread sleeps.
+//! One small thread looks at the keys (GetAsyncKeyState, which only reads
+//! them: every app still gets them, as with Discord's keybinds). While Push
+//! to Talk is on it looks every 8 ms and tells the voice engine whether to
+//! send; with only a toggle keybind set, every 20 ms. With neither, it is
+//! parked until one is set.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The Push-to-Talk key (a Windows virtual-key code); 0 = voice activity.
 static PTT_KEY: AtomicU32 = AtomicU32::new(0);
-static WATCHER: Once = Once::new();
+/// Held while the input mode changes, and while the key thread tells the
+/// voice engine to send or not: so a send can't land after the switch back
+/// to voice activity.
+static PTT_MODE: Mutex<()> = Mutex::new(());
+/// The key thread, once started (`None` if it couldn't start).
+static WATCHER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
 
-/// What a keybind does.
+/// Custom Keybinds' toggles (Discord's TOGGLE_MUTE, TOGGLE_DEAFEN,
+/// TOGGLE_GO_LIVE_STREAMING and TOGGLE_STREAMER_MODE).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    ToggleMute,
-    ToggleDeafen,
+pub enum Toggle {
+    Mute,
+    Deafen,
+    ScreenShare,
+    StreamerMode,
 }
 
-/// The keybinds (each the keys held together), set from Voice & Video's prefs.
-static BINDS: Mutex<Vec<(Action, Vec<u32>)>> = Mutex::new(Vec::new());
-/// Keybinds pressed since the app last looked.
-static PRESSED: Mutex<Vec<Action>> = Mutex::new(Vec::new());
-/// Whether you're typing in Discord Obsidian right now.
-static TYPING: AtomicBool = AtomicBool::new(false);
-/// To wake the app when a keybind is pressed.
+impl Toggle {
+    pub const ALL: [Toggle; 4] = [Toggle::Mute, Toggle::Deafen, Toggle::ScreenShare, Toggle::StreamerMode];
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn bit(self) -> u8 {
+        1 << self.index()
+    }
+}
+
+/// The toggle keybinds, in [`Toggle::ALL`]'s order: the virtual key with the
+/// modifier bits (`overlay::MOD_*`) shifted above it; 0 = not set.
+static TOGGLE_KEYS: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+/// Toggle keybinds pressed since Discord Obsidian's frame last looked ([`Toggle::bit`]s).
+static PRESSED: AtomicU8 = AtomicU8::new(0);
+/// Push to Talk went on (`true`) or off since Discord Obsidian's frame last looked,
+/// in order and when, for Discord's PTT Activate / PTT Deactivate sounds.
+static PTT_EDGES: Mutex<Vec<(bool, Instant)>> = Mutex::new(Vec::new());
+/// An edge older than this when the frame looks is dropped: a window that
+/// drew no frames for a while mustn't play sounds from back then.
+const EDGE_STALE: Duration = Duration::from_millis(300);
+/// Discord Obsidian's window, woken when a toggle keybind is pressed.
 static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
 
-/// The modifier keys (left and right Shift, Ctrl, Alt, and the Windows keys).
-const MODIFIERS: [u32; 8] = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c];
-
-pub fn is_modifier(vk: u32) -> bool {
-    MODIFIERS.contains(&vk)
-}
-
-/// Set the keybinds; an empty list of keys is a keybind not set.
-pub fn set_keybinds(binds: &[(Action, &[u32])]) {
-    let list: Vec<(Action, Vec<u32>)> = binds.iter().filter(|(_, keys)| !keys.is_empty()).map(|(a, keys)| (*a, keys.to_vec())).collect();
-    let any = !list.is_empty();
-    if let Ok(mut b) = BINDS.lock() {
-        *b = list;
-    }
-    if any {
-        start_watcher();
-    }
-}
-
-/// Each frame: tells the watcher whether you're typing in Discord Obsidian
-/// (and how to wake the app), and gives the keybinds pressed since the last call.
-pub fn poll(ctx: &eframe::egui::Context, typing: bool) -> Vec<Action> {
+/// Lets a toggle keybind wake Discord Obsidian's window (called once at start).
+pub fn install(ctx: &eframe::egui::Context) {
     let _ = CTX.set(ctx.clone());
-    TYPING.store(typing, Ordering::Relaxed);
-    match PRESSED.lock() {
-        Ok(mut p) if !p.is_empty() => std::mem::take(&mut *p),
-        _ => Vec::new(),
+}
+
+/// Toggle keybinds pressed since the last look.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pressed(u8);
+
+impl Pressed {
+    pub fn any(self) -> bool {
+        self.0 != 0
+    }
+
+    pub fn has(self, which: Toggle) -> bool {
+        self.0 & which.bit() != 0
     }
 }
 
-/// Whether the keybind `keys` is held now: all its keys, and no modifier it
-/// doesn't have (so V doesn't fire on Ctrl+V). A mouse button set on its own
-/// counts with any held: Shift held to run in a game mustn't stop it.
-fn held(keys: &[u32]) -> bool {
-    !keys.is_empty()
-        && keys.iter().all(|k| pressed(*k))
-        && (matches!(keys, [k] if is_mouse_button(*k)) || MODIFIERS.iter().all(|m| keys.contains(m) || !pressed(*m)))
+/// The toggle keybinds pressed since the last call.
+pub fn take_toggles() -> Pressed {
+    Pressed(PRESSED.swap(0, Ordering::AcqRel))
 }
 
-/// The keys held together for a keybind being recorded: once a key that isn't
-/// a modifier goes down, the modifiers held with it and that key. None until then.
-pub fn combo_pressed() -> Option<Vec<u32>> {
-    let key = (4..=254u32).filter(|vk| !matches!(vk, 7 | 0x10..=0x12) && !is_modifier(*vk)).find(|vk| pressed(*vk))?;
-    let mut keys: Vec<u32> = MODIFIERS.iter().copied().filter(|m| pressed(*m)).collect();
-    keys.push(key);
-    Some(keys)
+/// Push to Talk's changes since the last call, in order: `true` it went
+/// on, `false` off (only recent ones).
+pub fn take_push_to_talk_changes() -> Vec<bool> {
+    let edges = std::mem::take(&mut *PTT_EDGES.lock().unwrap_or_else(|e| e.into_inner()));
+    edges.into_iter().filter(|(_, at)| at.elapsed() < EDGE_STALE).map(|(on, _)| on).collect()
 }
 
-/// What to call a keybind ("CTRL + SHIFT + M").
-pub fn combo_name(keys: &[u32]) -> String {
-    keys.iter().map(|k| name(*k)).collect::<Vec<_>>().join(" + ")
+fn push_edge(on: bool) {
+    let mut edges = PTT_EDGES.lock().unwrap_or_else(|e| e.into_inner());
+    // (Only the last few: nobody looked for a while.)
+    if edges.len() >= 8 {
+        edges.remove(0);
+    }
+    edges.push((on, Instant::now()));
+    drop(edges);
+    if let Some(ctx) = CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
+/// System → Custom Keybinds: the toggle shortcuts, in [`Toggle::ALL`]'s
+/// order, as (virtual key, `overlay::MOD_*` modifier bits); `None` for one
+/// not set. Cheap when nothing changed (it's called with every settings change).
+#[cfg(windows)]
+pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
+    let pack = |combo: Option<(u32, u32)>| combo.map_or(0, |(key, mods)| (key & 0xffff) | mods << 16);
+    let mut changed = false;
+    for (slot, combo) in TOGGLE_KEYS.iter().zip(keys) {
+        changed |= slot.swap(pack(combo), Ordering::AcqRel) != pack(combo);
+    }
+    if changed && keys.iter().any(Option::is_some) {
+        wake_watcher();
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_toggle_keys(_: [Option<(u32, u32)>; 4]) {}
+
+/// The toggle keybinds as (which, (key, modifiers)) while set.
+fn toggle_keys() -> [(Toggle, Option<(u32, u32)>); 4] {
+    let unpack = |which: Toggle| {
+        let v = TOGGLE_KEYS[which.index()].load(Ordering::Acquire);
+        (v != 0).then_some((v & 0xffff, v >> 16))
+    };
+    Toggle::ALL.map(|which| (which, unpack(which)))
+}
+
+/// The modifiers held right now, as `overlay::MOD_*` bits (Alt, Ctrl, Shift).
+#[cfg(windows)]
+fn held_modifiers() -> u32 {
+    use crate::overlay::{MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+    [(0x12, MOD_ALT), (0x11, MOD_CONTROL), (0x10, MOD_SHIFT)].into_iter().filter(|(vk, _)| pressed(*vk)).fold(0, |m, (_, bit)| m | bit)
+}
+
+#[cfg(not(windows))]
+fn held_modifiers() -> u32 {
+    0
 }
 
 /// How long you keep sending after letting go (Discord's default release delay).
 const RELEASE_MS: u64 = 20;
+/// How often the keys are looked at: with Push to Talk on, and with only a
+/// toggle keybind set (a key press lasts far longer).
+const PTT_POLL: Duration = Duration::from_millis(8);
+const TOGGLE_POLL: Duration = Duration::from_millis(20);
 
 #[cfg(windows)]
 pub fn pressed(vk: u32) -> bool {
@@ -117,6 +177,26 @@ const MOUSE_BUTTONS: [u32; 3] = [MIDDLE_BUTTON, 5, 6];
 
 fn is_mouse_button(vk: u32) -> bool {
     MOUSE_BUTTONS.contains(&vk)
+}
+
+/// A Toggle Mute / Toggle Deafen shortcut being pressed right now (for
+/// recording it), as (key, modifiers): what the overlay's lock shortcut
+/// takes ([`crate::overlay::combo_pressed`]: a key with Shift, Ctrl or Alt,
+/// or an F key), or a middle or side mouse button, which may be one on its
+/// own: it types nothing.
+#[cfg(windows)]
+pub fn toggle_combo_pressed() -> Option<(u32, u32)> {
+    match MOUSE_BUTTONS.into_iter().find(|vk| pressed(*vk)) {
+        Some(button) => Some((button, held_modifiers())),
+        None => crate::overlay::combo_pressed(),
+    }
+}
+
+/// Whether a press of one toggle shortcut would also set off the other: the
+/// same key with the same modifiers, or the same mouse button when either is
+/// set on its own (which counts with any modifiers held).
+pub fn combos_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0 == b.0 && (a.1 == b.1 || (is_mouse_button(a.0) && (a.1 == 0 || b.1 == 0)))
 }
 
 /// Whether `vk` is the Push-to-Talk key right now.
@@ -164,8 +244,6 @@ pub fn name(vk: u32) -> String {
         0xa3 => "Right Ctrl".into(),
         0xa4 => "Left Alt".into(),
         0xa5 => "Right Alt".into(),
-        0x5b => "Left Win".into(),
-        0x5c => "Right Win".into(),
         0xba => ";".into(),
         0xbb => "=".into(),
         0xbc => ",".into(),
@@ -181,93 +259,162 @@ pub fn name(vk: u32) -> String {
     }
 }
 
-/// Held while the Push-to-Talk mode or key state is handed to the voice
-/// engine, so a change of mode and the watcher's "held"/"let go" can't
-/// overtake each other: a watcher's late "let go" landing after Push to Talk
-/// was turned off kept calls silent for good (the mic test still worked).
-static PTT_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// Voice & Video → Input Mode: `Some(key)` sends your microphone only while
-/// that key is held; `None` goes back to voice activity. (Elsewhere than on
-/// Windows no key is ever seen held, so it stays voice activity there.)
+/// that key is held; `None` goes back to voice activity.
 pub fn set_push_to_talk(key: Option<u32>) {
     let key = key.filter(|k| *k != 0 && cfg!(windows));
-    let _write = PTT_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _mode = PTT_MODE.lock().unwrap_or_else(|e| e.into_inner());
     let before = PTT_KEY.swap(key.unwrap_or(0), Ordering::AcqRel);
     if key.is_none() {
         voice::set_push_to_talk(None);
         return;
     }
     // (Called again with the same key, e.g. while a volume slider moves: a
-    // held key must stay held.)
+    // held key must stay held, and the thread is already looking.)
     if before == 0 {
         voice::set_push_to_talk(Some(false));
+        wake_watcher();
     }
-    drop(_write);
-    start_watcher();
 }
 
-/// The thread that looks at the keys (once; it sleeps while nothing is set).
-fn start_watcher() {
-    WATCHER.call_once(|| {
-        let _ = std::thread::Builder::new().name("obsidian-hotkeys".into()).spawn(|| {
-            let mut released_at: Option<std::time::Instant> = None;
-            let mut sending = false;
-            // Which keybinds were held at the last look, to fire once per press.
-            let mut down: Vec<Action> = Vec::new();
-            loop {
-                let vk = PTT_KEY.load(Ordering::Acquire);
-                let binds = BINDS.lock().map(|b| b.clone()).unwrap_or_default();
-                if vk == 0 && binds.is_empty() {
-                    sending = false;
-                    down.clear();
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    continue;
-                }
-                if vk != 0 {
-                    let want = if pressed(vk) {
-                        released_at = None;
-                        true
-                    } else {
-                        let since = *released_at.get_or_insert_with(std::time::Instant::now);
-                        sending && since.elapsed() < std::time::Duration::from_millis(RELEASE_MS)
-                    };
-                    if want != sending {
-                        sending = want;
-                        // Only while that key is still Push to Talk's: the mode may
-                        // have changed while the key was looked at.
-                        let _write = PTT_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if PTT_KEY.load(Ordering::Acquire) == vk {
-                            voice::set_push_to_talk(Some(sending));
-                        }
-                    }
-                } else {
-                    sending = false;
-                }
-                let typing = TYPING.load(Ordering::Relaxed);
-                let mut fired = false;
-                for (action, keys) in &binds {
-                    let now = held(keys);
-                    let was = down.contains(action);
-                    if now && !was {
-                        down.push(*action);
-                        if !(typing && !keys.iter().any(|k| is_modifier(*k))) {
-                            if let Ok(mut p) = PRESSED.lock() {
-                                p.push(*action);
-                            }
-                            fired = true;
-                        }
-                    } else if !now && was {
-                        down.retain(|a| a != action);
-                    }
-                }
-                if fired {
-                    if let Some(ctx) = CTX.get() {
-                        ctx.request_repaint();
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(8));
-            }
-        });
+/// Starts the key thread the first time; wakes it if it is parked.
+fn wake_watcher() {
+    let watcher = WATCHER.get_or_init(|| match std::thread::Builder::new().name("obsidian-keys".into()).spawn(watch) {
+        Ok(handle) => Some(handle.thread().clone()),
+        Err(e) => {
+            log::warn!("keys: couldn't start: {e}");
+            None
+        }
     });
+    if let Some(thread) = watcher {
+        thread.unpark();
+    }
+}
+
+/// The key thread: Push to Talk's key held or not, and toggle keybinds
+/// pressed. A toggle counts once per press, when its key goes down while
+/// exactly its modifiers are held (holding it doesn't repeat).
+fn watch() {
+    let mut released_at: Option<Instant> = None;
+    let mut sending = false;
+    // Toggle keys that were down at the last look ([`Toggle::bit`]s), and
+    // the shortcuts they were looked at with.
+    let mut down = 0u8;
+    let mut seen = [None; 4];
+    loop {
+        let ptt = PTT_KEY.load(Ordering::Acquire);
+        let toggles = toggle_keys();
+        // A shortcut just set (or changed) counts only once its key has been
+        // let go: recording it ends while the key is still held.
+        for (which, combo) in toggles {
+            if seen[which.index()] != combo {
+                seen[which.index()] = combo;
+                down |= which.bit();
+            }
+        }
+        if ptt == 0 && sending {
+            // Push to Talk switched off while its key was held.
+            sending = false;
+            push_edge(false);
+        }
+        if ptt == 0 && toggles.iter().all(|(_, combo)| combo.is_none()) {
+            (released_at, down) = (None, 0);
+            // (Unparked by set_push_to_talk / set_toggle_keys; a wake-up with
+            // nothing set just parks again.)
+            std::thread::park();
+            continue;
+        }
+        if ptt != 0 {
+            let want = if pressed(ptt) {
+                released_at = None;
+                true
+            } else {
+                let since = *released_at.get_or_insert_with(Instant::now);
+                sending && since.elapsed() < Duration::from_millis(RELEASE_MS)
+            };
+            if want != sending {
+                // (Checked again under the lock: the mode may have changed
+                // while Discord Obsidian looked.)
+                let _mode = PTT_MODE.lock().unwrap_or_else(|e| e.into_inner());
+                if PTT_KEY.load(Ordering::Acquire) != 0 {
+                    sending = want;
+                    voice::set_push_to_talk(Some(sending));
+                    push_edge(sending);
+                }
+            }
+        }
+        let hit = toggle_hits(&toggles, &mut down, pressed, held_modifiers);
+        if hit != 0 {
+            PRESSED.fetch_or(hit, Ordering::AcqRel);
+            if let Some(ctx) = CTX.get() {
+                ctx.request_repaint();
+            }
+        }
+        std::thread::sleep(if ptt != 0 { PTT_POLL } else { TOGGLE_POLL });
+    }
+}
+
+/// One look at the toggle keybinds: the ones ([`Toggle::bit`]s) whose key
+/// went down since the last look while exactly their modifiers are held (a
+/// mouse button set on its own counts with any: Shift held to run in a
+/// game mustn't stop it). `down` keeps which of their keys are down between
+/// looks.
+fn toggle_hits(toggles: &[(Toggle, Option<(u32, u32)>)], down: &mut u8, key_down: impl Fn(u32) -> bool, modifiers: impl Fn() -> u32) -> u8 {
+    let mut hit = 0;
+    for &(which, combo) in toggles {
+        match combo {
+            Some((key, mods)) if key_down(key) => {
+                let held = |m: u32| m == mods || (mods == 0 && is_mouse_button(key));
+                if *down & which.bit() == 0 && held(modifiers()) {
+                    hit |= which.bit();
+                }
+                *down |= which.bit();
+            }
+            _ => *down &= !which.bit(),
+        }
+    }
+    hit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_toggle_counts_once_per_press_and_only_with_its_modifiers() {
+        // Toggle Mute on Shift+M (0x4d), Toggle Deafen not set.
+        let keys = [(Toggle::Mute, Some((0x4d, 4))), (Toggle::Deafen, None)];
+        let mut down = 0;
+        let look = |down: &mut u8, m: bool, mods: u32| toggle_hits(&keys, down, |vk| m && vk == 0x4d, || mods);
+        assert_eq!(look(&mut down, true, 4), Toggle::Mute.bit());
+        // Held down: no repeat.
+        assert_eq!(look(&mut down, true, 4), 0);
+        assert_eq!(look(&mut down, false, 4), 0);
+        // M alone, or with Ctrl too, is just typing.
+        assert_eq!(look(&mut down, true, 0), 0);
+        assert_eq!(look(&mut down, false, 0), 0);
+        assert_eq!(look(&mut down, true, 4 | 2), 0);
+        // Shift pressed after M went down doesn't count either.
+        assert_eq!(look(&mut down, true, 4), 0);
+        assert_eq!(look(&mut down, false, 0), 0);
+        assert_eq!(look(&mut down, true, 4), Toggle::Mute.bit());
+    }
+
+    #[test]
+    fn a_mouse_button_on_its_own_toggles_with_any_modifier_held() {
+        // Toggle Mute on Mouse 4, Toggle Deafen on Ctrl + Mouse 5.
+        let keys = [(Toggle::Mute, Some((5, 0))), (Toggle::Deafen, Some((6, 2)))];
+        let mut down = 0;
+        let look = |down: &mut u8, button: u32, mods: u32| toggle_hits(&keys, down, |vk| vk == button, || mods);
+        assert_eq!(look(&mut down, 5, 0), Toggle::Mute.bit());
+        assert_eq!(look(&mut down, 0, 0), 0);
+        // Shift held (running in a game): still toggles.
+        assert_eq!(look(&mut down, 5, 4), Toggle::Mute.bit());
+        assert_eq!(look(&mut down, 0, 0), 0);
+        // A combination with a mouse button still wants its modifiers.
+        assert_eq!(look(&mut down, 6, 0), 0);
+        assert_eq!(look(&mut down, 0, 0), 0);
+        assert_eq!(look(&mut down, 6, 2), Toggle::Deafen.bit());
+        assert!(is_mouse_button(5) && is_mouse_button(MIDDLE_BUTTON) && !is_mouse_button(0x4d));
+    }
 }

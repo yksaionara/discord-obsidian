@@ -1,0 +1,24 @@
+[package]
+name = "nowplaying-mac-helper"
+description = "What macOS's Now Playing shows, read for RustCord by Apple's own perl (see src/lib.rs)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# A library /usr/bin/perl loads, not one Rust links: RustCord.app carries it in
+# Contents/Frameworks. Off macOS it holds only the line format, for its tests.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The cover in each line, at the version RustCord uses.
+base64 = "0.22"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The calls into MediaRemote and Foundation, at the versions RustCord uses.
+block2 = "0.6.2"
+libc = "0.2"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSNotification", "NSOperation", "NSString"] }

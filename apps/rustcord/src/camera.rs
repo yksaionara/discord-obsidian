@@ -379,7 +379,7 @@ impl RustCord {
         let name = self
             .store
             .nick_in(gid, self.current_channel, user)
-            .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| u.display_name().to_string()))
+            .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_default();
         let g = p.layout_no_wrap(name, crate::style::bold_font(12.5), Color32::WHITE);
         let label = egui::Rect::from_min_size(egui::pos2(stage.left() + 8.0, stage.bottom() - 30.0), vec2(g.size().x + 16.0, 22.0));

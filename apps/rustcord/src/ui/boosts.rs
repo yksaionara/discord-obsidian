@@ -20,7 +20,7 @@ use chrono::{DateTime, Local};
 use discord::model::{permissions, Guild, Id, User};
 use eframe::egui::{
     self, load::Bytes, pos2, text::LayoutJob, vec2, Align2, CentralPanel, Color32, FontId, Frame, Galley, Pos2, Rect, Rounding,
-    ScrollArea, Sense, Shadow, SidePanel, Stroke, TextFormat, TopBottomPanel, Ui,
+    Sense, Shadow, SidePanel, Stroke, TextFormat, TopBottomPanel, Ui,
 };
 use reqwest::Method;
 use serde_json::Value;
@@ -119,6 +119,15 @@ const ICONS: &[(&str, &[(bool, &str)])] = &[
     ("error", &[(true, "M12 23a11 11 0 1 0 0-22 11 11 0 0 0 0 22Zm1.44-15.94L13.06 14a1.06 1.06 0 0 1-2.12 0l-.38-6.94a1 1 0 0 1 1-1.06h.88a1 1 0 0 1 1 1.06Zm-.19 10.69a1.25 1.25 0 1 1-2.5 0 1.25 1.25 0 0 1 2.5 0Z")]),
     ("play", &[(false, "M9.25 3.35C7.87 2.45 6 3.38 6 4.96v14.08c0 1.58 1.87 2.5 3.25 1.61l10.85-7.04a1.9 1.9 0 0 0 0-3.22L9.25 3.35Z")]),
     ("close", &[(false, "M19.3 20.7a1 1 0 0 0 1.4-1.4L13.42 12l7.3-7.3a1 1 0 0 0-1.42-1.4L12 10.58l-7.3-7.3a1 1 0 0 0-1.4 1.42L10.58 12l-7.3 7.3a1 1 0 1 0 1.42 1.4L12 13.42l7.3 7.3Z")]),
+    // (These two are Server Settings → Roles' role icon and gradient colours.)
+    (
+        "image-plus",
+        &[
+            (false, "M2 5a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v8.67c0 .12-.34.17-.39.06A2.87 2.87 0 0 0 19 12a3 3 0 0 0-2.7 1.7c-.1.18-.36.22-.48.06l-.47-.63a2 2 0 0 0-3.2 0L9.93 16.1l-.5-.64a1.5 1.5 0 0 0-2.35 0l-1.86 2.32A.75.75 0 0 0 5.81 19h5.69c.28 0 .5.23.54.5.17.95.81 1.68 1.69 2.11.11.06.06.39-.06.39H5a3 3 0 0 1-3-3V5Zm8.2.98c.23-.91-.88-1.55-1.55-.9a.93.93 0 0 1-1.3 0c-.67-.65-1.78-.01-1.55.9a.93.93 0 0 1-.65 1.12c-.9.26-.9 1.54 0 1.8.48.14.77.63.65 1.12-.23.91.88 1.55 1.55.9a.93.93 0 0 1 1.3 0c.67.65 1.78.01 1.55-.9a.93.93 0 0 1 .65-1.12c.9-.26.9-1.54 0-1.8a.93.93 0 0 1-.65-1.12Z"),
+            (false, "M19 14a1 1 0 0 1 1 1v3h3a1 1 0 0 1 0 2h-3v3a1 1 0 0 1-2 0v-3h-3a1 1 0 1 1 0-2h3v-3a1 1 0 0 1 1-1Z"),
+        ],
+    ),
+    ("eyedropper", &[(false, "m15.93 3.04-1.82 1.83-.58-.58a2.74 2.74 0 0 0-3.87 0l-.78.78a.69.69 0 0 0 0 .97l9.08 9.08c.27.27.7.27.97 0l.78-.78a2.74 2.74 0 0 0 0-3.87l-.58-.58 1.83-1.82a3.55 3.55 0 0 0-5.03-5.03ZM9.58 9.85a.91.91 0 0 1 1.29 0l3.28 3.28c.35.36.35.94 0 1.3l-4.42 4.4a4.57 4.57 0 0 1-2.47 1.28 1.5 1.5 0 0 0-1 .75 2.28 2.28 0 1 1-3.12-3.12c.37-.22.68-.58.75-1 .16-.93.6-1.8 1.28-2.47l4.4-4.42Z")]),
 ];
 
 /// The icon `name` as a white SVG (tinted when drawn, so one texture serves
@@ -149,7 +158,7 @@ fn icon_source(name: &str) -> Option<egui::ImageSource<'static>> {
 }
 
 /// Paint icon `name` in a `size` px box whose top-left is `at`.
-fn paint_icon(ui: &Ui, name: &str, at: Pos2, size: f32, color: Color32) {
+pub(super) fn paint_icon(ui: &Ui, name: &str, at: Pos2, size: f32, color: Color32) {
     if let Some(src) = icon_source(name) {
         egui::Image::new(src).tint(color).show_loading_spinner(false).paint_at(ui, Rect::from_min_size(at, vec2(size, size)));
     }
@@ -1091,7 +1100,7 @@ impl RustCord {
         let store = &self.store;
         let name_of = |u: &User| -> (String, Color32) {
             let m = store.members.get(&(gid, u.id));
-            let name = m.and_then(|m| m.nick.clone()).unwrap_or_else(|| u.username.clone());
+            let name = m.and_then(|m| m.nick.clone()).unwrap_or_else(|| crate::streamer::username(u).into_owned());
             let color = m.and_then(|m| store.role_color(Some(gid), &m.roles)).map(rgb).unwrap_or(t.text_normal);
             (name, color)
         };
@@ -1272,7 +1281,7 @@ impl RustCord {
             }
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list));
             lui.set_clip_rect(list.intersect(ui.clip_rect()));
-            ScrollArea::vertical().id_salt(("gp_boost_activity", gid.0)).auto_shrink([false, false]).show(&mut lui, |ui| {
+            crate::ui::scroll::vertical().id_salt(("gp_boost_activity", gid.0)).auto_shrink([false, false]).show(&mut lui, |ui| {
                 let n = data.activity.len();
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), n as f32 * 28.0 - 8.0 + 16.0), Sense::hover());
                 let clip = ui.clip_rect();
@@ -1326,7 +1335,7 @@ impl RustCord {
         CentralPanel::default().frame(Frame::none()).show_inside(ui, |ui| {
             let area = ui.max_rect();
             surface(ui, &t, area, 0.0, t.bg_primary, depth(&t, Depth::Lowest));
-            ScrollArea::vertical().id_salt(("gp_boosts_scroll", gid.0)).auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::scroll::vertical().id_salt(("gp_boosts_scroll", gid.0)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // Discord keeps an 8 px scrollbar gutter; sections are 1200 px at most.
                 let full = (ui.available_width() - 8.0).max(0.0);

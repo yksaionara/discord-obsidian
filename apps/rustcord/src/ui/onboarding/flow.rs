@@ -856,7 +856,7 @@ impl RustCord {
         let view = Rect::from_min_max(boxr.min, pos2(boxr.right(), nav.top()));
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(view).layout(egui::Layout::top_down(Align::Min)));
         inner.set_clip_rect(view.intersect(ui.clip_rect()));
-        egui::ScrollArea::vertical().id_salt(("onboarding-question", g, p.id)).auto_shrink([false, false]).show(&mut inner, |ui| {
+        crate::ui::scroll::vertical().id_salt(("onboarding-question", g, p.id)).auto_shrink([false, false]).show(&mut inner, |ui| {
             egui::Frame::none().inner_margin(prompt_margin(ui)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let w = ui.available_width();
@@ -919,7 +919,7 @@ impl RustCord {
         inner.set_clip_rect(view.intersect(ui.clip_rect()));
         let message = Message { guild_id: Some(g), ..Default::default() };
         // (A new version of the rules starts at the top again.)
-        egui::ScrollArea::vertical().id_salt(("onboarding-rules", g, &rules.version)).auto_shrink([false, false]).show(&mut inner, |ui| {
+        crate::ui::scroll::vertical().id_salt(("onboarding-rules", g, &rules.version)).auto_shrink([false, false]).show(&mut inner, |ui| {
             egui::Frame::none().inner_margin(prompt_margin(ui)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let w = ui.available_width();

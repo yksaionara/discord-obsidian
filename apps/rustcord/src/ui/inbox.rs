@@ -23,7 +23,7 @@ use crate::store::{ChannelRow, Store};
 use crate::style::{bold, bold_font, icon, icon_font, overlay, Theme};
 use chrono::{DateTime, Local, Utc};
 use discord::model::{channel_kind, Id, Message};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Frame, Key, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Frame, Key, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, TextEdit, Ui};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -802,7 +802,7 @@ impl RustCord {
                         }
                     }
                     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
-                    let out = ScrollArea::vertical().id_salt(("inbox_scroll", tab_index(tab))).max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
+                    let out = crate::ui::scroll::vertical().id_salt(("inbox_scroll", tab_index(tab))).max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
                         Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 16.0, bottom: 0.0 }).show(ui, |ui| {
                             ui.set_width(528.0);
                             match tab {
@@ -1488,7 +1488,7 @@ impl RustCord {
                 if start {
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
                     let p = ui.painter_at(row);
-                    let name = p.text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, self.author_name(m), crate::style::medium(16.0), self.name_color(m));
+                    let name = super::role_style::paint_text(&p, pos2(row.left(), row.center().y), Align2::LEFT_CENTER, self.author_name(m), crate::style::medium(16.0), self.name_color(m), self.name_gradient(m), false);
                     p.text(pos2(name.right() + 4.0, row.center().y + 1.0), Align2::LEFT_CENTER, format_timestamp(&m.timestamp), crate::style::medium(12.0), t.text_muted);
                 }
                 if !m.content.is_empty() {

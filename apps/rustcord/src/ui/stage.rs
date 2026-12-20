@@ -429,7 +429,7 @@ impl RustCord {
                 p.circle_filled(badge.center(), 11.0, t.accent);
                 egui::Image::new(hand.clone()).fit_to_exact_size(vec2(14.0, 14.0)).paint_at(ui, Rect::from_center_size(badge.center(), vec2(14.0, 14.0)));
             }
-            let name = self.store.nick_in(gid, Some(channel), *uid).or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_default();
+            let name = self.store.nick_in(gid, Some(channel), *uid).or_else(|| user.as_ref().map(|u| crate::streamer::name(u).into_owned())).unwrap_or_default();
             let g = p.layout(name, FontId::proportional(13.0), t.text_normal, CELL - 8.0);
             let g_w = g.size().x;
             p.galley(pos2(cell.center().x - g_w / 2.0, av.bottom() + 6.0), g, t.text_normal);

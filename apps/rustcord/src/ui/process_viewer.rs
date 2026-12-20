@@ -269,12 +269,19 @@ impl RustCord {
         }
         ui.ctx().request_repaint_after(SAMPLE_EVERY);
         let web = self.web_purposes();
-        let pv = &self.process_viewer;
 
         ui.label(RichText::new(crate::i18n::tr("Process Viewer")).font(bold_font(20.0)).color(t.header_primary));
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(crate::i18n::tr("What Discord Obsidian is using right now: its own process and any helpers it has started. Updated every second while this page is open.")).size(14.0).color(t.text_muted)).wrap());
         ui.add_space(16.0);
+        let desc = "Turns off extras so Discord Obsidian asks less of your PC: nothing animates, animated emoji stay still, stickers move only when you point at them, and Spotify links show a plain card until you press play. Your Discord settings stay as they are.";
+        if let Some(on) = super::settings::toggle_row(ui, t, "High Performance Mode", desc, self.prefs.high_performance) {
+            self.prefs.high_performance = on;
+            self.save_prefs();
+            self.apply_discord_settings();
+        }
+        ui.add_space(16.0);
+        let pv = &self.process_viewer;
 
         let total_memory: u64 = pv.processes.iter().map(memory).sum();
         let total_in_ram: u64 = pv.processes.iter().map(|p| p.working_set).sum();

@@ -315,7 +315,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Discord markdown: bold, italics, underline, strike, spoilers, quotes, lists, headings, subtext,
   masked links, mentions, custom emoji, `<t:…>` timestamps, and code blocks highlighted in
   Discord's colours (Rust, JS/TS, Python, the C family, Lua, shell, SQL, JSON/YAML/TOML, CSS, diff, HTML)
-- Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments
+- Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments;
+  Spotify links drawn as Spotify's player, which only loads when you press play
 - Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers
 - Uploads by button, drag and drop or paste (screenshots, copied pictures and files); pasted text
   too long for one message goes as message.txt
@@ -327,6 +328,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
   messages (Tab in the message box) and Discord's shortcuts (Ctrl + / lists them)
 - The star on any picture, GIF or video in a message keeps it in your favourite GIFs
 - Forum channels, threads and the Threads list
+- Slash commands as in Discord: each app's commands as you type `/`, options as pills with member,
+  role and channel pickers, a bot's own suggestions, and Discord's checks before sending
 
 </details>
 
@@ -334,7 +337,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 <summary><b>🏠 Servers, DMs and friends</b></summary>
 
 - Servers with folders, categories and per-channel permission checks, so hidden channels stay hidden
-- Favorites, Stage channels, Discover, Events, Server and Channel Settings, Mod View, onboarding,
+- Favorites, Stage channels, Discover, Events, Server and Channel Settings (with Discord's Server
+  Profile page: traits, games and the server's card as it will look), Mod View, onboarding,
   membership applications, and apps: the App Directory and apps' commands in message and user menus
 - Several accounts: Switch Accounts in the account menu
 - DMs and group DMs, unread state and mention badges synced with Discord
@@ -373,8 +377,9 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Leave the call's view while watching and the stream keeps playing in a small popout you can
   move; click it to go back to the call
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
-- Push to Talk, and Toggle Mute / Toggle Deafen keybinds that work in any app, also on Mouse 4,
-  Mouse 5 or the middle button; an in-game voice overlay (both Windows)
+- Push to Talk (with Discord's sounds), and Toggle Mute / Toggle Deafen / Toggle Screen Share /
+  Toggle Streamer Mode keybinds that work in any app, also on Mouse 4, Mouse 5 or the middle
+  button; an in-game voice overlay (both Windows)
 - End-to-end encrypted calls (Discord's DAVE protocol)
 
 </details>
@@ -383,7 +388,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 <summary><b>👤 Profiles and presence</b></summary>
 
 - Profile cards and full profiles: banners, badges, pronouns, bios, roles, mutual friends and servers, connections
-- Names in role colours, role icons, server tags, avatar decorations, nameplates
+- Names in role colours (gradient and holographic ones too), role icons, server tags, avatar
+  decorations, nameplates
 - Statuses, custom statuses and activities; set your own from the account menu
 - Your activity as in Discord's desktop app: the game you're playing (found among the running
   programs with Discord's list of detectable games: by program name and, where the list asks,
@@ -394,6 +400,11 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Activity cards as Discord draws them: a game's party ("In a lobby (2 of 16)"), the green
   time it has been going, a game's buttons ("View beatmap"), and its links
 - Spotify: see what friends are playing, a Spotify controller and Listen Along
+- SoundCloud: the song a SoundCloud tab plays shows as your activity, with its cover and a
+  Listen on SoundCloud button, like Spotify's (Windows, Linux and macOS; Settings → Activity
+  Privacy)
+- Streamer Mode as in Discord: names cut to their first letter, personal information hidden,
+  and on by itself while OBS, XSplit and the like run
 - Profile editor for your main and server profiles (Settings → Profiles); Settings → Account →
   Account Standing; Settings → Nitro
 
@@ -411,6 +422,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Discord Obsidian's menus and settings in all 32 of Discord's languages, following your account's
   language (Settings → Language & Time)
 - Vencord and BetterDiscord themes, a themes folder and wallpapers through [Rencord](#rencord)
+- High Performance Mode (Settings → Process Viewer) stops animations and moving pictures, for
+  slower PCs
 
 </details>
 
@@ -442,6 +455,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
 | ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |
 | TypingIndicator | TypingIndicator | Dots after a channel's name while someone types in it; who, in the tooltip. |
+| TypingTweaks | TypingTweaks | Avatars and role colours in the “… is typing…” line above the message box, and who is typing when several people are. |
 | CallTimer | CallTimer | "Connected for 1:02:03" in the Voice Connected panel. |
 | Dock | (none) | The server list magnifies under the pointer like macOS's Dock, in any UI theme (the macOS UI theme has it on already). |
 | WhosWatching | WhosWatching (Equicord) | Who's watching your stream: hover your own row in the voice channel, or see their faces under the Voice Connected panel. |
@@ -456,10 +470,69 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ShowHiddenChannels | ShowHiddenChannels | Channels you can't see stay in the channel list with a lock; opening one shows a lock screen. Only what Discord already sent is used, nothing is fetched. |
 | FakeNitro | FakeNitro | Server emoji and stickers you can't use go out as links to their pictures (animated stickers as a GIF made on your PC; Lottie ones can't be faked), and such links are drawn as the real thing. Every Go Live resolution and frame rate can be picked; Discord still sets the bitrate. Others see links. |
 | CompressToFit | (none) | A file over your upload limit (10 MB without Nitro, more with Nitro or in a boosted server) is compressed on your PC to fit before it is sent, with a Cancel button: still pictures become JPEGs (transparent parts turn white) and, on Windows, videos become MP4s through Windows' own codecs. The file on disk stays as it is. |
+| OpenInApp | OpenInApp | Spotify, Steam and TIDAL links open in their apps when those are installed, each with its own switch. A middle click still opens the browser. |
+| StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
+| ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
+| ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
+| CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
+| CopyFileContents | CopyFileContents | A button on text file previews copies the file's contents (the first 50 KB of a bigger one). |
+| FriendsSince | FriendsSince | When you became friends, in a friend's small profile and beside their DM too. |
+| ImageFilename | ImageFilename | A picture's file name (or its whole address) when you hover over it. |
+| RelationshipNotifier | RelationshipNotifier | A notice when a friend, a friend request, a group or a server is gone, also for what went while RustCord was closed. The list it compares with stays on your PC, beside RustCord's other cached account data. |
+| ReplyTimestamp | ReplyTimestamp | When the message someone replied to was sent, in the line above the reply. |
+| ServerListIndicators | ServerListIndicators | How many friends are online, or how many servers you're in, under Home. |
+| ShowTimeoutDuration | ShowTimeoutDuration | A clock beside the name of someone in a timeout, with how long it still lasts. |
+| VoiceChatDoubleClick | VoiceChatDoubleClick | Voice channels in the channel list are joined with a double click, so a stray click doesn't connect you. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**, which has a search box.
 MessageLogger and ClearURLs start on; the rest start off. A plugin that crashes is turned off
 instead of taking Discord Obsidian down.
+
+#### External WebAssembly plugins
+
+Put a folder containing `manifest.json` and `plugin.wasm` under `plugins/` next to
+`rencord.json`. The original WASM plugin contribution is by ZroIsHere. Open
+**Rencord Plugins → External plugins** and choose **Reload** to rescan. Reload
+turns off all external plugins, as do logout, switching accounts and restarting.
+Discovery reads only manifests. **Enable** shows the module's SHA-256. Compare
+it with a trusted copy before confirming. Confirmation checks the bytes again.
+The running copy stays in memory until disabled or reloaded. Files are never
+watched, unpacked or automatically updated.
+
+**Only enable trusted code.** Plugins can read and rewrite text before sending
+or editing it, including DMs. A plugin can remember private text and insert it
+into a later message. There are no imports, WASI, start functions, host actions,
+incoming events, attachments or account data in the API.
+
+Version 1 uses a manifest such as `{"api_version":1,"id":"example"}`. Use only
+these two fields. IDs are 1–48 lowercase ASCII letters, digits, underscores or
+hyphens. Duplicate IDs are skipped. Plugins run in ID order after built-ins.
+Export one wasm32 memory named `memory` and at least one of `before_send` and
+`before_edit`. Both receive the byte count as i32. Reserve the first 16 KiB of
+memory for raw UTF-8 input at offset zero, without a terminator. Return i64
+zero to leave it alone, or `(offset << 32) | byte_count` for replacement UTF-8.
+For example, this module replaces the first ASCII lowercase a at the start of
+a message with an uppercase A. Compile the WAT to a binary before installing.
+
+```wat
+(module
+  (memory (export "memory") 1)
+  (func (export "before_send") (param $len i32) (result i64)
+    (if (i32.eq (i32.load8_u (i32.const 0)) (i32.const 97))
+      (then (i32.store8 (i32.const 0) (i32.const 65))
+            (return (i64.extend_i32_u (local.get $len)))))
+    (i64.const 0)))
+```
+
+The scan accepts up to 64 directory entries, 64 KiB per manifest and 1 MiB
+per module. Four guests can run, each with 16 MiB linear memory, one table
+of up to 4,096 elements, 128 call levels and 100,000 fuel per call. The host
+applies wasmi strict limits and caps types at 1,024, functions at 2,048, globals
+at 256, exports at 64, data and element segments at 128 each, locals at 16,384
+total and each function body at 64 KiB. Empty inputs and inputs above 16 KiB
+are skipped. Output must fit 16 KiB and 2,000 UTF-16 units and contain
+non-whitespace text. Bad results and traps leave the previous text intact.
+Three failures disable the plugin.
 
 **Themes:** ⚙ → **Themes** takes a Vencord/BetterDiscord theme URL or a local `.css` file, plus
 QuickCSS, and lists the `.css` files in Discord Obsidian's themes folder (Open Themes Folder, Add a Theme
@@ -536,7 +609,17 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
 <details>
 <summary><b>Everything Discord Obsidian connects to</b></summary>
 
-- discord.com and Discord's CDN
+- discord.com and Discord's CDN. The API, gateway and image downloads use proxy
+  environment variables and can use a manual proxy set in Windows or macOS.
+  With no proxy set they connect directly. Automatic proxy scripts and discovery
+  aren't supported by these connections. Windows bypass rules have limited
+  support (no `<local>`), and the API and gateway ignore the macOS bypass list.
+  The login browser uses its own system settings, so its route may differ.
+  Voice sockets and UDP traffic connect directly.
+- Discord's voice latency test, as Discord's desktop app runs it: 1–31 s after RustCord connects
+  and every 6 hours, it asks latency.discord.media for the nearest voice regions and pings the
+  test servers listed there (a few dozen small UDP packets), so calls start in the region that
+  answers fastest. No token or account data goes with it
 - jsDelivr, for the Twemoji images (it sees your IP address and which emoji are drawn)
 - the hosts of images, link previews and media players in messages (YouTube, Spotify, Twitch,
   Tenor and so on), as Discord's own client does, and hCaptcha or Cloudflare Turnstile
@@ -544,6 +627,12 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
 - any theme URL you enter, and the stylesheets (`@import`) and wallpaper a theme names (https only)
 - Spotify's Web API, for the Spotify controller and Listen Along, with the Spotify token
   Discord keeps for your connected account
+- SoundCloud (soundcloud.com and api-v2.soundcloud.com), for the SoundCloud status (on by
+  default; Settings → Activity Privacy), **only while** a SoundCloud tab plays: Discord Obsidian reads
+  the public client ID from SoundCloud's home page, then searches for that tab's song (its
+  title and artist) to find its page and cover. A song is searched for only when its tab's
+  title or address shows it's SoundCloud's, so songs from other sites are never sent. No
+  account data goes with it
 - the Discord Obsidian registry, **only if you turn on** Settings → Data & Privacy → **Show that I use
   Discord Obsidian** (off by default). Discord Obsidian then says hello every few minutes with a SHA-256 of
   your user ID, which is what the Discord Obsidian badge is made from, and asks about the profiles you

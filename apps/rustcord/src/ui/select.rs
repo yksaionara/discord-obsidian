@@ -13,7 +13,7 @@
 
 use crate::style::{icon, Theme};
 use eframe::egui::{
-    self, pos2, vec2, Color32, CursorIcon, FontId, Frame, InnerResponse, Key, Order, Rect, Response, ScrollArea, Sense, Shadow, Stroke,
+    self, pos2, vec2, Color32, CursorIcon, FontId, Frame, InnerResponse, Key, Order, Rect, Response, Sense, Shadow, Stroke,
     Ui, WidgetText,
 };
 use std::sync::Arc;
@@ -169,7 +169,7 @@ impl Select {
                 .show(ui, |ui| {
                     let inner_w = w - 10.0;
                     ui.set_width(inner_w);
-                    ScrollArea::vertical()
+                    crate::ui::scroll::vertical()
                         .max_height(list_height)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {

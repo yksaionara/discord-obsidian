@@ -442,6 +442,9 @@ pub struct Store {
     pub member_lists: HashMap<(Id, String), MemberList>,
     /// Known server members by (guild, user).
     pub members: HashMap<(Id, Id), MemberInfo>,
+    /// When a member's timeout ends (unix seconds), by (guild, user), for
+    /// Rencord's ShowTimeoutDuration. May be over: compare with the time.
+    pub timeouts: HashMap<(Id, Id), i64>,
     /// Members already asked for (op 8), so RustCord doesn't ask twice.
     pub members_requested: HashSet<(Id, Id)>,
     /// Who's in which voice channel: channel → users.
@@ -1652,8 +1655,10 @@ impl Store {
         self.channels.get(&id).map(|c| self.label(c)).unwrap_or_else(|| "unknown".into())
     }
 
+    /// (A DM's people by their names as Streamer Mode leaves them, as in
+    /// Discord's channel names.)
     pub fn channel_label(c: &Channel) -> String {
-        Self::label_with(c, |u| u.display_name())
+        Self::label_with(c, crate::streamer::name)
     }
 
     /// A channel's name as you see it: [`Self::channel_label`], with your
@@ -1661,14 +1666,14 @@ impl Store {
     /// unnamed group (Discord's channel name: the DM list, the chat header,
     /// "Message @…").
     pub fn label<'a>(&'a self, c: &'a Channel) -> String {
-        Self::label_with(c, |u| self.friend_nickname(u.id).unwrap_or_else(|| u.display_name()))
+        Self::label_with(c, |u| self.friend_nickname(u.id).map_or_else(|| crate::streamer::name(u), std::borrow::Cow::Borrowed))
     }
 
-    fn label_with<'a>(c: &'a Channel, name: impl Fn(&'a User) -> &'a str) -> String {
+    fn label_with<'a>(c: &'a Channel, name: impl Fn(&'a User) -> std::borrow::Cow<'a, str>) -> String {
         if let Some(n) = c.name.as_deref().filter(|n| !n.is_empty()) {
             return n.to_string();
         }
-        let names: Vec<&str> = c.recipients.iter().map(name).collect();
+        let names: Vec<std::borrow::Cow<str>> = c.recipients.iter().map(name).collect();
         if names.is_empty() {
             crate::i18n::tr("Unnamed").into()
         } else {
@@ -1697,9 +1702,10 @@ impl Store {
         channel.filter(|c| self.is_dm_channel(*c)).and_then(|_| self.friend_nickname(user)).map(String::from)
     }
 
-    /// [`Self::nick_in`], else their display name (NicknameUtils.getName).
+    /// [`Self::nick_in`], else their display name (NicknameUtils.getName:
+    /// cut short by Streamer Mode when it's only their username).
     pub fn name_in(&self, guild: Option<Id>, channel: Option<Id>, user: &User) -> String {
-        self.nick_in(guild, channel, user.id).unwrap_or_else(|| user.display_name().to_string())
+        self.nick_in(guild, channel, user.id).unwrap_or_else(|| crate::streamer::name(user).into_owned())
     }
 
     pub fn role_name(&self, guild: Option<Id>, role: Id) -> Option<String> {
@@ -2470,7 +2476,29 @@ impl Store {
     /// Remember a member object (`{user, nick, roles}`) from any event.
     pub fn remember_member(&mut self, guild: Id, m: &Value) {
         let Some(uid) = Id::from_value(&m["user"]["id"]).or_else(|| Id::from_value(&m["user_id"])) else { return };
+        self.note_timeout(guild, uid, m);
         self.members.insert((guild, uid), MemberInfo { nick: m["nick"].as_str().map(String::from), roles: ids(&m["roles"]), styles: member_styles(m) });
+    }
+
+    /// A fetched profile's member of `guild`: the newest RustCord has of them
+    /// then (the gateway keeps it current from there).
+    pub fn remember_profile_member(&mut self, guild: Id, user: Id, m: &discord::model::ProfileMember) {
+        self.members.insert((guild, user), MemberInfo { nick: m.nick.clone(), roles: m.roles.clone(), styles: m.display_name_styles.clone() });
+    }
+
+    /// Keep a member object's timeout. One that doesn't mention it changes
+    /// nothing; `null` ends it.
+    fn note_timeout(&mut self, guild: Id, user: Id, m: &Value) {
+        let Some(until) = m.get("communication_disabled_until") else { return };
+        match until.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
+            Some(t) => self.timeouts.insert((guild, user), t.timestamp()),
+            None => self.timeouts.remove(&(guild, user)),
+        };
+    }
+
+    /// Seconds left of `user`'s timeout in `guild` at `now` (unix), if any.
+    pub fn timeout_left(&self, guild: Option<Id>, user: Id, now: i64) -> Option<i64> {
+        self.timeouts.get(&(guild?, user)).map(|until| until - now).filter(|left| *left > 0)
     }
 
     /// The display name style `user` set for `guild`, when they set one.
@@ -3229,9 +3257,21 @@ impl Store {
         g.guild
             .roles
             .iter()
-            .filter(|r| r.color != 0 && roles.contains(&r.id))
+            .filter(|r| r.shown_color() != 0 && roles.contains(&r.id))
             .max_by_key(|r| r.position)
-            .map(|r| crate::ui::custom_color(r.color))
+            .map(|r| crate::ui::custom_color(r.shown_color()))
+    }
+
+    /// The gradient (or holographic) colours of the role that colours the
+    /// name (the one [`Self::role_color`] takes). Discord paints them only
+    /// in servers with Enhanced Role Styles (ENHANCED_ROLE_COLORS); elsewhere
+    /// the name keeps the first colour.
+    pub fn role_gradient(&self, guild: Option<Id>, roles: &[Id]) -> Option<discord::model::RoleColors> {
+        let g = &self.guilds.get(&guild?)?.guild;
+        if !g.has_feature("ENHANCED_ROLE_COLORS") {
+            return None;
+        }
+        g.roles.iter().filter(|r| r.shown_color() != 0 && roles.contains(&r.id)).max_by_key(|r| r.position)?.gradient()
     }
 
     /// Role icon (image or Unicode emoji) of the highest role that has one.
@@ -3278,13 +3318,14 @@ impl Store {
             return;
         }
         let friend_nick = self.is_dm_channel(ch).then(|| self.friend_nickname(user)).flatten();
+        // (Their name as Streamer Mode leaves it, as Discord's typing line does.)
+        let member_user = User::deserialize(&v["member"]["user"]).ok().filter(|u| !u.username.is_empty());
         let name = v["member"]["nick"]
             .as_str()
             .or(friend_nick)
-            .or_else(|| v["member"]["user"]["global_name"].as_str())
-            .or_else(|| v["member"]["user"]["username"].as_str())
             .map(String::from)
-            .or_else(|| self.users.get(&user).map(|u| u.display_name().to_string()))
+            .or_else(|| member_user.as_ref().map(|u| crate::streamer::name(u).into_owned()))
+            .or_else(|| self.users.get(&user).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_else(|| crate::i18n::tr("Someone").into());
         let list = self.typing.entry(ch).or_default();
         list.retain(|t| t.user != user);
@@ -3298,12 +3339,18 @@ impl Store {
     }
 
     pub fn typing_names(&self, channel: Id) -> Vec<String> {
+        self.typing_users(channel).into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Who is typing in `channel` right now: (user, shown name), in the order
+    /// the typing events came.
+    pub fn typing_users(&self, channel: Id) -> Vec<(Id, String)> {
         self.typing
             .get(&channel)
             .map(|l| {
                 l.iter()
                     .filter(|t| t.since.elapsed() < TYPING_TIMEOUT)
-                    .map(|t| t.name.clone())
+                    .map(|t| (t.user, t.name.clone()))
                     .collect()
             })
             .unwrap_or_default()
@@ -3703,6 +3750,33 @@ mod tests {
         store.load_ready(&ready(false));
         assert!(store.joined_threads.is_empty(), "a new READY replaces the old memberships");
         assert_eq!(rows(&store, Id(500)), ["general"]);
+    }
+
+    /// `gateway::parse_ready` keeps guild `threads` for live `READY` and cached
+    /// snapshots so `load_ready` lists joined threads under their channel.
+    #[test]
+    fn threads_from_parsed_ready_stay_listed() {
+        let raw = json!({
+            "user": { "id": "1", "username": "me" },
+            "guilds": [{
+                "id": "500", "properties": { "name": "S" }, "roles": [],
+                "channels": [{ "id": "11", "type": 0, "name": "general", "position": 0 }],
+                "threads": [
+                    {
+                        "id": "20", "type": 11, "name": "active thread", "parent_id": "11",
+                        "thread_metadata": { "archived": false },
+                        "member": { "flags": 1, "muted": false, "join_timestamp": "2026-12-06T05:00:00+00:00" },
+                    },
+                    { "id": "21", "type": 11, "name": "not joined", "parent_id": "11" },
+                ],
+            }],
+        });
+        let parsed = discord::gateway::parse_ready(&raw.to_string()).unwrap();
+        let snapshot = discord::gateway::parse_ready(&parsed.to_string()).unwrap();
+        let mut store = Store::default();
+        store.load_ready(&snapshot);
+        assert!(store.joined_threads.contains(&Id(20)) && !store.joined_threads.contains(&Id(21)));
+        assert_eq!(rows(&store, Id(500)), ["general", "  active thread (last)"]);
     }
 
     /// Your own activities come from your sessions, as in Discord web (no
@@ -4421,5 +4495,22 @@ mod tests {
         }));
         assert_eq!(store.members[&(Id(500), Id(1))].nick.as_deref(), Some("alice"));
         assert_eq!(store.members[&(Id(500), Id(2))].nick.as_deref(), Some("bobby"));
+    }
+
+    /// A timeout comes with any member object, ends with `null` or by itself,
+    /// and one that doesn't mention it changes nothing.
+    #[test]
+    fn a_members_timeout_is_followed() {
+        let mut store = Store::default();
+        let (g, u) = (Id(500), Id(1));
+        store.remember_member(g, &json!({ "user": { "id": "1" }, "roles": [], "communication_disabled_until": "2026-12-19T12:00:00+00:00" }));
+        let end = chrono::DateTime::parse_from_rfc3339("2026-12-19T12:00:00Z").unwrap().timestamp();
+        assert_eq!(store.timeout_left(Some(g), u, end - 90), Some(90));
+        assert_eq!(store.timeout_left(Some(g), u, end), None, "over");
+        assert_eq!(store.timeout_left(None, u, end - 90), None, "no server, no timeout");
+        store.remember_member(g, &json!({ "user": { "id": "1" }, "roles": [] }));
+        assert_eq!(store.timeout_left(Some(g), u, end - 90), Some(90));
+        store.remember_member(g, &json!({ "user": { "id": "1" }, "roles": [], "communication_disabled_until": null }));
+        assert_eq!(store.timeout_left(Some(g), u, end - 90), None);
     }
 }

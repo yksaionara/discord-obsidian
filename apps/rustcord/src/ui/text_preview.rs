@@ -11,7 +11,7 @@ use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::style::{icon, icon_font, Theme};
 use discord::model::{Attachment, Message};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Galley, Order, Pos2, Rect, Rounding, ScrollArea, Sense, Stroke, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Galley, Order, Pos2, Rect, Rounding, Sense, Stroke, TextEdit, Ui};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -205,10 +205,17 @@ fn footer_icon(ui: &mut Ui, t: &Theme, id: egui::Id, at: Pos2, kind: &str, tip: 
     let rect = Rect::from_center_size(at, vec2(18.0, 18.0));
     let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let color = if r.hovered() { t.interactive_hover } else { t.interactive_normal };
-    if kind == "more" {
-        ui.painter().text(at, Align2::CENTER_CENTER, icon::MORE, icon_font(18.0), color);
-    } else {
-        paint_glyph(ui, at, kind, color);
+    let glyph = match kind {
+        "more" => Some((icon::MORE, 18.0)),
+        "copy" => Some((icon::COPY, 16.0)),
+        "check" => Some((icon::CHECK, 16.0)),
+        _ => None,
+    };
+    match glyph {
+        Some((glyph, size)) => {
+            ui.painter().text(at, Align2::CENTER_CENTER, glyph, icon_font(size), color);
+        }
+        None => paint_glyph(ui, at, kind, color),
     }
     r.on_hover_text(tip)
 }
@@ -278,7 +285,7 @@ impl RustCord {
             }
             Some((text, left)) if markdown => {
                 let (head, notice) = shown(text, *left, lines, limit, view.expanded);
-                let out = ScrollArea::vertical().id_salt(("text_preview_md", a.id)).max_height(code_rect.height() - 8.0).auto_shrink([false, true]).show(&mut child, |ui| {
+                let out = crate::ui::scroll::vertical().id_salt(("text_preview_md", a.id)).max_height(code_rect.height() - 8.0).auto_shrink([false, true]).show(&mut child, |ui| {
                     ui.set_width(inner_w);
                     self.render_markdown_sized(ui, &Message::default(), &head, 14.0, t.text_normal, actions);
                     if !notice.trim().is_empty() {
@@ -293,7 +300,7 @@ impl RustCord {
             }
             Some(_) => {
                 let galley = galley.clone().expect("laid out above");
-                let scroll = if view.wrap { ScrollArea::vertical() } else { ScrollArea::both() };
+                let scroll = if view.wrap { crate::ui::scroll::vertical() } else { crate::ui::scroll::both() };
                 scroll.id_salt(("text_preview", a.id)).max_height(code_rect.height() - 8.0).auto_shrink([false, true]).show(&mut child, |ui| {
                     let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
                     ui.painter().galley(r.min, galley, t.syntax.code);
@@ -332,7 +339,25 @@ impl RustCord {
         let full = ready.as_ref().map(|_| footer_icon(ui, t, view_id.with("full"), full_c, "full", tr("View whole file")));
         let lang_c = pos2(if full.is_some() { full_c.x - 34.0 } else { full_c.x }, cy);
         let lang = footer_icon(ui, t, view_id.with("lang"), lang_c, "code", tr("Change language"));
-        let name_w = (lang_c.x - 9.0 - 16.0 - x).max(40.0);
+        // Rencord's CopyFileContents, left of those.
+        let copy = self.rencord.enabled(rencord::plugins::vencord_ui::COPY_FILE_CONTENTS_ID).and(ready.as_ref());
+        let copy_c = pos2(lang_c.x - 34.0, cy);
+        if let Some((text, left)) = copy {
+            let copied_id = view_id.with("copied_at");
+            let now = ui.input(|i| i.time);
+            let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|at| now - at < 2.0);
+            let tip = match (copied, *left) {
+                (true, _) => tr("Copied!"),
+                (false, 0) => tr("Copy file contents"),
+                (false, _) => tr("Copy the first 50 KB"),
+            };
+            if footer_icon(ui, t, view_id.with("copy"), copy_c, if copied { "check" } else { "copy" }, tip).clicked() {
+                ui.ctx().copy_text(text.to_string());
+                ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+            }
+        }
+        let name_w = (if copy.is_some() { copy_c.x } else { lang_c.x } - 9.0 - 16.0 - x).max(40.0);
         let name = ui.painter().layout(a.filename.clone(), FontId::proportional(14.0), t.text_normal, f32::INFINITY);
         let name = if name.size().x > name_w {
             let mut job = egui::text::LayoutJob::simple_singleline(a.filename.clone(), FontId::proportional(14.0), t.text_normal);
@@ -426,7 +451,7 @@ impl RustCord {
                     ui.set_width(size.x - 48.0);
                     ui.set_height(body_h);
                     let markdown = view.markdown && is_markdown(&view.lang);
-                    let scroll = if view.wrap || markdown { ScrollArea::vertical() } else { ScrollArea::both() };
+                    let scroll = if view.wrap || markdown { crate::ui::scroll::vertical() } else { crate::ui::scroll::both() };
                     scroll.id_salt(("text_preview_full", a.id)).auto_shrink([false, false]).show(ui, |ui| {
                         if markdown {
                             self.render_markdown_sized(ui, &Message::default(), &text, 14.0, t.text_normal, &mut actions);
@@ -518,7 +543,7 @@ fn language_picker(ctx: &egui::Context, t: &Theme, open: egui::Id, at: Pos2, cur
             }
             ui.add_space(4.0);
             let q = query.to_lowercase();
-            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            crate::ui::scroll::vertical().max_height(240.0).show(ui, |ui| {
                 for lang in EXTENSIONS.iter().filter(|l| q.is_empty() || l.to_lowercase().contains(&q)) {
                     let on = *lang == current;
                     if super::ctx_row(ui, t, None, lang, on.then_some(icon::CHECK), false, true).clicked() {

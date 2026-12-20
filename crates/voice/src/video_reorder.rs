@@ -5,8 +5,9 @@
 //
 // RustCord changes: the window holds a whole 1440p/4K keyframe (2048 packets, 2.5 MiB)
 // while a hole in it is being repaired, instead of resetting (and requesting yet another
-// large keyframe) once 512 packets or 512 KiB queue behind it; repair statistics are
-// test-only.
+// large keyframe) once 512 packets or 512 KiB queue behind it; a repair for a hole that
+// hasn't been played past is kept even just past its budget; repair statistics go to the
+// receiver's 10 s summary.
 //! Bounded RTP ordering before video reassembly. Only encrypted payloads are retained.
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -42,7 +43,8 @@ struct Missing {
 }
 
 #[derive(Default)]
-// Repair statistics are read by the tests; the transport only takes `repaired`.
+// The receiver takes `repaired`, `expired_packets` and `late_packets` for its statistics;
+// `response_ms` is read by the tests only.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Window {
     next: Option<u64>,
@@ -109,11 +111,8 @@ impl Window {
         if self.packets.contains_key(&extended) {
             return false;
         }
-        if self.missing.get(&extended).is_some_and(|missing| {
-            now.saturating_duration_since(missing.since) >= self.repair_age.unwrap_or(REPAIR_AGE)
-        }) {
-            return false;
-        }
+        // A repair for a hole still waiting to be played is taken even just past its
+        // budget: `pop` hasn't given up on that picture yet, so it can still be complete.
         let reset = u64::from(distance) >= MAX_PACKETS
             || self.bytes + payload.len() > MAX_BYTES
             || payload.len() > MAX_PAYLOAD;
@@ -375,6 +374,23 @@ mod tests {
         assert!(window.nack(7, 9, now + REPAIR_AGE).is_none());
         window.push(2, 1, true, &[2], now + REPAIR_AGE);
         assert!(window.pop(now + REPAIR_AGE).0.is_none());
+    }
+    #[test]
+    fn a_repair_just_past_its_budget_still_completes_a_waiting_picture() {
+        let now = Instant::now();
+        let mut window = Window::default();
+        window.push(1, 1, true, &[1], now);
+        window.pop(now);
+        window.push(3, 3, true, &[3], now);
+        window.nack(7, 9, now + REORDER_GRACE).unwrap();
+        // The hole's budget ran out, but nothing has popped past it yet.
+        window.push(2, 2, true, &[2], now + REPAIR_AGE + Duration::from_millis(5));
+        for sequence in [2, 3] {
+            let (packet, lost) = window.pop(now + REPAIR_AGE + Duration::from_millis(5));
+            assert_eq!(packet.unwrap().sequence, sequence);
+            assert!(!lost);
+        }
+        assert_eq!(window.repaired, 1);
     }
     #[test]
     fn memory_discontinuity_and_feedback_are_bounded() {

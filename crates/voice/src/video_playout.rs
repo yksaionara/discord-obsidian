@@ -45,10 +45,15 @@ pub(crate) struct Playout {
     lead: std::time::Duration,
     /// Pictures discarded since `take_discarded` (the application's statistics).
     discarded: u64,
+    late_decoded: u64,
 }
 impl Playout {
     pub fn take_discarded(&mut self) -> u64 {
         std::mem::take(&mut self.discarded)
+    }
+    /// Pictures decoded more than `MAX_LATE` behind their time since the last call.
+    pub fn take_late(&mut self) -> u64 {
+        std::mem::take(&mut self.late_decoded)
     }
     /// A codec change retires only the affected viewer's pending pictures.
     #[cfg(test)]
@@ -102,11 +107,15 @@ impl Playout {
             .is_some_and(|pending| pending.frame.user != user || pending.source != timed.source);
         let ahead = deadline > now + MAX_AHEAD;
         let expired = now.saturating_duration_since(deadline) > MAX_LATE;
-        if rewind || source_change || ahead || expired {
-            self.stats.rewinds += u64::from(rewind);
+        self.stats.rewinds += u64::from(rewind);
+        self.stats.expired += u64::from(expired);
+        // A late picture, or one timed a little before the last (the A/V clock moved), is
+        // still decoded, in arrival order: the pictures after it predict from it, so
+        // throwing it away (as RustCord did until 0.4.50) froze video until the next
+        // keyframe. The queue is first in, first out, so it plays right after the last.
+        if source_change || ahead {
             self.stats.source_changes += u64::from(source_change);
             self.stats.ahead += u64::from(ahead);
-            self.stats.expired += u64::from(expired);
             self.clear();
             if !timed.frame.keyframe {
                 return Err(user);
@@ -158,12 +167,11 @@ impl Playout {
             .presentation
             .as_ref()
             .map_or(pending.deadline, |stamp| stamp.deadline(now));
-        if now.saturating_duration_since(target) > MAX_LATE {
-            self.stats.expired += 1;
-            let user = pending.frame.user;
-            self.clear();
-            return Err(user);
-        }
+        // Late is decoded all the same (the decoder skips showing pictures it is catching
+        // up through): later pictures predict from this one.
+        let late = u64::from(now.saturating_duration_since(target) > MAX_LATE);
+        self.stats.expired += late;
+        self.late_decoded += late;
         let pending = self.queue.pop_front().expect("front is ready");
         self.bytes -= pending.frame.data.capacity();
         Ok(Some((pending.frame, pending.presentation)))
@@ -273,19 +281,22 @@ mod tests {
         queue
             .push_at(frame(0), now, Some(now + Duration::from_millis(100)))
             .unwrap();
+        // A prediction timed before the last picture still decodes, after it.
         let mut prediction = frame(1500);
         prediction.frame.keyframe = false;
-        assert_eq!(
-            queue.push_at(prediction, now, Some(now + Duration::from_millis(80))),
-            Err(7)
-        );
+        prediction.frame.data = vec![2];
+        assert!(queue.push_at(prediction, now, Some(now + Duration::from_millis(80))).is_ok());
+        let late = now + Duration::from_millis(100) + MAX_LATE + Duration::from_millis(1);
+        assert_eq!(queue.pop(late).unwrap().unwrap().data, [1]);
+        // Late pictures are decoded, not thrown away with the queue.
+        assert_eq!(queue.pop(late).unwrap().unwrap().data, [2]);
         assert!(queue.deadline().is_none());
+        assert_eq!(queue.take_discarded(), 0);
+        // A picture far ahead of its time is a discontinuity: only a keyframe restarts.
         queue.push_at(frame(0), now, Some(now)).unwrap();
-        assert!(
-            queue
-                .pop(now + MAX_LATE + Duration::from_millis(1))
-                .is_err()
-        );
+        let mut ahead = frame(3000);
+        ahead.frame.keyframe = false;
+        assert_eq!(queue.push_at(ahead, now, Some(now + MAX_AHEAD + Duration::from_millis(1))), Err(7));
         assert!(queue.deadline().is_none());
         queue.push_at(frame(0), now, Some(now)).unwrap();
         queue.remove(8);

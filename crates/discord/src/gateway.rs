@@ -105,6 +105,12 @@ fn payload_text(op: u64, d: &Value) -> String {
 /// (see the 4003 close in `session`).
 const HEALTHY_SESSION: Duration = Duration::from_secs(60);
 
+/// Total deadline for DNS through the HTTP upgrade. wreq exposes no
+/// intermediate progress here. Once upgraded, heartbeats govern liveness.
+/// A network that drops packets instead of refusing them would
+/// otherwise leave it at "Connecting…" for good.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// A presence's fields in web's order (its `presenceUpdate`).
 const PRESENCE_FIELDS: &[&str] = &["status", "since", "activities", "afk"];
 
@@ -530,6 +536,8 @@ mod ready_lite {
             "profile",
             // How many people are in it (Rencord's MemberCount).
             "member_count",
+            // Active threads in this guild (the channel list shows the ones you joined).
+            "threads",
         ],
         nested: &[("guild_scheduled_events", &EVENT)],
         // Nine tenths of READY: thousands of small objects, each a map of
@@ -710,7 +718,11 @@ where
     // with the same user agent and origin as every REST request, and with
     // the headers in the browser's order, not a bare handshake that no
     // browser makes.
-    let client = match wreq::Client::builder().emulation(crate::fingerprint::browser_emulation()).build() {
+    let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
+    // Local test gateways must never send their fake login to a configured proxy.
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    let client = match builder.build() {
         Ok(c) => c,
         Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
     };
@@ -724,12 +736,11 @@ where
         order.insert(name);
     }
     let request = request.orig_headers(order);
-    let ws = match request.send().await {
-        Ok(answer) => match answer.into_websocket().await {
-            Ok(ws) => ws,
-            Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
-        },
-        Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
+    let connect = async { request.send().await?.into_websocket().await };
+    let ws = match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
+        Ok(Ok(ws)) => ws,
+        Ok(Err(e)) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
+        Err(_) => return SessionEnd::Reconnect("couldn't connect: timed out".into()),
     };
     let (mut tx, mut rx) = ws.split();
     let mut zlib = flate2::Decompress::new(true);
@@ -1071,6 +1082,17 @@ mod tests {
         (url, server)
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn gives_up_on_a_gateway_that_never_answers() {
+        // Connections are taken, and nothing is ever sent back.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let mut st = SessionState { token: "tok".into(), backoff: 1, ..Default::default() };
+        let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+        let end = tokio::time::timeout(CONNECT_TIMEOUT * 2, session(&url, &mut st, &mut cmds, &|_| {})).await;
+        assert!(matches!(end, Ok(SessionEnd::Reconnect(ref why)) if why.contains("timed out")));
+    }
+
     #[tokio::test]
     async fn identifies_on_open_and_a_4003_is_not_resumed() {
         let (url, server) = local_gateway(4003).await;
@@ -1269,6 +1291,27 @@ mod tests {
         assert_eq!(b["guilds"][0]["channels"], r#"[{"id":"2","name":"general","type":0}]"#);
         let guild = Guild::deserialize(&b["guilds"][0]).unwrap();
         assert_eq!((guild.channels.len(), guild.roles.len(), guild.stickers.len()), (1, 1, 0));
+    }
+
+    #[test]
+    fn ready_keeps_guild_threads_for_live_and_snapshot_loads() {
+        let text = r#"{"t":"READY","s":1,"op":0,"d":{
+            "user":{"id":"1","username":"me"},
+            "guilds":[{"id":"10","name":"g","threads":[
+                {"id":"20","type":11,"name":"active thread","parent_id":"11","thread_metadata":{"archived":false},"member":{"flags":1,"muted":false,"join_timestamp":"2026-12-06T05:00:00+00:00"}},
+                {"id":"21","type":11,"name":"other","parent_id":"11","thread_metadata":{"archived":false}}
+            ]}]
+        }}"#;
+        let parsed = parse_payload(text).unwrap();
+        let threads = parsed.data["guilds"][0]["threads"].as_array().expect("threads preserved");
+        assert_eq!(threads.len(), 2);
+        assert_eq!(threads[0]["id"], "20");
+        assert_eq!(threads[0]["member"]["flags"], 1);
+        assert_eq!(threads[0]["thread_metadata"]["archived"], false);
+
+        // Snapshot reload runs `parse_ready` on the serialized `READY` data.
+        let reloaded = parse_ready(&parsed.data.to_string()).unwrap();
+        assert_eq!(reloaded["guilds"][0]["threads"], parsed.data["guilds"][0]["threads"]);
     }
 
     #[test]

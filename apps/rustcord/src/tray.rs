@@ -21,19 +21,21 @@ pub enum TrayAction {
     About,
     /// "Check For Updates...": Settings → About, checking right away.
     CheckForUpdates,
-    /// The call's items (Windows, while in a call).
-    #[cfg(windows)]
+    /// The call's items (Windows and Linux, while in a call).
+    #[cfg(any(windows, target_os = "linux"))]
     ToggleMute,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     ToggleDeafen,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     VoiceSettings,
     /// Confirmed: log out, clear RustCord's settings and cache, restart.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Reset,
     Restart,
     Quit,
     /// A RustCord notification was clicked: where it goes (None: nowhere,
     /// just the window).
+    #[cfg_attr(not(windows), allow(dead_code))]
     Notification(Option<NotificationTarget>),
     /// Linux: the desktop started showing status notifier items again.
     #[cfg(target_os = "linux")]
@@ -76,7 +78,12 @@ pub struct Notification {
 #[cfg(windows)]
 pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, closed_from_outside, watch_close, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, shown, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
-pub use linux::{remove, start};
+pub use linux::{clear_notifications, notify, remove, set_notify_runtime, set_tray_state, start, take_notification_clicks};
+#[cfg(target_os = "linux")]
+mod appearance;
+#[cfg(target_os = "linux")]
+pub use appearance::{watch_appearance, system_animations, system_high_contrast, system_light_theme};
+
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
@@ -110,13 +117,23 @@ pub fn closed_from_outside() -> bool {
 }
 #[cfg(not(windows))]
 pub fn set_window_icons(_: isize) {}
-#[cfg(not(windows))]
+/// A desktop notification, silent: RustCord plays its own sound. Windows has
+/// one from the tray icon, Linux on the session bus; elsewhere the Dock badge
+/// is all there is.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn notify(_: Notification) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn clear_notifications() {}
+
+/// Clicks on notifications waiting to be opened (Linux has them; elsewhere a
+/// click reaches the app through the tray icon).
+#[cfg(not(target_os = "linux"))]
+pub fn take_notification_clicks() -> Vec<TrayAction> {
+    Vec::new()
+}
 #[cfg(not(windows))]
 pub fn flash_taskbar(_: isize) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_tray_state(_: TrayState) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
@@ -188,15 +205,15 @@ pub fn add_edit_menu() {
     holder.setSubmenu(Some(&edit));
     bar.addItem(&holder);
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_animations() -> bool {
     true
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_light_theme() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_high_contrast() -> bool {
     false
 }
@@ -205,7 +222,8 @@ pub fn system_high_contrast() -> bool {
 /// KDE, XFCE and Cinnamon show; GNOME needs the AppIndicator extension).
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::TrayAction;
+    use super::{Notification, NotificationTarget, TrayAction, TrayIcon, TrayState};
+    use std::collections::{HashMap, VecDeque};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
 
@@ -215,6 +233,9 @@ mod linux {
     struct Tray {
         tx: Sender<TrayAction>,
         ctx: eframe::egui::Context,
+        /// How you are in the call you're in, and whether anything is unread:
+        /// its icon follows, as on Windows.
+        state: TrayState,
     }
 
     impl Tray {
@@ -233,28 +254,64 @@ mod linux {
             crate::APP_NAME.into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            icon()
+            icon(self.state.icon())
         }
         /// Left click, like Windows' tray icon: bring RustCord up.
         fn activate(&mut self, _x: i32, _y: i32) {
             self.send(TrayAction::Open);
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-            use ksni::menu::{MenuItem, StandardItem};
-            // Laid out like Discord's, the name on top and greyed. (Windows
-            // also offers Reset; its native message box asks first. There's
-            // no confirmation dialog here yet, so it's left out.)
-            vec![
+            use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
+            // Laid out like Discord's (and like the Windows tray's): the name
+            // on top and greyed, then the call's Mute / Deafen / voice
+            // settings while you're in one, ticked or greyed as on Windows.
+            // (Windows also offers Reset; its native message box asks first.
+            // There's no confirmation dialog here yet, so it's left out.)
+            let mut items: Vec<ksni::MenuItem<Self>> = vec![
                 StandardItem { label: crate::APP_NAME.into(), enabled: false, ..Default::default() }.into(),
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Open Discord Obsidian").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
+            ];
+            if let Some(call) = self.state.call {
+                items.push(MenuItem::Separator);
+                items.push(
+                    CheckmarkItem {
+                        label: crate::i18n::tr(if call.server_muted { "Server Muted" } else { "Mute" }).into(),
+                        enabled: !call.server_muted,
+                        checked: call.server_muted || call.muted,
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::ToggleMute)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    CheckmarkItem {
+                        label: crate::i18n::tr(if call.server_deafened { "Server Deafened" } else { "Deafen" }).into(),
+                        enabled: !call.server_deafened,
+                        checked: call.server_deafened || call.deafened,
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::ToggleDeafen)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    StandardItem {
+                        label: crate::i18n::tr("Open Voice & Video Settings").into(),
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::VoiceSettings)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            items.extend([
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Check For Updates...").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::CheckForUpdates)), ..Default::default() }.into(),
                 StandardItem { label: crate::i18n::tr("About").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
                 StandardItem { label: crate::i18n::tr("Restart").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Quit Discord Obsidian").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
-            ]
+            ]);
+            items
         }
         /// A panel restart takes the watcher away for a moment: keep the
         /// service waiting, and tell the app so a hidden window comes back.
@@ -267,41 +324,119 @@ mod linux {
         }
     }
 
-    /// RustCord's icon at the sizes panels ask for. A host scales whatever it
+    /// RustCord's icon at the sizes panels ask for, in the state asked for
+    /// (its red unread dot, its green call dot, its slash when muted): Discord's
+    /// Windows tray icons, drawn into the pixmaps. A host scales whatever it
     /// gets, but a few exact sizes stay crisp.
-    fn icon() -> Vec<ksni::Icon> {
-        static ICON: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
-        ICON.get_or_init(|| {
-            let img = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
+    fn icon(kind: TrayIcon) -> Vec<ksni::Icon> {
+        static ICONS: OnceLock<[Vec<ksni::Icon>; 6]> = OnceLock::new();
+        ICONS.get_or_init(|| {
+            let base = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
                 Ok(img) => img,
                 Err(e) => {
                     log::warn!("tray: couldn't decode the icon ({e})");
-                    return Vec::new();
+                    return Default::default();
                 }
             };
-            [16u32, 22, 24, 32, 48]
+            let all: [Vec<ksni::Icon>; 6] = [TrayIcon::Normal, TrayIcon::Unread, TrayIcon::Connected, TrayIcon::Speaking, TrayIcon::Muted, TrayIcon::Deafened]
                 .into_iter()
-                .map(|size| {
-                    let img = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8();
-                    let (width, height) = img.dimensions();
-                    let mut data = img.into_vec();
-                    // ksni wants ARGB32 in network byte order; image gives RGBA.
-                    for pixel in data.as_chunks_mut::<4>().0 {
-                        pixel.rotate_right(1);
+                .map(|kind| build_icon(&base, kind))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap_or_default();
+            all
+        })[kind as usize]
+            .clone()
+    }
+
+    /// One state of the tray icon at the sizes panels ask for. The picture is
+    /// RGBA while drawn, turned into ARGB32 in network byte order for ksni last.
+    fn build_icon(base: &image::DynamicImage, kind: TrayIcon) -> Vec<ksni::Icon> {
+        // Discord's red and greens, as in the Windows tray icons.
+        let red = [0xf0u8, 0x47, 0x47];
+        let mut out = Vec::new();
+        for size in [16u32, 22, 24, 32, 48] {
+            let mut img = base.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8();
+            let f = size as f32;
+            let set = |img: &mut image::RgbaImage, x: u32, y: u32, color: [u8; 4]| {
+                img.put_pixel(x, y, image::Rgba(color));
+            };
+            match kind {
+                TrayIcon::Normal => {}
+                TrayIcon::Unread => {
+                    // Top right, cut out of the icon (the panel shows through the ring).
+                    let (cx, cy, radius) = (f * 0.78, f * 0.19, f * 0.17);
+                    for y in 0..size {
+                        for x in 0..size {
+                            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                            if d <= radius {
+                                set(&mut img, x, y, [red[0], red[1], red[2], 255]);
+                            } else if d <= radius + f * 0.07 {
+                                set(&mut img, x, y, [0, 0, 0, 0]);
+                            }
+                        }
                     }
-                    ksni::Icon { width: width as i32, height: height as i32, data }
-                })
-                .collect()
-        })
-        .clone()
+                }
+                TrayIcon::Connected | TrayIcon::Speaking => {
+                    // Discord's call circle: a dark green ring round a see-through
+                    // green when connected, solid green while you speak.
+                    let c = f / 2.0;
+                    let radius = f * 0.4375;
+                    let inner = radius - f * 0.06;
+                    for y in 0..size {
+                        for x in 0..size {
+                            let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+                            let color = if d > radius {
+                                [0, 0, 0, 0]
+                            } else if kind == TrayIcon::Speaking {
+                                [0x43, 0xb5, 0x81, 255]
+                            } else if d > inner {
+                                [0x2e, 0x7c, 0x58, 242]
+                            } else {
+                                [0x44, 0xb4, 0x82, 102]
+                            };
+                            set(&mut img, x, y, color);
+                        }
+                    }
+                }
+                TrayIcon::Muted | TrayIcon::Deafened => {
+                    // Discord's slash across the icon, cut out of it.
+                    let (a, b) = (f * 0.1, f * 0.88);
+                    let half = f * 0.045;
+                    for y in 0..size {
+                        for x in 0..size {
+                            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                            let t = (((px - a) + (py - a)) / (2.0 * (b - a))).clamp(0.0, 1.0);
+                            let p = a + t * (b - a);
+                            let d = ((px - p).powi(2) + (py - p).powi(2)).sqrt();
+                            if d <= half {
+                                // The red slash, on a small dark edge so it reads on any background.
+                                set(&mut img, x, y, [red[0], red[1], red[2], 255]);
+                            } else if d <= half + f * 0.06 {
+                                set(&mut img, x, y, [0, 0, 0, 0]);
+                            }
+                        }
+                    }
+                }
+            }
+            let (width, height) = img.dimensions();
+            let mut data = img.into_vec();
+            // ksni wants ARGB32 in network byte order; image gives RGBA.
+            for pixel in data.as_chunks_mut::<4>().0 {
+                pixel.rotate_right(1);
+            }
+            out.push(ksni::Icon { width: width as i32, height: height as i32, data });
+        }
+        out
     }
 
     /// Start the tray icon. Picks arrive on the returned channel. `None` when
     /// the desktop has no StatusNotifier host.
     pub fn start(ctx: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
         use ksni::blocking::TrayMethods;
+        let _ = CTX.set(ctx.clone());
         let (tx, rx) = std::sync::mpsc::channel();
-        match (Tray { tx, ctx }).spawn() {
+        match (Tray { tx, ctx, state: TrayState::default() }).spawn() {
             Ok(handle) => {
                 *TRAY.get_or_init(|| Mutex::new(None)).lock().ok()? = Some(handle);
                 log::info!("tray: Linux status notifier started");
@@ -320,6 +455,288 @@ mod linux {
         if let Some(handle) = TRAY.get().and_then(|t| t.lock().ok()).and_then(|mut slot| slot.take()) {
             let _ = handle.shutdown();
         }
+    }
+
+    static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+
+    /// Keep the runtime [`notify`] sends on (the network thread's).
+    pub fn set_notify_runtime(handle: tokio::runtime::Handle) {
+        let _ = RUNTIME.set(handle);
+    }
+
+    /// The session bus connection notifications are sent on and their clicks
+    /// heard on. It stays open for the app's whole life: Plasma forgets a
+    /// notification's default action once the connection that sent it is gone.
+    static CONNECTION: tokio::sync::OnceCell<zbus::Connection> = tokio::sync::OnceCell::const_new();
+
+    async fn connection() -> zbus::Result<zbus::Connection> {
+        CONNECTION.get_or_try_init(|| async { zbus::Connection::session().await }).await.cloned()
+    }
+
+    /// The UI, woken when a notification is clicked.
+    static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+    /// Where each notification on screen came from, by the daemon's id, so a
+    /// click opens the conversation it was about (none: just the app).
+    static SHOWN: OnceLock<Mutex<HashMap<u32, Option<NotificationTarget>>>> = OnceLock::new();
+
+    /// The notification each conversation still has on screen, by the account,
+    /// server and channel it is about: a newer message in it replaces that one.
+    type Conversation = (Option<discord::model::Id>, Option<discord::model::Id>, discord::model::Id);
+    static REPLACES: OnceLock<Mutex<HashMap<Conversation, u32>>> = OnceLock::new();
+
+    /// Clicks waiting for the app to open them.
+    static CLICKS: OnceLock<Mutex<VecDeque<TrayAction>>> = OnceLock::new();
+
+    /// The click listener runs from the first notification on (and starts
+    /// again with the next one if the bus dropped it).
+    static LISTENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Notifications remembered at most: daemons that never say one closed
+    /// don't make the lists grow for the app's whole life.
+    const MAX_SHOWN: usize = 64;
+
+    fn shown() -> &'static Mutex<HashMap<u32, Option<NotificationTarget>>> {
+        SHOWN.get_or_init(Default::default)
+    }
+
+    fn replacements() -> &'static Mutex<HashMap<Conversation, u32>> {
+        REPLACES.get_or_init(Default::default)
+    }
+
+    fn clicks() -> &'static Mutex<VecDeque<TrayAction>> {
+        CLICKS.get_or_init(Default::default)
+    }
+
+    /// Clicks on notifications waiting to be opened.
+    pub fn take_notification_clicks() -> Vec<TrayAction> {
+        clicks().lock().map(|mut queue| queue.drain(..).collect()).unwrap_or_default()
+    }
+
+    /// A desktop notification on the session bus
+    /// (`org.freedesktop.Notifications`), silent like the Windows one
+    /// (RustCord plays its own sound). A click on it runs its default action:
+    /// the app opens where the notification was about (its target).
+    pub fn notify(n: Notification) {
+        send(n.title, n.text, n.target, n.avatar);
+    }
+
+    fn send(title: String, text: String, target: Option<NotificationTarget>, avatar: Option<String>) {
+        let Some(runtime) = RUNTIME.get() else {
+            return;
+        };
+        runtime.spawn(async move {
+            // The sender's picture, as pixels: nothing is written to disk.
+            let avatar = match avatar {
+                Some(url) => tokio::task::spawn_blocking(move || avatar_pixels(&url)).await.ok().flatten(),
+                None => None,
+            };
+            if let Err(e) = post(&title, &text, target, avatar).await {
+                log::warn!("notification: {e}");
+            }
+        });
+    }
+
+    /// A picture for the `image-data` hint: RGBA rows, `width` × `height`.
+    struct Pixels {
+        width: i32,
+        height: i32,
+        rgba: Vec<u8>,
+    }
+
+    /// The sender's avatar, downloaded (briefly: the notification doesn't
+    /// wait long), decoded within RustCord's picture limits and shrunk to
+    /// 96 px, about 36 KB on the bus.
+    fn avatar_pixels(url: &str) -> Option<Pixels> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        let bytes = crate::net_images::fetch_uncached(url, deadline, &|| false)?;
+        let picture = crate::net_images::decode_limited(&bytes).ok()?.thumbnail(96, 96).to_rgba8();
+        let (width, height) = picture.dimensions();
+        Some(Pixels { width: width as i32, height: height as i32, rgba: picture.into_raw() })
+    }
+
+    async fn post(title: &str, text: &str, target: Option<NotificationTarget>, avatar: Option<Pixels>) -> zbus::Result<()> {
+        let connection = connection().await?;
+        let mut hints = std::collections::HashMap::new();
+        // No sound of its own: RustCord plays its. (No "desktop-entry" either:
+        // Plasma 6.8 hands that app id to KWin for the activation token, and
+        // KWin then shows its launch feedback cursor for an app that is already
+        // running. KDE bug 509169, fixed upstream after 6.8.4.)
+        hints.insert("suppress-sound", zbus::zvariant::Value::from(true));
+        // The sender's avatar as the notification's picture (what Discord's
+        // own Linux notifications show): (width, height, row stride, alpha,
+        // bits per sample, channels, bytes), as the spec lays it out.
+        if let Some(p) = avatar {
+            hints.insert("image-data", zbus::zvariant::Value::from((p.width, p.height, p.width * 4, true, 8i32, 4i32, p.rgba)));
+        }
+        // A click runs the default action, which opens the conversation.
+        let open = crate::i18n::tr("Open");
+        let actions: &[&str] = &["default", open];
+        // A newer message in the same conversation replaces its notification
+        // while that one is still on screen, as Discord's do.
+        let key = target.map(|t| (t.account, t.guild, t.channel));
+        let replaces = key.and_then(|key| replacements().lock().ok().and_then(|map| map.get(&key).copied())).unwrap_or(0);
+        // Notify(app_name, replaces_id, app_icon, summary, body, actions,
+        // hints, expire_timeout), the daemon's default timeout.
+        let args = (crate::APP_NAME, replaces, "", title, text, actions, hints, -1i32);
+        let reply = connection
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &args,
+            )
+            .await?;
+        let id: u32 = reply.body().deserialize()?;
+        if let Ok(mut shown) = shown().lock() {
+            if replaces != 0 && replaces != id {
+                shown.remove(&replaces);
+            }
+            shown.insert(id, target);
+            // (Daemon ids count up: the smallest is the oldest.)
+            while shown.len() > MAX_SHOWN {
+                let Some(&oldest) = shown.keys().min() else { break };
+                shown.remove(&oldest);
+            }
+        }
+        if let Some(key) = key {
+            if let Ok(mut map) = replacements().lock() {
+                if replaces != 0 && replaces != id {
+                    map.retain(|_, value| *value != replaces);
+                }
+                map.insert(key, id);
+                if map.len() > MAX_SHOWN {
+                    if let Ok(shown) = shown().lock() {
+                        map.retain(|_, value| shown.contains_key(value));
+                    }
+                }
+            }
+        }
+        listen();
+        Ok(())
+    }
+
+    /// Take down every notification RustCord has on screen (logging out, as
+    /// the Windows tray does): the daemon is asked to close each one shown.
+    pub fn clear_notifications() {
+        let Some(runtime) = RUNTIME.get() else {
+            return;
+        };
+        let ids: Vec<u32> = shown()
+            .lock()
+            .map(|mut shown| {
+                let ids: Vec<u32> = shown.keys().copied().collect();
+                shown.clear();
+                ids
+            })
+            .unwrap_or_default();
+        if let Ok(mut map) = replacements().lock() {
+            map.clear();
+        }
+        if ids.is_empty() {
+            return;
+        }
+        runtime.spawn(async move {
+            let Ok(connection) = connection().await else {
+                return;
+            };
+            for id in ids {
+                let _ = connection
+                    .call_method(
+                        Some("org.freedesktop.Notifications"),
+                        "/org/freedesktop/Notifications",
+                        Some("org.freedesktop.Notifications"),
+                        "CloseNotification",
+                        &(id,),
+                    )
+                    .await;
+            }
+        });
+    }
+
+    /// Wait for a click on one of RustCord's notifications, in the background.
+    fn listen() {
+        let Some(ctx) = CTX.get() else {
+            return;
+        };
+        let Some(runtime) = RUNTIME.get() else {
+            return;
+        };
+        if LISTENING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let ctx = ctx.clone();
+        runtime.spawn(async move {
+            if let Err(e) = watch_clicks(&ctx).await {
+                log::warn!("notification clicks: {e}");
+            }
+            LISTENING.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+
+    /// The daemon's signals: a click opens what the notification was about,
+    /// and closed notifications are forgotten.
+    async fn watch_clicks(ctx: &eframe::egui::Context) -> zbus::Result<()> {
+        use zbus::export::ordered_stream::OrderedStreamExt;
+        let connection = connection().await?;
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.Notifications")?
+            .build();
+        let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+        while let Some(message) = signals.next().await {
+            let message = message?;
+            let header = message.header();
+            let Some(member) = header.member() else {
+                continue;
+            };
+            match member.as_str() {
+                "ActionInvoked" => {
+                    let Ok((id, action)) = message.body().deserialize::<(u32, String)>() else {
+                        continue;
+                    };
+                    if action != "default" {
+                        continue;
+                    }
+                    let Some(target) = shown().lock().ok().and_then(|mut shown| shown.remove(&id)) else {
+                        continue;
+                    };
+                    if let Ok(mut map) = replacements().lock() {
+                        map.retain(|_, value| *value != id);
+                    }
+                    if let Ok(mut clicks) = clicks().lock() {
+                        clicks.push_back(TrayAction::Notification(target));
+                    }
+                    ctx.request_repaint();
+                }
+                "NotificationClosed" => {
+                    if let Ok((id, _reason)) = message.body().deserialize::<(u32, u32)>() {
+                        if let Ok(mut shown) = shown().lock() {
+                            shown.remove(&id);
+                        }
+                        if let Ok(mut map) = replacements().lock() {
+                            map.retain(|_, value| *value != id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Follow the app's state (unread, in a call, speaking, muted, deafened):
+    /// the tray icon redraws in Discord's picture for it when it changes.
+    pub fn set_tray_state(state: TrayState) {
+        let Some(guard) = TRAY.get().and_then(|t| t.lock().ok()) else { return };
+        let Some(handle) = guard.as_ref() else { return };
+        // (Only when it changes: ksni tells the panel, and the app sets this often.)
+        let _ = handle.update(|tray: &mut Tray| {
+            if tray.state != state {
+                tray.state = state;
+            }
+        });
     }
 }
 

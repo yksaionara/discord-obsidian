@@ -1,9 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord"]
+members = ["crates/discord", "crates/nowplaying", "crates/nowplaying-mac-helper", "crates/rencord", "crates/voice", "apps/rustcord"]
+# Everything but the Mac's now-playing helper: `cargo run` at the root starts
+# Discord Obsidian; --workspace still takes the helper in.
+default-members = ["crates/discord", "crates/nowplaying", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
-version = "0.6.18"
+version = "0.6.19"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
@@ -30,8 +33,10 @@ eframe = { path = "crates/vendor/eframe" }
 # egui_glow 0.29.1 with text shaded like Chrome's (see crates/vendor/egui_glow/src/painter.rs).
 egui_glow = { path = "crates/vendor/egui_glow" }
 # egui-winit 0.29.1 that keeps text typed with AltGr as Ctrl + Alt on Windows,
-# and off Windows reports a paste with no text on the clipboard (a picture) as
-# an empty paste (see on_keyboard_input in crates/vendor/egui-winit/src/lib.rs).
+# off Windows reports a paste with no text on the clipboard (a picture) as an
+# empty paste (see on_keyboard_input in crates/vendor/egui-winit/src/lib.rs),
+# and processes Linux IME Preedit/Commit events for Wayland dead keys without
+# keeping IME enabled across normal key presses (see WindowEvent::Ime there).
 egui-winit = { path = "crates/vendor/egui-winit" }
 # epaint 0.29.1 with text laid out like a browser: sizes and glyph advances not
 # rounded to whole pixels, GPOS kerning, and shaped, right-to-left Arabic and

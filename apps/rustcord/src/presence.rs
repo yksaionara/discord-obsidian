@@ -60,10 +60,12 @@ pub struct SelfPresence {
     status: String,
     custom: Option<CustomStatus>,
     emoji: Value,
-    /// The games' Rich Presence, the game detected running, then what Spotify plays.
+    /// The games' Rich Presence, the game detected running, then what Spotify
+    /// and SoundCloud play.
     games: Vec<Value>,
     detected: Option<Value>,
     spotify: Option<Value>,
+    soundcloud: Option<Value>,
     idle_since: Option<u64>,
     afk: bool,
     afk_timeout: u32,
@@ -81,6 +83,7 @@ impl Default for SelfPresence {
             games: Vec::new(),
             detected: None,
             spotify: None,
+            soundcloud: None,
             idle_since: None,
             afk: false,
             afk_timeout: 60,
@@ -133,6 +136,19 @@ impl SelfPresence {
         self.push();
     }
 
+    /// What SoundCloud plays (`crate::soundcloud`); sent only when it changed.
+    pub fn set_soundcloud(&mut self, soundcloud: Option<Value>) {
+        if crate::soundcloud::same(self.soundcloud.as_ref(), soundcloud.as_ref()) {
+            return;
+        }
+        match &soundcloud {
+            Some(_) => log::info!("soundcloud: listening to a track, in presence"),
+            None => log::info!("soundcloud: nothing playing; removed from presence"),
+        }
+        self.soundcloud = soundcloud;
+        self.push();
+    }
+
     fn apply(&mut self, s: Settings) {
         self.status = s.status;
         self.custom = s.custom;
@@ -170,6 +186,7 @@ impl SelfPresence {
         // (As Discord's app: not when a game's Rich Presence already has its name.)
         all.extend(self.detected.iter().filter(|d| !self.games.iter().any(|g| g["name"] == d["name"])).cloned());
         all.extend(self.spotify.clone());
+        all.extend(self.soundcloud.clone());
         one_game(all)
     }
 

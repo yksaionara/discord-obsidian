@@ -93,7 +93,8 @@ const RECEIVE_BUFFER: usize = 4 * 1024 * 1024;
 const SEND_BUFFER: usize = 1024 * 1024;
 
 /// Best effort: the OS may cap the sizes (Linux `rmem_max`), which only keeps its default.
-fn enlarge_buffers(socket: &UdpSocket) {
+/// The memory is only used while datagrams wait.
+pub(crate) fn enlarge_buffers(socket: &UdpSocket) {
     let socket = socket2::SockRef::from(socket);
     let _ = socket.set_recv_buffer_size(RECEIVE_BUFFER);
     let _ = socket.set_send_buffer_size(SEND_BUFFER);
@@ -403,7 +404,8 @@ impl VideoWatch {
         }
     }
     /// Returns true while video is stalled: a source is announced but no picture arrived
-    /// recently. Every announced sender is asked for a keyframe for as long as that holds.
+    /// recently. Every announced sender is asked for a keyframe (at most one a second) for
+    /// as long as that holds; pictures that do arrive meanwhile are still decoded.
     fn tick(
         &mut self,
         receivers: &mut Receivers,
@@ -420,7 +422,7 @@ impl VideoWatch {
         let stalled = receivers.has_sources()
             && now.saturating_duration_since(self.last_picture_at) >= VIDEO_STALL;
         if stalled {
-            receivers.require_all_keyframes();
+            receivers.request_refresh_all();
         }
         stalled
     }
@@ -822,12 +824,12 @@ pub(crate) async fn run_stream(
                     emit(StreamStatus::Securing);
                 }
                 if let Some(audio) = &audio {
+                    // The loop woke late: the stream's audio restarts on a fresh clock.
+                    // Queued video stays: it is intact, and dropping it broke the picture
+                    // chain until a keyframe came (a stale clock only retimes it).
                     if now.saturating_duration_since(receive_tick) >= Duration::from_millis(80) {
                         mixer.clear();
                         sync.clear();
-                        if playout.clear() {
-                            receivers.require_all_keyframes();
-                        }
                     }
                     receive_tick = now;
                     if secure {
@@ -862,6 +864,13 @@ pub(crate) async fn run_stream(
                 let stalled = watch.tick(&mut receivers, decoder.as_ref(), now);
                 if decoder.is_some() && now >= next_receive_stats {
                     let outcomes = receivers.take_stats();
+                    let late = playout.take_late();
+                    // Why pictures went missing, when any did: lost packets, repairs that
+                    // came too late, pictures refused until a keyframe, late decodes.
+                    if outcomes.incomplete + outcomes.refused + outcomes.lost_packets + late > 0 {
+                        log::info!("Go Live receive (10 s): {} pictures complete, {} incomplete; packets {} repaired, {} lost, {} repaired too late; {} pictures waited for a keyframe, {late} decoded late",
+                            outcomes.complete, outcomes.incomplete, outcomes.repaired, outcomes.lost_packets, outcomes.late_repairs, outcomes.refused);
+                    }
                     if secure && stalled {
                         log::warn!("Go Live video stalled in the last 10 s: {rejected_video} rejected H264/RTX packets, {routed_video} routed packets ({} unknown SSRC), {} incomplete pictures, {} complete before DAVE",
                             outcomes.unknown_ssrc, outcomes.incomplete, outcomes.complete);

@@ -338,7 +338,10 @@ impl RustCord {
         let t = self.theme.clone();
         let ch = f.ch;
         let in_guild = self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_some());
-        let show_in = in_guild || self.cross_dm_search(ch);
+        // Streamer Mode hiding personal information: no fields that name
+        // people or DMs (Discord's eligible filters leave them out).
+        let people = !crate::streamer::hides_personal();
+        let show_in = in_guild || (self.cross_dm_search(ch) && people);
         // Members not met yet: ask Discord for those matching what's typed.
         if matches!(f.open, Some(Field::From | Field::Mentions)) && !f.typed.trim().is_empty() {
             let q = f.typed.trim().trim_start_matches('@').to_string();
@@ -404,7 +407,7 @@ impl RustCord {
             ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, crate::style::overlay(0.12)));
             ui.add_space(1.0);
             let max_h = (ctx.screen_rect().height() - 260.0).max(200.0);
-            egui::ScrollArea::vertical().id_salt("search_filters_body").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+            crate::ui::scroll::vertical().id_salt("search_filters_body").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 Frame::none().inner_margin(Margin { left: PAD, right: PAD, top: 24.0, bottom: 20.0 }).show(ui, |ui| {
                     ui.set_width(inner);
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -424,8 +427,10 @@ impl RustCord {
                             *opts_rect = Some(r);
                         }
                     };
-                    section(ui, "From", "Sent by any of the selected users");
-                    field(ui, f, Field::From, &crate::i18n::trf("ex. {username}", &[("username", &me)]), &mut list_at);
+                    if people {
+                        section(ui, "From", "Sent by any of the selected users");
+                        field(ui, f, Field::From, &crate::i18n::trf("ex. {username}", &[("username", &me)]), &mut list_at);
+                    }
                     if show_in {
                         let sub = if in_guild { "Sent in any of the selected channels" } else { "Sent in any of the selected DMs" };
                         section(ui, "In", sub);
@@ -433,8 +438,10 @@ impl RustCord {
                     }
                     section(ui, "Has", "Includes any of the selected types of data");
                     field(ui, f, Field::Has, crate::i18n::tr("Any content"), &mut list_at);
-                    section(ui, "Mentions", "Mentions any of the selected users");
-                    field(ui, f, Field::Mentions, &crate::i18n::trf("ex. {username}", &[("username", &me)]), &mut list_at);
+                    if people {
+                        section(ui, "Mentions", "Mentions any of the selected users");
+                        field(ui, f, Field::Mentions, &crate::i18n::trf("ex. {username}", &[("username", &me)]), &mut list_at);
+                    }
                     section(ui, "Date", "When the message was sent");
                     if let Some(r) = date_rows(ui, &t, f) {
                         list_at = Some(r);
@@ -780,7 +787,7 @@ fn options_list(ctx: &egui::Context, t: &Theme, f: &SearchFilters, field: Field,
                 ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("No results found"), egui::FontId::proportional(14.0), t.text_muted);
                 return;
             }
-            egui::ScrollArea::vertical().max_height(LIST_MAX_H - 8.0).show(ui, |ui| {
+            crate::ui::scroll::vertical().max_height(LIST_MAX_H - 8.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for o in options {
                     let (r, resp) = ui.allocate_exact_size(vec2(at.width() - 8.0, ROW_H), Sense::click());

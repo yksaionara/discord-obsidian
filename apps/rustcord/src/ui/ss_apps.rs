@@ -460,7 +460,7 @@ impl RustCord {
             }
             let date = super::super::popups::long_date(id.timestamp_ms());
             let sub = match i.get("user").and_then(|u| User::deserialize(u).ok()) {
-                Some(u) => trf("Added on {date} by {name}", &[("date", &date), ("name", &u.username)]),
+                Some(u) => trf("Added on {date} by {name}", &[("date", &date), ("name", &crate::streamer::username(&u))]),
                 None => trf("Added on {date}", &[("date", &date)]),
             };
             p.text(pos2(x, r.center().y + 11.0), Align2::LEFT_CENTER, sub, FontId::proportional(13.0), t.text_muted);

@@ -8,7 +8,7 @@ use crate::app::RustCord;
 use crate::store::ChannelRow;
 use crate::style::{bold_font, icon, icon_font};
 use discord::model::{channel_kind, Id};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Rect, RichText, ScrollArea, Sense, TextEdit};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Rect, RichText, Sense, TextEdit};
 
 /// Where the quick switcher keeps its highlighted result.
 const SWITCHER_SEL: &str = "switcher_sel";
@@ -235,7 +235,7 @@ impl RustCord {
             let dm_with: Vec<Id> = self.store.dm_list().iter().filter_map(|c| self.store.channels.get(c)).filter(|c| c.kind == channel_kind::DM).filter_map(|c| c.recipients.first().map(|u| u.id)).collect();
             for r in self.store.relationships.values().filter(|r| r.kind == 1 && !dm_with.contains(&r.id)) {
                 if let Some(u) = self.store.users.get(&r.id) {
-                    let row = Row::Item { label: u.display_name().to_string(), sub: u.username.clone(), avatar: Some(u.avatar_or_default(64)), look: Look::Avatar, to: Target::User(u.id) };
+                    let row = Row::Item { label: crate::streamer::name(u).into_owned(), sub: crate::streamer::username(u).into_owned(), avatar: Some(u.avatar_or_default(64)), look: Look::Avatar, to: Target::User(u.id) };
                     add(&mut found, score(u.display_name(), &u.username, q), row);
                 }
             }
@@ -338,7 +338,7 @@ impl RustCord {
                     }
                 }
                 ui.add_space(8.0);
-                ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                crate::ui::scroll::vertical().max_height(360.0).show(ui, |ui| {
                     for (i, row) in rows.iter().enumerate() {
                         match row {
                             Row::Header(text) => {

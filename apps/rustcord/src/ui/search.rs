@@ -24,6 +24,28 @@ pub struct SearchSent {
     pub total: Option<u64>,
 }
 
+impl SearchSuggest {
+    // Discord batches gateway member queries after 200 ms of quiet.
+    fn member_delay(&mut self, guild: Id, value: &str, now: std::time::Instant) -> Option<std::time::Duration> {
+        if self.asked.as_ref().is_some_and(|(g, q)| *g == guild && q == value) {
+            self.pending = None;
+            return None;
+        }
+        let delay = std::time::Duration::from_millis(200);
+        if let Some((g, q, at)) = &self.pending {
+            if *g == guild && q == value {
+                let left = delay.saturating_sub(now.duration_since(*at));
+                if left.is_zero() {
+                    self.asked = self.pending.take().map(|(g, q, _)| (g, q));
+                }
+                return Some(left);
+            }
+        }
+        self.pending = Some((guild, value.to_owned(), now));
+        Some(delay)
+    }
+}
+
 impl RustCord {
     /// Sends a search from its first page, in the order picked last (Discord
     /// web keeps it from one search to the next).
@@ -107,40 +129,43 @@ const HAS: [(&str, &str); 9] = [
 ];
 const AUTHOR_TYPES: [&str; 3] = ["user", "bot", "webhook"];
 
-/// The text as words, a filter's value joined to its key when typed after a
-/// space ("from: vr"): `(Some(filter), value)` or `(None, word)`.
-fn words(text: &str) -> Vec<(Option<Filter>, String)> {
-    let mut out = Vec::new();
+/// Walk the same token boundaries for submission and autocomplete. Keep
+/// offsets into the input so replacing a suggestion preserves its prefix.
+fn tokens(text: &str) -> impl Iterator<Item = (usize, Option<Filter>, &str)> {
     let mut it = text.split_whitespace().peekable();
-    // A value in quotes runs on to the word that closes them (`in:"Road
-    // Trip"`, as Discord writes names with spaces).
-    let quoted = |first: &str, it: &mut std::iter::Peekable<std::str::SplitWhitespace>| {
-        let mut v = first.to_string();
-        if v.starts_with('"') {
-            while !(v.len() > 1 && v.ends_with('"')) {
-                let Some(next) = it.next() else { break };
-                v.push(' ');
-                v.push_str(next);
+    let offset = |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
+    std::iter::from_fn(move || {
+        let word = it.next()?;
+        let start = offset(word);
+        let Some((filter, mut value)) = Filter::split(word) else { return Some((start, None, word)) };
+        if value.is_empty() {
+            if let Some(next) = it.next_if(|next| Filter::split(next).is_none()) {
+                value = next;
             }
-            v = v.trim_matches('"').to_string();
         }
-        v
-    };
-    while let Some(w) = it.next() {
-        match Filter::split(w) {
-            Some((f, "")) => {
-                let value = it.next_if(|next| Filter::split(next).is_none()).unwrap_or("");
-                let value = quoted(value, &mut it);
-                out.push((Some(f), value));
+        if value.starts_with('"') {
+            let begin = offset(value);
+            while !(value.len() > 1 && value.ends_with('"')) {
+                let Some(next) = it.next() else {
+                    value = &text[begin..];
+                    break;
+                };
+                value = &text[begin..offset(next) + next.len()];
             }
-            Some((f, value)) => {
-                let value = quoted(value, &mut it);
-                out.push((Some(f), value));
-            }
-            None => out.push((None, w.to_string())),
         }
-    }
-    out
+        Some((start, Some(filter), value))
+    })
+}
+
+fn words(text: &str) -> Vec<(Option<Filter>, String)> {
+    tokens(text).map(|(_, filter, value)| {
+        let value = if filter.is_some() && value.starts_with('"') {
+            value.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches('"').to_owned()
+        } else {
+            value.to_owned()
+        };
+        (filter, value)
+    }).collect()
 }
 
 /// A name as a filter value: in quotes when it has spaces.
@@ -168,36 +193,14 @@ fn day_start(day: chrono::NaiveDate) -> Option<Id> {
     Some(Id(ms << 22))
 }
 
-/// Where the last word of `text` starts: just after its last white space,
-/// which may be more than a byte (a no-break space pasted from a web page).
-fn after_last_space(text: &str) -> usize {
-    text.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())
-}
-
-/// The part of the text being typed (a word, or a filter and its value so
-/// far) and what's before it: `(before, filter, value)`.
+/// Prefix to retain, filter and value currently being typed.
 fn current(text: &str) -> (&str, Option<Filter>, &str) {
-    let trimmed = text.trim_end();
-    let typing = trimmed.len() == text.len();
-    let last_start = after_last_space(trimmed);
-    let last = &trimmed[last_start..];
-    if !typing {
-        // "from: " — the key alone, its value still to come.
-        return match Filter::split(last) {
-            Some((f, "")) => (&text[..last_start], Some(f), ""),
-            _ => (text, None, ""),
-        };
+    let Some((start, filter, value)) = tokens(text).last() else { return (text, None, "") };
+    if !value.is_empty() && text.ends_with(char::is_whitespace) && !value.ends_with(char::is_whitespace) {
+        return (text, None, "");
     }
-    if let Some((f, value)) = Filter::split(last) {
-        return (&text[..last_start], Some(f), value);
-    }
-    // "from: vr": the value of the key before it.
-    let before_last = trimmed[..last_start].trim_end();
-    let prev_start = after_last_space(before_last);
-    match Filter::split(&before_last[prev_start..]) {
-        Some((f, "")) if !before_last.is_empty() => (&text[..prev_start], Some(f), last),
-        _ => (&text[..last_start], None, last),
-    }
+    let value = if filter.is_some() && value.starts_with('"') { value.trim_matches('"') } else { value };
+    (&text[..start], filter, value)
 }
 
 /// One row of the list.
@@ -246,6 +249,7 @@ pub struct SearchSuggest {
     rect: Option<Rect>,
     /// The member search last asked of the gateway for `from:` / `mentions:`.
     asked: Option<(Id, String)>,
+    pending: Option<(Id, String, std::time::Instant)>,
     /// A search picked from the history: run it.
     pub run: bool,
 }
@@ -405,7 +409,11 @@ impl RustCord {
 
     /// The list's rows for the search box's text.
     fn search_rows(&self, ch: Id, text: &str) -> Vec<Row> {
-        let in_guild = self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_some()) || self.cross_dm_search(ch);
+        // Streamer Mode hiding personal information takes away what names
+        // people and DMs, as Discord's search does: no from: or mentions:,
+        // no in: across DMs, and no history.
+        let hiding = crate::streamer::hides_personal();
+        let in_guild = self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_some()) || (self.cross_dm_search(ch) && !hiding);
         let (_, filter, value) = current(text);
         let q = value.to_lowercase();
         let Some(filter) = filter else {
@@ -417,12 +425,17 @@ impl RustCord {
                 key: filter.key(),
                 hint,
             };
-            let mut rows = vec![row(Filter::From, Some("account"), "From a specific user", "user")];
+            let mut rows = Vec::new();
+            if !hiding {
+                rows.push(row(Filter::From, Some("account"), "From a specific user", "user"));
+            }
             if in_guild {
                 rows.push(row(Filter::In, Some("#"), "Sent in a specific channel", "channel"));
             }
             rows.push(row(Filter::Has, Some("search-has"), "Includes a specific type of data", "link, embed or file"));
-            rows.push(row(Filter::Mentions, Some("search-at"), "Mentions a specific user", "user"));
+            if !hiding {
+                rows.push(row(Filter::Mentions, Some("search-at"), "Mentions a specific user", "user"));
+            }
             let more = [
                 row(Filter::Before, None, "When the message was sent", "specific date"),
                 row(Filter::During, None, "When the message was sent", "specific date"),
@@ -440,13 +453,16 @@ impl RustCord {
                 rows.push(Row::Filter { filter: None, icon: Some("search-more"), title: "More filters", key: "", hint: "dates, author type, and more" });
             }
             // Nothing typed yet: your last searches here come first.
-            if text.trim().is_empty() {
+            if text.trim().is_empty() && !hiding {
                 let history = self.search_history(ch).iter().map(|q| Row::History(q.clone()));
                 rows.splice(0..0, history);
             }
             return rows;
         };
         match filter {
+            // (Streamer Mode: no people to pick, and no DMs.)
+            Filter::From | Filter::Mentions if hiding => Vec::new(),
+            Filter::In if hiding && !in_guild => Vec::new(),
             Filter::From | Filter::Mentions => {
                 let q = q.trim_start_matches('@');
                 let rank = |u: &User, nick: &Option<String>| -> Option<u8> {
@@ -535,25 +551,30 @@ impl RustCord {
             *s = SearchSuggest { asked: s.asked.take(), ..Default::default() };
             return;
         }
-        let text = self.search_input.clone();
-        // Members not met yet: ask Discord for those matching the name.
-        if let (_, Some(Filter::From | Filter::Mentions), value) = current(&text) {
-            let value = value.trim_start_matches('@').to_string();
-            if let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id).filter(|_| !value.is_empty()) {
-                if self.search_suggest.asked.as_ref() != Some(&(g, value.clone())) {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: value.clone() });
-                    self.search_suggest.asked = Some((g, value));
+        let text = &self.search_input;
+        let query = match current(text) {
+            (_, Some(Filter::From | Filter::Mentions), value) => value.trim_start_matches('@'),
+            _ => "",
+        };
+        if let Some(guild) = self.store.channels.get(&ch).and_then(|c| c.guild_id).filter(|_| !query.is_empty()) {
+            if let Some(delay) = s.member_delay(guild, query, std::time::Instant::now()) {
+                if delay.is_zero() {
+                    self.backend.send(crate::backend::Command::SearchMembers { guild, query: query.to_owned() });
+                } else {
+                    ctx.request_repaint_after(delay);
                 }
             }
+        } else {
+            s.pending = None;
         }
-        let rows = self.search_rows(ch, &text);
+        let rows = self.search_rows(ch, text);
         self.search_suggest.len = rows.len();
         if self.search_suggest.highlight.is_some_and(|h| h >= rows.len()) {
             self.search_suggest.highlight = None;
         }
         // Naming someone, a channel or a value: the first match is chosen,
         // so Enter takes it (as on Discord). The filter list waits for the arrows.
-        if self.search_suggest.highlight.is_none() && current(&text).1.is_some() && !rows.is_empty() {
+        if self.search_suggest.highlight.is_none() && current(text).1.is_some() && !rows.is_empty() {
             self.search_suggest.highlight = Some(0);
         }
         if rows.is_empty() {
@@ -763,6 +784,30 @@ mod tests {
         // A name with spaces in quotes, as a pick from the list writes it.
         assert_eq!(words(&format!("in:{} hi", filter_value("Road Trip"))), vec![(Some(Filter::In), "Road Trip".into()), (None, "hi".into())]);
         assert_eq!(words("in: \"a b\""), vec![(Some(Filter::In), "a b".into())]);
+    }
+
+    #[test]
+    fn member_queries_wait_for_quiet_and_deduplicate() {
+        use std::time::{Duration, Instant};
+        let mut state = SearchSuggest::default();
+        let start = Instant::now();
+        let delay = Duration::from_millis(200);
+        assert_eq!(state.member_delay(Id(1), "a", start), Some(delay));
+        assert_eq!(state.member_delay(Id(1), "ab", start + delay), Some(delay));
+        assert_eq!(state.member_delay(Id(1), "ab", start + delay * 2), Some(Duration::ZERO));
+        assert_eq!(state.member_delay(Id(1), "ab", start + delay * 3), None);
+        assert_eq!(state.member_delay(Id(2), "ab", start + delay * 3), Some(delay));
+    }
+
+    #[test]
+    fn suggestions_keep_the_whole_quoted_filter_value() {
+        assert_eq!(current(r#"in:"Road from:""#), ("", Some(Filter::In), "Road from:"));
+        assert_eq!(current(r#"in:"Road "#), ("", Some(Filter::In), "Road "));
+        assert_eq!(current(r#"hi in:"Road Tr"#), ("hi ", Some(Filter::In), "Road Tr"));
+        assert_eq!(current(r#"hi in: "Road Trip""#), ("hi ", Some(Filter::In), "Road Trip"));
+        assert_eq!(current(r#"from:"Jane D"#), ("", Some(Filter::From), "Jane D"));
+        assert_eq!(current(r#"in:"Road Trip" has:im"#), (r#"in:"Road Trip" "#, Some(Filter::Has), "im"));
+        assert_eq!(current(r#"in:"Road Trip" "#), (r#"in:"Road Trip" "#, None, ""));
     }
 
     #[test]

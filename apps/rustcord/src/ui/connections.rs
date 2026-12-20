@@ -230,17 +230,15 @@ impl RustCord {
                 Vec::new()
             }
         };
-        let hide = self.prefs.streaming_hides(|p| p.streamer_hide_personal);
         if !list.is_empty() {
             ui.add_space(32.0);
             ui.label(egui::RichText::new(if list.len() == 1 { crate::i18n::trf("{n} connection", &[("n", &list.len())]) } else { crate::i18n::trf("{n} connections", &[("n", &list.len())]) }).font(bold_font(16.0)).color(t.header_primary));
             ui.add_space(24.0);
-            if hide {
-                ui.label(egui::RichText::new(crate::i18n::tr("Hidden while Streamer Mode is on.")).size(14.0).color(t.text_muted));
-            }
         }
         let mut patch: Option<(String, String, Value)> = None;
-        for c in list.iter().filter(|_| !hide) {
+        // (While Streamer Mode hides personal information, Settings covers
+        // this whole page, as Discord's Connected Apps is.)
+        for c in &list {
             if let Some(p) = self.connection_card(ui, t, c, &mut dialogs) {
                 patch = Some(p);
             }

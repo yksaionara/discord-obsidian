@@ -207,11 +207,11 @@ impl RustCord {
     /// "Alex is asking to join your Minecraft party" and the like.
     fn join_request_line(&self, m: &Message, game: &str) -> String {
         if Some(m.author.id) != self.store.me_id() {
-            return trf("{username} is asking to join your {game} party", &[("username", &m.author.display_name()), ("game", &game)]);
+            return trf("{username} is asking to join your {game} party", &[("username", &crate::streamer::name(&m.author)), ("game", &game)]);
         }
         let dm = self.store.channels.get(&m.channel_id).filter(|c| c.kind == discord::model::channel_kind::DM);
         match dm.and_then(|c| c.recipients.first()) {
-            Some(u) => trf("You are asking to join {username}'s {game} party", &[("username", &u.display_name()), ("game", &game)]),
+            Some(u) => trf("You are asking to join {username}'s {game} party", &[("username", &crate::streamer::name(u)), ("game", &game)]),
             None => trf("You are asking to join a {game} party", &[("game", &game)]),
         }
     }

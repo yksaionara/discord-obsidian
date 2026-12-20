@@ -1,5 +1,6 @@
 //! egui rendering. Each submodule adds `impl RustCord` blocks.
 
+mod badge_notice;
 mod call;
 mod chat;
 mod chat_placeholder;
@@ -48,6 +49,7 @@ mod server_settings;
 pub mod tag_badges;
 pub mod guild_badge;
 pub mod favorites;
+mod staff;
 pub mod stage;
 pub mod gate;
 pub mod super_reactions;
@@ -64,10 +66,12 @@ mod nitro_home;
 mod nitro_settings;
 mod nitro_subscriber;
 mod gradient;
+mod role_style;
 mod settings_icons;
 mod shortcuts;
 mod brand_icons;
 pub(crate) mod sidebar;
+mod slash;
 mod typing_fx;
 pub mod ui_theme;
 mod dock;
@@ -91,6 +95,7 @@ pub(crate) mod thread;
 pub mod user_guild_settings;
 pub mod group_dm;
 pub mod autoscroll;
+pub mod scroll;
 pub mod add_server;
 pub mod request_log;
 mod experimental;
@@ -98,12 +103,15 @@ mod registered_games;
 pub mod spam_warnings;
 pub mod leaving;
 pub mod spotify_player;
+pub mod spotify_card;
 pub mod app_directory;
 pub mod discover;
 pub mod voice_notice;
+pub mod streamer_notice;
 pub mod updates;
 pub mod typed_shortcuts;
 pub mod toast;
+mod translate_send;
 pub mod voice_message;
 
 use crate::app::{RustCord, Screen};
@@ -423,6 +431,15 @@ impl RustCord {
         self.voice_notice_ui(ctx);
         let notice = self.preview_bar(ctx) || notice;
         self.view_as_notice_ui(ctx);
+        let viewing_as = self.store.view_as.is_some_and(|(g, _)| self.current_guild == Some(g));
+        let notice = self.streamer_notice_ui(ctx, notice || viewing_as) || notice;
+        // One notice at a time: the badge's waits for the others.
+        let notice = if !notice && self.store.view_as.is_none() && self.badge_notice_shown() {
+            self.badge_notice_ui(ctx);
+            true
+        } else {
+            notice
+        };
         let start = std::time::Instant::now();
         // Like Discord's, the channel list's right edge drags (the whole
         // sidebar 264–432 wide); the width is remembered. (Under the
@@ -608,6 +625,7 @@ impl RustCord {
         self.plus_menu_ui(ctx);
         self.poll_dialog_ui(ctx);
         self.schedule_dialog_ui(ctx);
+        self.translate_modal_ui(ctx);
         self.expression_picker_ui(ctx);
         self.app_launcher_ui(ctx);
         self.mention_list_ui(ctx);
@@ -824,6 +842,10 @@ impl RustCord {
         if ctx.input(|i| i.raw.hovered_files.is_empty()) || self.bot_modal.is_some() || self.onboarding_covers_chat() {
             return;
         }
+        // (A slash command's file option shows its own box.)
+        if self.command_file_target().is_some() {
+            return;
+        }
         let Some(ch) = self.current_channel else { return };
         let t = &self.theme;
         let screen = ctx.screen_rect();
@@ -904,6 +926,21 @@ pub fn animating() -> bool {
 
 /// Settings → Accessibility → Reduced motion: nothing animates.
 pub static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Settings → Process Viewer → High Performance Mode: extras that cost
+/// memory, processor or downloads are off (see `LocalPrefs::high_performance`).
+pub static HIGH_PERFORMANCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn high_performance() -> bool {
+    HIGH_PERFORMANCE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a mouse button went down on `resp` this frame: the moment
+/// Discord starts loading what the click will open (its popouts' "preload").
+/// Never on hover, and never for a touch, which may be a swipe to scroll:
+/// passing the pointer over rows asks Discord for nothing.
+pub fn pressed_with_mouse(resp: &egui::Response) -> bool {
+    resp.is_pointer_button_down_on() && resp.ctx.input(|i| i.pointer.any_pressed() && !i.any_touches())
+}
 /// Settings → Chat → "Play animated emoji" (Discord's animate_emoji).
 pub static ANIMATE_EMOJI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Discord's "Play sticker animations": 0 always, 1 on hover, 2 never.
@@ -1233,6 +1270,10 @@ pub fn emoji_image(id: Option<discord::model::Id>, name: Option<&str>, animated:
         return Some(emoji_img(id, animated, 48));
     }
     let name = name?.trim().trim_matches(':');
+    if let Some((base, tone)) = name.split_once("::skin-tone-") {
+        let emoji = crate::emoji::toned(crate::emoji::by_any_name(base)?, tone.parse().ok()?)?;
+        return Some(crate::emoji::twemoji_url(emoji));
+    }
     let chars: Vec<char> = name.chars().collect();
     if crate::emoji::emoji_len(&chars, 0).is_some() {
         return Some(crate::emoji::twemoji_url(name));
@@ -1775,13 +1816,13 @@ fn media_stand_in(ctx: &egui::Context, rect: Rect, rounding: f32, placeholder: O
 /// Paint an image filling `rect`, cropped to keep its proportions (CSS
 /// `object-fit: cover`, how Discord shows banners).
 pub fn paint_cover(ui: &Ui, rect: Rect, uri: &str, rounding: egui::Rounding) {
-    let img = egui::Image::new(uri.to_string());
+    let img = egui::Image::new(uri);
     if let Ok(egui::load::TexturePoll::Ready { texture }) = img.load_for_size(ui.ctx(), rect.size()) {
         let (tw, th) = (texture.size.x.max(1.0), texture.size.y.max(1.0));
         let scale = (rect.width() / tw).max(rect.height() / th);
         let (vw, vh) = ((rect.width() / scale / tw).min(1.0), (rect.height() / scale / th).min(1.0));
         let uv = Rect::from_min_max(pos2((1.0 - vw) / 2.0, (1.0 - vh) / 2.0), pos2((1.0 + vw) / 2.0, (1.0 + vh) / 2.0));
-        egui::Image::new(uri.to_string()).uv(uv).rounding(rounding).paint_at(ui, rect);
+        img.uv(uv).rounding(rounding).paint_at(ui, rect);
     }
 }
 
@@ -2217,12 +2258,19 @@ fn along(stops: &[Color32], t: f32) -> Color32 {
 /// (the renderer's mask marker: u moved up by the font texture's width × 2).
 fn diagonal_gradient(painter: &egui::Painter, galley: &std::sync::Arc<egui::Galley>, stops: &[Color32]) -> std::sync::Arc<egui::Galley> {
     let size = galley.size();
+    mask_fill(painter, galley, |p| along(stops, ((to_right_bottom(p, size) - 0.1) / 0.8).clamp(0.0, 1.0)))
+}
+
+/// `galley` as a CSS `background-clip: text` mask: each glyph corner takes
+/// the fill's colour at that point (`fill_at`, in the galley's own
+/// coordinates), which the GPU blends across the letter, and the letters
+/// carry the renderer's mask marker (see [`diagonal_gradient`]).
+pub(crate) fn mask_fill(painter: &egui::Painter, galley: &std::sync::Arc<egui::Galley>, fill_at: impl Fn(egui::Pos2) -> Color32) -> std::sync::Arc<egui::Galley> {
     let mask_shift = 2.0 * painter.ctx().fonts(|f| f.font_image_size())[0] as f32;
     let mut out = (**galley).clone();
     for row in &mut out.rows {
         for v in &mut row.visuals.mesh.vertices {
-            let t = to_right_bottom(v.pos, size);
-            v.color = along(stops, ((t - 0.1) / 0.8).clamp(0.0, 1.0));
+            v.color = fill_at(v.pos);
             v.uv.x += mask_shift;
             v.uv.y = -v.uv.y.abs();
         }
@@ -2645,11 +2693,16 @@ pub fn paint_status_dot(ui: &Ui, center: egui::Pos2, r: f32, status: &str, ring:
     let c = status_color(status);
     if status == "mobile" {
         // Taller than the dot, bottom-aligned with where the dot would be.
-        let body = Rect::from_min_max(pos2(center.x - r * 0.72, center.y - r * 1.55), pos2(center.x + r * 0.72, center.y + r));
-        p.rect_filled(body.expand(2.5), r * 0.6, ring);
-        p.rect_filled(body, r * 0.35, c);
-        let screen = Rect::from_min_max(body.min + vec2(r * 0.28, r * 0.3), pos2(body.right() - r * 0.28, body.bottom() - r * 0.62));
-        p.rect_filled(screen, r * 0.08, ring);
+        let w = r * 1.6;
+        let h = r * 2.8;
+        let body = Rect::from_min_max(pos2(center.x - w / 2.0, center.y + r - h), pos2(center.x + w / 2.0, center.y + r));
+        p.rect_filled(body.expand(2.5), w * 0.4, ring);
+        p.rect_filled(body, w * 0.25, c);
+        // screen cutout, scaled off the body so it stays proportional (yummers)
+        let screen = Rect::from_min_size(pos2(body.left() + w * 0.125, body.top() + h * 0.1667), vec2(w * 0.75, h * 0.5));
+        p.rect_filled(screen, 0.0, ring);
+        // home button dot
+        p.circle_filled(pos2(body.center().x, body.top() + h * 0.8333), w * 0.125, ring);
         return;
     }
     p.circle_filled(center, r + 2.5, ring);

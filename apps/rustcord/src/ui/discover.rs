@@ -18,7 +18,7 @@ use crate::i18n::{tr, trf};
 use crate::store::Store;
 use crate::style::{bold_font, icon, medium, Theme};
 use discord::model::Id;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, TextEdit, TopBottomPanel, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Pos2, Rect, Sense, Stroke, TextEdit, TopBottomPanel, Ui};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -293,7 +293,7 @@ impl RustCord {
         let searching = d.search.as_ref().is_some_and(|s| self.api_busy(&s.tag));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body), |ui| {
             let salt = ("discover_page", d.tab, d.search.as_ref().map(|s| s.tag.clone()));
-            ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show(ui, |ui| match &d.search {
+            crate::ui::scroll::vertical().id_salt(salt).auto_shrink([false, false]).show(ui, |ui| match &d.search {
                 Some(s) => (open, more) = search_page(ui, &t, s, searching, opening),
                 None => open = tab_page(ui, &t, &TABS[d.tab], self.discovery.lists[d.tab].as_ref(), opening),
             });

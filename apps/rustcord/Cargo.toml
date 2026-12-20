@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 discord = { path = "../../crates/discord" }
 rencord = { path = "../../crates/rencord" }
+nowplaying = { path = "../../crates/nowplaying" }
 voice = { path = "../../crates/voice" }
 chrono = "0.4"
 # The PC's time zone for the client identity (already in the graph through chrono).
@@ -91,6 +92,13 @@ serde_json = "1"
 # The notification-area icon (StatusNotifierItem over D-Bus). Pure Rust: no
 # extra C library to install, unlike the AppIndicator bindings.
 ksni = { version = "0.3", features = ["blocking"] }
+# Reading the desktop's appearance settings (theme, contrast, reduced motion)
+# from the Settings portal (src/tray.rs), and desktop notifications
+# (org.freedesktop.Notifications) on the network thread's runtime, through the
+# zbus ksni already brings.
+zbus = { version = "=5.19.0", default-features = false, features = ["tokio", "blocking-api"] }
+# Spell checking (src/spellcheck.rs) against the system's Hunspell dictionaries.
+spellbook = "0.4"
 # The embedded web pages are WebKitGTK views there: GTK is started and pumped
 # by src/linux.rs. The version wry 0.57 uses.
 gtk = "0.18"
@@ -109,8 +117,9 @@ libc = "0.2"
 # The Dock icon's unread badge and the Edit menu (src/tray.rs), at the
 # versions wry already uses.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSRange"] }
+# (and the spell checker, src/spellcheck.rs)
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSMenu", "NSMenuItem", "NSResponder", "NSSpellChecker"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry",

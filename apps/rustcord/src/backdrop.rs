@@ -82,6 +82,82 @@ pub fn set(_hwnd: isize, _on: bool, _dark: bool, _unfocused: bool) -> bool {
     false
 }
 
+/// Gives the window its system menu back, or takes it away.
+///
+/// With the frame extended over the whole window, Windows draws its own
+/// minimize, maximize and close buttons in the top right corner, and they
+/// show through RustCord's see-through title bar beside its own (#474).
+/// Windows draws them only for a window with a system menu, so a frameless
+/// see-through window goes without one, except while Alt+Space shows it
+/// (`open_window_menu`). Alt+F4 still closes it. winit puts the menu back
+/// whenever it sets the window's styles again (maximizing, for one), so this
+/// is called every frame; it changes the style only when it has to.
+///
+/// `false`: the menu stays for now, as the window menu is showing.
+#[cfg(windows)]
+pub fn window_menu(hwnd: isize, on: bool) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_SYSMENU,
+    };
+    if hwnd == 0 {
+        return true;
+    }
+    let hwnd = hwnd as HWND;
+    // SAFETY: the window is RustCord's own, alive while it draws.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let wanted = if on { style | WS_SYSMENU } else { style & !WS_SYSMENU };
+        if wanted == style {
+            return true;
+        }
+        if !on && in_menu() {
+            return false;
+        }
+        SetWindowLongW(hwnd, GWL_STYLE, wanted as i32);
+        SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn window_menu(_hwnd: isize, _on: bool) -> bool {
+    true
+}
+
+/// Alt+Space on a window that goes without its system menu (see
+/// `window_menu`): the menu comes back while Windows shows it. (Windows
+/// only opens it for a window that has one; the request is posted, so it
+/// opens once this frame is over, outside RustCord's drawing.)
+#[cfg(windows)]
+pub fn open_window_menu(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SC_KEYMENU, WM_SYSCOMMAND};
+    if hwnd == 0 {
+        return;
+    }
+    window_menu(hwnd, true);
+    // SAFETY: a message to RustCord's own window.
+    unsafe {
+        PostMessageW(hwnd as _, WM_SYSCOMMAND, SC_KEYMENU as usize, b' ' as isize);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn open_window_menu(_hwnd: isize) {}
+
+/// This thread is in a menu's loop (the window menu showing).
+#[cfg(windows)]
+fn in_menu() -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO, GUI_INMENUMODE, GUI_SYSTEMMENUMODE};
+    // SAFETY: a zeroed GUITHREADINFO with its size set, as the call asks.
+    unsafe {
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        GetGUIThreadInfo(GetCurrentThreadId(), &mut info) != 0 && info.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE) != 0
+    }
+}
+
 /// The window accent's effect.
 #[cfg(windows)]
 #[derive(Clone, Copy)]

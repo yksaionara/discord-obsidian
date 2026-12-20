@@ -189,12 +189,13 @@ impl RustCord {
 
             // Name: avatar, server nickname (or display name), username.
             let nick = vstr(m, "nick");
-            let name = if nick.is_empty() { user.display_name() } else { nick };
+            let shown = crate::streamer::name(&user);
+            let name = if nick.is_empty() { &*shown } else { nick };
             let av = Rect::from_center_size(pos2(row.left() + 24.0, y), vec2(32.0, 32.0));
             crate::ui::paint_avatar(ui, av, Some(user.avatar_or_default(64)), name);
             let p = ui.painter_at(Rect::from_min_max(row.min, pos2(cols[0] - 8.0, row.bottom())));
             p.text(pos2(av.right() + 12.0, y - 9.0), Align2::LEFT_CENTER, name, bold_font(14.0), t.header_primary);
-            let under = p.text(pos2(av.right() + 12.0, y + 9.0), Align2::LEFT_CENTER, &user.username, FontId::proportional(12.0), t.text_muted);
+            let under = p.text(pos2(av.right() + 12.0, y + 9.0), Align2::LEFT_CENTER, crate::streamer::username(&user), FontId::proportional(12.0), t.text_muted);
             if unix_of(&m["communication_disabled_until"]).is_some_and(|until| until > now) {
                 p.text(pos2(under.right() + 6.0, y + 9.0), Align2::LEFT_CENTER, tr("Timed out"), FontId::proportional(12.0), t.danger);
             }

@@ -589,6 +589,7 @@ fn profile_of(p: &Value) -> Option<GuildProfile> {
         badge_hash: text_of(&p["badge_hash"]),
         custom_banner_hash: text_of(&p["custom_banner_hash"]),
         traits: traits.into_iter().map(|(_, t)| t).collect(),
+        game_application_ids: p["game_application_ids"].as_array().into_iter().flatten().filter_map(id_of).take(20).collect(),
     })
 }
 

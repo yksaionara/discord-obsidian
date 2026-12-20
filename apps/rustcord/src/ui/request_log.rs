@@ -10,7 +10,7 @@ use super::button::{Button, Look, Size};
 use crate::app::RustCord;
 use crate::style::{bold_font, medium, overlay, Theme};
 use discord::reqlog::{self, Entry, Kind};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Order, Rect, RichText, Sense, Stroke, TextEdit, Ui};
 use std::time::Duration;
 
 const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
@@ -234,7 +234,7 @@ impl RustCord {
                 ui.label(RichText::new(empty).size(14.0).color(t.text_muted));
                 return;
             }
-            ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
+            crate::ui::scroll::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
                 for e in &rows[range] {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

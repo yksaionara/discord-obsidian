@@ -142,6 +142,8 @@ pub fn shortcut_keys(key: u32, mods: u32) -> Vec<String> {
 struct RowState<'a> {
     id: Id,
     name: &'a str,
+    /// Streamer Mode cuts the name where it's drawn (`crate::streamer::name`).
+    cut: bool,
     avatar: Option<&'a str>,
     speaking: bool,
     muted: bool,
@@ -295,6 +297,7 @@ impl RustCord {
         RowState {
             id: user,
             name: nick.or_else(|| profile.map(User::display_name)).unwrap_or(""),
+            cut: nick.is_none() && profile.is_some_and(crate::streamer::cuts_name),
             avatar: profile.and_then(|u| u.avatar.as_deref()),
             speaking: self.is_speaking(user),
             muted,
@@ -310,7 +313,7 @@ impl RustCord {
         let mut h = std::hash::DefaultHasher::new();
         let prefs = &self.voice_ui.prefs;
         (channel, ctx.pixels_per_point().to_bits(), crate::i18n::locale()).hash(&mut h);
-        (prefs.overlay_names, prefs.overlay_large_avatars, prefs.overlay_only_speaking).hash(&mut h);
+        (prefs.overlay_names, prefs.overlay_large_avatars, prefs.overlay_only_speaking, crate::streamer::hides_personal()).hash(&mut h);
         (self.overlay.unlocked, self.overlay.hover, self.overlay.avatar_gen, self.self_mute, self.self_deaf).hash(&mut h);
         self.own_stream_line().hash(&mut h);
         if let Some(c) = self.store.channels.get(&channel) {
@@ -359,7 +362,7 @@ impl RustCord {
             }
             view.rows.push(Row {
                 id: user,
-                name: row.name.to_string(),
+                name: if row.cut { crate::streamer::conceal(row.name) } else { row.name.to_string() },
                 speaking: row.speaking,
                 muted: row.muted,
                 deafened: row.deafened,

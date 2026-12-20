@@ -30,6 +30,10 @@ counters! {
     CONCEALED: "packets concealed",
     JITTER_RESETS: "jitter resets",
     JITTER_TRIMMED: "late packets trimmed",
+    // Packets that came after their turn (still played; the delay grew), and lost packets
+    // rebuilt from the next one's FEC copy instead of guessed.
+    JITTER_LATE: "late packets played",
+    FEC_REBUILT: "lost packets decoded with FEC",
     // Scheduling: the 20 ms media tick woke late and caught up, or stalled outright.
     LATE_TICKS: "late ticks",
     CATCH_UP_TICKS: "catch-up ticks",

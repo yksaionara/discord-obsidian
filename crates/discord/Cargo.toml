@@ -20,8 +20,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # Discord's API and gateway: the TLS handshake and HTTP/2 settings of the
 # browser RustCord names (BoringSSL, as in Chrome), with wreq-util's profile of
 # them. Building it needs CMake, libclang (LLVM) and, on Windows, NASM; see
-# the README.
-wreq = { version = "0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "json", "multipart", "gzip", "deflate", "brotli", "zstd", "ws", "cookies", "stream"] }
+# the README. system-proxy: read manual proxies on Windows and macOS.
+wreq = { version = "0.16.5", default-features = false, features = ["webpki-roots", "system-proxy", "tokio-rt", "json", "multipart", "gzip", "deflate", "brotli", "zstd", "ws", "cookies", "stream"] }
 wreq-util = { version = "0.2.1", default-features = false, features = ["emulation"] }
 # Upload bodies read from disk while they are sent.
 bytes = "1.9"
@@ -34,4 +34,4 @@ flate2 = "1"
 [dev-dependencies]
 # A gateway on this PC for the tests (the version wreq's WebSockets already use).
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
-tokio = { version = "1", features = ["net"] }
+tokio = { version = "1", features = ["net", "test-util"] }

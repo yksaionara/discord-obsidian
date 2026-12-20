@@ -1,3 +1,11 @@
 # Names, not code, in doc comments (the vendored egui crates turn on
 # clippy::doc_markdown). ".." keeps clippy's own list.
 doc-valid-idents = ["RustCord", "ClearType", ".."]
+
+# egui's scroll areas drag with any mouse button (see apps/rustcord/src/ui/scroll.rs).
+disallowed-methods = [
+    { path = "egui::containers::scroll_area::ScrollArea::vertical", reason = "use crate::ui::scroll::vertical(): mice don't drag lists" },
+    { path = "egui::containers::scroll_area::ScrollArea::horizontal", reason = "use crate::ui::scroll::horizontal(): mice don't drag lists" },
+    { path = "egui::containers::scroll_area::ScrollArea::both", reason = "use crate::ui::scroll::both(): mice don't drag lists" },
+    { path = "egui::containers::scroll_area::ScrollArea::new", reason = "use crate::ui::scroll: mice don't drag lists" },
+]

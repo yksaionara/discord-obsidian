@@ -55,12 +55,15 @@ jobs:
         # registry-url.local on Windows; without it the build has no registry.
         env:
           RUSTCORD_REGISTRY_URL: ${{ secrets.RUSTCORD_REGISTRY_URL }}
-        run: cargo build --locked --release -p rustcord --target ${{ matrix.target }}
+        # And the Now Playing helper that goes in RustCord.app's Frameworks.
+        run: cargo build --locked --release -p rustcord -p nowplaying-mac-helper --target ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v7
         with:
           name: rustcord-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/rustcord
+          path: |
+            target/${{ matrix.target }}/release/rustcord
+            target/${{ matrix.target }}/release/libnowplaying_mac_helper.dylib
           retention-days: 3
 
   test:
@@ -76,7 +79,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --locked -p discord -p rencord -p voice -p rustcord
+        run: cargo test --locked -p discord -p nowplaying -p nowplaying-mac-helper -p rencord -p voice -p rustcord -p egui-winit
 
   package:
     needs: build

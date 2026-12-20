@@ -63,6 +63,8 @@ pub struct Playing {
     pub application_id: Option<String>,
     /// The program's file name, lowercase.
     pub exe: String,
+    /// Its process (Toggle Screen Share streams this process's window).
+    pub pid: u32,
     /// When RustCord first saw it running (Unix milliseconds).
     pub since_ms: u64,
 }
@@ -210,6 +212,24 @@ fn list_form(path: &str) -> String {
     path.to_lowercase().replace('\\', "/")
 }
 
+/// The process (as [`Playing::pid`] has it) whose window a Go Live window
+/// source (`window:<handle>`) shows.
+#[cfg(windows)]
+pub fn window_pid(source_id: &str) -> Option<u32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let handle = source_id.strip_prefix("window:")?.parse::<u64>().ok()?;
+    let mut pid = 0u32;
+    // SAFETY: only asks which process owns the window; a window that has
+    // gone since gives 0.
+    unsafe { GetWindowThreadProcessId(handle as usize as _, &mut pid) };
+    (pid != 0).then_some(pid)
+}
+
+#[cfg(not(windows))]
+pub fn window_pid(_: &str) -> Option<u32> {
+    None
+}
+
 /// Whether `path` (in the list's form) is `exe`: it ends with it, at a folder boundary.
 fn path_is(path: &str, exe: &str) -> bool {
     path.len() >= exe.len() && path.ends_with(exe) && (path.len() == exe.len() || path.as_bytes()[path.len() - exe.len() - 1] == b'/')
@@ -342,6 +362,7 @@ impl Catalog {
         Some((Self::from_lines(&file[head..]), etag, fetched))
     }
 
+    #[cfg(test)]
     fn len(&self) -> usize {
         self.games
     }
@@ -628,8 +649,7 @@ type Paths = HashMap<u32, (String, Option<String>)>;
 /// first program that is a game added by hand or one in Discord's list by
 /// its executable, else the first one a store installed that the list has
 /// by the store's ID.
-fn scan(catalog: &Catalog, games: &[Registered], before: Option<&Playing>, stores: &mut Stores, paths: &mut Paths) -> Option<Playing> {
-    let processes = os::processes();
+fn scan(processes: &[Process], catalog: &Catalog, games: &[Registered], before: Option<&Playing>, stores: &mut Stores, paths: &mut Paths) -> Option<Playing> {
     paths.retain(|pid, (name, _)| processes.iter().any(|p| p.pid == *pid && p.name == *name));
     let still = |b: &&Playing| processes.iter().any(|p| p.name == b.exe) && !switched_off(games, &b.exe, b.application_id.as_deref());
     if let Some(b) = before.filter(still) {
@@ -640,12 +660,12 @@ fn scan(catalog: &Catalog, games: &[Registered], before: Option<&Playing>, store
         Some(path) => Some(path.clone()),
         None => paths.entry(p.pid).or_insert_with(|| (p.name.clone(), os::path(p.pid))).1.clone(),
     };
-    for p in &processes {
+    for p in processes {
         if let Some(g) = games.iter().find(|g| g.application_id.is_none() && g.exe == p.name) {
             if g.off {
                 continue;
             }
-            return Some(Playing { name: g.name.clone(), application_id: None, exe: p.name.clone(), since_ms });
+            return Some(Playing { name: g.name.clone(), application_id: None, exe: p.name.clone(), pid: p.pid, since_ms });
         }
         let mut path = || path_of(p).map(|s| list_form(&s));
         let mut command_line = || os::command_line(p.pid).map(|c| c.to_lowercase());
@@ -653,17 +673,35 @@ fn scan(catalog: &Catalog, games: &[Registered], before: Option<&Playing>, store
             if switched_off(games, &p.name, Some(id)) {
                 continue;
             }
-            return Some(Playing { name: name.to_string(), application_id: Some(id.to_string()), exe: p.name.clone(), since_ms });
+            return Some(Playing { name: name.to_string(), application_id: Some(id.to_string()), exe: p.name.clone(), pid: p.pid, since_ms });
         }
     }
-    for p in &processes {
+    for p in processes {
         let Some(key) = path_of(p).and_then(|path| stores.key_for(&path)) else { continue };
         let Some((id, name)) = stores.game(&key) else { continue };
         if !switched_off(games, &p.name, Some(&id)) {
-            return Some(Playing { name, application_id: Some(id), exe: p.name.clone(), since_ms });
+            return Some(Playing { name, application_id: Some(id), exe: p.name.clone(), pid: p.pid, since_ms });
         }
     }
     None
+}
+
+/// Whether a process is one of `tools` (`crate::streamer::STREAMER_TOOLS`):
+/// by its file name, and the folder before it where a tool names one; a
+/// macOS app by its bundle among the path's folders.
+fn is_streamer_tool(tools: &[&str], p: &Process, paths: &mut Paths) -> bool {
+    tools.iter().any(|tool| {
+        if tool.ends_with(".app") {
+            p.path.as_deref().is_some_and(|path| path.split('/').any(|part| part.eq_ignore_ascii_case(tool)))
+        } else if file_name(tool) != p.name {
+            false
+        } else if tool.contains('/') {
+            let path = p.path.clone().or_else(|| paths.entry(p.pid).or_insert_with(|| (p.name.clone(), os::path(p.pid))).1.clone());
+            path.is_some_and(|path| path_is(&list_form(&path), tool))
+        } else {
+            true
+        }
+    })
 }
 
 /// Folders whose programs are the system's own, never games (in the list's form).
@@ -962,6 +1000,8 @@ enum Report {
     ListDue(Option<String>),
     /// The running programs.
     Programs(Vec<Program>),
+    /// A streaming program (OBS, XSplit, …) started running, or none runs any more.
+    StreamerTools(bool),
 }
 
 /// The detection thread, while the experiment is on. Dropping it ends the thread.
@@ -994,6 +1034,7 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
     let mut playing: Option<Playing> = None;
     let mut stores = Stores::default();
     let mut paths = Paths::new();
+    let mut streaming = false;
     loop {
         // Discord's list, once a day (a download that didn't come is asked
         // for again an hour later).
@@ -1005,10 +1046,17 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
             let saved = list_path().is_some_and(|p| p.is_file());
             tell(Report::ListDue(etag.clone().filter(|_| saved)));
         }
-        let now = scan(&catalog, &games, playing.as_ref(), &mut stores, &mut paths);
+        let processes = os::processes();
+        let now = scan(&processes, &catalog, &games, playing.as_ref(), &mut stores, &mut paths);
         if now != playing {
             playing = now;
             tell(Report::Playing(playing.clone()));
+        }
+        // The same look serves Streamer Mode's automatic switch.
+        let tools = processes.iter().any(|p| is_streamer_tool(crate::streamer::STREAMER_TOOLS, p, &mut paths));
+        if tools != streaming {
+            streaming = tools;
+            tell(Report::StreamerTools(tools));
         }
         match asked.recv_timeout(SCAN_EVERY) {
             Ok(Ask::Games(g)) => games = g,
@@ -1051,6 +1099,8 @@ pub struct Polled {
     pub playing: bool,
     /// Discord's list is due: download it, sending this ETag.
     pub list_due: Option<Option<String>>,
+    /// A streaming program started (`true`) or stopped running (`false`).
+    pub streamer_tools: Option<bool>,
 }
 
 impl Games {
@@ -1082,6 +1132,7 @@ impl Games {
                 }
                 Report::ListDue(etag) => out.list_due = Some(etag),
                 Report::Programs(p) => self.programs = Some(p),
+                Report::StreamerTools(on) => out.streamer_tools = Some(on),
             }
         }
         // A game of Discord's list played here for the first time joins
@@ -1254,7 +1305,7 @@ mod tests {
     /// A detected game goes out as Discord's desktop app sends one.
     #[test]
     fn a_game_is_an_activity() {
-        let p = Playing { name: "Deep Game".into(), application_id: Some("2".into()), exe: "game.exe".into(), since_ms: 5 };
+        let p = Playing { name: "Deep Game".into(), application_id: Some("2".into()), exe: "game.exe".into(), pid: 1, since_ms: 5 };
         assert_eq!(p.activity(), serde_json::json!({ "type": 0, "name": "Deep Game", "application_id": "2", "timestamps": { "start": 5 } }));
         let own = Playing { application_id: None, ..p };
         assert!(own.activity().get("application_id").is_none());

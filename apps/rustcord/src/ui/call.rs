@@ -210,6 +210,7 @@ fn round_button(ui: &mut Ui, rect: Rect, id: egui::Id, fill: Color32, hover: Col
 }
 
 impl RustCord {
+
     /// A server voice channel is selected: the main area shows its call view.
     pub fn showing_call_view(&self) -> bool {
         self.current_guild.is_some() && self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| discord::model::channel_kind::is_voice(c.kind))
@@ -352,7 +353,7 @@ impl RustCord {
                 p.galley(r.center() - g.size() / 2.0, g, t.header_primary);
                 right = r.left() + 6.0;
             }
-            let names: Vec<String> = viewers.iter().filter_map(|v| self.store.users.get(v).map(|u| u.display_name().to_string())).collect();
+            let names: Vec<String> = viewers.iter().filter_map(|v| self.store.users.get(v).map(|u| crate::streamer::name(u).into_owned())).collect();
             let first = right;
             for v in viewers.iter().take(4).rev() {
                 let user = self.store.users.get(v);
@@ -375,8 +376,8 @@ impl RustCord {
         paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(48)), user.as_ref().map_or("?", |u| u.display_name()));
         x = av.right() + 8.0;
         let nick = self.store.nick_in(gid, Some(channel), streamer);
-        let shown = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_default();
-        let handle = user.as_ref().map(|u| format!(" (@{})", u.username)).unwrap_or_default();
+        let shown = nick.or_else(|| user.as_ref().map(|u| crate::streamer::name(u).into_owned())).unwrap_or_default();
+        let handle = user.as_ref().map(|u| format!(" (@{})", crate::streamer::username(u))).unwrap_or_default();
         let r = paint_text_emoji(ui, &left_clip, pos2(x, cy), &format!("{shown}{handle}"), bold_font(14.5), t.header_primary);
         x = r.right();
         if let Some((verb, what, _, _)) = self.stream_activity(streamer) {
@@ -413,7 +414,7 @@ impl RustCord {
                 let user = if Some(id) == me { self.store.me.clone() } else { self.store.users.get(&id).cloned() };
                 let nick = self.store.nick_in(gid, Some(channel), id);
                 // (Empty until their name arrives: the tile shows a stand-in bar.)
-                let name = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_default();
+                let name = nick.or_else(|| user.as_ref().map(|u| crate::streamer::name(u).into_owned())).unwrap_or_default();
                 let profile = self.profiles.get(&(id, gid)).or_else(|| self.profiles.get(&(id, None))).and_then(|r| r.as_ref().ok());
                 let color = profile
                     .and_then(|p| p.theme_colors().map(|(a, _)| a).or_else(|| p.accent_color()))
@@ -530,6 +531,11 @@ impl RustCord {
                 tile.preview = own_stream.clone().filter(|_| focused);
                 tile.badge = own_badge.clone();
             } else if let Some((_, frame)) = watched.iter().find(|(s, _)| *s == tile.id) {
+                // Until its first picture: Discord's preview of it, as the tile had before.
+                if frame.is_none() {
+                    tile.stream_preview = self.stream_preview(&crate::golive::stream_key(gid, channel, tile.id));
+                }
+                // The stage's stream has its sound and options in the bar.
                 if Some(tile.id) != on_stage {
                     tile.preview = frame.clone();
                 }
@@ -581,7 +587,7 @@ impl RustCord {
             let row_w = n as f32 * size.x + (n - 1) as f32 * TILE_GAP;
             if scrolls {
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                egui::ScrollArea::horizontal().id_salt("call_strip").auto_shrink([false, false]).show(&mut child, |ui| {
+                crate::ui::scroll::horizontal().id_salt("call_strip").auto_shrink([false, false]).show(&mut child, |ui| {
                     let (space, _) = ui.allocate_exact_size(vec2(row_w, size.y), Sense::hover());
                     for (i, tile) in tiles.iter().enumerate() {
                         let rect = Rect::from_min_size(pos2(space.left() + i as f32 * (size.x + TILE_GAP), space.top()), size);
@@ -615,7 +621,7 @@ impl RustCord {
                 let size = vec2(MIN_TILE_W, MIN_TILE_W * 9.0 / 16.0);
                 let cols = (((area.width() + TILE_GAP) / (size.x + TILE_GAP)).floor() as usize).max(1);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                egui::ScrollArea::vertical().id_salt("call_tiles").auto_shrink([false, false]).show(&mut child, |ui| {
+                crate::ui::scroll::vertical().id_salt("call_tiles").auto_shrink([false, false]).show(&mut child, |ui| {
                     let rows = n.div_ceil(cols);
                     let row_w = cols as f32 * size.x + (cols - 1) as f32 * TILE_GAP;
                     let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (size.y + TILE_GAP)), Sense::hover());
@@ -946,7 +952,9 @@ impl RustCord {
             self.toggle_camera();
         }
         let live = self.go_live.is_some();
-        let can_share = live || self.can_go_live();
+        // A stream you watch on the stage: Discord's button is "Stop Watching" then.
+        let staged = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
+        let can_share = live || staged.is_some() || self.can_go_live();
         let (fill, hover, tip) = if live {
             (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Stream options")
         } else {
@@ -981,7 +989,8 @@ impl RustCord {
         }
         x = g2.right() + 12.0;
 
-        // Hang up (or, while watching a stream, stop watching).
+        // Hang up: Disconnect, also while you watch a stream, as in Discord (Stop
+        // Watching is in Share Your Screen's menu and in the stream's own).
         let end = Rect::from_min_size(pos2(x, cy - 25.0), vec2(hang_w, 50.0));
         let red = Color32::from_rgb(210, 45, 57);
         // The focused stream gets the bar's volume and full screen.
@@ -1541,7 +1550,7 @@ impl RustCord {
                 };
                 let av = Rect::from_min_size(pos2(x, stage.center().y - size / 2.0), vec2(size, size));
                 x += size + gap;
-                let name = user.as_ref().map_or("?", |u| u.display_name()).to_string();
+                let name = user.as_ref().map_or_else(|| "?".to_string(), |u| crate::streamer::name(u).into_owned());
                 if presence == Presence::Ringing {
                     paint_ringing(ui, &p, av.center(), size / 2.0);
                 }

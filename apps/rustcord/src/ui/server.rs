@@ -338,6 +338,7 @@ impl RustCord {
                 let alert = Alert::new("server_dialog", &title, Button::critical("Leave Server")).subtitle(tr("You won't be able to rejoin this server unless you are re-invited.")).order(Order::Tooltip);
                 let answer = alert.show(ctx, &t, |_| {});
                 if answer.confirm {
+                    self.social_own(guild);
                     // (A server you're previewing is left as Discord's client leaves it.)
                     if self.store.lurking.contains(&guild) {
                         self.stop_lurking(guild);

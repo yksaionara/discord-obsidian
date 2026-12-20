@@ -8,7 +8,7 @@ use crate::app::RustCord;
 use crate::backend::{Command, SpotifyRequest};
 use crate::style::{bold_font, icon_font, Theme};
 use discord::spotify::{Command as Sp, Device, Player, Playlist};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Order, Rect, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Order, Rect, Sense, Stroke, Ui};
 use std::time::{Duration, Instant};
 
 /// Heights of the panel: playing, and the one-line "nothing playing" form.
@@ -18,8 +18,8 @@ const GREEN: Color32 = Color32::from_rgb(0x1d, 0xb9, 0x54);
 
 const PLAY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M9.25 3.35C7.87 2.45 6 3.38 6 4.96v14.08c0 1.58 1.87 2.5 3.25 1.61l10.85-7.04a1.9 1.9 0 0 0 0-3.22L9.25 3.35Z"/></svg>"#;
 const PAUSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H6ZM15 4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-3Z"/></svg>"#;
-const NEXT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M4.5 5.27v13.46a1 1 0 0 0 1.54.84l9.98-6.73a1 1 0 0 0 0-1.68L6.04 4.43a1 1 0 0 0-1.54.84Z"/><rect fill="currentColor" x="17" y="4" width="2.5" height="16" rx="1.25"/></svg>"#;
-const PREVIOUS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M19.5 5.27v13.46a1 1 0 0 1-1.54.84L7.98 12.84a1 1 0 0 1 0-1.68l9.98-6.73a1 1 0 0 1 1.54.84Z"/><rect fill="currentColor" x="4.5" y="4" width="2.5" height="16" rx="1.25"/></svg>"#;
+pub(super) const NEXT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M4.5 5.27v13.46a1 1 0 0 0 1.54.84l9.98-6.73a1 1 0 0 0 0-1.68L6.04 4.43a1 1 0 0 0-1.54.84Z"/><rect fill="currentColor" x="17" y="4" width="2.5" height="16" rx="1.25"/></svg>"#;
+pub(super) const PREVIOUS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M19.5 5.27v13.46a1 1 0 0 1-1.54.84L7.98 12.84a1 1 0 0 1 0-1.68l9.98-6.73a1 1 0 0 1 1.54.84Z"/><rect fill="currentColor" x="4.5" y="4" width="2.5" height="16" rx="1.25"/></svg>"#;
 const SHUFFLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h3c3.5 0 5 10 9.5 10H20"/><path d="M3 17h3c1.6 0 2.7-2 3.7-4.3"/><path d="M14.3 9.6C15.2 8.2 16.2 7 18 7h2"/><path d="m17 4 3 3-3 3"/><path d="m17 14 3 3-3 3"/></svg>"#;
 const REPEAT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="m7 22-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg>"#;
 const LIST: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h12M3 11h12M3 16h7"/><path d="M19 5v10.5"/><circle cx="16.5" cy="16" r="2.5" fill="currentColor" stroke="none"/></svg>"#;
@@ -423,7 +423,7 @@ impl RustCord {
                         ui.label(egui::RichText::new(crate::i18n::tr("No playlists on your Spotify.")).size(13.0).color(t.text_muted));
                     }
                     Some(Ok(list)) => {
-                        ScrollArea::vertical().max_height(rows).min_scrolled_height(rows).show(ui, |ui| {
+                        crate::ui::scroll::vertical().max_height(rows).min_scrolled_height(rows).show(ui, |ui| {
                             for pl in list {
                                 let (r, resp) = ui.allocate_exact_size(vec2(260.0, 40.0), Sense::click());
                                 if resp.hovered() {

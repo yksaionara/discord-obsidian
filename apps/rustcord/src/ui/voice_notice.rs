@@ -7,9 +7,9 @@
 //! offers to reconnect instead of rejoining on its own, as Discord does.
 
 use crate::app::{RustCord, Screen};
-use crate::style::icon;
+use crate::style::{icon, Theme};
 use discord::model::Id;
-use eframe::egui::{self, pos2, vec2, CursorIcon, Frame, Rect, Sense, Stroke, TopBottomPanel};
+use eframe::egui::{self, pos2, vec2, Color32, CursorIcon, Frame, Rect, Sense, Stroke, TopBottomPanel};
 use std::path::{Path, PathBuf};
 
 /// Discord's notice: 36 px tall under a 1 px border.
@@ -88,51 +88,68 @@ impl RustCord {
     pub fn voice_notice_ui(&mut self, ctx: &egui::Context) {
         let Some(channel) = self.last_call_channel() else { return };
         let t = self.theme.clone();
-        let (bg, fg) = t.notice_positive;
-        let mut reconnect = false;
-        let mut dismiss = false;
-        TopBottomPanel::top("voice_notice").exact_height(HEIGHT).show_separator_line(false).frame(Frame::none().fill(bg)).show(ctx, |ui| {
-            let bar = ui.max_rect();
-            let p = ui.painter();
-            // Discord's app-frame border along its top and left edges.
-            let border = Stroke::new(1.0_f32, t.border_subtle);
-            p.line_segment([pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)], border);
-            p.line_segment([pos2(bar.left() + 0.5, bar.top()), pos2(bar.left() + 0.5, bar.bottom())], border);
-            let row = Rect::from_min_max(pos2(bar.left() + 1.0, bar.top() + 1.0), bar.max);
-            let cy = row.center().y;
-            // Text and button centred together between 4 px of padding on the
-            // left and 28 on the right (room for the close button).
-            let font = crate::style::medium(14.0);
-            let text = p.layout_no_wrap(crate::i18n::tr(MESSAGE).into(), font.clone(), fg);
-            let label = p.layout_no_wrap(crate::i18n::tr("Reconnect").into(), font, fg);
-            let button_w = (label.size().x + 22.0).round();
-            let total = text.size().x + 10.0 + button_w;
-            let middle = (row.left() + 4.0 + row.right() - 28.0) / 2.0;
-            let x = (middle - total / 2.0).max(row.left() + 4.0);
-            p.galley(pos2(x, cy - text.size().y / 2.0), text, fg);
-            let button = Rect::from_min_size(pos2((x + total - button_w).round(), cy - 12.0), vec2(button_w, 24.0));
-            let b = ui.interact(button, egui::Id::new("voice_notice_reconnect"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            if b.hovered() {
-                p.rect_filled(button, 3.0, t.bg_hover);
-            }
-            p.rect_stroke(button.shrink(0.5), 3.0, Stroke::new(1.0_f32, fg));
-            p.galley(pos2(button.center().x - label.size().x / 2.0, cy - label.size().y / 2.0), label, fg);
-            reconnect = b.clicked();
-            // Dismiss: a 36 px square at the right end, an 18 px cross in it.
-            let close = Rect::from_min_size(pos2(row.right() - 36.0, row.top()), vec2(36.0, 36.0));
-            let c = ui.interact(close, egui::Id::new("voice_notice_dismiss"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let cross = Rect::from_min_size(pos2(close.left(), close.center().y - 9.0), vec2(18.0, 18.0));
-            super::paint_icon(p, cross, icon::CLOSE, fg);
-            dismiss = c.on_hover_text(crate::i18n::tr("Dismiss")).clicked();
-        });
-        if reconnect {
+        let answer = nagbar(ctx, &t, "voice_notice", t.notice_positive, t.bg_hover, crate::i18n::tr(MESSAGE), crate::i18n::tr("Reconnect"));
+        if answer.action {
             log::info!("voice: reconnecting to last session's channel {channel}");
             self.last_call = None;
             self.join_voice(channel);
-        } else if dismiss {
+        } else if answer.dismiss {
             self.last_call = None;
         }
     }
+}
+
+/// What happened in a [`nagbar`] this frame.
+#[derive(Clone, Copy, Default)]
+pub struct Nagbar {
+    /// Its button.
+    pub action: bool,
+    /// Its ✕.
+    pub dismiss: bool,
+}
+
+/// One of Discord's notices ("nagbars"): a bar across the top of the channel
+/// list and chat, right of the server list, with a message, one button and
+/// a ✕. `colors` are its background and text; `hover` fills the button
+/// under the pointer.
+pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32, Color32), hover: Color32, message: &str, button: &str) -> Nagbar {
+    let (bg, fg) = colors;
+    let mut answer = Nagbar::default();
+    TopBottomPanel::top(id).exact_height(HEIGHT).show_separator_line(false).frame(Frame::none().fill(bg)).show(ctx, |ui| {
+        let bar = ui.max_rect();
+        let p = ui.painter();
+        // Discord's app-frame border along its top and left edges.
+        let border = Stroke::new(1.0_f32, t.border_subtle);
+        p.line_segment([pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)], border);
+        p.line_segment([pos2(bar.left() + 0.5, bar.top()), pos2(bar.left() + 0.5, bar.bottom())], border);
+        let row = Rect::from_min_max(pos2(bar.left() + 1.0, bar.top() + 1.0), bar.max);
+        let cy = row.center().y;
+        // Text and button centred together between 4 px of padding on the
+        // left and 28 on the right (room for the close button).
+        let font = crate::style::medium(14.0);
+        let text = p.layout_no_wrap(message.to_owned(), font.clone(), fg);
+        let label = p.layout_no_wrap(button.to_owned(), font, fg);
+        let button_w = (label.size().x + 22.0).round();
+        let total = text.size().x + 10.0 + button_w;
+        let middle = (row.left() + 4.0 + row.right() - 28.0) / 2.0;
+        let x = (middle - total / 2.0).max(row.left() + 4.0);
+        p.galley(pos2(x, cy - text.size().y / 2.0), text, fg);
+        let button = Rect::from_min_size(pos2((x + total - button_w).round(), cy - 12.0), vec2(button_w, 24.0));
+        let b = ui.interact(button, egui::Id::new((id, "action")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        if b.hovered() {
+            p.rect_filled(button, 3.0, hover);
+        }
+        p.rect_stroke(button.shrink(0.5), 3.0, Stroke::new(1.0_f32, fg));
+        p.galley(pos2(button.center().x - label.size().x / 2.0, cy - label.size().y / 2.0), label, fg);
+        answer.action = b.clicked();
+        // Dismiss: a 36 px square at the right end, an 18 px cross in it.
+        let close = Rect::from_min_size(pos2(row.right() - 36.0, row.top()), vec2(36.0, 36.0));
+        let c = ui.interact(close, egui::Id::new((id, "dismiss")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let cross = Rect::from_min_size(pos2(close.left(), close.center().y - 9.0), vec2(18.0, 18.0));
+        super::paint_icon(p, cross, icon::CLOSE, fg);
+        answer.dismiss = c.on_hover_text(crate::i18n::tr("Dismiss")).clicked();
+    });
+    answer
 }
 
 #[cfg(test)]

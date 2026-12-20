@@ -308,6 +308,28 @@ impl RustCord {
         Some((self.nitro_price(Sku::Nitro, every)?, every))
     }
 
+    /// Whether Streamer Mode covers a settings page with its picture, as
+    /// Discord's obscured notice does: My Account, Profiles, Billing and
+    /// Connected Apps while it hides personal information (the Nitro page
+    /// goes by `nitro_gate`), Subscriptions whenever it's on.
+    pub(super) fn streamer_covers(&self, tab: SettingsTab) -> bool {
+        match tab {
+            SettingsTab::Account | SettingsTab::Profiles | SettingsTab::Billing | SettingsTab::Connections => self.prefs.streaming_hides(|p| p.streamer_hide_personal),
+            SettingsTab::Subscriptions => self.prefs.streamer_mode,
+            _ => false,
+        }
+    }
+
+    /// A page Streamer Mode covers: Discord's picture, and a button to
+    /// Streamer Mode's settings under it.
+    pub(super) fn streamer_page(&mut self, ui: &mut Ui, t: &Theme) {
+        let mut act = None;
+        gate(ui, t, &Gate::StreamerMode, &mut act);
+        if let Some(Act::Gate(a)) = act {
+            self.apply_gate_act(a);
+        }
+    }
+
     /// Let go of the page's pictures once it's closed (opened again, they
     /// come from the disk cache).
     pub(super) fn let_go_of_nitro_pictures(&self, ctx: &egui::Context) {

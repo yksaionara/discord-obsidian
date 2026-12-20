@@ -345,10 +345,17 @@ fn numeric(word: &str, now: NaiveDateTime, noon: NaiveTime) -> Option<Parsed> {
             None => (rest, ""),
         };
         let parts: Vec<&str> = clock.split(':').collect();
-        let num = |s: &str| -> Option<u32> { (s.len() <= 2 && !s.is_empty()).then(|| s.parse().ok()).flatten() };
+        let num = |s: &str| -> Option<u32> { (s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten() };
         let (h, m, s) = match parts.as_slice() {
             [h, m] => (num(h)?, num(m)?, None),
-            [h, m, s] => (num(h)?, num(m)?, Some(num(s.split('.').next()?)?)),
+            [h, m, s] => {
+                let seconds = match s.split_once('.') {
+                    Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) => whole,
+                    Some(_) => return None,
+                    None => s,
+                };
+                (num(h)?, num(m)?, Some(num(seconds)?))
+            }
             _ => return None,
         };
         let mut at = date.and_hms_opt(h, m, s.unwrap_or(0))?;
@@ -358,13 +365,18 @@ fn numeric(word: &str, now: NaiveDateTime, noon: NaiveTime) -> Option<Parsed> {
                 "z" => 0,
                 z => {
                     let sign = if z.starts_with('-') { -1 } else { 1 };
-                    let digits: String = z[1..].chars().filter(char::is_ascii_digit).collect();
-                    let (hh, mm) = match digits.len() {
-                        2 => (digits.parse::<i64>().ok()?, 0),
-                        4 => (digits[..2].parse::<i64>().ok()?, digits[2..].parse::<i64>().ok()?),
+                    let offset = z.strip_prefix(['+', '-'])?;
+                    let (hours, minutes) = match offset.as_bytes() {
+                        [_, _] => (offset, "00"),
+                        [_, _, _, _] => (offset.get(..2)?, offset.get(2..)?),
+                        [_, _, b':', _, _] => offset.split_once(':')?,
                         _ => return None,
                     };
-                    sign * (hh * 60 + mm)
+                    let (hh, mm) = (num(hours)?, num(minutes)?);
+                    if hh > 23 || mm > 59 {
+                        return None;
+                    }
+                    sign * i64::from(hh * 60 + mm)
                 }
             };
             at = at.checked_sub_signed(Duration::minutes(offset_minutes))?;
@@ -665,6 +677,18 @@ mod tests {
         assert_eq!(heads("jan 5"), vec![(unix(2027, 1, 5, 12, 0, 0), 's', None)]);
         assert_eq!(heads("12/25/2026 9am"), vec![(unix(2026, 12, 25, 9, 0, 0), 's', None)]);
         assert_eq!(heads("2026-12-25t15:00:30z"), vec![(unix(2026, 12, 25, 15, 0, 30), 'S', None)]);
+    }
+
+    #[test]
+    fn iso_timestamps_require_a_valid_zone_and_fraction() {
+        for zone in ["+05:30", "+0530"] {
+            let query = format!("2026-12-25T02:00:01.125{zone}");
+            assert_eq!(heads(&query), vec![(unix(2026, 12, 24, 20, 30, 1), 'S', None)]);
+        }
+        assert_eq!(heads("2026-12-25T23:30-02"), vec![(unix(2026, 12, 26, 1, 30, 0), 's', None)]);
+        for suffix in ["+05:60", "-24:00", "+0:01", "+0日", "+0x500", "+05:", "Z02", ".abcZ", ".Z"] {
+            assert!(heads(&format!("2026-12-25T12:00:30{suffix}")).is_empty(), "{suffix}");
+        }
     }
 
     #[test]

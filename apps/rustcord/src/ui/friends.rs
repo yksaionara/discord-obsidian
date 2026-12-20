@@ -8,7 +8,7 @@ use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::model::{Activity, Id, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Rect, Response,
-    RichText, ScrollArea, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
+    RichText, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
 };
 
 /// Discord's ChatIcon, filled: a round speech bubble, its bottom-left corner square.
@@ -262,7 +262,7 @@ impl RustCord {
         if let Some(n) = self.store.friend_nickname(id) {
             return n.to_string();
         }
-        self.store.users.get(&id).map(|u| u.display_name().to_string()).unwrap_or_else(|| crate::i18n::tr("Unknown").into())
+        self.store.users.get(&id).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_else(|| crate::i18n::tr("Unknown").into())
     }
 
     fn row_sub(&self, id: Id, status: &str) -> RowSub {
@@ -373,7 +373,7 @@ impl RustCord {
                 .friend_suggestions
                 .values()
                 .filter(|s| !self.store.relationships.contains_key(&s.user.id))
-                .map(|s| Row { id: s.user.id, kind: SUGGESTION, name: s.user.display_name().to_string(), user: s.user.clone() })
+                .map(|s| Row { id: s.user.id, kind: SUGGESTION, name: crate::streamer::name(&s.user).into_owned(), user: s.user.clone() })
                 .collect::<Vec<Row>>()
         });
         let mut rows: Vec<Row> = self
@@ -488,7 +488,7 @@ impl RustCord {
                     return;
                 }
                 let mut clear_all = false;
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if tab == FriendsTab::Pending && received > 0 || tab != FriendsTab::Pending {
                         section(ui, title(if tab == FriendsTab::Pending { received } else { rows.len() }));
@@ -602,17 +602,18 @@ impl RustCord {
         match row.kind {
             1 => {
                 if hovered {
-                    painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, &row.user.username, FontId::proportional(14.0), t.text_muted);
+                    painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(14.0), t.text_muted);
                 }
                 self.row_sub(row.id, &status).paint(ui, &painter, sub_pos, t.text_muted);
             }
             // A suggestion: what you call them (a contact's name), as in Discord.
             SUGGESTION => {
-                let sub = self.store.friend_suggestions.get(&row.id).and_then(|s| s.name.as_deref()).unwrap_or(&row.user.username);
+                let username = crate::streamer::username(&row.user);
+                let sub = self.store.friend_suggestions.get(&row.id).and_then(|s| s.name.as_deref()).unwrap_or(&username);
                 painter.text(sub_pos, Align2::LEFT_CENTER, sub, FontId::proportional(14.0), t.text_muted);
             }
             _ => {
-                painter.text(sub_pos, Align2::LEFT_CENTER, &row.user.username, FontId::proportional(14.0), t.text_muted);
+                painter.text(sub_pos, Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(14.0), t.text_muted);
             }
         }
 
@@ -751,7 +752,14 @@ impl RustCord {
             FriendAct::Nickname => self.open_friend_nickname(user),
             FriendAct::Invite(server) => self.invite_from_profile(user, server),
             FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default())),
-            FriendAct::Ignore(on) => self.backend.send(crate::backend::Command::Ignore { user, on }),
+            FriendAct::Ignore(on) => {
+                // (Ignoring someone's request takes it off the list: no
+                // RelationshipNotifier notice for that.)
+                if on {
+                    self.social_own(user);
+                }
+                self.backend.send(crate::backend::Command::Ignore { user, on })
+            }
             FriendAct::Block(on) => self.set_blocked(user, on),
             // (Copied without a toast, as on Discord.)
             FriendAct::CopyId => ctx.copy_text(user.to_string()),
@@ -882,7 +890,7 @@ impl RustCord {
         let now = crate::app::now_ms();
         let mut ticking = false;
         let mut shown_parties: Vec<String> = Vec::new();
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for v in &voice {
                 if let Some(a) = self.voice_card(ui, t, v) {
@@ -1315,11 +1323,11 @@ impl RustCord {
                 });
                 return;
             }
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for c in &reqs {
                     let user = c.recipients.first().cloned().unwrap_or_default();
-                    let name = user.display_name().to_string();
+                    let name = crate::streamer::name(&user).into_owned();
                     let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty());
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1343,7 +1351,7 @@ impl RustCord {
                     if let Some((tag, badge)) = user.server_tag() {
                         x += 4.0 + paint_tag_chip(ui, &p, x + 4.0, name_y, &tag, badge.as_deref(), &t);
                     }
-                    x = p.text(pos2(x + 6.0, name_y + 1.0), Align2::LEFT_CENTER, &user.username, FontId::proportional(14.0), t.text_muted).right();
+                    x = p.text(pos2(x + 6.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&user), FontId::proportional(14.0), t.text_muted).right();
                     let since = c
                         .is_message_request_timestamp
                         .as_deref()

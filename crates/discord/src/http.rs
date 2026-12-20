@@ -1883,9 +1883,14 @@ impl Http {
         Ok(())
     }
 
+    /// Say you're typing in `channel`, once: while Discord holds that route it
+    /// is dropped, not kept for later, when it would be out of date (and the
+    /// retries themselves were more "too many requests").
     pub async fn trigger_typing(&self, channel: Id) -> Result<()> {
         let path = format!("/channels/{channel}/typing");
-        self.request(Method::POST, &path, None).await?;
+        if ratelimit::try_acquire(&ratelimit::route_key(&Method::POST, &path)).is_ok() {
+            self.request_raw(Method::POST, &path, None, &[]).await?;
+        }
         Ok(())
     }
 

@@ -101,7 +101,7 @@ impl Browser {
         let initial = first_use(store, gid);
         let selected = |id| pending.and_then(|edits| edits.changes.get(&id).copied()).unwrap_or_else(|| picked(store, id));
         let mut action = None;
-        ScrollArea::vertical().id_salt(("browse", gid)).auto_shrink([false, false]).show(ui, |ui| {
+        crate::ui::scroll::vertical().id_salt(("browse", gid)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for &id in &self.rows {
                 let c = &store.channels[&id];

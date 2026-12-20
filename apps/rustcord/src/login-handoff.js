@@ -117,6 +117,7 @@
   // `how`: from the login answer, or from a request the page made with it.
   const deliver = (value, how) => {
     if (delivered || suspended || typeof value !== "string" || value.length < 16 || value.length > 2048 || /\s/.test(value)) return;
+    clearQr();
     delivered = true;
     diag("signed in (" + how + ", " + since() + ")");
     sawLogin(value, how);
@@ -193,19 +194,82 @@
   });
   const bytesOf = a => a.base64 ? Uint8Array.from(atob(a.body), c => c.charCodeAt(0)) : new TextEncoder().encode(a.body);
   const textOf = a => a.base64 ? new TextDecoder().decode(bytesOf(a)) : a.body;
+  // Tie the answer and any in-flight decrypt to the request that began it.
+  // A connection can close normally as soon as Discord hands over a ticket.
+  let qr = null;
+  const clearQr = () => {
+    const old = qr;
+    qr = null;
+    if (!old) return;
+    clearTimeout(old.timer);
+    try { old.restore?.(); } catch {}
+  };
+  const beginQr = (call, method, url) => {
+    if (method !== "POST" || !/^\/api\/v\d+\/users\/@me\/remote-auth\/login$/.test(apiPath(url) || "")) return;
+    clearQr();
+    const attempt = call.qr = qr = { deadline: performance.now() + 90000 };
+    attempt.timer = setTimeout(() => { if (qr === attempt) clearQr(); }, 90000);
+  };
+  const currentQr = attempt => {
+    if (qr !== attempt) return false;
+    if (performance.now() < attempt.deadline) return true;
+    clearQr();
+    return false;
+  };
+  const watchQr = (attempt, encrypted) => {
+    if (typeof encrypted !== "string" || !encrypted.length || encrypted.length > 8192) return;
+    const expected = Uint8Array.from(atob(encrypted), c => c.charCodeAt(0));
+    if (!expected.length) return;
+    const subtle = crypto.subtle;
+    const original = subtle.decrypt;
+    const own = Object.getOwnPropertyDescriptor(subtle, "decrypt");
+    function decrypt(algorithm, key, data) {
+      const result = Reflect.apply(original, this, arguments);
+      try {
+        if (!currentQr(attempt) || data.byteLength !== expected.length) return result;
+        const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+        if (!bytes.every((b, i) => b === expected[i])) return result;
+      } catch { return result; }
+      return result.then(plain => {
+        // A cancelled ticket must not reach the page's IDENTIFY fallback.
+        if (!currentQr(attempt)) throw new DOMException("QR login cancelled", "AbortError");
+        clearQr();
+        try { deliver(new TextDecoder("utf-8", { fatal: true }).decode(plain), "QR decryption"); } catch {}
+        return plain;
+      });
+    }
+    attempt.restore = () => {
+      if (subtle.decrypt !== decrypt) return;
+      if (own) Object.defineProperty(subtle, "decrypt", own);
+      else delete subtle.decrypt;
+    };
+    subtle.decrypt = decrypt;
+  };
   // Whether the page goes without an answer: it signed in (RustCord has the
   // login), or the login is RustCord's already. What a sign-in answer that
   // reaches the page says (a 2FA code wanted, a captcha) goes to the log.
-  const withheld = (url, a) => {
+  const withheld = (url, a, attempt) => {
+    if (attempt && !currentQr(attempt)) return true;
     if (a.held) {
       if (!delivered) {
+        clearQr();
         delivered = true;
         diag("signed in (login answer, " + since() + ")");
       }
       return true;
     }
     if (delivered) return true;
-    if (!a.error && isAuth(url)) { try { inspectAuth(a.status, textOf(a)); } catch {} }
+    if (!a.error && isAuth(url)) {
+      try {
+        const text = textOf(a);
+        if (attempt && a.status >= 200 && a.status < 300) {
+          const encrypted = JSON.parse(text).encrypted_token;
+          watchQr(attempt, encrypted);
+        }
+        inspectAuth(a.status, text);
+      } catch {}
+    }
+    if (attempt && !attempt.restore) clearQr();
     return delivered;
   };
   const bodiless = method => method === "GET" || method === "HEAD";
@@ -249,6 +313,7 @@
     if (call.done) return;
     call.done = true;
     clearTimeout(call.timer);
+    if (call.qr === qr) clearQr();
     if (call.cancel) call.cancel();
     put(xhr, { readyState: 4, status: 0, statusText: "", responseURL: "", responseXML: null, getResponseHeader: () => null, getAllResponseHeaders: () => "" },
       { response: () => (isText(xhr) ? "" : null), responseText: textOnly(xhr, () => "") });
@@ -313,6 +378,7 @@
     if (before) {
       before.done = true;
       clearTimeout(before.timer);
+      if (before.qr === qr) clearQr();
       if (before.cancel) before.cancel();
     }
     relayed.delete(this);
@@ -355,6 +421,7 @@
     if (delivered) return heldAfterSignIn(call.method, call.url);
     // (Aborted, timed out or opened again: nothing more of it, nor is it
     // passed on if that came before.)
+    beginQr(call, call.method, call.url);
     const gone = () => call.done || relayed.get(this) !== call;
     fire(this, "loadstart");
     if (gone()) return;
@@ -362,7 +429,7 @@
     const text = bodiless(call.method) ? Promise.resolve(null) : Promise.resolve().then(() => asText(body, call.headers));
     text.then(text => (gone() ? { error: true } : delivered ? { held: true } : relay(call.method, call.url, call.headers, text, call)), () => ({ error: true })).then(answer => {
       if (gone()) return;
-      if (withheld(call.url, answer)) return clearTimeout(call.timer);
+      if (withheld(call.url, answer, call.qr)) return clearTimeout(call.timer);
       if (answer.error) return end(this, call, "error");
       settle(this, call, answer);
     });
@@ -393,9 +460,11 @@
     return new Promise((resolve, reject) => {
       let over = false;
       const call = {};
+      beginQr(call, method, target);
       const stop = () => {
         if (over) return;
         over = true;
+        if (call.qr === qr) clearQr();
         if (call.cancel) call.cancel();
         reject(reason());
       };
@@ -403,7 +472,7 @@
       const body = bodiless(method) || request.body === null ? Promise.resolve(null) : request.text();
       body.then(text => (over ? { error: true } : delivered ? { held: true } : relay(method, target, [...request.headers], text, call)), () => ({ error: true })).then(a => {
         signal.removeEventListener("abort", stop);
-        if (over || withheld(target, a)) return;
+        if (over || withheld(target, a, call.qr)) return;
         over = true;
         if (a.error) return reject(new TypeError("Failed to fetch"));
         try {
@@ -475,10 +544,28 @@
   }
   // (So it passes for a WebSocket: `instanceof`, and the state constants.)
   Object.setPrototypeOf(HeldBackSocket.prototype, RealWebSocket.prototype);
+  let remoteAuth;
   const PageWebSocket = new Proxy(RealWebSocket, {
     construct(target, args, newTarget) {
       if (isGateway(args[0])) return new HeldBackSocket(args[0]);
-      return Reflect.construct(target, args, newTarget === PageWebSocket ? target : newTarget);
+      const socket = Reflect.construct(target, args, newTarget === PageWebSocket ? target : newTarget);
+      if (new URL(args[0], location.href).hostname === "remote-auth-gateway.discord.gg") {
+        clearQr();
+        remoteAuth = socket;
+        socket.addEventListener("message", event => {
+          if (socket !== remoteAuth || typeof event.data !== "string" || event.data.length > 8192) return;
+          try {
+            const { op } = JSON.parse(event.data);
+            if (op === "cancel" || op === "pending_remote_init" || op === "pending_login") clearQr();
+          } catch {}
+        });
+        socket.addEventListener("close", event => {
+          if (socket !== remoteAuth) return;
+          remoteAuth = null;
+          if (event.code !== 1000) clearQr();
+        });
+      }
+      return socket;
     },
   });
   window.WebSocket = PageWebSocket;

@@ -47,6 +47,9 @@ pub(crate) const PEER_GRACE: Duration = Duration::from_millis(500);
 /// IP discovery probes repeat this often until the reply arrives (one lost datagram must
 /// not fail the join).
 pub(crate) const DISCOVERY_RETRY: Duration = Duration::from_secs(1);
+/// How long a resumed call waits for a sign that its UDP path still works.
+const PATH_TIMEOUT: Duration = Duration::from_secs(5);
+const PATH_LOST: &str = "Voice audio path lost after a network change";
 /// Waits before each further attempt to open the voice WebSocket, initially or to resume:
 /// a network blip (Wi-Fi roam, DNS hiccup) must not end the call, while the total stays
 /// within the time Discord keeps a voice session resumable.
@@ -620,6 +623,47 @@ pub(crate) fn discovery(packet: &[u8], ssrc: u32) -> Result<(IpAddr, u16), &'sta
     }
     Ok((address, port))
 }
+/// Whether the UDP path survived what cut the signaling socket. When a VPN connects or
+/// the network changes, the socket can resume while the voice server keeps sending audio
+/// to the old address: the call looks connected, with nobody heard either way. After a
+/// resume the server is asked again for the client's external address; the same address
+/// or authentic media proves the path, anything else ends the call so it is rejoined.
+struct PathCheck {
+    external: Option<(IpAddr, u16)>,
+    until: Option<Instant>,
+    next_probe: Instant,
+}
+impl PathCheck {
+    fn start(&mut self, now: Instant) {
+        self.until = Some(now + PATH_TIMEOUT);
+        self.next_probe = now;
+    }
+    fn tick(&mut self, now: Instant, socket: &UdpSocket, ssrc: u32) -> Result<(), &'static str> {
+        let Some(until) = self.until else { return Ok(()) };
+        if now >= until {
+            return Err(PATH_LOST);
+        }
+        if now >= self.next_probe {
+            let _ = socket.try_send(&discovery_request(ssrc));
+            self.next_probe = now + DISCOVERY_RETRY;
+        }
+        Ok(())
+    }
+    fn arrived(&mut self, packet: &[u8], ssrc: u32, crypto: &Encryption) -> Result<(), &'static str> {
+        if self.until.is_none() {
+            return Ok(());
+        }
+        if let Ok(external) = discovery(packet, ssrc) {
+            if self.external != Some(external) {
+                return Err(PATH_LOST);
+            }
+            self.until = None;
+        } else if crypto.open(packet).is_some() {
+            self.until = None;
+        }
+        Ok(())
+    }
+}
 /// Whether a heartbeat acknowledgement names the latest outstanding nonce or one of the
 /// `missed` heartbeats sent before it; a late acknowledgement still proves liveness.
 /// Others are stale duplicates of an already answered heartbeat and are ignored.
@@ -827,6 +871,7 @@ pub(crate) async fn run(
     let mut udp_ping: Option<(u32, Instant)> = None;
     let mut udp_ping_heard = false;
     let mut udp_failures = UdpFailures::default();
+    let mut path = PathCheck { external: None, until: None, next_probe: Instant::now() };
     let mut discovering = false;
     let mut discovery_deadline = Instant::now();
     let mut next_discovery_probe = Instant::now();
@@ -882,6 +927,7 @@ pub(crate) async fn run(
             }
             resume_attempts += 1;
             resuming = true;
+            path.until = None;
             ready_announced = false;
             waiting_announced = false;
             capture_reset = true;
@@ -1032,6 +1078,7 @@ pub(crate) async fn run(
                     let deafened = controls.borrow().deafened;
                     for _ in 0..256 {
                         let Ok(length) = socket.try_recv(&mut packet) else { break };
+                        path.arrived(&packet[..length], ssrc, crypto)?;
                         if let Some(ms) = udp_pong(&packet[..length], &mut udp_ping) {
                             udp_ping_heard = true;
                             emit(Status::Ping(ms));
@@ -1064,6 +1111,9 @@ pub(crate) async fn run(
                         let _ = socket.try_send(&discovery_request(ssrc));
                         next_discovery_probe = now + DISCOVERY_RETRY;
                     }
+                }
+                if let Some(socket) = &udp {
+                    path.tick(now, socket, ssrc)?;
                 }
                 if !discovering && now >= next_udp_ping && let Some(socket) = &udp {
                     udp_keepalive(socket, &mut udp_failures, &mut udp_ping_sequence)?;
@@ -1373,6 +1423,7 @@ pub(crate) async fn run(
                         continue;
                     };
                     json_send(&mut ws, select_protocol(address, port)).await?;
+                    path.external = Some((address, port));
                     discovering = false;
                     continue;
                 }
@@ -1382,6 +1433,7 @@ pub(crate) async fn run(
                     continue;
                 }
                 let Some(crypto) = &encryption else { continue };
+                path.arrived(&packet[..length], ssrc, crypto)?;
                 if video_announced
                     && let Some(source) = &video
                     && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc)
@@ -1476,6 +1528,8 @@ pub(crate) async fn run(
                                     return Err("Required voice transport encryption is unavailable");
                                 }
                                 let socket = UdpSocket::bind(if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await.map_err(|_| "Could not bind voice UDP socket")?;
+                                // Cameras' keyframes come in bursts too: room for them as for Go Live.
+                                crate::stream::enlarge_buffers(&socket);
                                 socket.connect(SocketAddr::new(address, port)).await.map_err(|_| "Could not connect voice UDP socket")?;
                                 send_preamble(&socket, address).await;
                                 socket.send(&discovery_request(ssrc)).await.map_err(|_| "Voice UDP discovery failed")?;
@@ -1622,6 +1676,11 @@ pub(crate) async fn run(
                                 speaking_now = false;
                                 silence = 0;
                                 resuming = false;
+                                if let Some(socket) = &udp {
+                                    // What queued up before the drop proves nothing.
+                                    while socket.try_recv(&mut packet).is_ok() {}
+                                    path.start(Instant::now());
+                                }
                             }
                             // Client connect with SSRCs (video-capable clients); only audio is used.
                             12 => {

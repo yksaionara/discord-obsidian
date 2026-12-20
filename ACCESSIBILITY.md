@@ -45,9 +45,11 @@ Elsewhere:
   message box starts Discord's message navigation (↑ / ↓, E edit, R reply, + react…), but moving
   through every button, list and menu with Tab and the arrow keys doesn't yet, so some things
   still need a mouse.
-- **Following system settings works on Windows only.** There, Reduced Motion can follow
-  "Animation effects", High Contrast can follow Windows' contrast themes, and the theme can follow
-  light and dark mode. On Linux and macOS, set them in RustCord.
+- **Following system settings works on Windows and Linux.** On Windows, Reduced Motion can
+  follow "Animation effects", High Contrast can follow Windows' contrast themes, and the theme
+  can follow light and dark mode. On Linux, the same three follow the desktop's Settings portal
+  (`org.freedesktop.portal.Settings`: reduced motion, contrast, and light or dark preference),
+  where the desktop exposes them. On macOS, set them in RustCord.
 - **The system's text size setting isn't followed.** RustCord scales with the display, but not
   with a separate system text size; use Zoom or chat text size instead.
 - **The login page is Discord's.** It's Discord's own web page in an embedded browser, so its

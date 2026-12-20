@@ -1,5 +1,11 @@
 # Third-party notices
 
+## WebAssembly plugins
+
+Rencord uses [wasmi](https://github.com/wasmi-labs/wasmi) (MIT or Apache-2.0)
+and [wasmparser](https://github.com/bytecodealliance/wasm-tools) (Apache-2.0
+with LLVM exceptions) to validate and interpret external plugins.
+
 ## Serein
 
 Parts of RustCord are adapted from [Serein](https://github.com/ViceVerse-cz/Serein)
@@ -266,6 +272,13 @@ Unicode, Inc. in the United States and other countries.
 The relative day words in `apps/rustcord/src/dates.rs` ("Today at", "gestern um", "ayer a las"…,
 which Discord web takes from moment.js) are copied from [Moment.js](https://momentjs.com)'s locale
 files, MIT licensed: Copyright (c) JS Foundation and other contributors.
+
+## mediaremote-adapter (the approach of the macOS Now Playing helper)
+
+`crates/nowplaying-mac-helper` reads macOS's Now Playing the way
+[mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) does (BSD-3-Clause, by
+Jonas van den Berg and contributors): from inside Apple's `/usr/bin/perl`, with the MediaRemote
+function names it declares. The code is RustCord's own.
 
 ## Simple Icons
 

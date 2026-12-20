@@ -110,7 +110,7 @@ impl RustCord {
                 .id(field_id)
                 .frame(false)
                 .margin(Margin::symmetric(0.0, 0.0))
-                .hint_text(egui::RichText::new(dialog.user.display_name()).color(t.text_muted))
+                .hint_text(egui::RichText::new(crate::streamer::name(&dialog.user)).color(t.text_muted))
                 .char_limit(MAX_CHARS)
                 .font(FontId::proportional(16.0))
                 .text_color(t.text_normal)

@@ -1513,6 +1513,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchTheme(url) => spawn_theme_fetch(client.clone(), url, em.clone()),
             Command::FetchThemeImports { quick, generation, css } => crate::backend::spawn_theme_imports(client.clone(), quick, generation, css, em.clone()),
             Command::FetchWallpaper { url, backdrop, view } => crate::backend::spawn_wallpaper_fetch(client.clone(), url, backdrop, view, em.clone()),
+            Command::FetchSpotifyPage(src) => crate::backend::spawn_spotify_page(client.clone(), src, em.clone()),
             Command::FetchTextPreview(url) => {
                 // The demo's text attachments: a Rust file and some Markdown.
                 let text = if url.ends_with(".md") { DEMO_NOTES } else { DEMO_SOURCE };
@@ -1644,7 +1645,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     dispatch(&em, "SOUNDBOARD_SOUNDS", guild_sounds(guild));
                 }
             }
-            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(..) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
+            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::SoundCloud { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(..) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
             // Someone moved to another voice channel (dragged there): moved, as
             // Discord's gateway then tells everyone.
@@ -1657,6 +1658,34 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             // Who reacted (the reaction tooltip).
             Command::Api { tag, .. } if tag.starts_with("remove-attachment:") => {
                 em.emit(Event::Api { tag, result: Ok(json!({})) });
+            }
+            // Rencord Bot's /remind: its suggestions come back by the gateway a
+            // moment later, as Discord sends them; running it posts the bot's answer.
+            Command::Api { tag, path, body: Some(body), .. } if path == "/interactions" => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                let (em, ids, state) = (em.clone(), ids.clone(), state.clone());
+                tokio::spawn(async move {
+                    let options = body["data"]["options"].as_array().cloned().unwrap_or_default();
+                    if body["type"] == 4 {
+                        sleep(Duration::from_millis(250)).await;
+                        let typed = options.iter().find(|o| o["focused"] == true).and_then(|o| o["value"].as_str()).unwrap_or_default().to_lowercase();
+                        let choices: Vec<Value> = ["Stretch", "Drink water", "Check the oven", "Push the branch", "Feed the crab", "Reply to Ferris"]
+                            .iter()
+                            .filter(|s| s.to_lowercase().contains(&typed))
+                            .map(|s| json!({ "name": s, "value": s.to_lowercase() }))
+                            .collect();
+                        dispatch(&em, "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE", json!({ "nonce": body["nonce"], "choices": choices }));
+                        return;
+                    }
+                    sleep(Duration::from_millis(600)).await;
+                    let channel = body["channel_id"].as_str().and_then(|c| c.parse().ok()).unwrap_or(C_GENERAL);
+                    let said: Vec<String> = options.iter().map(|o| format!("{}: {}", o["name"].as_str().unwrap_or_default(), o["value"])).collect();
+                    let mut v = message(ids.next(), channel, BOT, &format!("\u{23F0} Reminder set ({})", said.join(", ")));
+                    v["type"] = json!(20);
+                    v["interaction_metadata"] = json!({ "type": 2, "name": body["data"]["name"], "user": user(ME) });
+                    state.remember(&v);
+                    dispatch(&em, "MESSAGE_CREATE", v);
+                });
             }
             // "@game": a few games whose names hold the words.
             Command::Api { tag, path, .. } if path.starts_with("/games/autocomplete?") => {
@@ -1959,6 +1988,20 @@ fn demo_command_index() -> Value {
             cmd("1500000000000000102", 3, "Quote", ""),
             cmd("1500000000000000103", 3, "Translate", ""),
             cmd("1500000000000000104", 2, "Profile", ""),
+            json!({
+                "id": "1500000000000000105", "application_id": app, "version": "1", "type": 1,
+                "name": "remind", "description": "Set a reminder",
+                "options": [
+                    { "type": 3, "name": "what", "description": "What to remind you of", "required": true, "autocomplete": true },
+                    { "type": 4, "name": "minutes", "description": "How long to wait", "required": true, "min_value": 1, "max_value": 1440 },
+                    { "type": 3, "name": "repeat", "description": "How often", "choices": [
+                        { "name": "Never", "value": "never" }, { "name": "Every day", "value": "daily" }, { "name": "Every week", "value": "weekly" },
+                    ] },
+                    { "type": 6, "name": "for", "description": "Who to remind" },
+                    { "type": 5, "name": "loud", "description": "Ping when it's time" },
+                    { "type": 11, "name": "image", "description": "A picture to show" },
+                ],
+            }),
         ],
     })
 }

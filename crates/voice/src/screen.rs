@@ -705,6 +705,12 @@ fn encode_loop(
             {
                 None
             }
+            // A game picked from RustCord is minimized until the switch back to it.
+            #[cfg(target_os = "windows")]
+            Err(mpsc::RecvTimeoutError::Timeout) if capture::source_minimized(settings.source) => {
+                first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
+                None
+            }
             Err(_) => {
                 return Err(
                     "No screen frames received; check the selected source and screen recording permission",

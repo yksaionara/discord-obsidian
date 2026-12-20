@@ -18,7 +18,7 @@ pub const TAG: &str = "games:ac:";
 const KEPT_FOR: Duration = Duration::from_secs(3600);
 const KEPT: usize = 100;
 /// Discord web's pause before asking, and the longest it waits.
-const PAUSE: Duration = Duration::from_millis(200);
+pub(super) const PAUSE: Duration = Duration::from_millis(200);
 const MAX_WAIT: Duration = Duration::from_millis(500);
 /// Games picked in this session: their names become mentions when sent.
 const PICKED: usize = 20;
@@ -129,7 +129,7 @@ impl GameSearch {
     }
 
     /// `w` if Discord should be asked about it.
-    fn ask(&mut self, w: &str, now: Instant) -> Option<String> {
+    pub(super) fn ask(&mut self, w: &str, now: Instant) -> Option<String> {
         if self.asked.contains(w) || self.answer_for(w, now).is_some() {
             return None;
         }
@@ -180,14 +180,20 @@ impl GameSearch {
         hits
     }
 
+    /// Borrow cached results for a normalised query without cloning the
+    /// application metadata each time the settings dropdown is drawn.
+    pub(super) fn matches<'a>(&'a self, words: &str) -> impl Iterator<Item = &'a Hit> {
+        let now = Instant::now();
+        let ends = words.char_indices().map(|(i, _)| i).chain([words.len()]);
+        ends.rev().find_map(|end| self.answer_for(&words[..end], now))
+            .into_iter().flatten().filter(|g| NOT_GAMES.binary_search(&g.id.0).is_err())
+    }
+
     /// What to show for `words`: the answer for them, or for the longest
     /// start of them answered so far.
     pub fn shown(&self, words: &str) -> Vec<Hit> {
         let Some(w) = normalise(words) else { return Vec::new() };
-        let now = Instant::now();
-        let ends: Vec<usize> = w.char_indices().map(|(i, _)| i).skip(1).chain([w.len()]).collect();
-        let hits = ends.iter().rev().find_map(|&end| self.answer_for(&w[..end], now));
-        hits.map(|h| h.iter().filter(|g| NOT_GAMES.binary_search(&g.id.0).is_err()).cloned().collect()).unwrap_or_default()
+        self.matches(&w).cloned().collect()
     }
 
     /// The game picked was put in the box as "@name".

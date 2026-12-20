@@ -328,7 +328,7 @@ impl RustCord {
             .collect();
         people.sort();
         ui.add_space(8.0);
-        egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
+        crate::ui::scroll::vertical().max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
             for (_, user) in people {
                 let (row, resp) = self.role_member_row(ui, t, f.guild, user);
                 let on = f.picked.contains(&user);

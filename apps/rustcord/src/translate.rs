@@ -11,6 +11,9 @@
 //! models (a pivot through English needs both), memory-mapped, and the
 //! language identification model, and lets them go after two idle
 //! minutes: the ~40 MB they take is only in use while you translate.
+//!
+//! The same worker translates your own messages before they're sent
+//! (Vencord's Auto Translate, see [`Outgoing`]).
 
 mod langid;
 
@@ -21,9 +24,10 @@ use langid::LangId;
 use rencord::plugins::translate::LANGUAGES;
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The model files: language pair, kind, file name, attachment name,
 /// packed and unpacked size, unpacked SHA-256 (made by `update_models.py`).
@@ -75,9 +79,22 @@ pub enum State {
     Failed(String),
 }
 
+/// What a translation is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key {
+    Message(Id),
+    /// A message box's text, by its channel and which request it was: only
+    /// the latest one's translation is taken (not one asked for before the
+    /// languages or the text changed).
+    Draft { channel: Id, request: u64 },
+}
+
 struct Job {
-    msg: Id,
+    key: Key,
     text: String,
+    /// Byte ranges of `text` to keep as they are, beyond what [`pieces`]
+    /// keeps (the "@name" mentions typed in a message box).
+    kept: Vec<Range<usize>>,
     /// The author's messages around it (see [`context`]).
     context: String,
     from: Option<&'static str>,
@@ -86,9 +103,109 @@ struct Job {
 
 pub struct Translator {
     jobs: Option<Sender<Job>>,
-    sender: Sender<(Id, State)>,
-    updates: Receiver<(Id, State)>,
+    sender: Sender<(Key, State)>,
+    updates: Receiver<(Key, State)>,
     shown: HashMap<Id, Shown>,
+    /// Message boxes' text being translated before it's sent, by channel.
+    outgoing: HashMap<Id, Outgoing>,
+    /// The last message box request's number.
+    requests: u64,
+}
+
+/// How long a message box's translation (or the note that its text is
+/// already in the language) shows before Enter sends it: an Enter pressed
+/// as it comes in doesn't send it unseen.
+const SEEN: Duration = Duration::from_millis(400);
+
+/// A message box's text, translated before it's sent (the Translate
+/// plugin's Auto Translate). Nothing goes out that the box hasn't shown:
+/// the translation takes the text's place first, and only that (or text
+/// already in the language) may then be sent as it is.
+#[derive(Debug)]
+pub struct Outgoing {
+    /// The box's text it's made from (trimmed), hashed.
+    source: u64,
+    /// That text, for Undo.
+    pub original: String,
+    /// The language it's going into.
+    pub to: &'static str,
+    pub state: State,
+    /// The translation, hashed, once it's in the box.
+    put: Option<u64>,
+    /// When the box first showed the translation, or the note that the text
+    /// is already in the language.
+    shown_at: Option<Instant>,
+    /// Which request it is (see `Key::Draft`).
+    request: u64,
+}
+
+/// What becomes of a message box's translation, now the box has a text.
+#[derive(Debug, PartialEq)]
+pub enum Settle {
+    Keep,
+    /// The text has moved on: the translation (or its note) goes.
+    Forget,
+    /// The translation is here: it takes the text's place.
+    Put(String),
+}
+
+impl Outgoing {
+    pub(crate) fn new(source: &str, to: &'static str) -> Self {
+        Self { source: fingerprint(source), original: source.to_string(), to, state: State::Working, put: None, shown_at: None, request: 0 }
+    }
+
+    /// The box's `text` (trimmed) is what it may send as it is: the
+    /// translation as it was put in the box, or text already in the language.
+    pub fn holds(&self, text: &str) -> bool {
+        match self.state {
+            State::Done { .. } => self.put == Some(fingerprint(text)),
+            State::Same(_) => self.source == fingerprint(text),
+            _ => false,
+        }
+    }
+
+    /// The box's `text` may be sent now: it [`holds`](Self::holds) it, shown for a moment.
+    pub fn ready(&self, text: &str) -> bool {
+        self.holds(text) && self.shown_at.is_some_and(|at| at.elapsed() >= SEEN)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown_a_while(&mut self) {
+        self.shown_at = self.shown_at.and_then(|at| at.checked_sub(SEEN));
+    }
+
+    /// The box's `text` is the one on its way.
+    pub fn translating(&self, text: &str) -> bool {
+        matches!(self.state, State::Working | State::Downloading { .. }) && self.source == fingerprint(text)
+    }
+
+    /// The box has `text` (trimmed): what the translation does about it.
+    pub fn settle(&mut self, text: &str) -> Settle {
+        if text.is_empty() {
+            return Settle::Forget;
+        }
+        let now = fingerprint(text);
+        match &self.state {
+            // (If the text changes meanwhile, the translation is dropped when it comes.)
+            State::Working | State::Downloading { .. } => Settle::Keep,
+            State::Done { text: translation, .. } => match self.put {
+                None if now == self.source => {
+                    let translation = translation.trim().to_string();
+                    self.put = Some(fingerprint(&translation));
+                    self.shown_at = Some(Instant::now());
+                    Settle::Put(translation)
+                }
+                Some(put) if put == now => Settle::Keep,
+                _ => Settle::Forget,
+            },
+            State::Same(_) if now == self.source => {
+                self.shown_at.get_or_insert_with(Instant::now);
+                Settle::Keep
+            }
+            State::Failed(_) if now == self.source => Settle::Keep,
+            State::Same(_) | State::Failed(_) => Settle::Forget,
+        }
+    }
 }
 
 /// A message's translation and how it shows.
@@ -103,7 +220,7 @@ struct Shown {
 impl Default for Translator {
     fn default() -> Self {
         let (sender, updates) = mpsc::channel();
-        Self { jobs: None, sender, updates, shown: HashMap::new() }
+        Self { jobs: None, sender, updates, shown: HashMap::new(), outgoing: HashMap::new(), requests: 0 }
     }
 }
 
@@ -120,15 +237,57 @@ impl Translator {
             return;
         }
         let to = to.and_then(tag).unwrap_or_else(interface_language);
-        let job = Job { msg, text: text.to_string(), context, from: from.and_then(tag), to };
+        let job = Job { key: Key::Message(msg), text: text.to_string(), kept: Vec::new(), context, from: from.and_then(tag), to };
+        let state = self.queue(ctx, job);
+        self.shown.insert(msg, Shown { source: fingerprint(text), below, state });
+    }
+
+    /// Translate the message box's `text` (trimmed) in `channel` before
+    /// it's sent: from `from` (detected if `None`) into `to`, keeping the
+    /// `kept` byte ranges (its mentions) as they are.
+    pub fn translate_outgoing(&mut self, ctx: &egui::Context, channel: Id, text: &str, kept: Vec<Range<usize>>, from: Option<&str>, to: &str) {
+        let to = tag(to).unwrap_or("en");
+        let mut outgoing = Outgoing::new(text, to);
+        self.requests += 1;
+        outgoing.request = self.requests;
+        // (No context: your messages around it may be translations already.)
+        let job = Job { key: Key::Draft { channel, request: outgoing.request }, text: text.to_string(), kept, context: String::new(), from: from.and_then(tag), to };
+        outgoing.state = self.queue(ctx, job);
+        self.outgoing.insert(channel, outgoing);
+    }
+
+    /// The message box's translation in `channel`, if one is under way or shown.
+    pub fn outgoing(&self, channel: Id) -> Option<&Outgoing> {
+        self.outgoing.get(&channel)
+    }
+
+    pub fn outgoing_mut(&mut self, channel: Id) -> Option<&mut Outgoing> {
+        self.outgoing.get_mut(&channel)
+    }
+
+    pub fn forget_outgoing(&mut self, channel: Id) {
+        self.outgoing.remove(&channel);
+    }
+
+    /// Auto Translate went off: what was on its way stays out of the boxes.
+    pub fn forget_all_outgoing(&mut self) {
+        self.outgoing.clear();
+    }
+
+    /// Whether any message box's text is being (or has been) translated.
+    pub fn any_outgoing(&self) -> bool {
+        !self.outgoing.is_empty()
+    }
+
+    /// Hand `job` to the worker (started by the first one).
+    fn queue(&mut self, ctx: &egui::Context, job: Job) -> State {
         let jobs = self.jobs.get_or_insert_with(|| spawn(self.sender.clone(), ctx.clone()));
-        let state = if jobs.send(job).is_ok() {
+        if jobs.send(job).is_ok() {
             State::Working
         } else {
             self.jobs = None;
             State::Failed(crate::i18n::tr("The translator stopped").to_string())
-        };
-        self.shown.insert(msg, Shown { source: fingerprint(text), below, state });
+        }
     }
 
     /// Hide a message's translation.
@@ -144,10 +303,20 @@ impl Translator {
 
     /// Take in what the worker has done (each frame; cheap when it's nothing).
     pub fn poll(&mut self) {
-        while let Ok((msg, state)) = self.updates.try_recv() {
-            // (Not for a translation dismissed while it was on its way.)
-            if let Some(shown) = self.shown.get_mut(&msg) {
-                shown.state = state;
+        while let Ok((key, state)) = self.updates.try_recv() {
+            // (Not for a translation dismissed while it was on its way, nor
+            // for a message box's older text.)
+            match key {
+                Key::Message(msg) => {
+                    if let Some(shown) = self.shown.get_mut(&msg) {
+                        shown.state = state;
+                    }
+                }
+                Key::Draft { channel, request } => {
+                    if let Some(outgoing) = self.outgoing.get_mut(&channel).filter(|o| o.request == request) {
+                        outgoing.state = state;
+                    }
+                }
             }
         }
     }
@@ -160,7 +329,7 @@ fn fingerprint(text: &str) -> u64 {
     h.finish()
 }
 
-fn spawn(updates: Sender<(Id, State)>, ctx: egui::Context) -> Sender<Job> {
+fn spawn(updates: Sender<(Key, State)>, ctx: egui::Context) -> Sender<Job> {
     let (jobs, inbox) = mpsc::channel();
     let started = std::thread::Builder::new().name("rustcord-translate".into()).spawn(move || work(&inbox, &updates, &ctx));
     if let Err(e) = started {
@@ -188,7 +357,7 @@ struct Held {
     net: Net,
 }
 
-fn work(inbox: &Receiver<Job>, updates: &Sender<(Id, State)>, ctx: &egui::Context) {
+fn work(inbox: &Receiver<Job>, updates: &Sender<(Key, State)>, ctx: &egui::Context) {
     let mut held = Held::default();
     loop {
         let job = match inbox.recv_timeout(IDLE) {
@@ -205,7 +374,7 @@ fn work(inbox: &Receiver<Job>, updates: &Sender<(Id, State)>, ctx: &egui::Contex
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let send = |state: State| {
-            let _ = updates.send((job.msg, state));
+            let _ = updates.send((job.key, state));
             ctx.request_repaint();
         };
         let state = translate(&job, &mut held, &send).unwrap_or_else(State::Failed);
@@ -214,7 +383,7 @@ fn work(inbox: &Receiver<Job>, updates: &Sender<(Id, State)>, ctx: &egui::Contex
 }
 
 fn translate(job: &Job, held: &mut Held, send: &dyn Fn(State)) -> Result<State, String> {
-    let pieces = pieces(&job.text);
+    let pieces = pieces(&job.text, &job.kept);
     if !pieces.iter().any(|p| p.translate) {
         return Err(crate::i18n::tr("There's nothing to translate in this message").to_string());
     }
@@ -228,7 +397,7 @@ fn translate(job: &Job, held: &mut Held, send: &dyn Fn(State)) -> Result<State, 
     if from == job.to {
         return Ok(State::Same(from));
     }
-    let legs: Vec<(&'static str, &'static str)> = if from == "en" || job.to == "en" { vec![(from, job.to)] } else { vec![(from, "en"), ("en", job.to)] };
+    let legs = legs(from, job.to);
     for &(a, b) in &legs {
         if files(a, b).is_empty() {
             let language = if b == "en" { a } else { b };
@@ -240,15 +409,20 @@ fn translate(job: &Job, held: &mut Held, send: &dyn Fn(State)) -> Result<State, 
         if !loaded.iter().any(|l| l.pair == pair) {
             let dir = fetch(pair, &mut held.net, send)?;
             let engine = load(&dir, pair)?;
-            // Two at most: a pivot's legs.
+            // Two at most (a pivot's legs): one this translation doesn't use goes.
             if loaded.len() >= 2 {
-                loaded.remove(0);
+                if let Some(unused) = loaded.iter().position(|l| !legs.contains(&l.pair)) {
+                    loaded.remove(unused);
+                }
             }
             loaded.push(Loaded { pair, engine });
         }
     }
     send(State::Working);
     let engines: Vec<&Engine> = legs.iter().filter_map(|pair| loaded.iter().find(|l| l.pair == *pair).map(|l| &l.engine)).collect();
+    if engines.len() != legs.len() {
+        return Err(crate::i18n::tr("The translator stopped").to_string());
+    }
     let mut out = String::with_capacity(job.text.len());
     for piece in &pieces {
         if !piece.translate {
@@ -265,7 +439,28 @@ fn translate(job: &Job, held: &mut Held, send: &dyn Fn(State)) -> Result<State, 
         out.push_str(&text);
         out.push_str(trail);
     }
+    // (Never an empty translation in a message's or a message box's place.)
+    if out.trim().is_empty() {
+        return Err(crate::i18n::tr("The translation came out empty").to_string());
+    }
     Ok(State::Done { text: out, from })
+}
+
+/// The models a translation goes through: the pair's own when there is
+/// one, else two through English (Firefox's models all have English on one
+/// side, so that's any pair without English).
+fn legs(from: &'static str, to: &'static str) -> Vec<(&'static str, &'static str)> {
+    if from == "en" || to == "en" || !files(from, to).is_empty() {
+        vec![(from, to)]
+    } else {
+        vec![(from, "en"), ("en", to)]
+    }
+}
+
+/// Whether `text` has words to translate, not only links, emoji, mentions,
+/// code and markdown (nor the `kept` byte ranges).
+pub fn has_prose(text: &str, kept: &[Range<usize>]) -> bool {
+    pieces(text, kept).iter().any(|p| p.translate)
 }
 
 /// The runs to translate, as one line (what tells the language).
@@ -283,7 +478,7 @@ pub fn context(list: &[Message], msg: Id) -> String {
     let nearest = list[..at].iter().rev().chain(&list[at + 1..]);
     // (Each message on its own: one's open code block doesn't take in the
     // next.)
-    let words = nearest.filter(|m| m.author.id == author).map(|m| prose(&pieces(&m.content))).filter(|w| !w.is_empty());
+    let words = nearest.filter(|m| m.author.id == author).map(|m| prose(&pieces(&m.content, &[]))).filter(|w| !w.is_empty());
     words.take(CONTEXT_MESSAGES).collect::<Vec<_>>().join(" ")
 }
 
@@ -298,8 +493,9 @@ struct Piece<'a> {
 /// `text` in runs, line by line: a line's markdown start (quote, heading,
 /// list) and code blocks are kept, and so, inside lines, are inline code,
 /// `<…>` tokens (mentions, channels, custom emoji, timestamps, commands),
-/// links, @everyone/@here, bold/underline/strike/spoiler marks and emoji.
-fn pieces(text: &str) -> Vec<Piece<'_>> {
+/// links, @everyone/@here, `:shortcode:` emoji, bold/underline/strike/spoiler
+/// marks, emoji and the `kept` byte ranges.
+fn pieces<'a>(text: &'a str, kept: &[Range<usize>]) -> Vec<Piece<'a>> {
     fn push<'a>(out: &mut Vec<Piece<'a>>, text: &'a str, translate: bool) {
         // (A run with no letters in it stays as it is.)
         if !text.is_empty() {
@@ -308,6 +504,8 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
     }
     let mut out = Vec::new();
     let mut in_code = false;
+    // (Where the line starts in `text`.)
+    let mut at = 0;
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches('\n');
         if body.trim_start().starts_with("```") {
@@ -320,9 +518,10 @@ fn pieces(text: &str) -> Vec<Piece<'_>> {
         } else {
             let start = markdown_start(body);
             push(&mut out, &body[..start], false);
-            inline_pieces(&body[start..], &mut |t, translate| push(&mut out, t, translate));
+            inline_pieces(&body[start..], at + start, kept, &mut |t, translate| push(&mut out, t, translate));
         }
         push(&mut out, &line[body.len()..], false);
+        at += line.len();
     }
     out
 }
@@ -344,12 +543,17 @@ fn markdown_start(line: &str) -> usize {
     }
 }
 
-fn inline_pieces<'a>(line: &'a str, push: &mut dyn FnMut(&'a str, bool)) {
+/// `line`'s runs; it starts at byte `offset` of the text the `kept` ranges
+/// are in.
+fn inline_pieces<'a>(line: &'a str, offset: usize, kept: &[Range<usize>], push: &mut dyn FnMut(&'a str, bool)) {
     let mut text_start = 0;
     let mut i = 0;
     while i < line.len() {
         let rest = &line[i..];
-        let keep = kept_token(rest);
+        let keep = match kept.iter().find(|r| r.start == offset + i) {
+            Some(r) => r.end.saturating_sub(offset + i).min(rest.len()),
+            None => kept_token(rest),
+        };
         if keep > 0 {
             push(&line[text_start..i], true);
             push(&line[i..i + keep], false);
@@ -381,6 +585,14 @@ fn kept_token(rest: &str) -> usize {
     }
     if rest.starts_with("https://") || rest.starts_with("http://") {
         return rest.find(char::is_whitespace).unwrap_or(rest.len());
+    }
+    if b[0] == b':' {
+        // An emoji's ":shortcode:" (what a message box sends as the emoji);
+        // with a letter in it, so a time's "10:30:" isn't one.
+        let name = rest[1..].bytes().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'+' | b'~')).count();
+        if name >= 2 && b.get(1 + name) == Some(&b':') && b[1..=name].iter().any(u8::is_ascii_alphabetic) {
+            return name + 2;
+        }
     }
     for mark in ["@everyone", "@here", "**", "__", "~~", "||"] {
         if rest.starts_with(mark) {
@@ -662,7 +874,11 @@ mod tests {
     use super::*;
 
     fn kept(text: &str) -> Vec<(&str, bool)> {
-        pieces(text).into_iter().map(|p| (p.text, p.translate)).collect()
+        kept_with(text, &[])
+    }
+
+    fn kept_with<'a>(text: &'a str, ranges: &[Range<usize>]) -> Vec<(&'a str, bool)> {
+        pieces(text, ranges).into_iter().map(|p| (p.text, p.translate)).collect()
     }
 
     #[test]
@@ -689,6 +905,100 @@ mod tests {
         assert_eq!(kept("usa `cargo build` e <:ok:42>"), [("usa ", true), ("`cargo build`", false), (" e ", true), ("<:ok:42>", false)]);
         assert_eq!(kept("1. primeiro"), [("1. ", false), ("primeiro", true)]);
         assert_eq!(kept("a < b > c"), [("a < b > c", true)], "not a token: a comparison");
+        assert_eq!(kept("que :joy: demais"), [("que ", true), (":joy:", false), (" demais", true)]);
+        assert_eq!(kept("às 10:30: vamos"), [("às 10:30: vamos", true)], "not a shortcode: a time");
+    }
+
+    #[test]
+    fn mentions_typed_in_a_message_box_stay_as_they_are() {
+        let text = "oi @Mod Team, olha\n> #geral agora";
+        let at = |s: &str| text.find(s).unwrap();
+        let ranges = [at("@Mod")..at(", olha"), at("#geral")..at(" agora")];
+        assert_eq!(kept_with(text, &ranges), [
+            ("oi ", true), ("@Mod Team", false), (", olha", true), ("\n", false),
+            ("> ", false), ("#geral", false), (" agora", true),
+        ]);
+    }
+
+    #[test]
+    fn only_words_are_worth_translating() {
+        assert!(has_prose("bom dia, pessoal", &[]));
+        assert!(!has_prose("https://x.com/a 😀 <@123> <:ok:42>", &[]));
+        assert!(!has_prose("`cargo build`", &[]));
+        assert!(!has_prose("```rs\nlet x = 1;\n```", &[]));
+        assert!(!has_prose("**:joy:** || 123 ||", &[]));
+        assert!(!has_prose("@Mod Team", &[0..9]));
+        assert!(has_prose("@Mod Team hi", &[0..9]));
+    }
+
+    #[test]
+    fn a_pair_without_a_model_of_its_own_goes_through_english() {
+        assert_eq!(legs("pt", "en"), [("pt", "en")]);
+        assert_eq!(legs("en", "fr"), [("en", "fr")]);
+        assert_eq!(legs("pt", "fr"), [("pt", "en"), ("en", "fr")]);
+        assert_eq!(legs("zh-Hans", "ja"), [("zh-Hans", "en"), ("en", "ja")]);
+    }
+
+    #[test]
+    fn a_translation_is_in_the_box_before_it_can_be_sent() {
+        let mut o = Outgoing::new("oi, tudo bem?", "en");
+        assert!(o.translating("oi, tudo bem?"));
+        assert!(!o.translating("oi, tudo bem?!"));
+        assert!(!o.ready("oi, tudo bem?"), "not while it's on its way");
+        assert_eq!(o.settle("oi, tudo bem?!"), Settle::Keep, "dropped when it comes, not before");
+        o.state = State::Done { text: " hi, how are you? ".into(), from: "pt" };
+        assert!(!o.ready("hi, how are you?"), "not before the box shows it");
+        assert_eq!(o.settle("oi, tudo bem?"), Settle::Put("hi, how are you?".into()));
+        assert!(o.holds("hi, how are you?"));
+        assert!(!o.ready("hi, how are you?"), "not in the frame it comes in");
+        o.shown_a_while();
+        assert!(o.ready("hi, how are you?"));
+        assert!(!o.ready("oi, tudo bem?"), "the original isn't sent untranslated");
+        assert_eq!(o.settle("hi, how are you?"), Settle::Keep);
+        assert!(!o.ready("hi, how are you? and you?"), "an edit is translated again");
+        assert_eq!(o.settle("hi, how are you? and you?"), Settle::Forget);
+    }
+
+    #[test]
+    fn a_box_that_moved_on_drops_its_translation() {
+        let mut o = Outgoing::new("oi", "en");
+        o.state = State::Done { text: "hi".into(), from: "pt" };
+        assert_eq!(o.settle("oi, e aí?"), Settle::Forget, "typed on while it was translated");
+        assert_eq!(Outgoing::new("oi", "en").settle(""), Settle::Forget, "emptied (or sent)");
+    }
+
+    #[test]
+    fn text_already_in_the_language_or_failed_stays_as_typed() {
+        let mut o = Outgoing::new("hello there", "en");
+        o.state = State::Same("en");
+        assert!(!o.ready("hello there"), "not before the bar has said so");
+        assert_eq!(o.settle("hello there"), Settle::Keep);
+        o.shown_a_while();
+        assert!(o.ready("hello there"));
+        assert!(!o.ready("hello there!"));
+        assert_eq!(o.settle("hello there"), Settle::Keep);
+        o.state = State::Failed("no network".into());
+        assert!(!o.ready("hello there"), "a failure never sends");
+        assert!(!o.translating("hello there"));
+        assert_eq!(o.settle("hello there"), Settle::Keep);
+        assert_eq!(o.settle("hello"), Settle::Forget);
+    }
+
+    #[test]
+    fn only_the_latest_texts_translation_is_taken() {
+        let mut t = Translator::default();
+        let mut o = Outgoing::new("new text", "en");
+        o.request = 2;
+        t.outgoing.insert(Id(1), o);
+        // (The same text asked for before, into another language.)
+        let old = Key::Draft { channel: Id(1), request: 1 };
+        t.sender.send((old, State::Same("en"))).unwrap();
+        t.poll();
+        assert_eq!(t.outgoing(Id(1)).unwrap().state, State::Working);
+        let new = Key::Draft { channel: Id(1), request: 2 };
+        t.sender.send((new, State::Same("en"))).unwrap();
+        t.poll();
+        assert_eq!(t.outgoing(Id(1)).unwrap().state, State::Same("en"));
     }
 
     #[test]

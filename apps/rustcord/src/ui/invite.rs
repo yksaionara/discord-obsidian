@@ -8,7 +8,7 @@ use crate::app::RustCord;
 use crate::backend::Command;
 use crate::style::{bold_font, icon, icon_font, medium, rgba, Theme};
 use discord::model::{channel_kind, Id, User};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Order, Rect, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Order, Rect, Sense, Stroke, Ui};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -258,7 +258,7 @@ impl RustCord {
             let list = Rect::from_min_size(pos2(rect.left() + 1.0, search.bottom()), vec2(WIDTH - 2.0, list_h));
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list), |ui| {
                 ui.set_clip_rect(list);
-                ScrollArea::vertical().id_salt("invite_list").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
+                crate::ui::scroll::vertical().id_salt("invite_list").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(12.0);
                     // "Invite to Server ⌄" (toggles the list).
@@ -289,8 +289,8 @@ impl RustCord {
                             super::paint_avatar(ui, av, Some(super::avatar_uri(&pick.user, 64, resp.hovered())), pick.user.display_name());
                             let btn = Rect::from_min_size(pos2(row.right() - 8.0 - 60.0, r.top() + 8.0), vec2(60.0, 32.0));
                             let text_w = btn.left() - 12.0 - (av.right() + 10.0);
-                            line(ui.painter(), pos2(av.right() + 10.0, r.top() + 6.0), Align2::LEFT_TOP, pick.user.display_name(), bold_font(16.0), t.text_normal, text_w);
-                            line(ui.painter(), pos2(av.right() + 10.0, r.top() + 27.0), Align2::LEFT_TOP, &pick.user.username, FontId::proportional(12.0), t.text_muted, text_w);
+                            line(ui.painter(), pos2(av.right() + 10.0, r.top() + 6.0), Align2::LEFT_TOP, &crate::streamer::name(&pick.user), bold_font(16.0), t.text_normal, text_w);
+                            line(ui.painter(), pos2(av.right() + 10.0, r.top() + 27.0), Align2::LEFT_TOP, &crate::streamer::username(&pick.user), FontId::proportional(12.0), t.text_muted, text_w);
                             let state = m.sent.get(&pick.user.id).copied();
                             let br = ui.interact(btn, egui::Id::new(("invite_send", pick.user.id)), if state.is_none() { Sense::click() } else { Sense::hover() });
                             let (label, fg) = match state {
@@ -322,6 +322,8 @@ impl RustCord {
             let copied = m.copied.is_some_and(|c| c.elapsed().as_secs_f32() < 1.0);
             let copy = Rect::from_min_size(pos2(input.right() - 5.0 - 73.0, input.center().y - 15.0), vec2(73.0, 30.0));
             let (shown, fg) = match &m.link {
+                // (Streamer Mode hiding invite links: Discord's field says so, and Copy still works.)
+                Some(Ok(_)) if super::HIDE_INVITES.load(std::sync::atomic::Ordering::Relaxed) => (crate::i18n::tr("Hidden; Use copy button").to_string(), t.text_normal),
                 Some(Ok(link)) => (link.clone(), t.text_normal),
                 Some(Err(_)) => (crate::i18n::tr("Couldn't create an invite").to_string(), t.danger),
                 None => (crate::i18n::tr("Creating an invite…").to_string(), t.text_muted),

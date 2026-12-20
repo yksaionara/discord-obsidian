@@ -160,10 +160,12 @@ impl RustCord {
         self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2)
     }
 
-    /// What stands before a Nitro page. Discord's subscriber settings page
-    /// doesn't look at Streamer Mode (`streamer`: whether this one does).
+    /// What stands before a Nitro page. `streamer`: whether this page is
+    /// covered whenever Streamer Mode is on. Every one is covered while
+    /// Streamer Mode hides personal information, the subscriber's settings
+    /// page too (Discord's Nitro panel has the obscured notice).
     pub(crate) fn nitro_gate(&self, streamer: bool) -> Gate {
-        if streamer && self.prefs.streamer_mode {
+        if self.prefs.streaming_hides(|p| p.streamer_hide_personal) || (streamer && self.prefs.streamer_mode) {
             return Gate::StreamerMode;
         }
         if self.payment_sources().is_some_and(purchases_paused) {

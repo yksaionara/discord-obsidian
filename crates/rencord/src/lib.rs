@@ -11,6 +11,7 @@
 pub mod plugins;
 pub mod settings;
 pub mod theme;
+pub mod wasm;
 
 pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
 
@@ -167,6 +168,7 @@ struct ConfigFile {
 }
 
 pub struct Rencord {
+    pub external: wasm::External,
     entries: Vec<Entry>,
     path: Option<PathBuf>,
     me: Option<Id>,
@@ -218,7 +220,7 @@ impl Rencord {
             })
             .collect();
 
-        let mut r = Self { entries, path, me: None, theme: file.theme };
+        let mut r = Self { entries, path, me: None, theme: file.theme, external: Default::default() };
         let me = r.me;
         for e in r.entries.iter_mut().filter(|e| e.enabled) {
             e.guarded(me, (), |p, cx| p.start(cx));
@@ -255,6 +257,9 @@ impl Rencord {
     }
 
     pub fn set_me(&mut self, me: Option<Id>) {
+        if self.me != me {
+            self.external = Default::default();
+        }
         self.me = me;
     }
 
@@ -306,11 +311,19 @@ impl Rencord {
     }
 
     pub fn before_send(&mut self, msg: &mut OutgoingMessage) -> bool {
-        self.each(|p, cx| p.before_send(cx, msg))
+        let allowed = self.each(|p, cx| p.before_send(cx, msg));
+        if allowed && msg.voice.is_none() {
+            self.external.filter(false, &mut msg.content);
+        }
+        allowed
     }
 
     pub fn before_edit(&mut self, channel: Id, content: &mut String) -> bool {
-        self.each(|p, cx| p.before_edit(cx, channel, content))
+        let allowed = self.each(|p, cx| p.before_edit(cx, channel, content));
+        if allowed {
+            self.external.filter(true, content);
+        }
+        allowed
     }
 
     pub fn message_create(&mut self, msg: &mut Message) {

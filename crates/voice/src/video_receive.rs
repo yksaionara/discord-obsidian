@@ -311,6 +311,9 @@ pub(crate) struct Receivers {
     rtx: Vec<(u32, u32)>,
     /// Users whose decoder lost a reference picture; only a keyframe restarts their video.
     awaiting_keyframe: Vec<u64>,
+    /// Users asked for a fresh keyframe while their reference chain is still intact (video
+    /// went quiet with nothing lost): their pictures keep being decoded meanwhile.
+    refresh: Vec<u64>,
     /// Depacketizer outcomes since the last `take_stats`.
     stats: ReceiveStats,
 }
@@ -322,6 +325,11 @@ pub(crate) struct ReceiveStats {
     pub complete: u64,
     pub repaired: u64,
     pub padding_packets: u64,
+    /// Packets given up on (their picture was incomplete), and repairs that came after.
+    pub lost_packets: u64,
+    pub late_repairs: u64,
+    /// Complete predicted pictures refused while a keyframe was owed.
+    pub refused: u64,
 }
 /// One complete encrypted access unit, retaining its source's 90 kHz RTP clock.
 pub(crate) struct Received {
@@ -364,6 +372,7 @@ impl Receivers {
             .retain(|(_, media)| self.sources.iter().any(|(ssrc, _, _)| ssrc == media));
         if !self.sources.iter().any(|(_, owner, _)| *owner == user) {
             self.awaiting_keyframe.retain(|u| *u != user);
+            self.refresh.retain(|u| *u != user);
         }
     }
     pub fn announce_rtx(&mut self, media: u32, rtx: u32) -> Result<(), &'static str> {
@@ -407,6 +416,7 @@ impl Receivers {
     /// (hidden on this screen). Shown again, the decoder asks anew.
     pub fn forget_keyframe(&mut self, user: u64) {
         self.awaiting_keyframe.retain(|u| *u != user);
+        self.refresh.retain(|u| *u != user);
     }
     /// Adopt decoder-side losses so a keyframe gets requested for them too.
     pub fn absorb(&mut self, lost: &Lost) {
@@ -419,7 +429,8 @@ impl Receivers {
     /// Recover the source actually receiving media, falling back to announcement order
     /// before the first packet. Announced but idle simulcast layers need no refresh.
     pub fn keyframe_requests(&self) -> impl Iterator<Item = u32> + '_ {
-        self.awaiting_keyframe.iter().filter_map(|user| {
+        let refresh = self.refresh.iter().filter(|user| !self.awaiting_keyframe.contains(user));
+        self.awaiting_keyframe.iter().chain(refresh).filter_map(|user| {
             self.sources
                 .iter()
                 .filter(|(_, u, _)| u == user)
@@ -431,6 +442,8 @@ impl Receivers {
     /// ticks cannot postpone a fresh loss; retries remain capped at one per second.
     pub fn take_keyframe_requests(&mut self, now: Instant) -> Vec<u32> {
         let pending: Vec<_> = self.keyframe_requests().collect();
+        // A refresh is asked for once; the stall watch asks again while video stays quiet.
+        self.refresh.clear();
         pending
             .into_iter()
             .filter(|ssrc| {
@@ -475,11 +488,24 @@ impl Receivers {
             .find(|(known, _, _)| *known == ssrc)
             .map(|(_, user, _)| *user)
     }
-    /// Ask every announced sender for a keyframe. Used when video stops without the
-    /// depacketizer seeing loss, which no per-picture signal would ever reveal.
+    /// Every announced sender owes a keyframe and later predictions are refused until
+    /// it comes: what was queued for decoding was thrown away.
     pub fn require_all_keyframes(&mut self) {
         for index in 0..self.sources.len() {
             self.require_keyframe(self.sources[index].1);
+        }
+    }
+    /// Ask every announced sender for a keyframe without refusing the pictures that keep
+    /// arriving. Used when video stops without the depacketizer seeing loss, which no
+    /// per-picture signal would ever reveal. Refusing them here (as RustCord did until
+    /// 0.4.50) re-armed the wait while a requested keyframe sat in playout, so every
+    /// picture after it was dropped and video ran at one keyframe a second.
+    pub fn request_refresh_all(&mut self) {
+        for index in 0..self.sources.len() {
+            let user = self.sources[index].1;
+            if !self.refresh.contains(&user) {
+                self.refresh.push(user);
+            }
         }
     }
     /// Drains the depacketizer counters.
@@ -491,9 +517,12 @@ impl Receivers {
     pub fn accept(&mut self, user: u64, keyframe: bool) -> bool {
         if keyframe {
             self.awaiting_keyframe.retain(|u| *u != user);
+            self.refresh.retain(|u| *u != user);
             return true;
         }
-        !self.awaiting_keyframe.contains(&user)
+        let refused = self.awaiting_keyframe.contains(&user);
+        self.stats.refused += u64::from(refused);
+        !refused
     }
     /// Remember a packet's orientation extension; call before queuing that packet.
     /// Senders only repeat it on keyframes and changes, so it holds until the next one.
@@ -602,6 +631,8 @@ impl Receivers {
             let timestamp = source.assembler.timestamp;
             let rotation = source.rotation.map_or(0, |(_, rotation)| rotation);
             self.stats.repaired += std::mem::take(&mut source.window.repaired);
+            self.stats.lost_packets += std::mem::take(&mut source.window.expired_packets);
+            self.stats.late_repairs += std::mem::take(&mut source.window.late_packets);
             self.stats.incomplete += u64::from(lost);
             self.stats.complete += u64::from(frame.is_some());
             if lost {
@@ -1242,6 +1273,32 @@ mod tests {
             sequence = sequence.wrapping_add(1);
         }
         assert!(huge.push(sequence, 1, true, &chunk).is_none());
+    }
+
+    #[test]
+    fn a_stall_refresh_asks_for_a_keyframe_but_keeps_decoding_predictions() {
+        let mut receivers = Receivers::default();
+        receivers.announce(7, 700).unwrap();
+        assert!(receivers.accept(7, true));
+        let now = Instant::now();
+        // The stall watch asks on every tick; the sender hears it at most once a second.
+        receivers.request_refresh_all();
+        receivers.request_refresh_all();
+        assert_eq!(receivers.take_keyframe_requests(now), vec![700]);
+        receivers.request_refresh_all();
+        assert!(receivers.take_keyframe_requests(now + Duration::from_millis(20)).is_empty());
+        // Pictures that arrive meanwhile are still decodable: the chain isn't broken.
+        assert!(!receivers.awaiting());
+        assert!(receivers.accept(7, false));
+        // The keyframe ends the refresh; nothing more is asked.
+        receivers.request_refresh_all();
+        assert!(receivers.accept(7, true));
+        assert!(receivers.take_keyframe_requests(now + Duration::from_secs(2)).is_empty());
+        // A real loss still refuses predictions until the keyframe.
+        receivers.require_keyframe(7);
+        receivers.request_refresh_all();
+        assert_eq!(receivers.keyframe_requests().collect::<Vec<_>>(), vec![700]);
+        assert!(!receivers.accept(7, false));
     }
 
     #[test]

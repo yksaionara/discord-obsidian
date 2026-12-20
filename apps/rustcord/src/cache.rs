@@ -25,6 +25,7 @@ const PER_CHANNEL: usize = 50;
 const MAX_PER_CHANNEL: usize = 1000;
 /// The READY snapshot (zlib-compressed JSON, sealed). Bump when its shape changes.
 const READY_FILE: &str = "ready-v2.bin";
+const SOCIAL_FILE: &str = "social-v1.bin";
 /// Where channels' pages go (sealed JSON).
 const MESSAGES_DIR: &str = "msgs-v2";
 /// What earlier versions left at the top of the cache folder, removed at
@@ -326,6 +327,28 @@ fn load_ready(account: Id) -> Option<Value> {
     flate2::read::ZlibDecoder::new(&bytes[..]).read_to_string(&mut json).ok()?;
     let v = discord::gateway::parse_ready(&json).ok()?;
     (v["user"]["id"].as_str() == Some(account.to_string().as_str())).then_some(v)
+}
+
+/// RelationshipNotifier's copy of an account's friends, groups and servers
+/// (see `social_watch`), as it was saved.
+pub fn load_social(account: Id) -> Option<Vec<u8>> {
+    seal::open(&std::fs::read(account_root(account)?.join(SOCIAL_FILE)).ok()?)
+}
+
+/// Keep that copy (a few KB, and rarely: written right away, so two quick
+/// changes can't overtake each other).
+pub fn save_social(account: Id, json: &[u8]) {
+    let Some(root) = account_root(account) else { return };
+    let Some(sealed) = seal::seal(json) else { return };
+    if std::fs::create_dir_all(&root).is_ok() {
+        write_atomically(&root.join(SOCIAL_FILE), &sealed);
+    }
+}
+
+pub fn forget_social(account: Id) {
+    if let Some(root) = account_root(account) {
+        let _ = std::fs::remove_file(root.join(SOCIAL_FILE));
+    }
 }
 
 /// Forget what is kept for one account (it logged out, or its login was rejected).

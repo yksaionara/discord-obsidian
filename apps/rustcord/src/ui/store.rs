@@ -11,7 +11,7 @@ use crate::features::StorePage;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::commerce::{Quest, ShopProduct};
 use eframe::egui::{
-    self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke,
+    self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Margin, Rect, Response, RichText, Sense, Stroke,
     TopBottomPanel, Ui,
 };
 
@@ -320,7 +320,7 @@ impl RustCord {
                 .collect();
             // Ones you've started first, like Discord's "Suggested".
             quests.sort_by_key(|q| (!(q.enrolled() && !q.completed()), q.completed()));
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(24.0);
                 if !claimed_tab {
                     if let Some(a) = orbs_banner(ui) {
@@ -436,7 +436,7 @@ impl RustCord {
                 shop.categories.iter().flat_map(|c| c.products.iter()).filter(move |p| seen.insert(p.sku_id))
             };
             let query = view.search.trim().to_lowercase();
-            ScrollArea::vertical().id_salt(("shop_page", view.tab, view.collection)).auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::scroll::vertical().id_salt(("shop_page", view.tab, view.collection)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(24.0);
                 let w = ui.available_width();
                 if !query.is_empty() {
@@ -915,7 +915,7 @@ fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::m
             egui::Image::new(url).rounding(6.0).paint_at(ui, row);
             let av = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), vec2(28.0, 28.0));
             paint_avatar(ui, av, Some(me.avatar_or_default(64)), me.display_name());
-            ui.painter().text(pos2(av.right() + 8.0, row.center().y), Align2::LEFT_CENTER, me.display_name(), bold_font(14.0), Color32::WHITE);
+            ui.painter().text(pos2(av.right() + 8.0, row.center().y), Align2::LEFT_CENTER, crate::streamer::name(me), bold_font(14.0), Color32::WHITE);
         }
         Some((_, url)) => {
             egui::Image::new(url).rounding(8.0).maintain_aspect_ratio(true).fit_to_exact_size(art.size()).paint_at(ui, art);

@@ -7,6 +7,7 @@ use crate::{Plugin, PluginMeta, SettingDef};
 pub const READ_ALL_ID: &str = "ReadAllNotificationsButton";
 pub const SHOW_ME_YOUR_NAME_ID: &str = "ShowMeYourName";
 pub const TYPING_INDICATOR_ID: &str = "TypingIndicator";
+pub const TYPING_TWEAKS_ID: &str = "TypingTweaks";
 pub const CALL_TIMER_ID: &str = "CallTimer";
 pub const WHOS_WATCHING_ID: &str = "WhosWatching";
 pub const VOLUME_BOOSTER_ID: &str = "VolumeBooster";
@@ -71,6 +72,24 @@ impl Plugin for TypingIndicator {
         vec![
             SettingDef::bool("includeMutedChannels", "Muted channels too", "Show the dots on channels you've muted.", false),
             SettingDef::bool("includeCurrentChannel", "The open channel too", "Show the dots on the channel you're looking at.", true),
+        ]
+    }
+}
+
+/// Vencord's TypingTweaks: avatars and role colours in the "… is typing…"
+/// line above the message box, and a longer line when several people type.
+pub struct TypingTweaks;
+
+impl Plugin for TypingTweaks {
+    fn meta(&self) -> PluginMeta {
+        meta(TYPING_TWEAKS_ID, "Show avatars and role colours in the typing indicator.")
+    }
+
+    fn settings(&self) -> Vec<SettingDef> {
+        vec![
+            SettingDef::bool("showAvatars", "Show avatars", "Show avatars in the typing indicator.", true),
+            SettingDef::bool("showRoleColors", "Show role colours", "Show role colours in the typing indicator.", true),
+            SettingDef::bool("alternativeFormatting", "Alternative formatting", "Show who is typing when several people are typing.", true),
         ]
     }
 }

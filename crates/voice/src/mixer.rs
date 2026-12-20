@@ -3,6 +3,8 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //! One bounded decoder and reorder window per authenticated remote speaker.
+//!
+//! RustCord: a lost packet is rebuilt from the next one's in-band FEC when it is here.
 use crate::{Frame, crypto::MAX_PARTICIPANTS, jitter::Jitter};
 use opus2::{Channels, Decoder};
 
@@ -133,11 +135,24 @@ impl Mixer {
                     } else {
                         speaker.pcm.len()
                     };
-                    let Ok(length) =
+                    // A lost packet whose successor is already here: Opus rebuilds it from
+                    // the redundant copy senders put in the next packet (in-band FEC, as
+                    // Discord's clients send it), better than guessing it from the past.
+                    // A successor it can't decode falls back to plain concealment.
+                    let rebuilt = if opus.is_empty() {
                         speaker
-                            .decoder
-                            .decode_float(&opus, &mut speaker.pcm[..limit], false)
-                    else {
+                            .jitter
+                            .fec_source()
+                            .and_then(|next| speaker.decoder.decode_float(next, &mut speaker.pcm[..limit], true).ok())
+                    } else {
+                        None
+                    };
+                    if rebuilt.is_some() {
+                        crate::health::count(&crate::health::FEC_REBUILT);
+                    }
+                    let Some(length) = rebuilt.or_else(|| {
+                        speaker.decoder.decode_float(&opus, &mut speaker.pcm[..limit], false).ok()
+                    }) else {
                         continue;
                     };
                     speaker.offset = 0;

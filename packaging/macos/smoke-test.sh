@@ -17,6 +17,13 @@ cp -R "$mount/RustCord.app" /Applications/
 hdiutil detach "$mount" >/dev/null
 codesign --verify --strict --verbose=1 /Applications/RustCord.app
 echo "architectures: $(lipo -archs /Applications/RustCord.app/Contents/MacOS/rustcord)"
+helper=/Applications/RustCord.app/Contents/Frameworks/libnowplaying_mac_helper.dylib
+echo "now playing helper: $(lipo -archs "$helper")"
+# The helper as RustCord starts it (the script is LOADER in
+# crates/nowplaying/src/macos.rs), for its first line: null when nothing plays.
+# Its stdin closes after 5 s, which ends it.
+said=$(sleep 5 | /usr/bin/perl -e 'use DynaLoader; my $lib = DynaLoader::dl_load_file($ARGV[0], 0) or exit 1; my $run = DynaLoader::dl_find_symbol($lib, "rustcord_nowplaying_run") or exit 1; DynaLoader::dl_install_xsub("main::run", $run); main::run();' "$helper" | head -c 300 | head -n 1) || true
+echo "now playing helper says: ${said:-nothing}"
 
 system_profiler SPDisplaysDataType | grep -E "Chipset Model|Metal|Resolution" || true
 

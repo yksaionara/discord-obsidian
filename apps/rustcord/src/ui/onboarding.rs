@@ -11,7 +11,7 @@ use crate::i18n::tr;
 use crate::store::{GuildNotify, Store};
 use crate::style::{bold_font, icon_font, medium, Theme};
 use discord::model::{channel_kind, Id};
-use eframe::egui::{self, pos2, vec2, Align2, CentralPanel, Color32, Frame, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, CentralPanel, Color32, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -383,7 +383,7 @@ impl RustCord {
                 let guide = result.and_then(|v| serde_json::from_value::<Guide>(v).map_err(|e| e.to_string())).map(|mut g| {
                     if let Some(welcome) = &mut g.welcome_message {
                         if let Some(me) = &self.store.me {
-                            welcome.message = welcome.message.replace("[@username]", &format!("@{}", me.display_name()));
+                            welcome.message = welcome.message.replace("[@username]", &format!("@{}", crate::streamer::name(me)));
                         }
                         if let Some(&id) = welcome.author_ids.first() {
                             if !self.store.users.contains_key(&id) && self.store.members_requested.insert((gid, id)) {
@@ -644,12 +644,12 @@ fn customize(ui: &mut Ui, t: &Theme, store: &Store, gid: Id, q: &Questions) -> O
                 label.push_str(&o.title);
             }
             let width = ui.available_width();
-            egui::ComboBox::from_id_salt(("answers", gid, p.id)).selected_text(label).width(width).show_ui(ui, |ui| {
-                ui.set_width((width - 24.0).max(64.0));
+            // (Discord's select, which scrolls like every other list here.)
+            super::select::Select::from_id_salt(("answers", gid, p.id)).selected_text(label).width(width).height(320.0).show_ui(ui, |ui| {
                 if let Some(a) = choices(ui, t, q, index) {
                     action = Some(a);
                     if p.single_select {
-                        ui.close_menu();
+                        ui.memory_mut(|m| m.close_popup());
                     }
                 }
             });
@@ -788,7 +788,7 @@ impl RustCord {
             let body = if page == GuildPage::Browse {
                 state.browser.show(ui, t, &self.store, gid, state.follows.get(&gid))
             } else {
-                ScrollArea::vertical().id_salt(("onboarding", gid, title)).auto_shrink([false, false]).show(ui, |ui| {
+                crate::ui::scroll::vertical().id_salt(("onboarding", gid, title)).auto_shrink([false, false]).show(ui, |ui| {
                     if page == GuildPage::Customize {
                         match state.questions.get(&gid) {
                             Some(Ok(q)) => customize(ui, t, &self.store, gid, q),

@@ -214,6 +214,9 @@ pub struct GoLiveUi {
     pub message_previews: MessagePreviews,
     /// Watched streams whose connection dropped, to be asked for again.
     rewatch: Vec<Rewatch>,
+    /// Toggle Screen Share looks for the window of the game you're playing:
+    /// the call it was pressed in (its `VoiceSession::gen`), and the answer.
+    pub game_window: Option<(u64, std::sync::mpsc::Receiver<Option<voice::ScreenSource>>)>,
 }
 
 /// A watched stream to ask for again (`REWATCH_WAITS`).
@@ -721,7 +724,13 @@ impl RustCord {
         };
         let key = stream_key(guild, channel, me);
         log::info!("go live: requesting {key}");
-        self.backend.send(Command::StreamCreate { guild, channel });
+        // As web: the stream asks for the call's own region (a server channel's Region
+        // Override, a DM call's region); the backend falls back to the closest measured.
+        let region = match guild {
+            Some(_) => self.store.channels.get(&channel).and_then(|c| c.rtc_region.clone()),
+            None => self.calls.get(&channel).and_then(|c| c.region.clone()),
+        };
+        self.backend.send(Command::StreamCreate { guild, channel, region });
         self.golive_ui.own_stage = false;
         self.go_live = Some(GoLive {
             key,
@@ -738,6 +747,58 @@ impl RustCord {
             preview: None,
             preview_seq: 0,
         });
+    }
+
+    /// Custom Keybinds' Toggle Screen Share (Discord's TOGGLE_GO_LIVE_STREAMING):
+    /// stops your stream; otherwise, in a call you can stream in, streams the
+    /// game Discord Obsidian sees you playing, at the quality and audio last
+    /// gone live with. Like Discord's, it starts nothing while no game is recognised.
+    pub fn toggle_screen_share_key(&mut self) {
+        if self.go_live.is_some() {
+            self.stop_go_live();
+            return;
+        }
+        // (A search left from an earlier call doesn't hold this one up.)
+        let searching = |gen: u64| self.golive_ui.game_window.as_ref().is_some_and(|(g, _)| *g == gen);
+        let Some(gen) = self.voice.as_ref().filter(|v| self.can_go_live() && !searching(v.gen)).map(|v| v.gen) else { return };
+        let Some(pid) = self.games.playing.as_ref().map(|p| p.pid) else {
+            log::info!("go live: Toggle Screen Share pressed, but no game is recognised");
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        // Listing the windows takes a moment: off the UI thread.
+        let spawned = std::thread::Builder::new().name("obsidian-game-window".into()).spawn(move || {
+            let found = voice::screen_sources().ok().and_then(|list| list.into_iter().find(|s| s.is_window && crate::games::window_pid(&s.id) == Some(pid)));
+            let _ = tx.send(found);
+            ctx.request_repaint();
+        });
+        if spawned.is_ok() {
+            self.golive_ui.game_window = Some((gen, rx));
+        }
+    }
+
+    /// Toggle Screen Share's search answered: stream the game's window if
+    /// you're still in the same call (not one joined since) and not live yet.
+    fn game_window_found(&mut self) {
+        let Some(answer) = self.golive_ui.game_window.as_ref().and_then(|(_, rx)| match rx.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(None),
+        }) else {
+            return;
+        };
+        let Some((gen, _)) = self.golive_ui.game_window.take() else { return };
+        let Some(source) = answer else {
+            log::info!("go live: the game you're playing has no window to stream");
+            return;
+        };
+        if self.go_live.is_some() || !self.can_go_live() || self.voice.as_ref().is_none_or(|v| v.gen != gen) {
+            return;
+        }
+        log::info!("go live: Toggle Screen Share streams the game's window");
+        let (quality, audio) = (self.stream_quality_pref(), self.voice_ui.prefs.stream_audio);
+        self.start_go_live(source, quality, audio);
     }
 
     pub fn stop_go_live(&mut self) {
@@ -779,13 +840,23 @@ impl RustCord {
             self.toast(crate::i18n::tr("Join the voice channel to watch."), true);
             return;
         };
+        let me = self.store.me_id();
+        // Watching our own stream would send op 20 for the stream being sent.
+        // Use the local preview instead, without opening or deleting a watch.
+        if me == Some(streamer) {
+            if self.go_live.as_ref().is_some_and(|g| g.channel == channel) {
+                self.golive_ui.own_stage = true;
+                self.golive_ui.stream_grid = true;
+                self.camera.focused = None;
+            }
+            return;
+        }
         if self.watching.iter().any(|w| w.streamer == streamer) {
             if !beside {
                 self.focus_stream(Some(streamer));
             }
             return;
         }
-        let me = self.store.me_id();
         let live = self.store.voice.get(&channel).map_or(0, |users| {
             users.iter().filter(|u| Some(**u) != me && self.store.voice_flags_in(channel, **u).streaming).count()
         });
@@ -896,6 +967,7 @@ impl RustCord {
         self.stop_go_live();
         self.stop_watching();
         self.share_picker = None;
+        self.golive_ui.game_window = None;
     }
 
     // ---- gateway ------------------------------------------------------------------
@@ -1076,6 +1148,7 @@ impl RustCord {
     /// Setup timeouts and new video frames; cheap, every frame.
     pub fn streams_tick(&mut self) {
         self.poll_change_stream();
+        self.game_window_found();
         let now = Instant::now();
         if self.go_live.as_ref().is_some_and(|g| !g.connected && now >= g.requested_at + SETUP_TIMEOUT) {
             self.stop_go_live();
@@ -1880,7 +1953,7 @@ impl RustCord {
                     });
                     ui.add_space(10.0);
                     // Sources.
-                    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
+                    crate::ui::scroll::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
                         None => {
                             ui.add_space(40.0);
                             ui.vertical_centered(|ui| ui.spinner());

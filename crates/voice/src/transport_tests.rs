@@ -1163,3 +1163,97 @@ async fn the_calls_ping_is_the_udp_round_trip_not_the_heartbeats() {
     assert!(!heartbeat_only.is_empty());
     assert!(heartbeat_only.iter().all(|ms| (200..400).contains(ms)), "{heartbeat_only:?}");
 }
+
+/// What the voice server's UDP side does once the signaling socket resumed.
+enum AfterResume {
+    /// Nothing arrives any more: the old network path died with the signaling socket.
+    Silent,
+    /// Answers, but sees the client at another address than the one audio is sent to.
+    Moved,
+    /// Answers at the same address: only the signaling socket had dropped.
+    Same,
+}
+/// Joins, drops the signaling socket, resumes it, and returns how the call fared for
+/// `PATH_TIMEOUT` and a little more (`None`: still running).
+async fn call_after_resume(after: AfterResume) -> Option<Result<(), &'static str>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let _identify = ws.next().await.unwrap().unwrap();
+        let client = handshake(&mut ws, &udp).await;
+        let mut external = vec![0, 1, 25];
+        external.extend(&Delivery::new().external);
+        ws.send(Message::Binary(external.into())).await.unwrap();
+        text(&mut ws, json!({"op":4,"d":{"mode":MODE,"secret_key":vec![7;32],"dave_protocol_version":1}})).await;
+        while !matches!(ws.next().await.unwrap().unwrap(), Message::Binary(_)) {}
+        // The connection is cut without a word, as when a VPN connects.
+        drop(ws);
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        assert_eq!(expect_op(&mut ws, 7).await["op"], 7);
+        text(&mut ws, json!({"op":8,"d":{"heartbeat_interval":5000}})).await;
+        text(&mut ws, json!({"op":9,"d":null})).await;
+        let answers = async {
+            let mut probe = [0; 4096];
+            loop {
+                let (n, from) = receive_media(&udp, &mut probe).await;
+                let port = match after {
+                    AfterResume::Silent => continue,
+                    AfterResume::Moved => client.port() ^ 1,
+                    AfterResume::Same => client.port(),
+                };
+                if n == 74 {
+                    probe[..4].copy_from_slice(&[0, 2, 0, 70]);
+                    probe[8..17].copy_from_slice(b"127.0.0.1");
+                    probe[72..74].copy_from_slice(&port.to_be_bytes());
+                    udp.send_to(&probe[..74], from).await.unwrap();
+                }
+            }
+        };
+        let heartbeats = async {
+            while let Some(Ok(message)) = ws.next().await {
+                let Message::Text(frame) = message else { continue };
+                let value: Value = serde_json::from_str(&frame).unwrap();
+                if value["op"] == 3 {
+                    text(&mut ws, json!({"op":6,"d":{"t":value["d"]["t"]}})).await;
+                }
+            }
+        };
+        tokio::select! { _ = answers => {}, _ = heartbeats => {} }
+    });
+    let (_capture_tx, capture) = std::sync::mpsc::sync_channel(8);
+    let (playback, _playback_rx) = std::sync::mpsc::sync_channel(8);
+    let (_control_tx, control_rx) = watch::channel(Controls::default());
+    let result = timeout(
+        PATH_TIMEOUT + Duration::from_secs(3),
+        run(
+            local_credentials(3),
+            format!("ws://{address}"),
+            capture,
+            playback,
+            control_rx,
+            |_| {},
+            crate::crypto::Identity::generate(),
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+            Arc::default(),
+            true,
+        ),
+    )
+    .await
+    .ok();
+    server.abort();
+    result
+}
+#[tokio::test]
+async fn a_resumed_call_whose_audio_path_died_ends_so_it_can_rejoin() {
+    assert_eq!(call_after_resume(AfterResume::Silent).await, Some(Err(PATH_LOST)));
+    assert_eq!(call_after_resume(AfterResume::Moved).await, Some(Err(PATH_LOST)));
+}
+#[tokio::test]
+async fn a_resumed_call_whose_audio_path_still_answers_goes_on() {
+    assert_eq!(call_after_resume(AfterResume::Same).await, None);
+}

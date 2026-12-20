@@ -563,7 +563,7 @@ impl RustCord {
             s.dialog = Some(StickerDialog::Delete { id, name: name.to_string() });
         } else if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             let form = StickerForm { name: name.to_string(), emoji: tags.to_string(), description: super::vstr(v, "description").to_string() };
-            let by = uploader(v).map(|u| u.display_name().to_string());
+            let by = uploader(v).map(|u| crate::streamer::name(&u).into_owned());
             s.dialog = Some(StickerDialog::Edit { id, format, by, orig: form.clone(), form });
         }
     }
@@ -932,7 +932,7 @@ impl RustCord {
                 let av = Rect::from_center_size(pos2(user_x + 12.0, row.center().y), vec2(24.0, 24.0));
                 super::super::paint_avatar(ui, av, Some(u.avatar_or_default(64)), u.display_name());
                 let p = ui.painter_at(Rect::from_min_max(pos2(av.right() + 8.0, row.top()), pos2(vol_x - 12.0, row.bottom())));
-                p.text(pos2(av.right() + 8.0, row.center().y), Align2::LEFT_CENTER, u.display_name(), FontId::proportional(14.0), t.text_normal);
+                p.text(pos2(av.right() + 8.0, row.center().y), Align2::LEFT_CENTER, crate::streamer::name(&u), FontId::proportional(14.0), t.text_normal);
             }
             ui.painter().text(pos2(vol_x, row.center().y), Align2::LEFT_CENTER, format!("{:.0}%", volume * 100.0), FontId::proportional(14.0), t.text_normal);
 

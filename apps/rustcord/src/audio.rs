@@ -203,6 +203,9 @@ pub enum Cue {
     Join,
     /// You left (or lost) the call: Discord's "disconnect".
     Leave,
+    /// Push to Talk's key went down / up while you're unmuted in a call.
+    PttStart,
+    PttStop,
     /// Someone else joined the call you're in.
     UserJoin,
     UserLeave,
@@ -223,13 +226,15 @@ pub enum Cue {
 }
 
 impl Cue {
-    pub const ALL: [Cue; 15] = [
+    pub const ALL: [Cue; 17] = [
         Cue::Mute,
         Cue::Unmute,
         Cue::Deafen,
         Cue::Undeafen,
         Cue::Join,
         Cue::Leave,
+        Cue::PttStart,
+        Cue::PttStop,
         Cue::UserJoin,
         Cue::UserLeave,
         Cue::UserMoved,
@@ -242,8 +247,8 @@ impl Cue {
     ];
 
     /// Every sound RustCord plays: the voice cues above and the message sound.
-    pub const FILES: [Cue; 16] = {
-        let mut files = [Cue::Message; 16];
+    pub const FILES: [Cue; 18] = {
+        let mut files = [Cue::Message; 18];
         let mut i = 0;
         while i < Cue::ALL.len() {
             files[i] = Cue::ALL[i];
@@ -262,6 +267,9 @@ impl Cue {
             Cue::Undeafen => ("undeafen", "b150f03c89944403"),
             Cue::Join | Cue::UserJoin => ("user_join", "b135ff6c8e091b43"),
             Cue::Leave => ("disconnect", "dd0911025fe00b2e"),
+            // (Read from Discord web's bundle, 2026-12-18.)
+            Cue::PttStart => ("ptt_start", "f5c8ec31889c5317"),
+            Cue::PttStop => ("ptt_stop", "34b5969be3a063ba"),
             Cue::UserLeave => ("user_leave", "7b9a183742515fc2"),
             Cue::UserMoved => ("user_moved", "4003230e4086b680"),
             Cue::StreamStarted => ("stream_started", "abe52a3c92953edb"),
@@ -304,6 +312,8 @@ impl Cue {
             Cue::Undeafen => "Undeafen",
             Cue::Join | Cue::UserJoin => "User Join",
             Cue::Leave => "Voice Disconnected",
+            Cue::PttStart => "PTT Activate",
+            Cue::PttStop => "PTT Deactivate",
             Cue::UserLeave => "User Leave",
             Cue::UserMoved => "User Moved",
             Cue::StreamStarted => "Stream Started",

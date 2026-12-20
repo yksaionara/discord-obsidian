@@ -137,6 +137,7 @@ fn paint_marker(ctx: &egui::Context) {
 /// Where the marker's top-left corner is in a top-down BGRA picture
 /// `width` px wide: (0, 0) unless the picture is out of place. None unless
 /// both blocks are found, whole, side by side.
+#[cfg(any(windows, test))]
 fn find_marker(bgra: &[u8], width: usize) -> Option<(i32, i32)> {
     let magenta = |p: &[u8]| p[2] >= 200 && p[1] <= 80 && p[0] >= 200;
     let green = |p: &[u8]| p[2] <= 80 && p[1] >= 200 && p[0] <= 80;
