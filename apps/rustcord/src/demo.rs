@@ -1859,16 +1859,17 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             // The RustCord badge: you (since four months ago, on it now) and
             // Ferris (a year, not on it right now). With the setting off you
             // drop out of the list, like the real service does.
-            Command::Registry { me, share, .. } => {
+            Command::Registry { me, share, invisible } => {
                 registry_share = share;
                 let now = crate::app::now_ms() / 1000;
-                em.emit(Event::Registry(crate::registry::Answer { now, users: vec![(me, share.then_some((now - 122 * 86_400, now)))] }));
+                let row = crate::registry::Row { joined: now - 122 * 86_400, seen: now, away: invisible };
+                em.emit(Event::Registry(crate::registry::Answer { now, users: vec![(me, share.then_some(row))] }));
             }
             Command::RegistryLookup(users) => {
                 let now = crate::app::now_ms() / 1000;
                 let row = |id: Id| match id.0 {
-                    ME if registry_share => Some((now - 122 * 86_400, now)),
-                    FERRIS => Some((now - 365 * 86_400, now - 3 * 86_400)),
+                    ME if registry_share => Some(crate::registry::Row { joined: now - 122 * 86_400, seen: now, away: false }),
+                    FERRIS => Some(crate::registry::Row { joined: now - 365 * 86_400, seen: now - 3 * 86_400, away: false }),
                     _ => None,
                 };
                 em.emit(Event::Registry(crate::registry::Answer { now, users: users.into_iter().map(|id| (id, row(id))).collect() }));

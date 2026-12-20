@@ -704,7 +704,11 @@ pub struct LocalPrefs {
     pub show_group_members: bool,
     pub show_dm_profile: bool,
     /// Tell the RustCord registry you use RustCord (the RustCord badge on
-    /// your profile, as other RustCord users see it).
+    /// your profile, as other RustCord users see it, and theirs on theirs).
+    /// On out of the box. (Saved as `share_obsidian`: Discord Obsidian 0.6.18
+    /// and older had it off as `share_rustcord`, in builds without a
+    /// registry, so the default reaches everyone that file says "off" for.)
+    #[serde(rename = "share_obsidian")]
     pub share_rustcord: bool,
     /// The one-time notice offering the RustCord badge (`share_rustcord`)
     /// was answered: turned on, or dismissed.
@@ -925,7 +929,7 @@ impl Default for LocalPrefs {
             show_group_members: true,
             show_dm_profile: true,
             // Off until switched on: it contacts RustCord's own server.
-            share_rustcord: false,
+            share_rustcord: true,
             badge_offered: false,
             skin_tone: 0,
             minimize_to_tray: true,
@@ -2342,11 +2346,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn the_badge_is_on_for_everyone_until_switched_off_again() {
+        let read = |v: serde_json::Value| serde_json::from_value::<super::LocalPrefs>(v).unwrap().share_rustcord;
+        assert!(read(json!({})), "a new install");
+        assert!(read(json!({ "share_rustcord": false })), "0.6.18's off, from builds without a registry");
+        assert!(!read(json!({ "share_obsidian": false })), "switched off since");
+        let saved = serde_json::to_value(super::LocalPrefs { share_rustcord: false, ..Default::default() }).unwrap();
+        assert_eq!(saved["share_obsidian"], json!(false));
+    }
+
+    #[test]
     fn typing_animation_keeps_keyboard_zoom() {
         let ctx = eframe::egui::Context::default();
         let mut prefs = super::LocalPrefs { zoom: 1.2, ..Default::default() };
         super::apply_zoom(&ctx, prefs.zoom);
-        let _ = ctx.run(Default::default(), |ctx| eframe::egui::gui_zoom::zoom_in(ctx));
+        let _ = ctx.run(Default::default(), eframe::egui::gui_zoom::zoom_in);
         let _ = ctx.run(Default::default(), |_| {});
         let zoom = ctx.zoom_factor();
         assert!(zoom > prefs.zoom);

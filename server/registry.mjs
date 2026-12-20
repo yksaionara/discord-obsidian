@@ -4,12 +4,15 @@
 //
 //   POST /v1/hello   {"key": "<64 hex>", "secret": "<64 hex>"}  register (first time) + mark as seen
 //   POST /v1/bye     {"key": "<64 hex>", "secret": "<64 hex>"}  hide that row (the badge setting, off)
+//   POST /v1/away    {"key": "<64 hex>", "secret": "<64 hex>"}  not using it any more for now (quit, Invisible)
 //   POST /v1/lookup  {"keys": ["<64 hex>", …]}                   are these RustCord users? (50 at most)
 //
 // Requests are sent with content-type: application/json (anything else gets
 // 415). Every answer is {"now": <unix s>, "users": {"<key>": [joined, seen]}} with
-// only the keys that were asked about (hello: your own). There is no way to
-// list the rows: you can only ask about a user whose ID you already have.
+// only the keys that were asked about (hello: your own), and a third entry, 1,
+// for a row whose owner said it's away (no longer on it, until its next hello).
+// There is no way to list the rows: you can only ask about a user whose ID you
+// already have.
 //
 // A key is the SHA-256 of "rustcord-user:<Discord user ID>", made by the
 // client: the service never sees an ID. The join date is this service's own
@@ -41,7 +44,7 @@ export async function ownerOf(secret) {
  * A row after a hello from `owner` (null: no secret sent): the row to keep,
  * or FORBIDDEN.
  *
- * @typedef {{ joined: number, seen: number, hidden: boolean, owner: string | null }} Row
+ * @typedef {{ joined: number, seen: number, hidden: boolean, owner: string | null, away?: boolean }} Row
  * @param {Row | null} row
  * @param {string | null} owner
  * @param {number} now
@@ -52,12 +55,12 @@ export function afterHello(row, owner, now) {
   // No row, or a hidden one that isn't yours: a new row. A hidden row is
   // never shown again, or even shown to exist, for anyone but its owner, so
   // a hello can't find out that someone turned the badge off.
-  if (!row || (row.hidden && !mine)) return { joined: now, seen: now, hidden: false, owner };
+  if (!row || (row.hidden && !mine)) return { joined: now, seen: now, hidden: false, owner, away: false };
   // Yours, or nobody's yet (from before rows had owners): the first secret claims it.
-  if (mine || row.owner == null) return { ...row, seen: now, hidden: false, owner: row.owner ?? owner };
+  if (mine || row.owner == null) return { ...row, seen: now, hidden: false, owner: row.owner ?? owner, away: false };
   // Someone else's, but nobody has said hello for it in 30 days (a RustCord
   // reinstalled, or moved to another PC): the first secret since claims it.
-  if (owner != null && now - row.seen > CLAIMABLE_AFTER) return { ...row, seen: now, owner };
+  if (owner != null && now - row.seen > CLAIMABLE_AFTER) return { ...row, seen: now, owner, away: false };
   return FORBIDDEN;
 }
 
@@ -80,6 +83,26 @@ export function afterBye(row, owner) {
   return row.hidden ? null : FORBIDDEN;
 }
 
+/**
+ * A row after an away from `owner` (the app quit, or went Invisible): the row
+ * to keep, null for no change, or FORBIDDEN. Only the row's owner can mark it
+ * away, so nobody else can make someone look gone; its next hello undoes it.
+ *
+ * @param {Row | null} row
+ * @param {string | null} owner
+ * @returns {Row | null | typeof FORBIDDEN}
+ */
+export function afterAway(row, owner) {
+  if (!row || row.hidden) return null;
+  if (row.owner == null || row.owner !== owner) return FORBIDDEN;
+  return { ...row, away: true };
+}
+
+/** What an answer says about a shown row. */
+export function answerOf(row) {
+  return row.away ? [row.joined, row.seen, 1] : [row.joined, row.seen];
+}
+
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -94,7 +117,7 @@ function json(body, status = 200) {
  */
 export async function handle(request, store, now = Math.floor(Date.now() / 1000)) {
   const { pathname } = new URL(request.url);
-  if (request.method !== "POST" || !["/v1/hello", "/v1/bye", "/v1/lookup"].includes(pathname)) {
+  if (request.method !== "POST" || !["/v1/hello", "/v1/bye", "/v1/away", "/v1/lookup"].includes(pathname)) {
     return json({ error: "not found" }, 404);
   }
   // A web page can make its visitors' browsers send text/plain POSTs to any
@@ -124,7 +147,7 @@ export async function handle(request, store, now = Math.floor(Date.now() / 1000)
   if (secret !== undefined && (typeof secret !== "string" || !KEY.test(secret))) return json({ error: "bad secret" }, 400);
   const owner = secret === undefined ? null : await ownerOf(secret);
   const row = await store.get(key);
-  const next = pathname === "/v1/hello" ? afterHello(row, owner, now) : afterBye(row, owner);
+  const next = pathname === "/v1/hello" ? afterHello(row, owner, now) : pathname === "/v1/away" ? afterAway(row, owner) : afterBye(row, owner);
   if (next === FORBIDDEN) return json({ error: "this row belongs to another RustCord" }, 403);
   if (next) await store.put(key, next);
   return json({ now, users: await store.lookup([key]) });
@@ -145,7 +168,7 @@ export function memoryStore(rows = new Map()) {
       const users = {};
       for (const key of keys) {
         const row = rows.get(key);
-        if (row && !row.hidden) users[key] = [row.joined, row.seen];
+        if (row && !row.hidden) users[key] = answerOf(row);
       }
       return users;
     },

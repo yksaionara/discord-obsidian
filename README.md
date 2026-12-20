@@ -388,6 +388,9 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 <summary><b>👤 Profiles and presence</b></summary>
 
 - Profile cards and full profiles: banners, badges, pronouns, bios, roles, mutual friends and servers, connections
+- The Discord Obsidian badge among Discord's on the profiles of people who use it too, with a green
+  dot while they're on it right now (the registry's last hello is recent, they haven't quit, and
+  Discord shows them online, not Invisible); its hover card says since when
 - Names in role colours (gradient and holographic ones too), role icons, server tags, avatar
   decorations, nameplates
 - Statuses, custom statuses and activities; set your own from the account menu
@@ -633,11 +636,12 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   title and artist) to find its page and cover. A song is searched for only when its tab's
   title or address shows it's SoundCloud's, so songs from other sites are never sent. No
   account data goes with it
-- the Discord Obsidian registry, **only if you turn on** Settings → Data & Privacy → **Show that I use
-  Discord Obsidian** (off by default). Discord Obsidian then says hello every few minutes with a SHA-256 of
-  your user ID, which is what the Discord Obsidian badge is made from, and asks about the profiles you
-  open in the same form. The registry stores no IDs, but anyone who already knows an ID can ask
-  whether that person uses Discord Obsidian and when they were last seen.
+- the Discord Obsidian registry, **unless you turn off** Settings → Data & Privacy → **Show that I use
+  Discord Obsidian** (on by default). Discord Obsidian says hello every few minutes with a SHA-256 of
+  your user ID, which is what the Discord Obsidian badge is made from, says it's away when you quit,
+  log out or go Invisible, and asks about the profiles you open in the same form. The registry stores
+  no IDs, but anyone who already knows an ID can ask whether that person uses Discord Obsidian and
+  when they were last seen. Turned off, it's asked once to hide you and then not contacted at all.
 - GitHub (api.github.com and its release downloads), for automatic updates: an installed
   Discord Obsidian on Windows asks for the latest release a minute after it starts and every 5
   minutes after that (an unchanged answer is a 304), unless you turn them off in Settings → About. It sends nothing about you or your account.

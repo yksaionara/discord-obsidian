@@ -114,3 +114,23 @@ test("only JSON requests are read, so a web page can't write rows through a brow
   assert.equal((await handle(post("/v1/hello", { key: A }, "Application/JSON; charset=utf-8"), store, 1000)).status, 200);
   assert.equal(store.rows.size, 1);
 });
+
+test("away marks its owner's row as not on it now, until the next hello", async () => {
+  const store = memoryStore();
+  await call(store, 1000, "/v1/hello", { key: A, secret: MINE });
+  assert.deepEqual(await call(store, 1100, "/v1/away", { key: A, secret: MINE }), { now: 1100, users: { [A]: [1000, 1000, 1] } });
+  assert.deepEqual(await call(store, 1200, "/v1/lookup", { keys: [A] }), { now: 1200, users: { [A]: [1000, 1000, 1] } });
+  assert.deepEqual(await call(store, 1300, "/v1/hello", { key: A, secret: MINE }), { now: 1300, users: { [A]: [1000, 1300] } });
+});
+
+test("only a row's owner can mark it away", async () => {
+  const store = memoryStore();
+  await call(store, 1000, "/v1/hello", { key: A, secret: MINE });
+  assert.equal((await handle(post("/v1/away", { key: A, secret: THEIRS }), store, 1100)).status, 403);
+  assert.equal((await handle(post("/v1/away", { key: A }), store, 1100)).status, 403);
+  assert.deepEqual(await call(store, 1200, "/v1/lookup", { keys: [A] }), { now: 1200, users: { [A]: [1000, 1000] } });
+  // No row, or a hidden one: nothing changes, and nothing is given away.
+  assert.deepEqual(await call(store, 1200, "/v1/away", { key: B, secret: MINE }), { now: 1200, users: {} });
+  await call(store, 1300, "/v1/bye", { key: A, secret: MINE });
+  assert.deepEqual(await call(store, 1400, "/v1/away", { key: A, secret: THEIRS }), { now: 1400, users: {} });
+});

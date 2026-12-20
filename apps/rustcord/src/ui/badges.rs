@@ -441,6 +441,15 @@ pub fn rustcord_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, m: &crate::regis
     });
 }
 
+/// The green dot on a badge whose owner is on RustCord right now: Discord's
+/// online status colour at the badge's bottom-right corner, with a ring of
+/// `ring` (what the badge sits on) cut around it, as a status dot on an avatar.
+pub fn paint_online_dot(ui: &Ui, badge: Rect, ring: Color32) {
+    let c = badge.right_bottom() - vec2(3.0, 3.0);
+    ui.painter().circle_filled(c, 4.5, ring);
+    ui.painter().circle_filled(c, 3.0, super::status_color("online"));
+}
+
 /// Discord's small secondary button over `rect` (32 px tall).
 fn secondary_button(ui: &mut Ui, t: &Theme, rect: Rect, id: egui::Id, label: &str) -> egui::Response {
     super::button::Button::secondary(label).size(super::button::Size::Sm).show_at(ui, t, rect, id)

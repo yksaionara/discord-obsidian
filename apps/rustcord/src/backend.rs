@@ -257,7 +257,7 @@ pub enum Command {
     Spotify(SpotifyRequest),
     /// (Re)start the RustCord registry loop for this account: say hello and
     /// keep saying it (`share` off: ask to be hidden instead; `invisible`:
-    /// say nothing, so you don't show as on RustCord right now).
+    /// say you're away, so you don't show as on RustCord right now).
     Registry { me: Id, share: bool, invisible: bool },
     /// Ask the registry whether these users are on RustCord (profiles being drawn).
     RegistryLookup(Vec<Id>),
@@ -885,6 +885,14 @@ fn load_client_identity() {
 /// Log a session out at Discord, as its own client does, so its token is
 /// worth nothing afterwards. `done` hears when Discord has answered (or
 /// couldn't be reached).
+/// Stops the registry loop; the account it said hello for, if it did.
+fn stop_registry(registry: &mut Option<JoinHandle<()>>, hello: &mut Option<Id>) -> Option<Id> {
+    if let Some(h) = registry.take() {
+        h.abort();
+    }
+    hello.take()
+}
+
 async fn end_session(http: Http, done: Option<std::sync::mpsc::Sender<()>>) {
     match tokio::time::timeout(std::time::Duration::from_secs(8), http.logout()).await {
         _ if http.login_refused() => log::info!("logout: Discord had already ended this login"),
@@ -916,6 +924,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // The gateway connection's task, to know when it has closed (quitting).
     let mut gateway_task: Option<JoinHandle<()>> = None;
     let mut registry: Option<JoinHandle<()>> = None;
+    // The account the registry loop says hello for (sharing, not Invisible).
+    let mut registry_hello: Option<Id> = None;
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
@@ -1001,8 +1011,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
-                if let Some(h) = registry.take() {
-                    h.abort();
+                // (The account that said hello says it's away: no longer on it.)
+                if let Some(me) = stop_registry(&mut registry, &mut registry_hello) {
+                    tokio::spawn(crate::registry::away(me, std::time::Duration::from_secs(10)));
                 }
                 em = base.for_session(session);
                 http = Http::new(Some(token.clone()));
@@ -1717,14 +1728,16 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::Registry { me, share, invisible } => {
-                if let Some(h) = registry.take() {
-                    h.abort();
-                }
-                // Invisible: no hello (it would say you're online), and no bye
-                // either (that would take your badge away).
-                if !(share && invisible) {
-                    registry = Some(tokio::spawn(crate::registry::run(em.clone(), me, share)));
-                }
+                stop_registry(&mut registry, &mut registry_hello);
+                // Invisible: away, not a hello (it would say you're online), nor
+                // a bye (that would take your badge away).
+                let say = match (share, invisible) {
+                    (false, _) => crate::registry::Say::Bye,
+                    (true, true) => crate::registry::Say::Away,
+                    (true, false) => crate::registry::Say::Hello,
+                };
+                registry_hello = (say == crate::registry::Say::Hello).then_some(me);
+                registry = Some(tokio::spawn(crate::registry::run(em.clone(), me, say)));
             }
             Command::RegistryLookup(users) => {
                 tokio::spawn(crate::registry::ask(em.clone(), users));
@@ -1982,10 +1995,21 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
                 let task = gateway_task.take();
+                // Off the registry too, in the same 1.2 s: the badge stops saying
+                // you're on it now.
+                let away = stop_registry(&mut registry, &mut registry_hello);
                 tokio::spawn(async move {
-                    if let Some(task) = task {
-                        let _ = tokio::time::timeout(std::time::Duration::from_millis(1200), task).await;
-                    }
+                    let closed = async {
+                        if let Some(task) = task {
+                            let _ = tokio::time::timeout(std::time::Duration::from_millis(1200), task).await;
+                        }
+                    };
+                    let said = async {
+                        if let Some(me) = away {
+                            crate::registry::away(me, std::time::Duration::from_millis(1200)).await;
+                        }
+                    };
+                    tokio::join!(closed, said);
                     let _ = done.send(());
                 });
             }
@@ -1998,8 +2022,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 tokio::spawn(end_session(std::mem::replace(&mut http, Http::new(None)), done));
                 new_ack_session(&mut ack_queue, &mut ack_token);
-                if let Some(h) = registry.take() {
-                    h.abort();
+                // (The account that said hello says it's away: no longer on it.)
+                if let Some(me) = stop_registry(&mut registry, &mut registry_hello) {
+                    tokio::spawn(crate::registry::away(me, std::time::Duration::from_secs(10)));
                 }
             }
             Command::SessionOver => {
@@ -2011,8 +2036,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 http = Http::new(None);
                 new_ack_session(&mut ack_queue, &mut ack_token);
-                if let Some(h) = registry.take() {
-                    h.abort();
+                // (The account that said hello says it's away: no longer on it.)
+                if let Some(me) = stop_registry(&mut registry, &mut registry_hello) {
+                    tokio::spawn(crate::registry::away(me, std::time::Duration::from_secs(10)));
                 }
             }
             Command::EndSession { token, done } => {

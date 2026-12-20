@@ -1845,6 +1845,11 @@ impl RustCord {
                         let rustcord_badge = |ui: &mut Ui| {
                             if let Some(m) = &rustcord {
                                 let r = ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(20.0, 20.0)).sense(Sense::hover()));
+                                if m.online {
+                                    // On it right now: Discord's online dot on the badge's
+                                    // corner, cut out of the chip it sits on.
+                                    super::badges::paint_online_dot(ui, r.rect, super::over(bg, overlay(0.12)));
+                                }
                                 if r.hovered() {
                                     super::badges::rustcord_tooltip_above(ui, r.rect, t, m);
                                 }

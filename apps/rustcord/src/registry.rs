@@ -9,10 +9,12 @@
 //! only ask about users whose IDs it already has.
 //!
 //! While you're logged in, RustCord says hello every few minutes (that both
-//! registers you and marks you as online). When a profile is drawn it asks
-//! whether that user is on RustCord (`lookup`), and remembers the answer for
-//! a few minutes. With "Show that I use RustCord" off it asks the service to
-//! hide your row instead of saying hello.
+//! registers you and marks you as online). Quitting, logging out or going
+//! Invisible says it's away (`/v1/away`), so it stops showing you on it at
+//! once rather than when two hellos have been missed. When a profile is drawn
+//! it asks whether that user is on RustCord (`lookup`), and remembers the
+//! answer for a few minutes. With "Show that I use RustCord" off it asks the
+//! service to hide your row instead of saying hello.
 //!
 //! Hellos and byes carry a secret of this RustCord's ([`secret`]): the first
 //! one the service sees claims your row, and from then on nobody else can say
@@ -120,23 +122,57 @@ fn install_secret(path: &Path) -> Option<[u8; 32]> {
     }
 }
 
+/// What the service has on one user (its clock's Unix seconds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub joined: u64,
+    /// Their last hello.
+    pub seen: u64,
+    /// They said they're away since (quit, logged out or went Invisible).
+    pub away: bool,
+}
+
+impl Row {
+    /// Whether they're on it at `now`: a hello within the last two, and not
+    /// away since.
+    pub fn online_at(&self, now: u64) -> bool {
+        !self.away && now.saturating_sub(self.seen) <= ONLINE_FOR_SECS
+    }
+}
+
 /// The service's answer about some users.
 #[derive(Clone, Debug, Default)]
 pub struct Answer {
     /// The service's clock when it answered (Unix seconds).
     pub now: u64,
-    /// Everyone asked about: Some((joined, last seen)) for RustCord users.
-    pub users: Vec<(Id, Option<(u64, u64)>)>,
+    /// Everyone asked about: their row, for RustCord users.
+    pub users: Vec<(Id, Option<Row>)>,
 }
 
 impl Answer {
-    /// Read the service's reply for the users it was asked about.
+    /// Read the service's reply for the users it was asked about: each a
+    /// `[joined, seen]`, with a third entry, 1, when they're away.
     pub fn parse(v: &Value, asked: &[Id]) -> Option<Answer> {
-        let rows: HashMap<&str, (u64, u64)> =
-            v["users"].as_object()?.iter().filter_map(|(k, e)| Some((k.as_str(), (e.get(0)?.as_u64()?, e.get(1)?.as_u64()?)))).collect();
+        let row = |e: &Value| Some(Row { joined: e.get(0)?.as_u64()?, seen: e.get(1)?.as_u64()?, away: e.get(2).and_then(Value::as_u64) == Some(1) });
+        let rows: HashMap<&str, Row> = v["users"].as_object()?.iter().filter_map(|(k, e)| Some((k.as_str(), row(e)?))).collect();
         let users = asked.iter().map(|id| (*id, rows.get(key(*id).as_str()).copied())).collect();
         Some(Answer { now: v["now"].as_u64()?, users })
     }
+}
+
+/// Whether Discord's live presence lets the badge say someone is on RustCord
+/// right now: not while Discord shows them offline (or Invisible), and, when
+/// it says which apps they're on, only while one is a web session, which is
+/// how RustCord connects (as Chrome, or Safari on macOS). A presence Discord
+/// hasn't sent (someone you share no loaded list with) leaves it to the registry.
+pub fn presence_allows(presence: Option<&discord::model::Presence>) -> bool {
+    let Some(p) = presence else { return true };
+    let c = &p.client_status;
+    if p.status == "offline" {
+        return false;
+    }
+    let says = c.desktop.is_some() || c.mobile.is_some() || c.web.is_some() || c.embedded.is_some();
+    !says || c.web.is_some()
 }
 
 /// What a profile shows for one user.
@@ -187,9 +223,24 @@ async fn post(client: &reqwest::Client, url: String, body: Value, asked: &[Id]) 
     Answer::parse(&v, asked).ok_or_else(|| "the registry sent something unreadable".to_string())
 }
 
-/// Say hello (`share`) or ask to be hidden; the answer is about you.
-async fn hello(client: &reqwest::Client, base: &str, me: Id, secret: Option<&str>, share: bool) -> Result<Answer, String> {
-    let path = if share { "hello" } else { "bye" };
+/// What a call to the service about yourself says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Say {
+    /// You're on it (and registered, the first time).
+    Hello,
+    /// "Show that I use RustCord" is off: hide your row.
+    Bye,
+    /// You're not on it for now (quit, logged out, Invisible).
+    Away,
+}
+
+/// Say hello, bye or away; the answer is about you.
+async fn hello(client: &reqwest::Client, base: &str, me: Id, secret: Option<&str>, say: Say) -> Result<Answer, String> {
+    let path = match say {
+        Say::Hello => "hello",
+        Say::Bye => "bye",
+        Say::Away => "away",
+    };
     let mut body = json!({ "key": key(me) });
     if let Some(secret) = secret {
         body["secret"] = json!(secret);
@@ -210,8 +261,9 @@ async fn lookup(client: &reqwest::Client, base: &str, users: &[Id]) -> Result<An
 }
 
 /// Runs for as long as you're logged in (the backend aborts it on logout or
-/// when the setting changes).
-pub async fn run(em: Emitter, me: Id, share: bool) {
+/// when the setting changes): hellos while `say` is [`Say::Hello`]; a bye or
+/// an away is said once (retried until it gets through).
+pub async fn run(em: Emitter, me: Id, say: Say) {
     let Some(base) = url() else { return };
     let client = match client() {
         Ok(c) => c,
@@ -223,7 +275,7 @@ pub async fn run(em: Emitter, me: Id, share: bool) {
     let secret = secret(me);
     let mut failures = 0u32;
     loop {
-        match hello(&client, &base, me, secret.as_deref(), share).await {
+        match hello(&client, &base, me, secret.as_deref(), say).await {
             Ok(a) => {
                 failures = 0;
                 em.emit(Event::Registry(a));
@@ -236,13 +288,26 @@ pub async fn run(em: Emitter, me: Id, share: bool) {
                 }
             }
         }
-        // With the setting off there's nothing to keep fresh.
-        if !share && failures == 0 {
+        // A bye or an away has nothing to keep fresh.
+        if say != Say::Hello && failures == 0 {
             return;
         }
         // A failed hello is retried sooner, but never hammered.
         let wait = if failures == 0 { HELLO_EVERY } else { Duration::from_secs(60).saturating_mul(failures.min(10)) };
         tokio::time::sleep(wait).await;
+    }
+}
+
+/// Say you're away now, waiting at most `within` (quitting doesn't wait on a
+/// slow network for long). Only while sharing: with the setting off the
+/// service isn't contacted.
+pub async fn away(me: Id, within: Duration) {
+    let Some(base) = url() else { return };
+    let Ok(client) = client() else { return };
+    match tokio::time::timeout(within, hello(&client, &base, me, secret(me).as_deref(), Say::Away)).await {
+        Ok(Ok(_)) => log::info!("registry: away"),
+        Ok(Err(e)) => log::warn!("registry: away: {e}"),
+        Err(_) => log::warn!("registry: away took too long"),
     }
 }
 
@@ -301,24 +366,29 @@ mod tests {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let (a, b, nobody) = (Id(seed), Id(seed + 1), Id(seed + 2));
         let (mine, theirs) = (account_secret(&[1; 32], a), account_secret(&[2; 32], a));
-        let first = hello(&client, &base, a, Some(&mine), true).await.unwrap();
-        let joined = first.users[0].1.expect("hello answers about yourself").0;
+        let first = hello(&client, &base, a, Some(&mine), Say::Hello).await.unwrap();
+        let joined = first.users[0].1.expect("hello answers about yourself").joined;
         assert!(joined <= first.now);
-        hello(&client, &base, b, Some(&account_secret(&[1; 32], b)), true).await.unwrap();
+        hello(&client, &base, b, Some(&account_secret(&[1; 32], b)), Say::Hello).await.unwrap();
         // Asking about three people answers about exactly those three.
         let seen = lookup(&client, &base, &[a, b, nobody]).await.unwrap();
         assert_eq!(seen.users.len(), 3);
-        assert_eq!(seen.users[0].1.map(|r| r.0), Some(joined));
+        assert_eq!(seen.users[0].1.map(|r| r.joined), Some(joined));
         assert!(seen.users[1].1.is_some());
         assert_eq!(seen.users[2], (nobody, None));
         // Another RustCord can't take the row, or take it down.
-        assert!(hello(&client, &base, a, Some(&theirs), true).await.is_err());
-        assert!(hello(&client, &base, a, Some(&theirs), false).await.is_err());
+        assert!(hello(&client, &base, a, Some(&theirs), Say::Hello).await.is_err());
+        assert!(hello(&client, &base, a, Some(&theirs), Say::Bye).await.is_err());
+        assert!(hello(&client, &base, a, Some(&theirs), Say::Away).await.is_err());
+        // Away: still a user, no longer on it, until the next hello.
+        let away = hello(&client, &base, a, Some(&mine), Say::Away).await.unwrap().users[0].1.unwrap();
+        assert!(away.away && !away.online_at(away.seen));
+        assert!(hello(&client, &base, a, Some(&mine), Say::Hello).await.unwrap().users[0].1.is_some_and(|r| !r.away));
         // The setting off: hidden for everyone.
-        assert_eq!(hello(&client, &base, a, Some(&mine), false).await.unwrap().users[0].1, None);
+        assert_eq!(hello(&client, &base, a, Some(&mine), Say::Bye).await.unwrap().users[0].1, None);
         assert_eq!(lookup(&client, &base, &[a]).await.unwrap().users[0].1, None);
         // And back on, with the same join date.
-        assert_eq!(hello(&client, &base, a, Some(&mine), true).await.unwrap().users[0].1.map(|r| r.0), Some(joined));
+        assert_eq!(hello(&client, &base, a, Some(&mine), Say::Hello).await.unwrap().users[0].1.map(|r| r.joined), Some(joined));
     }
 
     #[test]
@@ -340,9 +410,40 @@ mod tests {
     #[test]
     fn answers_cover_everyone_asked() {
         let (a, b) = (Id(1), Id(2));
-        let v = json!({ "now": 1_800_000_000u64, "users": { key(a): [1_700_000_000u64, 1_799_999_900u64], "junk": ["x"] } });
-        let s = Answer::parse(&v, &[a, b]).unwrap();
+        let (c, d) = (Id(3), Id(4));
+        let v = json!({ "now": 1_800_000_000u64, "users": {
+            key(a): [1_700_000_000u64, 1_799_999_900u64],
+            key(c): [1_700_000_000u64, 1_799_999_900u64, 1],
+            "junk": ["x"],
+        } });
+        let s = Answer::parse(&v, &[a, b, c, d]).unwrap();
         assert_eq!(s.now, 1_800_000_000);
-        assert_eq!(s.users, vec![(a, Some((1_700_000_000, 1_799_999_900))), (b, None)]);
+        let row = |away| Some(Row { joined: 1_700_000_000, seen: 1_799_999_900, away });
+        assert_eq!(s.users, vec![(a, row(false)), (b, None), (c, row(true)), (d, None)]);
+    }
+
+    #[test]
+    fn discords_presence_must_agree_that_they_are_on_it() {
+        use discord::model::{ClientStatus, Presence};
+        let on = |status: &str, client_status: ClientStatus| presence_allows(Some(&Presence { status: status.into(), client_status, ..Default::default() }));
+        let web = ClientStatus { web: Some("online".into()), ..Default::default() };
+        let desktop_only = ClientStatus { desktop: Some("online".into()), ..Default::default() };
+        let phone_and_web = ClientStatus { mobile: Some("idle".into()), web: Some("idle".into()), ..Default::default() };
+        assert!(presence_allows(None), "nothing from Discord: the registry decides");
+        assert!(on("online", web.clone()));
+        assert!(on("idle", phone_and_web));
+        assert!(on("dnd", ClientStatus::default()), "a presence without its apps");
+        assert!(!on("offline", ClientStatus::default()), "offline, or Invisible");
+        assert!(!on("offline", web));
+        assert!(!on("online", desktop_only), "only on Discord's own app now");
+    }
+
+    #[test]
+    fn on_it_now_means_a_recent_hello_and_not_away() {
+        let row = Row { joined: 0, seen: 10_000, away: false };
+        assert!(row.online_at(10_000));
+        assert!(row.online_at(10_000 + ONLINE_FOR_SECS));
+        assert!(!row.online_at(10_001 + ONLINE_FOR_SECS), "two hellos missed");
+        assert!(!Row { away: true, ..row }.online_at(10_000), "quit a moment ago");
     }
 }

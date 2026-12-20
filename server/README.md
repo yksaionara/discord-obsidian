@@ -1,14 +1,26 @@
-# RustCord registry
+# Discord Obsidian registry
 
-The small service behind the RustCord badge. It keeps one row per RustCord user:
+The small service behind the Discord Obsidian badge (RustCord's registry, which Discord Obsidian
+runs as its own). It keeps one row per Discord Obsidian user:
 
 | column   | what it is                                                          |
 | -------- | ------------------------------------------------------------------- |
 | `k`      | SHA-256 of `rustcord-user:<Discord user ID>` (never the ID itself)  |
 | `joined` | when that user first showed up (the service's clock, Unix seconds)  |
-| `seen`   | their last hello (RustCord says hello every 5 minutes while open)   |
-| `hidden` | "Show that I use RustCord" turned off                               |
-| `owner`  | SHA-256 of the secret of the RustCord that claimed the row          |
+| `seen`   | their last hello (the app says hello every 5 minutes while open)    |
+| `away`   | said away since: quit, logged out or went Invisible                 |
+| `hidden` | "Show that I use Discord Obsidian" turned off                       |
+| `owner`  | SHA-256 of the secret of the app that claimed the row               |
+
+## Who's on it right now
+
+The badge's green dot ("Using Discord Obsidian right now") shows while the row's last hello is
+under 11 minutes old (two hellos missed) and it hasn't said away since. Quitting, logging out and
+going Invisible say away (`POST /v1/away`), so the dot goes within seconds rather than 11 minutes.
+A crash or a lost connection can't say it, so then the 11 minutes apply. The app also checks
+Discord's own presence for that person and shows no dot while Discord shows them offline or
+Invisible, or online only in Discord's other apps (the app connects as a web session).
+
 
 Nothing else is stored: no names, tokens, IP addresses or messages. The secret is a random value
 RustCord makes on the user's PC (one per account, worked out from one per install, so two accounts
@@ -23,7 +35,7 @@ can only ask about users whose IDs it already has (the profiles it is drawing, 5
 node server/dev.mjs
 ```
 
-Then start RustCord with `RUSTCORD_REGISTRY_URL=http://127.0.0.1:8787`. Tests: `node --test server/test.mjs`.
+Then start the app with `RUSTCORD_REGISTRY_URL=http://127.0.0.1:8787`. Tests: `node --test server/test.mjs`.
 
 ## Put it online (Cloudflare Workers, free plan)
 
@@ -61,9 +73,10 @@ project create rustcord-registry --production-branch main --force` and `npx wran
   that says hello or bye for them. A row such a version hid starts over with a new date when shown
   again, because the service can't tell its owner from anyone else.
 - **It can be asked about anyone.** Whoever has a list of Discord user IDs can ask which of them
-  use RustCord and when they were last seen. That is what the badge shows anyway, and why
-  "Show that I use RustCord" is off until you turn it on.
+  use Discord Obsidian and when they were last seen. That is what the badge shows anyway; Settings
+  says so next to "Show that I use Discord Obsidian", which turns it off.
 - **No rate limiting of its own.** Add a Cloudflare rate-limiting rule on `/v1/*` if it's abused.
-- **Free-plan size.** D1's free plan allows 100,000 row writes a day; a user open all day writes
-  288, so roughly 350 all-day users before it needs the paid plan or a longer hello interval
-  (`HELLO_EVERY` in `registry.rs`).
+- **Free-plan size.** The free plan allows 100,000 requests and 100,000 D1 row writes a day; a user
+  open all day sends 288 hellos plus a lookup now and then for the profiles they open, so roughly
+  300 all-day users before it needs the paid plan or a longer hello interval (`HELLO_EVERY` in
+  `registry.rs`). Past a day's limit nothing is charged: badges stop showing until it resets.

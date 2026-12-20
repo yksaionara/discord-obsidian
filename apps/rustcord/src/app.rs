@@ -757,8 +757,8 @@ pub struct RustCord {
     /// [`Self::profiles`] in the order they came, for [`PROFILES_KEPT`].
     profile_order: std::collections::VecDeque<(Id, Option<Id>)>,
     /// What the RustCord registry said about people (the RustCord badge):
-    /// (joined, last seen) for RustCord users, its clock then, and when.
-    pub registry: HashMap<Id, (Option<(u64, u64)>, u64, Instant)>,
+    /// their row for RustCord users, its clock then, and when.
+    pub registry: HashMap<Id, (Option<crate::registry::Row>, u64, Instant)>,
     /// Users whose badge was wanted while drawing, and when each was last asked about.
     pub registry_wanted: std::cell::RefCell<Vec<Id>>,
     pub registry_asked: HashMap<Id, Instant>,
@@ -3833,19 +3833,28 @@ impl RustCord {
     }
 
     /// Whether `user` is a RustCord user: since when, and whether they're on
-    /// it right now (they said hello within the last few minutes). The first
-    /// time (and when the answer has gone stale) the registry is asked, and
-    /// the badge shows once it answers.
+    /// it right now: the registry says so (a hello within the last few
+    /// minutes, and not away since), and Discord's live presence agrees
+    /// (`registry::presence_allows`: not offline or Invisible, and connected
+    /// the way RustCord connects). The first time, when the answer has gone
+    /// stale, and when Discord shows them arriving on it while the answer says
+    /// they're not on it, the registry is asked; the badge shows once it answers.
     pub fn rustcord_member(&self, user: Id) -> Option<crate::registry::Membership> {
         let known = self.registry.get(&user);
-        if !known.is_some_and(|(_, _, at)| at.elapsed() < crate::registry::ANSWER_FRESH_FOR) {
+        let live = if Some(user) == self.store.me_id() {
+            !self.registry_invisible()
+        } else {
+            crate::registry::presence_allows(self.store.presences.get(&user))
+        };
+        // The service's clock, carried forward by how long ago it answered.
+        let now = known.map(|(_, then, at)| then.saturating_add(at.elapsed().as_secs()));
+        let stale = !known.is_some_and(|(_, _, at)| at.elapsed() < crate::registry::ANSWER_FRESH_FOR);
+        let arrived = live && known.and_then(|(row, ..)| *row).zip(now).is_some_and(|(row, now)| !row.online_at(now));
+        if stale || arrived {
             self.registry_wanted.borrow_mut().push(user);
         }
-        let (row, then, at) = known?;
-        let (joined, seen) = (*row)?;
-        // The service's clock, carried forward by how long ago it answered.
-        let now = then.saturating_add(at.elapsed().as_secs());
-        Some(crate::registry::Membership { joined, online: now.saturating_sub(seen) <= crate::registry::ONLINE_FOR_SECS })
+        let row = known?.0?;
+        Some(crate::registry::Membership { joined: row.joined, online: live && now.is_some_and(|now| row.online_at(now)) })
     }
 
     /// Ask the registry about the users whose badge was wanted this frame

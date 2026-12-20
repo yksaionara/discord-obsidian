@@ -1,28 +1,28 @@
 // Cloudflare Worker entry: the registry with its rows in a D1 database
 // (binding `DB`, table from schema.sql). See README.md for deploying it.
 
-import { handle } from "./registry.mjs";
+import { answerOf, handle } from "./registry.mjs";
 
 function d1Store(db) {
   return {
     async get(key) {
-      const row = await db.prepare("SELECT joined, seen, hidden, owner FROM users WHERE k = ?1").bind(key).first();
-      return row && { joined: row.joined, seen: row.seen, hidden: row.hidden !== 0, owner: row.owner ?? null };
+      const row = await db.prepare("SELECT joined, seen, hidden, owner, away FROM users WHERE k = ?1").bind(key).first();
+      return row && { joined: row.joined, seen: row.seen, hidden: row.hidden !== 0, owner: row.owner ?? null, away: row.away !== 0 };
     },
     async put(key, row) {
       await db
         .prepare(
-          "INSERT INTO users (k, joined, seen, hidden, owner) VALUES (?1, ?2, ?3, ?4, ?5) " +
-            "ON CONFLICT(k) DO UPDATE SET joined = ?2, seen = ?3, hidden = ?4, owner = ?5",
+          "INSERT INTO users (k, joined, seen, hidden, owner, away) VALUES (?1, ?2, ?3, ?4, ?5, ?6) " +
+            "ON CONFLICT(k) DO UPDATE SET joined = ?2, seen = ?3, hidden = ?4, owner = ?5, away = ?6",
         )
-        .bind(key, row.joined, row.seen, row.hidden ? 1 : 0, row.owner)
+        .bind(key, row.joined, row.seen, row.hidden ? 1 : 0, row.owner, row.away ? 1 : 0)
         .run();
     },
     async lookup(keys) {
       const marks = keys.map((_, i) => `?${i + 1}`).join(", ");
-      const { results } = await db.prepare(`SELECT k, joined, seen FROM users WHERE hidden = 0 AND k IN (${marks})`).bind(...keys).all();
+      const { results } = await db.prepare(`SELECT k, joined, seen, away FROM users WHERE hidden = 0 AND k IN (${marks})`).bind(...keys).all();
       const users = {};
-      for (const row of results) users[row.k] = [row.joined, row.seen];
+      for (const row of results) users[row.k] = answerOf({ ...row, away: row.away !== 0 });
       return users;
     },
   };
