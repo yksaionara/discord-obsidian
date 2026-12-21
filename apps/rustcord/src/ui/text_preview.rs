@@ -81,6 +81,8 @@ pub struct TextPreviews {
     /// Laid-out text by (url, what's shown, language, wrap width, colour):
     /// highlighting and layout happen once, not every frame.
     galleys: RefCell<HashMap<(String, u8, String, u32, [u8; 4]), Arc<Galley>>>,
+    /// egui's font atlas the layouts were made in (see `text_preview_galley`).
+    atlas: RefCell<std::sync::Weak<egui::mutex::Mutex<egui::epaint::TextureAtlas>>>,
     /// The file open in "View whole file": its attachment and how it shows.
     full: Option<(Attachment, View)>,
 }
@@ -401,6 +403,15 @@ impl RustCord {
     }
 
     fn text_preview_galley(&self, ui: &Ui, url: &str, mode: u8, lang: &str, text: &str, wrap: Option<f32>) -> Arc<Galley> {
+        // A layout points at its glyphs in egui's font atlas. egui starts a new
+        // atlas when the old one fills up (or the screen's scale changes), and
+        // the layouts kept here then drew bits of other glyphs: garbled text.
+        // (The Weak keeps the old atlas's address from being reused.)
+        let atlas = ui.fonts(|f| f.texture_atlas());
+        if !std::ptr::eq(self.text_previews.atlas.borrow().as_ptr(), Arc::as_ptr(&atlas)) {
+            self.text_previews.galleys.borrow_mut().clear();
+            *self.text_previews.atlas.borrow_mut() = Arc::downgrade(&atlas);
+        }
         let key = (url.to_string(), mode, lang.to_string(), wrap.map_or(u32::MAX, f32::to_bits), self.theme.syntax.code.to_array());
         if let Some(g) = self.text_previews.galleys.borrow().get(&key) {
             return g.clone();

@@ -2,7 +2,7 @@
 //! server in its server-list tooltip. RustCord draws it from what Discord
 //! already sent; nothing is fetched.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub const ID: &str = "ServerDetails";
 
@@ -17,6 +17,7 @@ impl Plugin for ServerDetails {
             authors: &["RustCord", "EpicSkydex"],
             vencord_equivalent: None,
             default_enabled: false,
+            category: Category::ServersAndChannels,
         }
     }
 }

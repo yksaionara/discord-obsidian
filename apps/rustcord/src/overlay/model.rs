@@ -1,0 +1,144 @@
+//! What the overlay shows and what it asks RustCord to do: built on
+//! RustCord's thread from its store (only when something the overlay shows
+//! changed) and read by the overlay's own thread.
+
+use crate::voice_call::{OverlayLayout, OverlayNames};
+use discord::model::Id;
+use std::time::Instant;
+
+/// A picture the overlay draws (an avatar or a server icon): a hash of its
+/// address and size. The pictures themselves are sent once each.
+pub type ImageKey = u64;
+
+/// Everything the overlay's widgets show.
+#[derive(Clone, Default)]
+pub struct Model {
+    /// The Toggle Overlay Lock shortcut's keys ("Shift", "`").
+    pub keybind: Vec<String>,
+    pub layout: OverlayLayout,
+    pub names: OverlayNames,
+    pub large_avatars: bool,
+    /// Voice Widget "Display Users: Only While Speaking".
+    pub only_speaking: bool,
+    /// Voice Widget "Max Users Displayed" (0: Off).
+    pub max_users: usize,
+    /// "Enable overlay clickable regions".
+    pub clickable_regions: bool,
+    pub voice: Option<Voice>,
+    pub chat: Option<Chat>,
+    /// Newest last.
+    pub notices: Vec<Notice>,
+}
+
+/// The call you're in.
+#[derive(Clone, Default)]
+pub struct Voice {
+    pub channel_name: String,
+    /// The server's name, or `None` for a DM or group call.
+    pub guild_name: Option<String>,
+    pub guild_icon: Option<ImageKey>,
+    /// Everyone in it, you first.
+    pub members: Vec<Member>,
+    /// Your own state (Quick Actions).
+    pub muted: bool,
+    pub deafened: bool,
+    pub camera: bool,
+    pub live: bool,
+    /// Your stream's numbers while you're live ("1440p · 143/144 FPS · 18.2 Mbps").
+    pub stream: Option<String>,
+    /// Go Live can start here.
+    pub can_go_live: bool,
+    /// "Voice Connected", or how the connection is doing.
+    pub status: String,
+    pub connected: bool,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Member {
+    pub id: Id,
+    pub name: String,
+    pub avatar: Option<ImageKey>,
+    pub speaking: bool,
+    pub muted: bool,
+    pub deafened: bool,
+    pub streaming: bool,
+    pub me: bool,
+}
+
+/// The overlay chat's channel.
+#[derive(Clone, Default)]
+pub struct Chat {
+    pub channel: Id,
+    /// "#general", or the DM's name.
+    pub title: String,
+    /// The server's name.
+    pub subtitle: Option<String>,
+    /// The message box's placeholder ("Message #general").
+    pub placeholder: String,
+    /// You may write in it.
+    pub can_send: bool,
+    /// Oldest first; the newest ones only.
+    pub messages: Vec<Line>,
+    /// Channels opened in the overlay chat before (Discord's "Recent
+    /// overlay chats"), newest first: (channel, name).
+    pub recent: Vec<(Id, String)>,
+}
+
+#[derive(Clone, Default)]
+pub struct Line {
+    pub id: Id,
+    pub author: String,
+    pub avatar: Option<ImageKey>,
+    /// "14:05".
+    pub time: String,
+    pub text: String,
+    /// Under the message before it, from the same author soon after.
+    pub grouped: bool,
+}
+
+/// An overlay notification.
+#[derive(Clone)]
+pub struct Notice {
+    pub id: u64,
+    pub kind: NoticeKind,
+    pub title: String,
+    pub body: String,
+    pub avatar: Option<ImageKey>,
+    pub at: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// "Press {keybind} to open Discord Overlay".
+    Welcome,
+    /// A message: clicked, it opens in the overlay chat.
+    Message { channel: Id },
+}
+
+/// What the overlay asks RustCord to do.
+pub enum Action {
+    Mute,
+    Deafen,
+    Camera,
+    GoLive,
+    Disconnect,
+    /// Watch this member's stream (in RustCord's window).
+    Watch(Id),
+    /// Send a message typed in the overlay chat.
+    Send {
+        channel: Id,
+        text: String,
+    },
+    /// Write in this channel from RustCord's window (when the overlay
+    /// couldn't take the keyboard).
+    Reply(Id),
+    /// Open this channel in the overlay chat.
+    OpenChat(Id),
+    CloseChat,
+    /// Close a notification.
+    Dismiss(u64),
+    /// A widget's gear: RustCord's Game Overlay settings.
+    OpenSettings,
+    /// Widgets moved, pinned, shown or hidden.
+    Layout(OverlayLayout),
+}

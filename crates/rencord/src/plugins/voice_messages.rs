@@ -8,7 +8,7 @@
 //! recording strip in `ui::voice_message`, the sending in `voice_message.rs`. Everyone sees
 //! an ordinary voice message: the same file, flag and waveform Discord's apps send.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub const ID: &str = "VoiceMessages";
 
@@ -23,6 +23,7 @@ impl Plugin for VoiceMessages {
             authors: &["RustCord"],
             vencord_equivalent: Some("VoiceMessages"),
             default_enabled: false,
+            category: Category::VoiceAndVideo,
         }
     }
 }

@@ -26,6 +26,8 @@ const MAX_PER_CHANNEL: usize = 1000;
 /// The READY snapshot (zlib-compressed JSON, sealed). Bump when its shape changes.
 const READY_FILE: &str = "ready-v2.bin";
 const SOCIAL_FILE: &str = "social-v1.bin";
+/// What the RustCord registry said about the profiles opened (sealed JSON).
+const REGISTRY_FILE: &str = "registry-v1.bin";
 /// Where channels' pages go (sealed JSON).
 const MESSAGES_DIR: &str = "msgs-v2";
 /// What earlier versions left at the top of the cache folder, removed at
@@ -332,22 +334,49 @@ fn load_ready(account: Id) -> Option<Value> {
 /// RelationshipNotifier's copy of an account's friends, groups and servers
 /// (see `social_watch`), as it was saved.
 pub fn load_social(account: Id) -> Option<Vec<u8>> {
-    seal::open(&std::fs::read(account_root(account)?.join(SOCIAL_FILE)).ok()?)
+    load_sealed(account, SOCIAL_FILE)
 }
 
 /// Keep that copy (a few KB, and rarely: written right away, so two quick
 /// changes can't overtake each other).
 pub fn save_social(account: Id, json: &[u8]) {
-    let Some(root) = account_root(account) else { return };
-    let Some(sealed) = seal::seal(json) else { return };
-    if std::fs::create_dir_all(&root).is_ok() {
-        write_atomically(&root.join(SOCIAL_FILE), &sealed);
-    }
+    save_sealed(account, SOCIAL_FILE, json);
 }
 
 pub fn forget_social(account: Id) {
+    forget_file(account, SOCIAL_FILE);
+}
+
+/// The RustCord registry's answers about the profiles this account opened
+/// (`registry::encode_known`), as saved.
+pub fn load_registry(account: Id) -> Option<Vec<u8>> {
+    load_sealed(account, REGISTRY_FILE)
+}
+
+/// Keep those answers (up to ~100 KB, at most once a minute).
+pub fn save_registry(account: Id, json: &[u8]) {
+    save_sealed(account, REGISTRY_FILE, json);
+}
+
+pub fn forget_registry(account: Id) {
+    forget_file(account, REGISTRY_FILE);
+}
+
+fn load_sealed(account: Id, name: &str) -> Option<Vec<u8>> {
+    seal::open(&std::fs::read(account_root(account)?.join(name)).ok()?)
+}
+
+fn save_sealed(account: Id, name: &str, plain: &[u8]) {
+    let Some(root) = account_root(account) else { return };
+    let Some(sealed) = seal::seal(plain) else { return };
+    if std::fs::create_dir_all(&root).is_ok() {
+        write_atomically(&root.join(name), &sealed);
+    }
+}
+
+fn forget_file(account: Id, name: &str) {
     if let Some(root) = account_root(account) {
-        let _ = std::fs::remove_file(root.join(SOCIAL_FILE));
+        let _ = std::fs::remove_file(root.join(name));
     }
 }
 

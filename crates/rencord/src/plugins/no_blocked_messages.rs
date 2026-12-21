@@ -1,7 +1,7 @@
 //! Port of Vencord's NoBlockedMessages: hides messages from blocked (and
 //! optionally ignored) users completely.
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Category, Plugin, PluginMeta, SettingDef};
 
 pub struct NoBlockedMessages;
 
@@ -14,6 +14,7 @@ impl Plugin for NoBlockedMessages {
             authors: &["RustCord", "p4han"],
             vencord_equivalent: Some("NoBlockedMessages"),
             default_enabled: false,
+            category: Category::PrivacyAndSafety,
         }
     }
 

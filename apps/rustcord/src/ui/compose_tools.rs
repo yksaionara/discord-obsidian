@@ -10,6 +10,7 @@ use super::SizedOffScreen;
 use crate::app::RustCord;
 use crate::features::{CommandDraft, PickedEmoji, PickerTarget, PollDraft, ScheduleDraft, ThreadDraft};
 use crate::style::{bold_font, icon, icon_font, overlay, POPOUT_SHADOW, Theme};
+use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
 use discord::model::{channel_kind, Id, Message, Poll};
 use eframe::egui::{
@@ -343,15 +344,19 @@ impl CommandEntry {
 /// Chat-input commands from an application-command-index reply, with
 /// subcommands spread out like Discord's list.
 fn command_entries(index: &Value) -> Vec<CommandEntry> {
-    let apps: Vec<&Value> = index["applications"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
-    let app_of = |id: &str| apps.iter().find(|a| a["id"].as_str() == Some(id));
+    let mut apps = HashMap::new();
+    for app in index["applications"].as_array().into_iter().flatten() {
+        if let Some(id) = app["id"].as_str() {
+            apps.entry(id).or_insert(app);
+        }
+    }
     let mut out = Vec::new();
     for cmd in index["application_commands"].as_array().into_iter().flatten() {
         if cmd["type"].as_u64().unwrap_or(1) != 1 {
             continue;
         }
         let app_id = cmd["application_id"].as_str().unwrap_or("");
-        let app = app_of(app_id);
+        let app = apps.get(app_id);
         let app_name = app.and_then(|a| a["name"].as_str()).unwrap_or("App").to_string();
         let app_icon = app.and_then(|a| a["icon"].as_str()).map(|h| format!("https://cdn.discordapp.com/app-icons/{app_id}/{h}.png?size=64"));
         let app_description = app.and_then(|a| a["description"].as_str()).unwrap_or("").to_string();
@@ -363,7 +368,7 @@ fn command_entries(index: &Value) -> Vec<CommandEntry> {
             description: desc.as_str().unwrap_or("").to_string(),
             app_description: app_description.clone(),
         };
-        let opts = cmd["options"].as_array().cloned().unwrap_or_default();
+        let opts = leaf_options(cmd, &[]);
         let subs: Vec<&Value> = opts.iter().filter(|o| matches!(o["type"].as_u64(), Some(1 | 2))).collect();
         if subs.is_empty() {
             out.push(entry(Vec::new(), &cmd["description"]));
@@ -421,24 +426,21 @@ fn builtin_choices(list: &[(i64, &str)]) -> Value {
 /// Send Text-to-Speech, /nick with a nickname permission, /thread where you
 /// can start one, /kick /ban /timeout with their permissions, /leave in a
 /// group DM.
-fn builtin_commands(app: &RustCord, channel: Id) -> Vec<CommandEntry> {
+fn builtin_commands(source: &PickerSource) -> Vec<CommandEntry> {
     const SEND_TTS_MESSAGES: u64 = 1 << 12;
     const KICK_MEMBERS: u64 = 1 << 1;
     const BAN_MEMBERS: u64 = 1 << 2;
     const MANAGE_NICKNAMES: u64 = 1 << 27;
     const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
     const MODERATE_MEMBERS: u64 = 1 << 40;
-    let ch = app.store.channels.get(&channel);
-    let guild = ch.and_then(|c| c.guild_id);
-    let perms = ch.and_then(|c| app.store.channel_perms(c)).unwrap_or(0);
-    let server = guild.map_or(0, |g| app.store.guild_perms(g));
+    let PickerSource { guild, kind, perms, server, tts, .. } = *source;
     let message = |required: bool| builtin_option(3, "message", "Your message", required);
     let mut list: Vec<(&str, &str, Vec<Value>)> = vec![
         ("shrug", "Appends ¯\\_(ツ)_/¯ to your message.", vec![message(false)]),
         ("tableflip", "Appends (╯°□°)╯︵ ┻━┻ to your message.", vec![message(false)]),
         ("unflip", "Appends ┬─┬ノ( º _ ºノ) to your message.", vec![message(false)]),
     ];
-    if guild.is_some() && perms & SEND_TTS_MESSAGES != 0 && app.tts_enabled() {
+    if guild.is_some() && perms & SEND_TTS_MESSAGES != 0 && tts {
         list.push(("tts", "Use text-to-speech to read the message to all members currently viewing the channel.", vec![message(true)]));
     }
     list.push(("me", "Displays text with emphasis.", vec![message(true)]));
@@ -448,7 +450,7 @@ fn builtin_commands(app: &RustCord, channel: Id) -> Vec<CommandEntry> {
         nick["max_length"] = json!(32);
         list.push(("nick", "Change nickname on this server.", vec![nick]));
     }
-    let threadable = ch.is_some_and(|c| matches!(c.kind, channel_kind::GUILD_TEXT | channel_kind::GUILD_ANNOUNCEMENT));
+    let threadable = matches!(kind, Some(channel_kind::GUILD_TEXT | channel_kind::GUILD_ANNOUNCEMENT));
     if threadable && perms & CREATE_PUBLIC_THREADS != 0 {
         let mut name = builtin_option(3, "name", "Type a name for your thread", true);
         name["max_length"] = json!(100);
@@ -479,7 +481,7 @@ fn builtin_commands(app: &RustCord, channel: Id) -> Vec<CommandEntry> {
         }
     }
     list.push(("msg", "Message user", vec![builtin_option(6, "user", "The user to message", true), builtin_option(3, "message", "Message to send", true)]));
-    if ch.is_some_and(|c| c.kind == channel_kind::GROUP_DM) {
+    if kind == Some(channel_kind::GROUP_DM) {
         let mut silent = builtin_option(5, "silent", "Leave without notifying other members", false);
         silent["description"] = json!(crate::i18n::tr("Leave without notifying other members"));
         list.push(("leave", "Leave Group", vec![silent]));
@@ -590,6 +592,134 @@ fn command_query(text: &str) -> (&str, bool) {
     (words.trim_end(), ended)
 }
 
+struct SearchTerms {
+    label: String,
+    app: String,
+    description: String,
+    app_description: String,
+    key: Option<String>,
+}
+
+impl SearchTerms {
+    fn new(e: &CommandEntry) -> Self {
+        Self {
+            label: e.label().to_lowercase(),
+            app: crate::i18n::tr(&e.app).to_lowercase(),
+            description: e.description.to_lowercase(),
+            app_description: e.app_description.to_lowercase(),
+            key: super::emoji_frecency::command_key(&e.cmd, &e.path, None),
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct PickerSource {
+    channel: Id,
+    guild: Option<Id>,
+    kind: Option<u8>,
+    perms: u64,
+    server: u64,
+    tts: bool,
+    locale: &'static str,
+    loaded: [bool; 4],
+}
+
+struct PickerRow {
+    entry: usize,
+    frequent: bool,
+    heading: bool,
+    // Offset to the command itself, below any heading.
+    top: f32,
+}
+
+pub(crate) struct CommandPicker {
+    source: PickerSource,
+    entries: Vec<CommandEntry>,
+    terms: Vec<SearchTerms>,
+    rail: Vec<usize>,
+    draft: String,
+    filter: Option<String>,
+    frequent: Vec<String>,
+    has_frequent: bool,
+    rows: Vec<PickerRow>,
+    height: f32,
+    typed: Option<usize>,
+}
+
+impl CommandPicker {
+    fn new(source: PickerSource, mut entries: Vec<CommandEntry>, indexes: &[&Value], builtins: Vec<CommandEntry>) -> Self {
+        let mut seen = HashSet::new();
+        for e in &entries {
+            seen.insert((e.cmd["id"].clone(), e.path.clone()));
+        }
+        for index in indexes {
+            for e in command_entries(index) {
+                if seen.insert((e.cmd["id"].clone(), e.path.clone())) {
+                    entries.push(e);
+                }
+            }
+        }
+        entries.extend(builtins);
+        let mut apps = HashSet::new();
+        let rail = entries.iter().enumerate().filter_map(|(i, e)| {
+            (e.cmd["alias"].as_bool() != Some(true) && apps.insert(&e.app)).then_some(i)
+        }).collect();
+        let terms = entries.iter().map(SearchTerms::new).collect();
+        Self {
+            source, entries, terms, rail, draft: String::new(), filter: None, frequent: Vec::new(),
+            has_frequent: false, rows: Vec::new(), height: 0.0, typed: None,
+        }
+    }
+
+    fn update(&mut self, draft: &str, filter: &Option<String>, frequent: &[String]) {
+        if self.draft == draft && self.filter == *filter && self.frequent == frequent {
+            return;
+        }
+        draft.clone_into(&mut self.draft);
+        self.filter.clone_from(filter);
+        frequent.clone_into(&mut self.frequent);
+        self.typed = typed_command(&self.entries, draft);
+        self.rows.clear();
+        self.height = 0.0;
+        let browsing = draft == "/";
+        let mut last = None;
+        let mut add = |entry: usize, frequent: bool| {
+            let section = if frequent { "Frequently Used" } else { self.entries[entry].app.as_str() };
+            let heading = browsing && last != Some(section);
+            last = Some(section);
+            if heading {
+                self.height += 32.0;
+            }
+            self.rows.push(PickerRow { entry, frequent, heading, top: self.height });
+            self.height += 56.0;
+        };
+        self.has_frequent = false;
+        if browsing {
+            for i in frequent.iter().filter_map(|key| self.terms.iter().position(|t| t.key.as_ref() == Some(key))).take(5) {
+                self.has_frequent = true;
+                if filter.is_none() {
+                    add(i, true);
+                }
+            }
+            for (i, e) in self.entries.iter().enumerate() {
+                if e.cmd["alias"].as_bool() != Some(true) && filter.as_ref().is_none_or(|a| *a == e.app) {
+                    add(i, false);
+                }
+            }
+        } else {
+            for i in search_commands(&self.entries, &self.terms, &draft[1..], frequent) {
+                add(i, false);
+            }
+        }
+    }
+
+    fn visible(&self, viewport: std::ops::Range<f32>) -> std::ops::Range<usize> {
+        let start = self.rows.partition_point(|r| r.top + 56.0 <= viewport.start);
+        let end = self.rows.partition_point(|r| r.top - if r.heading { 32.0 } else { 0.0 } < viewport.end);
+        start..end
+    }
+}
+
 /// How well a command matches the search (`q`, lowercase), as Discord ranks
 /// them (web module 264322), lower first: 0 its name starts with it, 1 its
 /// words do word by word, 2 its name holds it, 3 or 4 one of its options
@@ -598,22 +728,21 @@ fn command_query(text: &str) -> (&str, bool) {
 /// every command it has (5 starts with it, 6 holds it, 8 the app's
 /// description holds it, 11 the letters in order). None: no match.
 /// Nicknames ("/fortnite") only by their start.
-fn command_score(e: &CommandEntry, q: &str) -> Option<u8> {
-    let label = e.label();
-    let name = label.trim_start_matches('/').to_lowercase();
+fn command_score(e: &CommandEntry, terms: &SearchTerms, q: &str) -> Option<u8> {
+    let name = terms.label.trim_start_matches('/');
     if e.cmd["alias"].as_bool() == Some(true) {
         return name.starts_with(q).then_some(0);
     }
     let fuzzy = super::slash::fuzzy;
-    let app = crate::i18n::tr(&e.app).to_lowercase();
+    let app = &terms.app;
     let by_app = if app.starts_with(q) {
         Some(5)
     } else if app.contains(q) {
         Some(6)
-    } else if e.app_description.to_lowercase().contains(q) {
+    } else if terms.app_description.contains(q) {
         Some(8)
     } else {
-        fuzzy(q, &app).then_some(11)
+        fuzzy(q, app).then_some(11)
     };
     let own = || -> Option<u8> {
         let (first, rest) = q.split_once(' ').unwrap_or((q, ""));
@@ -627,24 +756,25 @@ fn command_score(e: &CommandEntry, q: &str) -> Option<u8> {
         if name.contains(q) {
             return Some(2);
         }
-        let options: Vec<&str> = leaf_options(&e.cmd, &e.path).iter().filter_map(|o| o["name"].as_str()).collect();
-        if options.iter().any(|o| o.starts_with(q) || format!("{name} {o}").starts_with(q)) {
+        let options = || leaf_options(&e.cmd, &e.path).iter().filter_map(|o| o["name"].as_str());
+        let suffix = q.strip_prefix(name).and_then(|s| s.strip_prefix(' '));
+        if options().any(|o| o.starts_with(q) || suffix.is_some_and(|s| o.starts_with(s))) {
             return Some(3);
         }
-        if options.iter().any(|o| o.contains(q)) {
+        if options().any(|o| o.contains(q)) {
             return Some(4);
         }
-        let description = e.description.to_lowercase();
+        let description = &terms.description;
         if description.contains(q) {
             return Some(7);
         }
-        if fuzzy(q, &name) {
+        if fuzzy(q, name) {
             return Some(9);
         }
-        if options.iter().any(|o| fuzzy(q, o)) {
+        if options().any(|o| fuzzy(q, o)) {
             return Some(10);
         }
-        fuzzy(q, &description).then_some(12)
+        fuzzy(q, description).then_some(12)
     };
     match (own(), by_app) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -665,41 +795,49 @@ fn leaf_options<'a>(cmd: &'a Value, path: &[String]) -> &'a [Value] {
 /// the best matches first, then the ones you use most (`frequent`, best
 /// first), then by name; at most 20. A linked account's command keeps all
 /// its words ("/spotify playlist Crab Rave").
-fn search_commands<'a>(entries: &'a [CommandEntry], text: &str, frequent: &[String]) -> Vec<&'a CommandEntry> {
+fn search_commands(entries: &[CommandEntry], terms: &[SearchTerms], text: &str, frequent: &[String]) -> Vec<usize> {
     let lower = text.to_lowercase();
     let account = text.contains(' ') && entries.iter().any(|e| e.cmd["connection"].is_string() && e.label()[1..].to_lowercase().starts_with(&lower));
     let (words, ended) = if account { (text, false) } else { command_query(text) };
     let q = words.to_lowercase();
-    let used = |e: &CommandEntry| super::emoji_frecency::command_key(&e.cmd, &e.path, None).and_then(|k| frequent.iter().position(|f| *f == k)).unwrap_or(usize::MAX);
-    let mut found: Vec<(u8, usize, String, &CommandEntry)> = entries.iter().filter_map(|e| Some((command_score(e, &q)?, used(e), e.label().to_lowercase(), e))).collect();
+    let mut found: Vec<_> = entries.iter().zip(terms).enumerate().filter_map(|(i, (e, t))| {
+        let score = command_score(e, t, &q)?;
+        let used = t.key.as_ref().and_then(|k| frequent.iter().position(|f| f == k)).unwrap_or(usize::MAX);
+        Some((score, used, &t.label, i))
+    }).collect();
     // After a space: that command and its sub-commands only.
     if ended {
         let t = words.trim();
         let sub = format!("{t} ");
-        found.retain(|(.., e)| {
-            let label = e.label();
+        found.retain(|(.., i)| {
+            let label = entries[*i].label();
             label[1..] == *t || label[1..].starts_with(&sub)
         });
     }
-    found.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
-    found.into_iter().take(20).map(|(.., e)| e).collect()
+    // The original index breaks ties in input order, including at the cutoff.
+    if found.len() > 20 {
+        found.select_nth_unstable(20);
+        found.truncate(20);
+    }
+    found.sort_unstable();
+    found.into_iter().map(|(.., i)| i).collect()
 }
 
 /// The command "/name " picks by itself, as Discord does: the only command
 /// (sub-commands counted) that goes by exactly that name.
-fn typed_command<'a>(entries: &'a [CommandEntry], draft: &str) -> Option<&'a CommandEntry> {
+fn typed_command(entries: &[CommandEntry], draft: &str) -> Option<usize> {
     let text = draft.strip_prefix('/')?;
     let t = text.trim_end();
     if t.is_empty() || t.len() == text.len() || t.contains(':') || command_query(text).0 != t {
         return None;
     }
     let sub = format!("{t} ");
-    let mut hits = entries.iter().filter(|e| {
+    let mut hits = entries.iter().enumerate().filter(|(_, e)| {
         let label = e.label();
         label[1..] == *t || label[1..].starts_with(&sub)
     });
     match (hits.next(), hits.next()) {
-        (Some(e), None) if e.label()[1..] == *t => Some(e),
+        (Some((i, e)), None) if e.label()[1..] == *t => Some(i),
         _ => None,
     }
 }
@@ -1663,64 +1801,43 @@ impl RustCord {
         }
         let t = self.theme.clone();
         let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
-        let tags: Vec<(String, String)> = match guild {
-            Some(g) => vec![(format!("apps:g:{g}"), format!("/guilds/{g}/application-command-index"))],
-            None => vec![(format!("apps:c:{ch}"), format!("/channels/{ch}/application-command-index"))],
-        }
-        .into_iter()
-        .chain(std::iter::once(("apps:me".to_string(), "/users/@me/application-command-index".to_string())))
-        .collect();
+        let tags = super::context_apps::index_tags(guild, ch);
         for (tag, path) in &tags {
             self.api_get_once(tag, path.clone());
         }
-        let mut entries: Vec<CommandEntry> = self.connection_entries();
-        let mut loading = false;
-        let mut error = None;
-        for (tag, _) in &tags {
-            match self.api_result(tag) {
-                Some(Ok(v)) => {
-                    for e in command_entries(v) {
-                        if !entries.iter().any(|o| o.cmd["id"] == e.cmd["id"] && o.path == e.path) {
-                            entries.push(e);
-                        }
-                    }
-                }
-                Some(Err(e)) => error = Some(e.clone()),
-                None => loading = true,
-            }
-        }
-        entries.extend(builtin_commands(self, ch));
         if self.compose.frecency.is_none() {
             self.want_frecency();
         }
         let frequent_keys = self.frequent_commands(guild);
-        // Just "/": Discord's app rail and every command by app. Anything
-        // after it: its search, one list best match first.
         let browsing = draft == "/";
         let filter_id = egui::Id::new("apps_filter");
         let mut app_filter: Option<String> = ctx.data(|d| d.get_temp(filter_id)).flatten();
-        // Your Frequently Used commands (up to 5, Discord's), on top while
-        // nothing is typed and no app is picked.
-        let frequent: Vec<&CommandEntry> = match browsing {
-            true => frequent_keys
-                .iter()
-                .filter_map(|key| entries.iter().find(|e| super::emoji_frecency::command_key(&e.cmd, &e.path, None).as_deref() == Some(key.as_str())))
-                .take(5)
-                .collect(),
-            false => Vec::new(),
+        let channel = self.store.channels.get(&ch);
+        let results = tags.each_ref().map(|(tag, _)| self.api_result(tag));
+        let loading = results.contains(&None);
+        let error = results.iter().rev().find_map(|r| r.and_then(|v| v.as_ref().err())).cloned();
+        let source = PickerSource {
+            channel: ch, guild, kind: channel.map(|c| c.kind),
+            perms: channel.and_then(|c| self.store.channel_perms(c)).unwrap_or(0),
+            server: guild.map_or(0, |g| self.store.guild_perms(g)),
+            tts: self.tts_enabled(),
+            locale: crate::i18n::locale(),
+            loaded: [results[0].is_some(), results[1].is_some(), self.api_results.contains_key("us:connections"), self.api_results.contains_key("spotify:playlists")],
         };
-        // (entry, shown in Frequently Used)
-        let shown: Vec<(&CommandEntry, bool)> = match browsing {
-            true => frequent
-                .iter()
-                .filter(|_| app_filter.is_none())
-                .map(|e| (*e, true))
-                .chain(entries.iter().filter(|e| e.cmd["alias"].as_bool() != Some(true)).filter(|e| app_filter.as_ref().is_none_or(|a| *a == e.app)).map(|e| (e, false)))
-                .collect(),
-            false => search_commands(&entries, &draft[1..], &frequent_keys).into_iter().map(|e| (e, false)).collect(),
+        if self.compose.command_picker.as_ref().is_none_or(|p| p.source != source) {
+            let indexes: Vec<_> = results.into_iter().flatten().filter_map(|r| r.as_ref().ok()).collect();
+            let builtins = builtin_commands(&source);
+            self.compose.command_picker = Some(CommandPicker::new(source, self.connection_entries(), &indexes, builtins));
+        }
+        let picker = self.compose.command_picker.as_mut().unwrap();
+        picker.update(&draft, &app_filter, &frequent_keys);
+        let entries = &picker.entries;
+        let shown = &picker.rows;
+        let pick = |i: usize| {
+            let e = &entries[i];
+            (e.cmd.clone(), e.app.clone(), e.path.clone(), e.app_icon.clone())
         };
-        // "/name ": the command, picked (see `typed_command`).
-        let typed = typed_command(&entries, &draft).map(|e| (e.cmd.clone(), e.app.clone(), e.path.clone(), e.app_icon.clone()));
+        let typed = picker.typed.map(pick);
         let open = typed.is_none() && (browsing || !shown.is_empty() || loading);
         self.compose.apps_listing = open.then(|| (ch, draft.clone()));
         // Keyboard: arrows move the highlight, Enter/Tab picks it.
@@ -1728,23 +1845,16 @@ impl RustCord {
         let sel = (self.compose.apps_sel as i64 + self.compose.apps_nav as i64).rem_euclid(n as i64) as usize;
         self.compose.apps_sel = sel;
         self.compose.apps_nav = 0;
-        let mut chosen = typed.or_else(|| if std::mem::take(&mut self.compose.apps_pick) { shown.get(sel).map(|(e, _)| (e.cmd.clone(), e.app.clone(), e.path.clone(), e.app_icon.clone())) } else { None });
+        let mut chosen = typed.or_else(|| if std::mem::take(&mut self.compose.apps_pick) { shown.get(sel).map(|r| pick(r.entry)) } else { None });
         if !open {
             self.compose.apps_pick = false;
-        }
-        let mut rail: Vec<(String, Option<String>)> = Vec::new();
-        for e in entries.iter().filter(|e| e.cmd["alias"].as_bool() != Some(true)) {
-            if !rail.iter().any(|(a, _)| *a == e.app) {
-                rail.push((e.app.clone(), e.app_icon.clone()));
-            }
         }
         // Browsing, Discord's list: rows 56 px, a 32 px heading for each app,
         // at most 420 px, as wide as the composer. Searching, its suggestion
         // box: one 43 px title, at most 490 px (less in a short window), 8 px
         // in from the composer's left and 16 from its right.
         let rect = if browsing {
-            let sections = shown.windows(2).filter(|w| w[0].1 != w[1].1 || w[0].0.app != w[1].0.app).count() + usize::from(!shown.is_empty());
-            let height = (shown.len() as f32 * 56.0 + sections as f32 * 32.0 + 16.0).clamp(140.0, 420.0);
+            let height = (picker.height + 16.0).clamp(140.0, 420.0);
             Rect::from_min_max(pos2(composer.left() + 1.0, composer.top() - 8.0 - height), pos2(composer.right() - 9.0, composer.top() - 8.0))
         } else {
             let screen = ctx.screen_rect().height();
@@ -1811,7 +1921,7 @@ impl RustCord {
                     ui.painter().rect_filled(rail_rect, egui::Rounding { nw: 5.0, sw: 5.0, ne: 0.0, se: 0.0 }, t.bg_tertiary);
                     let mut y = rail_rect.top() + 16.0;
                     // Frequently Used: a clock, back to the top of the whole list.
-                    if !frequent.is_empty() {
+                    if picker.has_frequent {
                         let r = Rect::from_center_size(pos2(rail_rect.center().x, y + 16.0), vec2(32.0, 32.0));
                         let resp = ui.interact(r, egui::Id::new("apps_rail_frequent"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.hovered() {
@@ -1825,7 +1935,9 @@ impl RustCord {
                         }
                         y += 40.0;
                     }
-                    for (app, icon_url) in &rail {
+                    for &i in &picker.rail {
+                        let app = &entries[i].app;
+                        let icon_url = &entries[i].app_icon;
                         let builtin = app == "Built-in";
                         if builtin {
                             // (A line sets Built-In apart from the apps.)
@@ -1841,7 +1953,7 @@ impl RustCord {
                         if active || resp.hovered() {
                             ui.painter().rect_filled(r.expand(3.0), 8.0, overlay(if active { 0.16 } else { 0.08 }));
                         }
-                        let first = entries.iter().find(|e| e.app == *app);
+                        let first = Some(&entries[i]);
                         app_icon(ui, first, icon_url, app, if builtin { r.shrink(4.0) } else { r });
                         if resp.on_hover_text(crate::i18n::tr(app)).clicked() {
                             app_filter = if active { None } else { Some(app.clone()) };
@@ -1858,7 +1970,7 @@ impl RustCord {
                     Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 43.0), pos2(rect.right() - 8.0, rect.bottom() - 8.0))
                 };
                 let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
-                crate::ui::scroll::vertical().auto_shrink([false, false]).show(&mut lui, |ui| {
+                crate::ui::scroll::vertical().auto_shrink([false, false]).show_viewport(&mut lui, |ui, viewport| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if shown.is_empty() {
                         ui.add_space(20.0);
@@ -1871,13 +1983,24 @@ impl RustCord {
                         };
                         ui.label(RichText::new(msg).size(14.0).color(t.text_muted));
                     }
-                    let mut last_section: Option<&str> = None;
-                    for (i, &(e, frecent)) in shown.iter().enumerate() {
-                        let section = if frecent { "Frequently Used" } else { e.app.as_str() };
-                        if browsing && last_section != Some(section) {
-                            // The app's heading: its 16 px icon and name, 32 px tall.
-                            last_section = Some(section);
-                            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                    // Reserve the full list so even an offscreen keyboard target
+                    // can scroll into view without laying out intervening rows.
+                    let origin = ui.cursor().min;
+                    let width = ui.available_width();
+                    let rect_at = |y, h| Rect::from_min_size(origin + vec2(0.0, y), vec2(width, h));
+                    ui.set_min_height(picker.height);
+                    if self.compose.apps_scroll {
+                        if let Some(target) = shown.get(self.compose.apps_sel) {
+                            ui.scroll_to_rect(rect_at(target.top, 56.0), None);
+                        }
+                    }
+                    for i in picker.visible(viewport.top()..viewport.bottom()) {
+                        let item = &shown[i];
+                        let e = &entries[item.entry];
+                        let frecent = item.frequent;
+                        if item.heading {
+                            let section = if frecent { "Frequently Used" } else { e.app.as_str() };
+                            let head = rect_at(item.top - 32.0, 32.0);
                             let ic = Rect::from_min_size(head.min + vec2(8.0, 8.0), vec2(16.0, 16.0));
                             if frecent {
                                 egui::Image::from_bytes("bytes://rail-clock.svg", super::guild_menu::CLOCK_SVG).tint(t.interactive_normal).paint_at(ui, ic);
@@ -1886,16 +2009,14 @@ impl RustCord {
                             }
                             ui.painter().text(pos2(ic.right() + 8.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr(section), bold_font(14.0), t.text_normal);
                         }
-                        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+                        let row = rect_at(item.top, 56.0);
+                        let resp = ui.interact(row, ui.id().with(("command", i)), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.hovered() && ui.input(|inp| inp.pointer.delta() != egui::Vec2::ZERO) {
                             self.compose.apps_sel = i;
                         }
                         if i == self.compose.apps_sel {
                             ui.painter().rect_filled(row, 3.0, t.bg_hover);
-                            if self.compose.apps_scroll {
-                                ui.scroll_to_rect(row, None);
-                            }
                         }
                         // Searching: each row has its app's 32 px icon.
                         let left = if browsing {
@@ -1907,7 +2028,7 @@ impl RustCord {
                         };
                         command_row(ui, row, left, e);
                         if resp.clicked() {
-                            chosen = Some((e.cmd.clone(), e.app.clone(), e.path.clone(), e.app_icon.clone()));
+                            chosen = Some(pick(item.entry));
                         }
                     }
                 });
@@ -2215,7 +2336,7 @@ mod tests {
     fn labels(list: &[CommandEntry], q: &str) -> Vec<String> {
         match q {
             "" => list.iter().filter(|e| e.cmd["alias"].as_bool() != Some(true)).map(|e| e.label()).collect(),
-            _ => search_commands(list, q, &[]).into_iter().map(|e| e.label()).collect(),
+            _ => search_commands(list, &list.iter().map(SearchTerms::new).collect::<Vec<_>>(), q, &[]).into_iter().map(|i| list[i].label()).collect(),
         }
     }
 
@@ -2340,13 +2461,43 @@ mod tests {
     }
 
     #[test]
+    fn picker_preserves_order_and_scroll_targets_across_filters() {
+        let index = json!({
+            "applications": [{"id":"a","name":"Alpha"},{"id":"b","name":"Beta"}],
+            "application_commands": (0..25).map(|i| json!({
+                "id":i.to_string(), "application_id":if i < 10 { "a" } else { "b" }, "name":"play"
+            })).collect::<Vec<_>>()
+        });
+        let source = PickerSource {
+            channel: Id(1), guild: None, kind: None, perms: 0, server: 0,
+            tts: false, locale: "en-US", loaded: [true, true, false, false],
+        };
+        let mut picker = CommandPicker::new(source, Vec::new(), &[&index, &index], Vec::new());
+        let frequent = ["24".to_string()];
+        picker.update("/", &None, &frequent);
+        assert_eq!(picker.rail, [0, 10]);
+        assert_eq!(picker.rows.len(), 26);
+        assert_eq!(picker.rows[0].entry, 24);
+        assert_eq!(picker.visible(88.0..120.0), 1..2);
+        assert_eq!(picker.visible(picker.height - 56.0..picker.height), 25..26);
+        picker.update("/", &Some("Beta".into()), &frequent);
+        assert_eq!(picker.rows.len(), 15);
+        assert_eq!(picker.rows[0].entry, 10);
+        picker.update("/p", &None, &frequent);
+        assert_eq!(picker.rows.iter().map(|r| r.entry).collect::<Vec<_>>(), std::iter::once(24).chain(0..19).collect::<Vec<_>>());
+        picker.update("/p", &None, &[]);
+        assert_eq!(picker.rows[0].entry, 0);
+        assert_eq!(picker.rows[19].entry, 19);
+    }
+
+    #[test]
     fn a_name_and_a_space_pick_the_one_command_going_by_it() {
         let list = vec![
             app_command("Dyno", "role add", "", &["user", "role"]),
             app_command("Dyno", "role remove", "", &["user", "role"]),
             app_command("Built-in", "shrug", "", &[]),
         ];
-        let picked = |draft: &str| typed_command(&list, draft).map(CommandEntry::label);
+        let picked = |draft: &str| typed_command(&list, draft).map(|i| list[i].label());
         assert_eq!(picked("/shrug ").as_deref(), Some("/shrug"));
         assert_eq!(picked("/role add ").as_deref(), Some("/role add"));
         // Not yet (no space), not a whole name, or more than one.
@@ -2354,5 +2505,37 @@ mod tests {
         assert_eq!(picked("/shr "), None);
         assert_eq!(picked("/role "), None);
         assert_eq!(picked("/shrug message:hi"), None);
+    }
+}
+
+#[test]
+#[ignore = "manual timing for large slash command indexes"]
+fn picker_large() {
+    use std::time::Instant;
+    let index = json!({
+        "applications": (0..300).map(|i| json!({"id":i.to_string(), "name":format!("Bot {i}")})).collect::<Vec<_>>(),
+        "application_commands": (0..3000).map(|i| json!({
+            "id":i.to_string(), "application_id":(i / 10).to_string(), "name":format!("play{i}"),
+            "description":"Play a track", "options":[{"type":3,"name":"track","required":true},{"type":4,"name":"volume"}]
+        })).collect::<Vec<_>>()
+    });
+    let source = PickerSource {
+        channel: Id(1), guild: None, kind: None, perms: 0, server: 0,
+        tts: false, locale: "en-US", loaded: [true, false, false, false],
+    };
+    let start = Instant::now();
+    let mut picker = CommandPicker::new(source, Vec::new(), &[&index], Vec::new());
+    eprintln!("build {:?}", start.elapsed());
+    for draft in ["/", "/", "/p", "/pl", "/pl"] {
+        let start = Instant::now();
+        picker.update(draft, &None, &[]);
+        let visible = picker.visible(0.0..404.0);
+        for row in &picker.rows[visible.clone()] {
+            let e = &picker.entries[row.entry];
+            std::hint::black_box((e.label(), option_defs(&e.cmd, &e.path)));
+        }
+        eprintln!("{draft} {:?}, {} visible of {}", start.elapsed(), visible.len(), picker.rows.len());
+        assert_eq!(picker.rows.len(), if draft == "/" { 3000 } else { 20 });
+        assert!(visible.len() <= 9);
     }
 }

@@ -3,7 +3,7 @@
 //! notification sound or push. (Vencord's has a chat bar button; here the
 //! plugin's switch is the toggle.)
 
-use crate::{Cx, Plugin, PluginMeta};
+use crate::{Category, Cx, Plugin, PluginMeta};
 use discord::model::OutgoingMessage;
 
 pub struct SilentMessageToggle;
@@ -20,6 +20,7 @@ impl Plugin for SilentMessageToggle {
             authors: &["RustCord", "MidnightKingg"],
             vencord_equivalent: Some("SilentMessageToggle"),
             default_enabled: false,
+            category: Category::Chat,
         }
     }
 

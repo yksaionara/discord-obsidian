@@ -232,10 +232,12 @@ pub fn url_encode(s: &str) -> String {
         .collect()
 }
 
-/// The clip format RustCord asks the GIF picker for. Discord web asks for
-/// `webm` (its Linux app for `tinywebp`); RustCord decodes MP4 with Windows'
-/// own decoder and has no WebM (VP9) decoder.
+// Only Windows and Linux can decode MP4 clips and their poster frames.
+// The image decoder handles GIFs on every platform.
+#[cfg(any(windows, target_os = "linux"))]
 const GIF_FORMAT: &str = "mp4";
+#[cfg(not(any(windows, target_os = "linux")))]
+const GIF_FORMAT: &str = "gif";
 
 /// The GIF picker's first page, the way Discord web asks for it when the
 /// picker opens: its categories, and in `gifs[0]` the clip on the "Trending
@@ -2287,13 +2289,17 @@ mod tests {
     /// format (`webm` there).
     #[test]
     fn gif_requests_ask_like_discord_web() {
-        assert_eq!(gif_path(GifList::FirstPage, "en-US"), "/gifs/trending?locale=en-US&media_format=mp4");
-        assert_eq!(gif_path(GifList::Trending, "en-GB"), "/gifs/trending-gifs?media_format=mp4&locale=en-GB");
-        assert_eq!(gif_path(GifList::Search("hello"), "en-US"), "/gifs/search?q=hello&media_format=mp4&locale=en-US");
+        let format = match std::env::consts::OS {
+            "windows" | "linux" => "mp4",
+            _ => "gif",
+        };
+        assert_eq!(gif_path(GifList::FirstPage, "en-US"), format!("/gifs/trending?locale=en-US&media_format={format}"));
+        assert_eq!(gif_path(GifList::Trending, "en-GB"), format!("/gifs/trending-gifs?media_format={format}&locale=en-GB"));
+        assert_eq!(gif_path(GifList::Search("hello"), "en-US"), format!("/gifs/search?q=hello&media_format={format}&locale=en-US"));
         // What web put on the wire for `it's ok!*()~é`.
         let path = gif_path(GifList::Search("it's ok!*()~é"), "en-US");
         let url = reqwest::Url::parse(&format!("{API_BASE}{path}")).unwrap();
-        assert_eq!(url.query(), Some("q=it%27s%20ok!*()~%C3%A9&media_format=mp4&locale=en-US"));
+        assert_eq!(url.query().unwrap(), format!("q=it%27s%20ok!*()~%C3%A9&media_format={format}&locale=en-US"));
     }
 
     /// A file from disk goes out whole, with the length given up front

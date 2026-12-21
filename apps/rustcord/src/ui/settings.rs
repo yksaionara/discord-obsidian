@@ -10,7 +10,7 @@
 //! accessibility…) are saved locally in `prefs.json`.
 
 use super::button::{Button, Size};
-use super::plugin_search::{self, Filter};
+use super::plugin_search;
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
@@ -71,7 +71,7 @@ fn value_text(v: &SettingValue) -> String {
 
 /// Generic widget for a declarative plugin setting. Returns the new value if changed.
 /// `words`: the plugin search's, tinted in its label and description.
-fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: SettingValue, words: &[String]) -> Option<SettingValue> {
+pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: SettingValue, words: &[String]) -> Option<SettingValue> {
     let mut out = None;
     let body = egui::TextStyle::Body.resolve(ui.style());
     let label = |color: Color32| plugin_search::marked(t, crate::i18n::tr(def.label), words, false, body.clone(), color, f32::INFINITY);
@@ -533,6 +533,41 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
     picked
 }
 
+/// Game Overlay > Voice Widget > Max Users Displayed: Discord's slider from
+/// Off to 25, marked every 5. Returns the number picked, when it changed.
+fn users_slider(ui: &mut Ui, t: &Theme, at: u32) -> Option<u32> {
+    const MAX: u32 = 25;
+    ui.label(RichText::new(crate::i18n::tr("Max Users Displayed")).font(crate::style::medium(16.0)).color(t.header_primary));
+    ui.add_space(22.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
+    let track = Rect::from_min_max(pos2(rect.left() + 8.0, rect.center().y - 4.0), pos2(rect.right() - 8.0, rect.center().y + 4.0));
+    let x_of = |n: u32| track.left() + track.width() * n as f32 / MAX as f32;
+    let picked = resp
+        .interact_pointer_pos()
+        .filter(|_| resp.dragged() || resp.clicked())
+        .map(|p| (((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * MAX as f32).round() as u32)
+        .filter(|n| *n != at);
+    let at = picked.unwrap_or(at).min(MAX);
+    ui.painter().rect_filled(track, 4.0, overlay(0.24));
+    for n in (0..=MAX).step_by(5) {
+        let label = if n == 0 { crate::i18n::tr("Off").to_string() } else { n.to_string() };
+        ui.painter().vline(x_of(n), (track.top() - 6.0)..=(track.top() - 2.0), Stroke::new(1.0_f32, overlay(0.4)));
+        ui.painter().text(pos2(x_of(n), track.top() - 16.0), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if n == at { t.header_primary } else { t.text_muted });
+    }
+    let x = x_of(at);
+    ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 4.0, t.accent);
+    let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(10.0, 24.0));
+    ui.painter().rect_filled(knob, 3.0, Color32::WHITE);
+    if at % 5 != 0 {
+        ui.painter().text(pos2(x, rect.bottom() + 8.0), Align2::CENTER_CENTER, at.to_string(), FontId::proportional(11.0), t.header_primary);
+    }
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.add_space(20.0);
+    picked
+}
+
 /// Title and description with a dropdown on the right. Returns the option
 /// picked, when it changed.
 fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &str, options: &[&str], current: usize) -> Option<usize> {
@@ -597,8 +632,8 @@ const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &[
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 
-/// Voice & Video's sections: Game Overlay only where RustCord has one (Windows).
-const VOICE_SECTIONS: &[&str] = if cfg!(windows) { &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Game Overlay", "Advanced"] } else { &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"] };
+/// Voice & Video's sections.
+const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"];
 
 const NAV: &[(&str, &[Page])] = &[
     (
@@ -635,6 +670,8 @@ const NAV: &[(&str, &[Page])] = &[
         &[
             page(SettingsTab::ActivityPrivacy, "Activity Privacy", "activity", &["What Activity I Share", "Where I Share Activity", "Activity Joining"]),
             page(SettingsTab::RegisteredGames, "Registered Games", icon::GAME_CONTROLLER, &[]),
+            // (Windows only: where RustCord has an overlay.)
+            page(SettingsTab::GameOverlay, "Game Overlay", icon::DESKTOP, &["Overview", "General", "Widgets", "Voice Widget", "Notifications", "Games"]),
             page(SettingsTab::Connections, "Connected Apps", "connections", &["Connections", "Authorised Apps"]),
         ],
     ),
@@ -824,13 +861,16 @@ impl RustCord {
         // (So do the popups of Settings → Profiles, and the invite window.)
         let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some();
         // (And the soundboard picker Entrance Sounds opens.)
-        // (And "Briefly leave voice?" when restarting into an update from About.)
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || self.update_confirm;
+        // (And "Briefly leave voice?" when restarting into an update from About,
+        // and a plugin's window on Rencord Plugins.)
+        let plugins = self.settings_tab == SettingsTab::Plugins;
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || self.update_confirm || (plugins && self.plugin_search.window.is_some());
         let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
-        // (Escape in the plugin search shuts its suggestions or clears it first.)
-        let mut close = !dialog && !popup && !self.plugin_search.takes_escape(ctx) && ctx.input(|i| i.key_pressed(Key::Escape));
+        // (Escape on Rencord Plugins shuts the search's suggestions, clears it
+        // or leaves a category first.)
+        let mut close = !dialog && !popup && !(plugins && self.plugin_search.takes_escape(ctx)) && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
         crate::style::backdrop(ctx, "settings_bg", Order::Foreground, 170);
         // Discord: the window sits 40 px inside the app's, 1220 px wide at most
@@ -924,7 +964,8 @@ impl RustCord {
                 let mut first = true;
                 for (group, pages) in NAV {
                     let hit = |p: &Page| {
-                        q.is_empty() || crate::i18n::tr(p.label).to_lowercase().contains(&q) || p.subs.iter().any(|s| crate::i18n::tr(s).to_lowercase().contains(&q))
+                        (p.tab != SettingsTab::GameOverlay || cfg!(any(windows, target_os = "linux", target_os = "macos")))
+                            && (q.is_empty() || crate::i18n::tr(p.label).to_lowercase().contains(&q) || p.subs.iter().any(|s| crate::i18n::tr(s).to_lowercase().contains(&q)))
                     };
                     if !pages.iter().any(hit) {
                         continue;
@@ -1064,6 +1105,7 @@ impl RustCord {
                             SettingsTab::Language => self.language_tab(ui, &t),
                             SettingsTab::ActivityPrivacy => self.activity_tab(ui, &t),
                             SettingsTab::RegisteredGames => self.registered_games_tab(ui, &t),
+                            SettingsTab::GameOverlay => self.game_overlay_tab(ui, &t),
                             SettingsTab::Connections => self.connections_tab(ui, &t),
                             SettingsTab::Developer => self.developer_tab(ui, &t),
                             SettingsTab::ProcessViewer => self.process_viewer_tab(ui, &t),
@@ -3166,109 +3208,6 @@ impl RustCord {
 
     // ---- RustCord ---------------------------------------------------------------
 
-    fn plugins_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        heading(ui, t, "Rencord Plugins");
-        ui.label(
-            RichText::new(crate::i18n::tr("Discord Obsidian's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name."))
-                .color(t.text_muted),
-        );
-        ui.add_space(12.0);
-
-        // The search box and filter, then the suggestions under the box.
-        let entries = self.rencord.entries();
-        let field = self.plugin_search.bar(ui, t, entries);
-        let hits = self.plugin_search.results(entries);
-        self.plugin_search.suggestions(ui, t, field, entries, &hits);
-        let words = plugin_search::words(&self.plugin_search.query);
-        let total = entries.len();
-        let summary = if words.is_empty() && self.plugin_search.filter == Filter::All {
-            crate::i18n::trf("Plugins: {total} · Enabled: {enabled}", &[("total", &total), ("enabled", &entries.iter().filter(|e| e.enabled).count())])
-        } else {
-            crate::i18n::trf("Plugins: {shown} of {total}", &[("shown", &hits.len()), ("total", &total)])
-        };
-        ui.add_space(8.0);
-        ui.label(RichText::new(summary).size(12.0).color(t.text_muted));
-        ui.add_space(8.0);
-
-        // The settings a search matched open once typing stops, and shut again
-        // when the search moves on.
-        let reveal = self.plugin_search.reveal(ui.ctx());
-        if hits.is_empty() {
-            ui.add_space(24.0);
-            ui.vertical_centered(|ui| {
-                let why = if words.is_empty() { "No plugins match this filter." } else { "No plugins match your search." };
-                ui.label(RichText::new(crate::i18n::tr(why)).size(15.0).color(t.header_secondary));
-                ui.add_space(10.0);
-                if !words.is_empty() && Button::secondary("Clear search").size(Size::Sm).show(ui, t).clicked() {
-                    self.plugin_search.query.clear();
-                }
-                if self.plugin_search.filter != Filter::All && Button::secondary("Show all plugins").size(Size::Sm).show(ui, t).clicked() {
-                    self.plugin_search.filter = Filter::All;
-                }
-            });
-            return;
-        }
-
-        let body = egui::TextStyle::Body.resolve(ui.style());
-        let mut toggles = Vec::new();
-        let mut changes = Vec::new();
-        for hit in &hits {
-            let (i, e) = (hit.index, &entries[hit.index]);
-            let card = Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(plugin_search::marked(t, e.meta.name, &words, true, bold_font(16.0), t.header_primary, f32::INFINITY));
-                    if e.meta.vencord_equivalent.is_some() {
-                        ui.label(RichText::new(crate::i18n::tr(" Vencord port ")).size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut on = e.enabled;
-                        if toggle_switch(ui, &mut on, t).changed() {
-                            toggles.push((i, on));
-                        }
-                    });
-                });
-                ui.label(plugin_search::marked(t, crate::i18n::tr(e.meta.description), &words, false, body.clone(), t.text_normal, f32::INFINITY));
-                if let Some(c) = &e.crashed {
-                    ui.colored_label(t.danger, c);
-                }
-                let by = crate::i18n::trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
-                ui.label(plugin_search::marked(t, &by, &words, false, FontId::proportional(11.5), t.text_muted, f32::INFINITY));
-                if !e.settings.defs().is_empty() {
-                    let open = if reveal && hit.place == plugin_search::Place::Setting { self.plugin_search.open_for_search(ui.ctx(), i) } else { None };
-                    let header = CollapsingHeader::new(RichText::new(crate::i18n::tr("Settings")).color(t.header_secondary))
-                        .id_salt(("plugin_settings", i))
-                        .open(open)
-                        .show(ui, |ui| {
-                            for def in e.settings.defs() {
-                                if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), &words) {
-                                    changes.push((i, def.key, v));
-                                }
-                            }
-                        });
-                    self.plugin_search.header_drawn(i, header.header_response.id);
-                }
-            });
-            // Picked from the suggestions: a ring that fades.
-            let glow = self.plugin_search.glow(ui.ctx(), e.meta.id);
-            if glow > 0.0 {
-                ui.painter().rect_stroke(card.response.rect.shrink(1.0), 7.0, Stroke::new(2.0_f32, t.accent.gamma_multiply(glow)));
-            }
-            ui.add_space(8.0);
-        }
-        for (i, on) in toggles {
-            self.rencord.set_enabled(i, on);
-            // (Switched off, the Spotify player forgets what it showed.)
-            if !on && self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::spotify_controls::ID) {
-                self.spotify_panel = Default::default();
-            }
-        }
-        for (i, key, value) in changes {
-            self.rencord.set_setting(i, key, value);
-        }
-        external_plugins(ui, t, &mut self.rencord.external);
-    }
-
     fn themes_tab(&mut self, ui: &mut Ui, t: &Theme) {
         heading(ui, t, "Themes");
         ui.label(
@@ -3465,7 +3404,7 @@ fn theme_drop_target(ui: &Ui, t: &Theme) {
 }
 
 /// Open a folder in the system's file manager.
-fn open_folder(dir: &std::path::Path) {
+pub(super) fn open_folder(dir: &std::path::Path) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(dir).spawn();
     #[cfg(target_os = "linux")]
@@ -3669,17 +3608,19 @@ impl RustCord {
         }
     }
 
-    /// Voice & Video > Game Overlay (Windows): Discord's overlay settings, for
-    /// RustCord's overlay (see `overlay.rs`).
-    #[cfg(windows)]
-    fn overlay_settings(&mut self, ui: &mut Ui, t: &Theme) {
-        if let Some(v) = toggle_row(
-            ui,
-            t,
-            "Enable in-game overlay",
-            "Shows who is in your call over games in windowed or borderless mode. The overlay is a see-through window of Discord Obsidian's own: nothing is added to the game.",
-            self.voice_ui.prefs.game_overlay,
-        ) {
+    /// User Settings > Game Overlay: Discord's overlay settings, for
+    /// RustCord's overlay (see `overlay/`).
+    fn game_overlay_tab(&mut self, ui: &mut Ui, t: &Theme) {
+        use crate::voice_call::{OverlayNames, OverlayWidgetKind};
+        section(ui, t, 0, "Overview");
+        let about = if cfg!(target_os = "linux") {
+            "Shows the overlay over games under X11 or XWayland, while a compositor runs. Discord Obsidian draws it in see-through windows of its own: nothing is added to the game. New on Linux."
+        } else if cfg!(target_os = "macos") {
+            "Shows the overlay over games, fullscreen ones too. Discord Obsidian draws it in see-through windows of its own: nothing is added to the game. New on macOS."
+        } else {
+            "Shows the overlay over games in windowed or borderless mode. Discord Obsidian draws it in see-through windows of its own: nothing is added to the game."
+        };
+        if let Some(v) = toggle_row(ui, t, "Enable Overlay", about, self.voice_ui.prefs.game_overlay) {
             self.voice_ui.prefs.game_overlay = v;
             self.voice_ui.changed();
         }
@@ -3690,7 +3631,39 @@ impl RustCord {
             self.voice_ui.prefs.overlay_only_in_games = v;
             self.voice_ui.changed();
         }
+        ui.add_space(8.0);
+        let label = if self.overlay.unlocked { "Lock Overlay" } else { "Unlock Overlay" };
+        if button_row(ui, t, "Overlay Position", "Unlock the overlay to drag it or use its buttons, then lock it again.", label, ButtonKind::Secondary) {
+            self.overlay.set_unlocked(!self.overlay.unlocked);
+        }
+
+        section(ui, t, 1, "General");
         self.overlay_shortcut_row(ui, t);
+        ui.add_space(8.0);
+        if let Some(v) = toggle_row(ui, t, "Enable overlay clickable regions", "Allows areas of the overlay (ie notifications) to be clickable while the overlay is locked.", self.voice_ui.prefs.overlay_clickable) {
+            self.voice_ui.prefs.overlay_clickable = v;
+            self.voice_ui.changed();
+        }
+
+        section(ui, t, 2, "Widgets");
+        for kind in OverlayWidgetKind::ALL {
+            let (title, desc) = match kind {
+                OverlayWidgetKind::Voice => ("Voice", "Who's talking in your call"),
+                OverlayWidgetKind::QuickActions => ("Quick Actions", "Mute, deafen and more"),
+                OverlayWidgetKind::Notifications => ("Notifications", "Messages, calls and invites"),
+                OverlayWidgetKind::Chat => ("Chat", "Chat without leaving your game"),
+            };
+            if let Some(v) = toggle_row(ui, t, title, desc, self.voice_ui.prefs.overlay_widgets.get(kind).on) {
+                self.voice_ui.prefs.overlay_widgets.get_mut(kind).on = v;
+                self.voice_ui.changed();
+            }
+        }
+        if button_row(ui, t, "Reset Default Layout", "", "Reset", ButtonKind::Secondary) {
+            self.voice_ui.prefs.overlay_widgets.reset_places();
+            self.voice_ui.changed();
+        }
+
+        section(ui, t, 3, "Voice Widget");
         let prefs = &mut self.voice_ui.prefs;
         let mut changed = false;
         subheading(ui, t, "Avatar Size");
@@ -3701,7 +3674,6 @@ impl RustCord {
             }
         }
         subheading(ui, t, "Display Names");
-        use crate::voice_call::OverlayNames;
         for (names, title) in [(OverlayNames::Always, "Always"), (OverlayNames::Speaking, "Only while speaking"), (OverlayNames::Never, "Never")] {
             if radio_row(ui, t, title, "", prefs.overlay_names == names) && prefs.overlay_names != names {
                 prefs.overlay_names = names;
@@ -3715,30 +3687,66 @@ impl RustCord {
                 changed = true;
             }
         }
+        ui.add_space(16.0);
+        if let Some(n) = users_slider(ui, t, prefs.overlay_max_users) {
+            prefs.overlay_max_users = n;
+            changed = true;
+        }
+
+        section(ui, t, 4, "Notifications");
+        if let Some(v) = toggle_row(ui, t, "Messages", "For each text message notification, shows a notice that you can reply to.", prefs.overlay_notify_messages) {
+            prefs.overlay_notify_messages = v;
+            changed = true;
+        }
+        if let Some(v) = toggle_row(ui, t, "Welcome", "Shows a notice every time the overlay opens to let you know that the overlay is now active.", prefs.overlay_notify_welcome) {
+            prefs.overlay_notify_welcome = v;
+            changed = true;
+        }
         if changed {
             self.voice_ui.changed();
         }
-        ui.add_space(16.0);
-        if self.voice.is_some() {
-            let label = if self.overlay.unlocked { "Lock Overlay" } else { "Unlock Overlay" };
-            if button_row(ui, t, "Overlay Position", "Unlock the overlay to drag it or use its buttons, then lock it again.", label, ButtonKind::Secondary) {
-                self.overlay.set_unlocked(!self.overlay.unlocked);
-            }
-        } else {
-            note(ui, t, "Join a voice call to move the overlay.");
+
+        // Discord turns the overlay off for a game in Registered Games, which
+        // RustCord lists only with game detection on; here it works without.
+        section(ui, t, 5, "Games");
+        note(ui, t, "The overlay shows over the games it recognizes. Each game it has been over is listed here, and its button turns the overlay off for that game.");
+        let (seen, off) = (&self.overlay.seen, &self.voice_ui.prefs.overlay_off_games);
+        let mut toggled: Option<(String, String)> = None;
+        for g in seen.iter().chain(off.iter().filter(|g| !seen.iter().any(|s| s.exe == g.exe))) {
+            let on = self.voice_ui.prefs.overlay_on_for(&g.exe);
+            Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(14.0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let text_w = (ui.available_width() - 48.0).max(80.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(text_w);
+                        ui.add(egui::Label::new(RichText::new(&g.name).font(crate::style::medium(16.0)).color(t.header_primary)).truncate());
+                        ui.add(egui::Label::new(RichText::new(&g.exe).size(13.0).color(t.text_muted)).truncate());
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if super::registered_games::overlay_button(ui, t, on).clicked() {
+                            toggled = Some((g.exe.clone(), g.name.clone()));
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
+        }
+        if let Some((exe, name)) = toggled {
+            self.voice_ui.prefs.toggle_overlay_for(&exe, &name);
+            self.voice_ui.changed();
         }
     }
 
     /// The overlay's "Toggle overlay lock" shortcut, recorded like Push to
     /// Talk's but as a combination (see `overlay::combo_pressed`).
-    #[cfg(windows)]
     fn overlay_shortcut_row(&mut self, ui: &mut Ui, t: &Theme) {
         let rec_id = egui::Id::new("settings_overlay_lock_recording");
         let recording = ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
         let keys = crate::overlay::shortcut_keys(self.voice_ui.prefs.overlay_lock_key, self.voice_ui.prefs.overlay_lock_mods);
         ui.horizontal(|ui| {
             ui.set_height(40.0);
-            ui.label(RichText::new(crate::i18n::tr("Toggle overlay lock")).font(crate::style::medium(16.0)).color(t.header_primary));
+            ui.label(RichText::new(crate::i18n::tr("Toggle Overlay Lock")).font(crate::style::medium(16.0)).color(t.header_primary));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, "Edit Keybind") };
                 if b.clicked() {
@@ -3756,16 +3764,14 @@ impl RustCord {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
             if ui.input(|i| i.key_pressed(Key::Escape)) {
                 ui.data_mut(|d| d.insert_temp(rec_id, false));
-            } else if let Some((key, mods)) = crate::overlay::combo_pressed().filter(|(key, _)| *key != 0x1b) {
+            } else if let Some((key, mods)) = crate::overlay::combo_pressed().or_else(|| ui.input(crate::overlay::combo_typed)).filter(|(key, _)| *key != 0x1b) {
                 self.voice_ui.prefs.overlay_lock_key = key;
                 self.voice_ui.prefs.overlay_lock_mods = mods;
                 self.voice_ui.changed();
                 ui.data_mut(|d| d.insert_temp(rec_id, false));
             }
-        } else if self.overlay.shortcut_taken {
-            note(ui, t, "Another app is already using this shortcut.");
         } else {
-            note(ui, t, "While the overlay is on screen, Discord Obsidian takes this shortcut from other apps.");
+            note(ui, t, "Toggle overlay interactivity lock.");
         }
     }
 
@@ -3997,13 +4003,7 @@ impl RustCord {
         ui.add_space(16.0);
         self.entrance_sounds_setting(ui, t);
 
-        #[cfg(windows)]
-        {
-            section(ui, t, 5, "Game Overlay");
-            self.overlay_settings(ui, t);
-        }
-
-        section(ui, t, 5 + usize::from(cfg!(windows)), "Advanced");
+        section(ui, t, 5, "Advanced");
         note(ui, t, "Voice and video calls are end-to-end encrypted (DAVE).");
         if let Some(v) = toggle_row(
             ui,
@@ -4246,57 +4246,5 @@ fn plan_name(plan: &str) -> &'static str {
         "590665532894740483" => "Server Boost Monthly",
         "590665538238152709" => "Server Boost Yearly",
         _ => "Subscription",
-    }
-}
-
-/// Under the built-in plugins: WebAssembly plugins from the `plugins` folder,
-/// each off until enabled and confirmed in this session.
-fn external_plugins(ui: &mut Ui, t: &Theme, plugins: &mut rencord::wasm::External) {
-    use crate::i18n::tr;
-    let mut scan = !plugins.scanned;
-    ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(tr("External plugins")).size(16.0).strong().color(t.header_primary));
-        scan |= Button::secondary("Reload").size(Size::Sm).show(ui, t).clicked();
-    });
-    if scan {
-        if let Some(dir) = crate::paths::config_dir() {
-            plugins.reload(&dir.join("plugins"));
-        }
-    }
-    ui.add_space(8.0);
-    for index in 0..plugins.entries().len() {
-        let entry = &plugins.entries()[index];
-        let mut enable = false;
-        let mut disable = false;
-        ui.push_id(&entry.id, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&entry.id).color(t.text_normal));
-                if entry.enabled() {
-                    disable = Button::secondary("Disable").size(Size::Sm).show(ui, t).clicked();
-                } else if !entry.pending {
-                    enable = Button::secondary("Enable").size(Size::Sm).show(ui, t).clicked();
-                }
-                if entry.failed {
-                    ui.label(RichText::new(tr("Plugin disabled after an error.")).color(t.danger));
-                }
-            });
-            if let Some(hash) = &entry.hash {
-                ui.add(egui::Label::new(RichText::new(hash.as_str()).monospace().size(12.0).color(t.text_muted)).wrap().selectable(true));
-            }
-            if entry.pending {
-                ui.label(RichText::new(tr("This plugin can read and change messages you send or edit, including private messages. Only enable plugins you trust.")).color(t.danger));
-                ui.horizontal_wrapped(|ui| {
-                    disable = Button::secondary("Cancel").size(Size::Sm).show(ui, t).clicked();
-                    enable = Button::critical("Confirm").size(Size::Sm).show(ui, t).clicked();
-                });
-            }
-        });
-        if disable {
-            plugins.disable(index);
-        } else if enable {
-            plugins.enable(index);
-        }
-        ui.add_space(8.0);
     }
 }

@@ -25,6 +25,11 @@ static FORCED_X11: AtomicBool = AtomicBool::new(false);
 /// and run under XWayland too.
 static DESKTOP_ENV: OnceLock<Vec<(&'static str, Option<OsString>)>> = OnceLock::new();
 
+pub fn wayland_display() -> Option<OsString> {
+    DESKTOP_ENV.get()?.iter().find(|(name, _)| *name == "WAYLAND_DISPLAY")
+        .and_then(|(_, value)| value.clone()).or_else(|| std::env::var_os("WAYLAND_DISPLAY"))
+}
+
 /// First thing in `main`, before any other thread exists (changing the
 /// environment isn't safe once one does): winit and GTK pick Wayland when they
 /// can, and the child web views need X11.

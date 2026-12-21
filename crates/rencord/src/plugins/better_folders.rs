@@ -5,7 +5,7 @@
 //! The column is what the plugin is for; the rules below are the rest of it.
 //! They are plain functions so they can be tested on their own.
 
-use crate::{Plugin, PluginMeta, PluginSettings, SettingDef};
+use crate::{Category, Plugin, PluginMeta, PluginSettings, SettingDef};
 use std::collections::HashSet;
 
 pub const ID: &str = "BetterFolders";
@@ -21,6 +21,7 @@ impl Plugin for BetterFolders {
             authors: &["RustCord", "illnoobis"],
             vencord_equivalent: Some("BetterFolders"),
             default_enabled: false,
+            category: Category::Appearance,
         }
     }
 

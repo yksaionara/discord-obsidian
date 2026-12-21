@@ -1,7 +1,7 @@
 //! Port of Vencord's VoiceChatDoubleClick: a voice channel in the channel
 //! list is joined with a double click, so a stray click doesn't connect you.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub const ID: &str = "VoiceChatDoubleClick";
 
@@ -16,6 +16,7 @@ impl Plugin for VoiceChatDoubleClick {
             authors: &["RustCord", "EpicSkydex"],
             vencord_equivalent: Some("VoiceChatDoubleClick"),
             default_enabled: false,
+            category: Category::VoiceAndVideo,
         }
     }
 }

@@ -208,6 +208,7 @@
   "{count} blocked messages": {"plural": "count", "=0": "No blocked messages", "one": "{count} blocked message", "other": "{count} blocked messages"},
   "{count} ignored messages": {"plural": "count", "=0": "No ignored messages", "one": "{count} ignored message", "other": "{count} ignored messages"},
   "{count} messages removed from a suspended account.": {"plural": "count", "=0": "No messages removed from a suspended account.", "one": "One message removed from a suspended account.", "other": "Some messages removed from a suspended account."},
+  "{count} others in voice": {"plural": "count", "one": "{count} other in voice", "other": "{count} others in voice"},
   "{name} doesn’t have any activity to share here": "{name} doesn't have any activity to share here",
   "{name} is not accepting friend requests. They'll have to add you to become friends.": "{name} is not accepting friend requests. They’ll have to add you to become friends.",
   "{n} Members": {"plural": "n", "one": "{n} Member", "other": "{n} Members"},

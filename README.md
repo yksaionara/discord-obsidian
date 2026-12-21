@@ -379,7 +379,10 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
 - Push to Talk (with Discord's sounds), and Toggle Mute / Toggle Deafen / Toggle Screen Share /
   Toggle Streamer Mode keybinds that work in any app, also on Mouse 4, Mouse 5 or the middle
-  button; an in-game voice overlay (both Windows)
+  button (Windows)
+- A game overlay like Discord's desktop app's: voice, chat, notifications and quick actions over
+  your game, in see-through windows of Discord Obsidian's own, nothing added to the game (Windows; new on
+  Linux and macOS)
 - End-to-end encrypted calls (Discord's DAVE protocol)
 
 </details>
@@ -487,7 +490,10 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ShowTimeoutDuration | ShowTimeoutDuration | A clock beside the name of someone in a timeout, with how long it still lasts. |
 | VoiceChatDoubleClick | VoiceChatDoubleClick | Voice channels in the channel list are joined with a double click, so a stray click doesn't connect you. |
 
-Plugins are switched on and configured in **⚙ → Rencord Plugins**, which has a search box.
+Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
+of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,
+Privacy & Safety, Utility, and Your Plugins); a box opens its plugins as tiles, and a tile opens
+the plugin's settings. The search box looks through every plugin and its settings at once.
 MessageLogger and ClearURLs start on; the rest start off. A plugin that crashes is turned off
 instead of taking Discord Obsidian down.
 
@@ -495,7 +501,7 @@ instead of taking Discord Obsidian down.
 
 Put a folder containing `manifest.json` and `plugin.wasm` under `plugins/` next to
 `rencord.json`. The original WASM plugin contribution is by ZroIsHere. Open
-**Rencord Plugins → External plugins** and choose **Reload** to rescan. Reload
+**Rencord Plugins → Your Plugins** and choose **Reload** to rescan. Reload
 turns off all external plugins, as do logout, switching accounts and restarting.
 Discovery reads only manifests. **Enable** shows the module's SHA-256. Compare
 it with a trusted copy before confirming. Confirmation checks the bytes again.

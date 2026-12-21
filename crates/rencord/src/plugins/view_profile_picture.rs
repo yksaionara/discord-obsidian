@@ -2,7 +2,7 @@
 //! profile's banner that open the avatar and the banner at full size.
 //! RustCord draws them.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub const ID: &str = "ViewProfilePicture";
 
@@ -17,6 +17,7 @@ impl Plugin for ViewProfilePicture {
             authors: &["RustCord", "EpicSkydex"],
             vencord_equivalent: None,
             default_enabled: false,
+            category: Category::FriendsAndProfiles,
         }
     }
 }

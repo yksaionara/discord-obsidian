@@ -7,7 +7,7 @@
 //! its grid and the star on each tile), so the client only has to start
 //! there each time the GIF tab is entered: see `ui::expression::enter_tab`.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub const ID: &str = "BetterGifPicker";
 
@@ -22,6 +22,7 @@ impl Plugin for BetterGifPicker {
             authors: &["RustCord", "illnoobis"],
             vencord_equivalent: Some("BetterGifPicker"),
             default_enabled: false,
+            category: Category::Media,
         }
     }
 }

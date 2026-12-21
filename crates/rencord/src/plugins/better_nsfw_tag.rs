@@ -1,7 +1,7 @@
 //! BetterNsfwTag: an NSFW badge after the name of age-restricted channels
 //! in the channel list.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub struct BetterNsfwTag;
 
@@ -14,6 +14,7 @@ impl Plugin for BetterNsfwTag {
             authors: &["RustCord", "p4han"],
             vencord_equivalent: None,
             default_enabled: false,
+            category: Category::ServersAndChannels,
         }
     }
 

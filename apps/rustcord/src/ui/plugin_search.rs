@@ -1,5 +1,6 @@
-//! Settings → Rencord Plugins: the search box over the plugin list, the
-//! suggestions under it and the filter beside it.
+//! Settings → Rencord Plugins: the search box over the plugins, the
+//! suggestions under it and the filter beside it, and which category and
+//! plugin window are open.
 //!
 //! A plugin matches when every word typed is found in it: in its name (or
 //! its Vencord original's), its authors, one of its settings or its
@@ -9,10 +10,8 @@
 //! a word, so typing "e" doesn't match every plugin.
 
 use crate::style::{icon, icon_font, Theme};
-use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Modifiers, Order, Rect, Sense, Shadow, Stroke, TextEdit, TextFormat, Ui, UiBuilder};
 use rencord::Entry;
-use std::collections::HashMap;
 use std::ops::Range;
 
 /// The most suggestions shown under the box.
@@ -23,13 +22,18 @@ const ROW: f32 = 40.0;
 const FILTER_W: f32 = 190.0;
 /// How long a picked plugin's card glows, in seconds.
 const GLOW: f64 = 1.2;
-/// How long the words have to stay the same before the settings they matched
-/// open, in seconds.
-const SETTLE: f64 = 0.4;
 
 /// The search box's id (Ctrl+F focuses it on this page).
 pub fn edit_id() -> egui::Id {
     egui::Id::new("plugin_search_edit")
+}
+
+/// A box on the page's front: a category of the built-in plugins, or the
+/// plugins from files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Section {
+    Category(rencord::Category),
+    External,
 }
 
 /// Which plugins the list shows.
@@ -284,11 +288,15 @@ fn snippet(text: &str, words: &[String]) -> String {
     format!("…{}", &text[from..])
 }
 
-/// The plugin page's search: what's typed, the filter, and the suggestions.
+/// The plugin page: what's typed, the filter, the suggestions, and what's open.
 #[derive(Default)]
 pub struct PluginSearch {
     pub query: String,
     pub filter: Filter,
+    /// The category open (none: the front, a box for each).
+    pub open: Option<Section>,
+    /// The plugin whose window is open, by id.
+    pub window: Option<&'static str>,
     /// The suggestion the arrow keys are on.
     highlight: Option<usize>,
     /// A suggestion picked with Enter or Tab this frame.
@@ -298,26 +306,16 @@ pub struct PluginSearch {
     /// How many suggestions showed last frame, and where.
     shown: usize,
     list: Option<Rect>,
-    /// The words in the box, and when they last changed.
-    typing: (Vec<String>, f64),
-    /// The words the matched settings were last opened for.
-    revealed_for: Vec<String>,
-    /// Each plugin's settings header, by plugin: learned as they're drawn
-    /// (egui nests a header in a layout of its own, so its id can't be worked
-    /// out beforehand).
-    headers: HashMap<usize, egui::Id>,
-    /// The plugins whose settings the search opened: shut again when it
-    /// moves on.
-    revealed: Vec<usize>,
-    /// The plugin last picked from the suggestions, and when (its card glows).
+    /// The plugin last picked from the suggestions, and when (its tile glows).
     picked: Option<(&'static str, f64)>,
 }
 
 impl PluginSearch {
-    /// Whether the box takes this frame's Escape (to shut the suggestions or
-    /// clear the text) rather than the settings window.
+    /// Whether the page takes this frame's Escape rather than the settings
+    /// window: the box (to shut the suggestions or clear the text), a plugin's
+    /// window, or an open category (to go back).
     pub fn takes_escape(&self, ctx: &egui::Context) -> bool {
-        !self.query.is_empty() && ctx.memory(|m| m.has_focus(edit_id()))
+        (!self.query.is_empty() && ctx.memory(|m| m.has_focus(edit_id()))) || self.window.is_some() || self.open.is_some()
     }
 
     /// The plugins to list, in order: alphabetical, or best match first while
@@ -329,51 +327,7 @@ impl PluginSearch {
         hits
     }
 
-    /// Whether this frame opens the settings the search matched: once the
-    /// words have stayed the same for a moment, so a half-typed word ("f" on
-    /// the way to "FakeNitro") opens nothing. The sections an earlier search
-    /// opened shut first, and at once when the box is cleared.
-    pub fn reveal(&mut self, ctx: &egui::Context) -> bool {
-        let words = words(&self.query);
-        let now = ctx.input(|i| i.time);
-        if self.typing.0 != words {
-            self.typing = (words.clone(), now);
-        }
-        if self.revealed_for == words {
-            return false;
-        }
-        let wait = SETTLE - (now - self.typing.1);
-        if !words.is_empty() && wait > 0.0 {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-            return false;
-        }
-        for index in self.revealed.drain(..) {
-            if let Some(mut state) = self.headers.get(&index).and_then(|id| CollapsingState::load(ctx, *id)) {
-                state.set_open(false);
-                state.store(ctx);
-            }
-        }
-        self.revealed_for = words;
-        !self.revealed_for.is_empty()
-    }
-
-    /// On a frame [`Self::reveal`] said yes, for a plugin the search found by
-    /// a setting: its settings header's `open`. Settings that are open already
-    /// are the user's and stay open after the search.
-    pub fn open_for_search(&mut self, ctx: &egui::Context, index: usize) -> Option<bool> {
-        if self.headers.get(&index).and_then(|id| CollapsingState::load(ctx, *id)).is_some_and(|s| s.is_open()) {
-            return None;
-        }
-        self.revealed.push(index);
-        Some(true)
-    }
-
-    /// A plugin's settings header was drawn, with this id.
-    pub fn header_drawn(&mut self, index: usize, id: egui::Id) {
-        self.headers.insert(index, id);
-    }
-
-    /// How much a plugin's card glows (fading out after a pick), 0 to 1.
+    /// How much a plugin's tile glows (fading out after a pick), 0 to 1.
     pub fn glow(&self, ctx: &egui::Context, id: &str) -> f32 {
         let Some((_, at)) = self.picked.filter(|(p, _)| *p == id) else { return 0.0 };
         let left = 1.0 - (ctx.input(|i| i.time) - at) / GLOW;
@@ -559,21 +513,17 @@ impl PluginSearch {
             self.highlight = hovered;
         }
         let Some(hit) = clicked.or(self.chosen.take()).and_then(|i| rows.get(i)) else { return };
-        // The pick: its name in the box, so the list narrows to it, and its
-        // card glows.
+        // The pick: its name in the box, so the tiles narrow to it, its tile
+        // glows, and its window opens (with the keyboard's focus, not the box).
         let meta = &entries[hit.index].meta;
         self.query = meta.name.to_string();
         self.shut = true;
         self.highlight = None;
         self.picked = Some((meta.id, ctx.input(|i| i.time)));
-        // (The list below was drawn for the old text: once more for the new.)
+        self.window = Some(meta.id);
+        // (The tiles below were drawn for the old text: once more for the new.)
         ctx.request_repaint();
-        ctx.memory_mut(|m| m.request_focus(edit_id()));
-        if let Some(mut state) = egui::text_edit::TextEditState::load(&ctx, edit_id()) {
-            let end = egui::text::CCursor::new(self.query.chars().count());
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-            state.store(&ctx, edit_id());
-        }
+        ctx.memory_mut(|m| m.surrender_focus(edit_id()));
     }
 }
 
@@ -693,54 +643,5 @@ mod tests {
         let s = snippet(text, &words("stickers"));
         assert!(s.starts_with('…') && s.ends_with("including stickers"), "{s}");
         assert_eq!(snippet("Short text", &words("text")), "Short text");
-    }
-
-    #[test]
-    fn matched_settings_open_once_typing_stops_and_shut_when_the_search_moves_on() {
-        let ctx = egui::Context::default();
-        // Plugin 0's settings the user opened, plugin 1's they didn't; the
-        // search finds both by a setting.
-        let headers = [egui::Id::new("mine"), egui::Id::new("found")];
-        let open = |i: usize| CollapsingState::load(&ctx, headers[i]).is_some_and(|s| s.is_open());
-        let set = |i: usize, on| {
-            let mut s = CollapsingState::load_with_default_open(&ctx, headers[i], false);
-            s.set_open(on);
-            s.store(&ctx);
-        };
-        let mut search = PluginSearch::default();
-        // A frame at `time` with `query` typed, drawing both headers as the
-        // page does (an `open` of Some(true) opens one).
-        let mut frame = |time: f64, query: &str| {
-            search.query = query.into();
-            let mut revealed = false;
-            let _ = ctx.run(egui::RawInput { time: Some(time), ..Default::default() }, |ctx| {
-                revealed = search.reveal(ctx);
-                for (i, id) in headers.into_iter().enumerate() {
-                    if revealed && search.open_for_search(ctx, i) == Some(true) {
-                        let mut s = CollapsingState::load_with_default_open(ctx, id, false);
-                        s.set_open(true);
-                        s.store(ctx);
-                    }
-                    search.header_drawn(i, id);
-                }
-            });
-            revealed
-        };
-
-        set(0, true);
-        // Typing: nothing opens on the way.
-        assert!(!frame(0.0, "f") && !frame(0.1, "fa") && !frame(0.2, "fake"));
-        assert!(!open(1));
-        // It stopped: open, once.
-        assert!(frame(0.7, "fake"));
-        assert!(open(1));
-        set(1, false);
-        assert!(!frame(0.8, "fake") && !open(1));
-        // A new search: it opens again once typing stops.
-        assert!(!frame(1.0, "fake nitro") && frame(1.5, "fake nitro"));
-        assert!(open(1));
-        // Cleared: the search's settings shut at once, the user's stay open.
-        assert!(!frame(1.6, ""));
-        assert!(!open(1) && open(0));
     }
 }

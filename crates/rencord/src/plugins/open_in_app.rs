@@ -1,7 +1,7 @@
 //! Port of Vencord's OpenInApp: Spotify, Steam and TIDAL links open in their
 //! apps instead of the browser. Only validated page identifiers reach custom schemes.
 
-use crate::{Plugin, PluginMeta, PluginSettings, SettingDef};
+use crate::{Category, Plugin, PluginMeta, PluginSettings, SettingDef};
 use url::Url;
 
 pub const ID: &str = "OpenInApp";
@@ -17,6 +17,7 @@ impl Plugin for OpenInApp {
             authors: &["RustCord", "EpicSkydex"],
             vencord_equivalent: Some("OpenInApp"),
             default_enabled: false,
+            category: Category::Utility,
         }
     }
 

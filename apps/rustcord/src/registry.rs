@@ -8,13 +8,15 @@
 //! key (that is how lookups work). Its rows can't be listed: a client can
 //! only ask about users whose IDs it already has.
 //!
-//! While you're logged in, RustCord says hello every few minutes (that both
+//! While you're logged in, RustCord says hello every half hour (that both
 //! registers you and marks you as online). Quitting, logging out or going
 //! Invisible says it's away (`/v1/away`), so it stops showing you on it at
 //! once rather than when two hellos have been missed. When a profile is drawn
 //! it asks whether that user is on RustCord (`lookup`), and remembers the
-//! answer for a few minutes. With "Show that I use RustCord" off it asks the
-//! service to hide your row instead of saying hello.
+//! answer for as long. The service can ask for a longer wait in any answer,
+//! so it can take fewer requests without a new RustCord. With "Show that I
+//! use RustCord" off it asks the service to hide your row instead of saying
+//! hello.
 //!
 //! Hellos and byes carry a secret of this RustCord's ([`secret`]): the first
 //! one the service sees claims your row, and from then on nobody else can say
@@ -33,12 +35,9 @@ use std::time::Duration;
 /// without one has no registry, and nobody gets a badge in it.
 const BUILT_IN_URL: Option<&str> = option_env!("RUSTCORD_REGISTRY_URL");
 
-/// How often RustCord says hello, and how long after the last hello someone still
-/// counts as "using RustCord right now" (two missed hellos).
-const HELLO_EVERY: Duration = Duration::from_secs(300);
-pub const ONLINE_FOR_SECS: u64 = 660;
-/// How long an answer about someone is kept before asking again.
-pub const ANSWER_FRESH_FOR: Duration = Duration::from_secs(300);
+/// Seconds between hellos, and how long an answer about someone is kept before
+/// asking again, until the service says otherwise (`every` in its answers).
+pub const DEFAULT_EVERY: u64 = 1800;
 /// Most users one lookup asks about (the service's limit).
 pub const MAX_LOOKUP: usize = 50;
 
@@ -133,11 +132,67 @@ pub struct Row {
 }
 
 impl Row {
-    /// Whether they're on it at `now`: a hello within the last two, and not
-    /// away since.
-    pub fn online_at(&self, now: u64) -> bool {
-        !self.away && now.saturating_sub(self.seen) <= ONLINE_FOR_SECS
+    /// Whether they're on it at `now`, with `every` seconds between hellos: a
+    /// hello within the last two, and not away since.
+    pub fn online_at(&self, now: u64, every: u64) -> bool {
+        !self.away && now.saturating_sub(self.seen) <= online_for(every)
     }
+}
+
+/// The seconds between hellos the service asked for, kept between 5 minutes
+/// and a day so a broken answer can neither flood it nor stop the hellos.
+pub fn every(asked: Option<u64>) -> u64 {
+    asked.unwrap_or(DEFAULT_EVERY).clamp(300, 86_400)
+}
+
+/// How long after their last hello someone still counts as "using RustCord
+/// right now": two missed hellos, and a minute for the network.
+pub fn online_for(every: u64) -> u64 {
+    2 * every + 60
+}
+
+/// How long "no badge" stays a good answer. Someone gets a badge only by
+/// installing RustCord and turning it on, so the profiles opened of people
+/// without one (most of them) are asked about once a day.
+pub const NO_BADGE_FRESH: u64 = 86_400;
+/// Answers kept on disk between runs (the newest).
+pub const ANSWERS_KEPT: usize = 2_000;
+
+/// How long an answer about someone stays good: a RustCord user's is asked
+/// for again after a hello's time, for "Using RustCord right now" (their
+/// badge shows from the old answer meanwhile); "no badge" for a day.
+pub fn fresh_for(has_badge: bool, every: u64) -> u64 {
+    if has_badge {
+        every
+    } else {
+        NO_BADGE_FRESH
+    }
+}
+
+/// An answer as RustCord keeps it: the row of a RustCord user, the
+/// service's clock then, and when it came (this computer's Unix seconds).
+pub type Known = (Option<Row>, u64, u64);
+
+/// The answers worth keeping on disk (`now`: this computer's Unix seconds):
+/// the newest, each a badge or a "no badge" that is still good.
+pub fn encode_known(known: &HashMap<Id, Known>, now: u64) -> Vec<u8> {
+    let mut rows: Vec<(&Id, &Known)> = known.iter().filter(|(_, (row, _, at))| row.is_some() || now.saturating_sub(*at) < NO_BADGE_FRESH).collect();
+    rows.sort_unstable_by_key(|(_, (_, _, at))| std::cmp::Reverse(*at));
+    rows.truncate(ANSWERS_KEPT);
+    let list: Vec<Value> = rows.into_iter().map(|(id, (row, then, at))| json!([id.0.to_string(), row.map(|r| r.joined), row.map(|r| r.seen), then, at, row.is_some_and(|r| r.away)])).collect();
+    serde_json::to_vec(&list).unwrap_or_default()
+}
+
+/// Answers kept by [`encode_known`] (nothing for anything else).
+pub fn decode_known(bytes: &[u8]) -> HashMap<Id, Known> {
+    let Ok(Value::Array(list)) = serde_json::from_slice::<Value>(bytes) else { return HashMap::new() };
+    let entry = |e: &Value| -> Option<(Id, Known)> {
+        let id = Id(e.get(0)?.as_str()?.parse().ok()?);
+        let away = e.get(5).and_then(Value::as_bool) == Some(true);
+        let row = e.get(1)?.as_u64().zip(e.get(2)?.as_u64()).map(|(joined, seen)| Row { joined, seen, away });
+        Some((id, (row, e.get(3)?.as_u64()?, e.get(4)?.as_u64()?)))
+    };
+    list.iter().take(ANSWERS_KEPT).filter_map(entry).collect()
 }
 
 /// The service's answer about some users.
@@ -145,6 +200,8 @@ impl Row {
 pub struct Answer {
     /// The service's clock when it answered (Unix seconds).
     pub now: u64,
+    /// Seconds between hellos the service asks for (None: it didn't say).
+    pub every: Option<u64>,
     /// Everyone asked about: their row, for RustCord users.
     pub users: Vec<(Id, Option<Row>)>,
 }
@@ -156,7 +213,7 @@ impl Answer {
         let row = |e: &Value| Some(Row { joined: e.get(0)?.as_u64()?, seen: e.get(1)?.as_u64()?, away: e.get(2).and_then(Value::as_u64) == Some(1) });
         let rows: HashMap<&str, Row> = v["users"].as_object()?.iter().filter_map(|(k, e)| Some((k.as_str(), row(e)?))).collect();
         let users = asked.iter().map(|id| (*id, rows.get(key(*id).as_str()).copied())).collect();
-        Some(Answer { now: v["now"].as_u64()?, users })
+        Some(Answer { now: v["now"].as_u64()?, every: v["every"].as_u64(), users })
     }
 }
 
@@ -255,6 +312,7 @@ async fn lookup(client: &reqwest::Client, base: &str, users: &[Id]) -> Result<An
         let keys: Vec<String> = chunk.iter().map(|u| key(*u)).collect();
         let part = post(client, format!("{base}/v1/lookup"), json!({ "keys": keys }), chunk).await?;
         answer.now = part.now;
+        answer.every = part.every;
         answer.users.extend(part.users);
     }
     Ok(answer)
@@ -274,10 +332,12 @@ pub async fn run(em: Emitter, me: Id, say: Say) {
     };
     let secret = secret(me);
     let mut failures = 0u32;
+    let mut wait_secs = DEFAULT_EVERY;
     loop {
         match hello(&client, &base, me, secret.as_deref(), say).await {
             Ok(a) => {
                 failures = 0;
+                wait_secs = every(a.every);
                 em.emit(Event::Registry(a));
             }
             Err(e) => {
@@ -292,9 +352,11 @@ pub async fn run(em: Emitter, me: Id, say: Say) {
         if say != Say::Hello && failures == 0 {
             return;
         }
-        // A failed hello is retried sooner, but never hammered.
-        let wait = if failures == 0 { HELLO_EVERY } else { Duration::from_secs(60).saturating_mul(failures.min(10)) };
-        tokio::time::sleep(wait).await;
+        // A failed hello is retried after 1, 2, 4… minutes, at most an hour
+        // apart: the service may be down for the day (Cloudflare's daily
+        // limit), and retrying faster would only use up tomorrow's sooner.
+        let wait = if failures == 0 { wait_secs } else { (60u64 << (failures - 1).min(6)).min(3600) };
+        tokio::time::sleep(Duration::from_secs(wait)).await;
     }
 }
 
@@ -328,6 +390,37 @@ pub async fn ask(em: Emitter, users: Vec<Id>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_kept_on_disk_come_back_but_old_no_badges_dont() {
+        let now = 1_000_000;
+        let known: HashMap<Id, Known> = [
+            (Id(1), (Some(Row { joined: 100, seen: 200, away: true }), 300, now - 10 * NO_BADGE_FRESH)),
+            (Id(2), (None, 300, now - 60)),
+            (Id(3), (None, 300, now - NO_BADGE_FRESH)),
+        ]
+        .into();
+        let back = decode_known(&encode_known(&known, now));
+        // A badge is kept however old (only "right now" needs a new answer).
+        assert_eq!(back.get(&Id(1)), known.get(&Id(1)));
+        assert_eq!(back.get(&Id(2)), known.get(&Id(2)));
+        assert!(!back.contains_key(&Id(3)));
+        assert!(decode_known(b"not json").is_empty());
+        assert_eq!(fresh_for(true, 1800), 1800);
+        assert_eq!(fresh_for(false, 1800), NO_BADGE_FRESH);
+    }
+
+    #[test]
+    fn the_service_sets_the_wait_within_bounds() {
+        assert_eq!(every(None), DEFAULT_EVERY);
+        assert_eq!(every(Some(3600)), 3600);
+        assert_eq!(every(Some(0)), 300);
+        assert_eq!(every(Some(u64::MAX)), 86_400);
+        assert_eq!(online_for(300), 660);
+        let v = json!({ "now": 5, "every": 900, "users": {} });
+        assert_eq!(Answer::parse(&v, &[]).unwrap().every, Some(900));
+        assert_eq!(Answer::parse(&json!({ "now": 5, "users": {} }), &[]).unwrap().every, None);
+    }
 
     #[test]
     fn keys_hide_the_id_and_stay_stable() {
@@ -382,7 +475,7 @@ mod tests {
         assert!(hello(&client, &base, a, Some(&theirs), Say::Away).await.is_err());
         // Away: still a user, no longer on it, until the next hello.
         let away = hello(&client, &base, a, Some(&mine), Say::Away).await.unwrap().users[0].1.unwrap();
-        assert!(away.away && !away.online_at(away.seen));
+        assert!(away.away && !away.online_at(away.seen, DEFAULT_EVERY));
         assert!(hello(&client, &base, a, Some(&mine), Say::Hello).await.unwrap().users[0].1.is_some_and(|r| !r.away));
         // The setting off: hidden for everyone.
         assert_eq!(hello(&client, &base, a, Some(&mine), Say::Bye).await.unwrap().users[0].1, None);
@@ -441,9 +534,9 @@ mod tests {
     #[test]
     fn on_it_now_means_a_recent_hello_and_not_away() {
         let row = Row { joined: 0, seen: 10_000, away: false };
-        assert!(row.online_at(10_000));
-        assert!(row.online_at(10_000 + ONLINE_FOR_SECS));
-        assert!(!row.online_at(10_001 + ONLINE_FOR_SECS), "two hellos missed");
-        assert!(!Row { away: true, ..row }.online_at(10_000), "quit a moment ago");
+        assert!(row.online_at(10_000, 300));
+        assert!(row.online_at(10_000 + online_for(300), 300));
+        assert!(!row.online_at(10_001 + online_for(300), 300), "two hellos missed");
+        assert!(!Row { away: true, ..row }.online_at(10_000, 300), "quit a moment ago");
     }
 }

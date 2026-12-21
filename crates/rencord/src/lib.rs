@@ -30,6 +30,39 @@ pub struct PluginMeta {
     /// The Vencord plugin this recreates, if any.
     pub vencord_equivalent: Option<&'static str>,
     pub default_enabled: bool,
+    /// Where Settings > Plugins lists it.
+    pub category: Category,
+}
+
+/// The groups Settings > Plugins sorts plugins into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Category {
+    /// Writing, reading and keeping messages.
+    Chat,
+    /// How RustCord looks.
+    Appearance,
+    ServersAndChannels,
+    FriendsAndProfiles,
+    VoiceAndVideo,
+    /// Pictures, files, GIFs, emojis and music.
+    Media,
+    PrivacyAndSafety,
+    /// Everything else.
+    Utility,
+}
+
+impl Category {
+    /// In the order Settings shows them.
+    pub const ALL: [Category; 8] = [
+        Category::Chat,
+        Category::Appearance,
+        Category::ServersAndChannels,
+        Category::FriendsAndProfiles,
+        Category::VoiceAndVideo,
+        Category::Media,
+        Category::PrivacyAndSafety,
+        Category::Utility,
+    ];
 }
 
 /// Context handed to every hook.

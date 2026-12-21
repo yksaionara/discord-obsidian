@@ -3,7 +3,7 @@
 //! Discord refusing it. The work is RustCord's (apps/rustcord/src/compress.rs);
 //! this is its switch.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub struct CompressToFit;
 
@@ -16,6 +16,7 @@ impl Plugin for CompressToFit {
             authors: &["RustCord"],
             vencord_equivalent: None,
             default_enabled: false,
+            category: Category::Media,
         }
     }
 }

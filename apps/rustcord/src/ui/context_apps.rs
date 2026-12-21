@@ -26,7 +26,7 @@ pub(crate) struct AppCommands {
 
 /// The command indexes for `channel`: the server's (or the DM's) and your own
 /// apps', the same lists the slash command picker reads.
-fn index_tags(guild: Option<Id>, channel: Id) -> [(String, String); 2] {
+pub(super) fn index_tags(guild: Option<Id>, channel: Id) -> [(String, String); 2] {
     let here = match guild {
         Some(g) => (format!("apps:g:{g}"), format!("/guilds/{g}/application-command-index")),
         None => (format!("apps:c:{channel}"), format!("/channels/{channel}/application-command-index")),

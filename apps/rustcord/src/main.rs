@@ -44,7 +44,6 @@ mod memprof;
 mod embed_view;
 mod video_player;
 mod net_images;
-#[cfg(windows)]
 mod overlay;
 mod lottie;
 mod palette;
@@ -73,6 +72,10 @@ mod video;
 mod wallpaper_filter;
 mod window_frame;
 mod window_place;
+#[cfg(windows)]
+mod window_resize;
+
+const MIN_WINDOW_SIZE: [f32; 2] = [940.0, 560.0];
 
 use eframe::egui;
 
@@ -87,6 +90,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static GLOBAL: memprof::Prof = memprof::Prof;
 
 /// Window / taskbar icon: the blurple "R" (the .exe gets it from rustcord.rc).
+#[cfg(not(target_os = "macos"))]
 fn app_icon() -> egui::IconData {
     match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
         Ok(img) => {
@@ -100,6 +104,13 @@ fn app_icon() -> egui::IconData {
 /// The name the app goes by, wherever it shows it: the Discord Obsidian it
 /// replaced through that app's own updater, so its users see no new name.
 pub const APP_NAME: &str = "Discord Obsidian";
+
+// Keep the bundle's RustCord.icns in the Dock. An empty icon tells eframe
+// to leave it alone, while omitting the icon installs eframe's default.
+#[cfg(target_os = "macos")]
+fn app_icon() -> egui::IconData {
+    egui::IconData::default()
+}
 
 fn main() -> eframe::Result<()> {
     // Before anything (the log, the saved accounts) is written there.
@@ -163,7 +174,7 @@ fn main() -> eframe::Result<()> {
         // Linux: matches rustcord.desktop, so the dock shows RustCord's icon.
         .with_app_id("rustcord")
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([940.0, 560.0])
+        .with_min_inner_size(MIN_WINDOW_SIZE)
         .with_icon(app_icon())
         // Started at sign-in minimized (`--background`): shown without
         // taking the focus, on its way to the tray (see `RustCord::update`).

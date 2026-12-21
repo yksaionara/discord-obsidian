@@ -6844,8 +6844,17 @@ impl RustCord {
             ui.memory_mut(|m| m.request_focus(id));
         }
 
-        self.compose.composer_rect = Some((ch, composer_frame));
-        self.track_mention(ui.ctx(), ch, id, &draft);
+        // With a split thread open there are two message boxes: the one in
+        // use says where the lists go and what "@" is being typed (the
+        // channel's, drawn last, wrote over the thread's).
+        if ui.memory(|m| m.has_focus(id)) {
+            self.compose.composer_owner = Some(ch);
+        }
+        let other = self.compose.composer_owner.filter(|&o| o != ch && (Some(o) == self.current_channel || Some(o) == self.split_thread()));
+        if other.is_none() {
+            self.compose.composer_rect = Some((ch, composer_frame));
+            self.track_mention(ui.ctx(), ch, id, &draft);
+        }
         if resp.changed() && !draft.trim().is_empty() {
             self.maybe_send_typing(ch);
         }

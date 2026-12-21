@@ -905,6 +905,28 @@ async fn end_session(http: Http, done: Option<std::sync::mpsc::Sender<()>>) {
     }
 }
 
+// Keep the first click responsive, then send only the latest state in each
+// interval. The timer holds no channel or flags that could go stale.
+#[derive(Default)]
+struct VoiceToggles {
+    next: Option<tokio::time::Instant>,
+    pending: bool,
+}
+
+impl VoiceToggles {
+    fn send_now(&mut self, now: tokio::time::Instant) -> bool {
+        self.pending = self.next.is_some_and(|at| now < at);
+        if !self.pending {
+            self.next = Some(now + std::time::Duration::from_millis(750));
+        }
+        !self.pending
+    }
+
+    fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.next.filter(|_| self.pending)
+    }
+}
+
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
     #[cfg(windows)]
@@ -1003,11 +1025,28 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
         tx
     };
 
-    while let Some(cmd) = rx.recv().await {
+    let mut toggles = VoiceToggles::default();
+    loop {
+        let cmd = if let Some(at) = toggles.deadline() {
+            match tokio::time::timeout_at(at, rx.recv()).await {
+                Ok(cmd) => cmd,
+                Err(_) => {
+                    toggles.send_now(tokio::time::Instant::now());
+                    if let (Some((guild, channel, mute, deaf)), Some(g)) = (voice_where, &gateway) {
+                        let _ = g.send(GatewayCommand::Send(voice_state(guild, Some(channel), mute, deaf, video_on)));
+                    }
+                    continue;
+                }
+            }
+        } else {
+            rx.recv().await
+        };
+        let Some(cmd) = cmd else { break };
         // (This thread's share of the allocator, now and then.)
         crate::diagnostics::release_this_threads_memory();
         match cmd {
             Command::Login { session, account, token } => {
+                toggles = VoiceToggles::default();
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
@@ -1039,10 +1078,12 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     crate::cache::show_ready(account, move |snapshot| em.emit(Event::CachedReady(snapshot)));
                 }
                 // Dev aid: RUSTCORD_DUMP_API="/a|/b" saves those GET responses
-                // as JSON next to the log (for studying Discord's API shapes).
+                // as JSON next to the log (for studying Discord's API shapes),
+                // once READY has had time to arrive: web asks nothing before it.
                 if let Ok(paths) = crate::diagnostics::dev_var("RUSTCORD_DUMP_API") {
                     let http = http.clone();
                     tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                         let dir = crate::paths::config_dir().map(|d| d.join("api-dump"));
                         let Some(dir) = dir else { return };
                         let _ = std::fs::create_dir_all(&dir);
@@ -1336,6 +1377,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::VoiceState { guild, channel, mute, deaf } => {
+                toggles = VoiceToggles::default();
                 voice_where = channel.map(|c| (guild, c, mute, deaf));
                 // (Joining, leaving and rejoining all start without the camera: the
                 // call that was sending it is over.)
@@ -1509,6 +1551,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::VoiceDisconnect => {
+                toggles = VoiceToggles::default();
                 if let Some(c) = call.take() {
                     c.disconnect();
                 }
@@ -1686,7 +1729,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 if let (Some((guild, channel, _, _)), Some(g)) = (voice_where, &gateway) {
                     voice_where = Some((guild, channel, mute, deaf));
-                    let _ = g.send(GatewayCommand::Send(voice_state(guild, Some(channel), mute, deaf, video_on)));
+                    if toggles.send_now(tokio::time::Instant::now()) {
+                        let _ = g.send(GatewayCommand::Send(voice_state(guild, Some(channel), mute, deaf, video_on)));
+                    }
                 } else {
                     log::warn!("voice: mute/deafen changed but no voice channel is known to the backend");
                 }
@@ -2014,6 +2059,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::Logout { done } => {
+                toggles = VoiceToggles::default();
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
@@ -2028,6 +2074,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::SessionOver => {
+                toggles = VoiceToggles::default();
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
@@ -2525,6 +2572,20 @@ async fn account_request(http: &Http, method: reqwest::Method, path: &str, body:
 mod tests {
     use super::{new_ack_session, not_a_theme, AckQueue};
     use reqwest::StatusCode;
+
+    #[test]
+    fn voice_toggle_burst() {
+        let mut toggles = super::VoiceToggles::default();
+        let start = tokio::time::Instant::now();
+        assert!(toggles.send_now(start));
+        assert_eq!(toggles.deadline(), None);
+        for _ in 0..101 {
+            assert!(!toggles.send_now(start));
+        }
+        let at = toggles.deadline().unwrap();
+        assert!(toggles.send_now(at));
+        assert_eq!(toggles.deadline(), None);
+    }
 
     /// The start of what GitHub Pages answers for a mistyped link.
     const GITHUB_404: &[u8] = b"\n\n\n\n\n<!DOCTYPE html>\n<html>\n  <head>\n    <meta http-equiv=\"Content-type\" content=\"text/html; charset=utf-8\">\n    <title>Page not found &middot; GitHub Pages</title>";

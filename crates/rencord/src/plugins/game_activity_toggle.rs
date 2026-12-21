@@ -2,7 +2,7 @@
 //! Mute, Deafen and Settings, that turns "Share my activity" (Discord's
 //! show_current_game setting) on and off.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub struct GameActivityToggle;
 
@@ -15,6 +15,7 @@ impl Plugin for GameActivityToggle {
             authors: &["RustCord", "p4han"],
             vencord_equivalent: Some("GameActivityToggle"),
             default_enabled: false,
+            category: Category::Utility,
         }
     }
 

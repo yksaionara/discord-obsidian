@@ -4,7 +4,7 @@
 //! Picking is UI state, so the client does the work (it looks this plugin up
 //! by [`ID`]); the plugin carries the toggle, the settings and the format.
 
-use crate::{Plugin, PluginMeta, PluginSettings, SettingDef};
+use crate::{Category, Plugin, PluginMeta, PluginSettings, SettingDef};
 
 pub struct MessageSelect;
 
@@ -19,6 +19,7 @@ impl Plugin for MessageSelect {
             authors: &["RustCord"],
             vencord_equivalent: None,
             default_enabled: false,
+            category: Category::Utility,
         }
     }
 

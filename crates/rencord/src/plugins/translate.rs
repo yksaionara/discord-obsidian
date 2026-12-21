@@ -10,7 +10,7 @@
 //! while it's on, your messages are translated before they're sent. The
 //! client does that part (`ui/translate_send.rs`).
 
-use crate::{ActionIcon, ActionOutcome, Cx, MessageAction, Plugin, PluginMeta, PluginSettings, SettingDef};
+use crate::{ActionIcon, ActionOutcome, Category, Cx, MessageAction, Plugin, PluginMeta, PluginSettings, SettingDef};
 use discord::model::Message;
 
 pub struct Translate;
@@ -122,6 +122,7 @@ impl Plugin for Translate {
             authors: &["RustCord", "MidnightKingg"],
             vencord_equivalent: Some("Translate"),
             default_enabled: false,
+            category: Category::Chat,
         }
     }
 

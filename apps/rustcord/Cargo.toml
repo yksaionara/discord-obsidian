@@ -97,6 +97,15 @@ ksni = { version = "0.3", features = ["blocking"] }
 # (org.freedesktop.Notifications) on the network thread's runtime, through the
 # zbus ksni already brings.
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio", "blocking-api"] }
+# Session input outside RustCord, including native Wayland apps under XWayland.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# (and the game overlay's windows, src/overlay/x11.rs: shape for clicks going
+# through, randr for the monitors)
+x11rb = { version = "0.13", features = ["screensaver", "shape", "randr"] }
+# What a key types, for the game overlay's message box (at the version the
+# Linux build already has, through winit's Wayland support).
+xkeysym = "0.2"
 # Spell checking (src/spellcheck.rs) against the system's Hunspell dictionaries.
 spellbook = "0.4"
 # The embedded web pages are WebKitGTK views there: GTK is started and pumped
@@ -117,9 +126,16 @@ libc = "0.2"
 # The Dock icon's unread badge and the Edit menu (src/tray.rs), at the
 # versions wry already uses.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSRange"] }
-# (and the spell checker, src/spellcheck.rs)
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSMenu", "NSMenuItem", "NSResponder", "NSSpellChecker"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSArray", "NSBundle", "NSDictionary", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSURL"] }
+# (and the spell checker, src/spellcheck.rs, and the game overlay's panels,
+# src/overlay/mac.rs)
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSColor", "NSCursor", "NSDockTile", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace"] }
+# The game overlay (src/overlay/mac.rs): its pictures, AppKit's notices and
+# the main thread's queue, at the versions the macOS build already has.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage"] }
+block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "objc2"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry",
@@ -131,10 +147,10 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
     "Win32_UI_HiDpi",
     # The see-through window of the macOS UI theme (src/backdrop.rs).
     "Win32_UI_Controls",
-    # The in-game overlay: which app is in front, and what it is (src/overlay.rs).
+    # The in-game overlay: which app is in front, and what it is (src/overlay/win.rs).
     "Win32_UI_Accessibility", "Win32_System_Threading",
-    # Which games are running, with Detect Running Games on (src/games.rs).
-    "Win32_System_Diagnostics_ToolHelp"] }
+    # Which games are running, with Detect Running Games on, and whose (src/games.rs).
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop"] }
 # The tray icon's mic and headphones, drawn from RustCord's icon font as egui
 # draws it (already in the graph through egui).
 ab_glyph = "0.2"

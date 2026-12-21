@@ -10,7 +10,7 @@
 //! plain text, so they can be tested on their own. Everyone else sees a
 //! link (or a GIF file): nothing here pretends to Discord that you have Nitro.
 
-use crate::{Plugin, PluginMeta, PluginSettings, SettingDef, SettingKind};
+use crate::{Category, Plugin, PluginMeta, PluginSettings, SettingDef, SettingKind};
 use discord::model::Id;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -50,6 +50,7 @@ impl Plugin for FakeNitro {
             authors: &["RustCord"],
             vencord_equivalent: Some("FakeNitro"),
             default_enabled: false,
+            category: Category::Media,
         }
     }
 

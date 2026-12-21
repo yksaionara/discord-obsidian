@@ -2,7 +2,7 @@
 //! player itself is the app's (it talks to Spotify through Discord's
 //! Spotify connection); this plugin only switches it on and off.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub const ID: &str = "SpotifyControls";
 
@@ -20,6 +20,7 @@ impl Plugin for SpotifyControls {
             authors: &["RustCord"],
             vencord_equivalent: Some("SpotifyControls"),
             default_enabled: false,
+            category: Category::Media,
         }
     }
 }

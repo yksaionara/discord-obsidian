@@ -2,7 +2,7 @@
 //! indentation every line shares (pasted code keeps its shape, without the
 //! margin it had in your editor).
 
-use crate::{Cx, Plugin, PluginMeta};
+use crate::{Category, Cx, Plugin, PluginMeta};
 use discord::model::{Id, OutgoingMessage};
 
 pub struct Unindent;
@@ -16,6 +16,7 @@ impl Plugin for Unindent {
             authors: &["RustCord", "MidnightKingg"],
             vencord_equivalent: Some("Unindent"),
             default_enabled: false,
+            category: Category::Chat,
         }
     }
 

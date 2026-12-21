@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CLAIMABLE_AFTER, handle, memoryStore, MAX_LOOKUP } from "./registry.mjs";
+import { CLAIMABLE_AFTER, handle, HELLO_EVERY, memoryStore, MAX_LOOKUP } from "./registry.mjs";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -13,7 +13,11 @@ const THEIRS = "2".repeat(64);
 const post = (path, body, type = "application/json") =>
   new Request(`http://x${path}`, { method: "POST", headers: type ? { "content-type": type } : {}, body: typeof body === "string" ? body : JSON.stringify(body) });
 const get = (path) => new Request(`http://x${path}`);
-const call = async (store, now, path, body) => (await handle(post(path, body), store, now)).json();
+const call = async (store, now, path, body) => {
+  const { every, ...answer } = await (await handle(post(path, body), store, now)).json();
+  assert.equal(every, HELLO_EVERY, `${path} answers how often to say hello`);
+  return answer;
+};
 
 test("the first hello sets the join date; later ones only move last-seen", async () => {
   const store = memoryStore();

@@ -2,7 +2,7 @@
 //! (random letters, a name of your choice, or the time), keeping their
 //! extension and Discord's "SPOILER_" mark.
 
-use crate::{Cx, Plugin, PluginMeta, SettingDef};
+use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
 use discord::model::OutgoingMessage;
 use std::hash::{BuildHasher, Hasher};
 
@@ -19,6 +19,7 @@ impl Plugin for AnonymiseFileNames {
             authors: &["RustCord", "MidnightKingg"],
             vencord_equivalent: Some("AnonymiseFileNames"),
             default_enabled: false,
+            category: Category::PrivacyAndSafety,
         }
     }
 

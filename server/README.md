@@ -7,7 +7,7 @@ runs as its own). It keeps one row per Discord Obsidian user:
 | -------- | ------------------------------------------------------------------- |
 | `k`      | SHA-256 of `rustcord-user:<Discord user ID>` (never the ID itself)  |
 | `joined` | when that user first showed up (the service's clock, Unix seconds)  |
-| `seen`   | their last hello (the app says hello every 5 minutes while open)    |
+| `seen`   | their last hello (every 30 minutes while the app is open)           |
 | `away`   | said away since: quit, logged out or went Invisible                 |
 | `hidden` | "Show that I use Discord Obsidian" turned off                       |
 | `owner`  | SHA-256 of the secret of the app that claimed the row               |
@@ -15,11 +15,11 @@ runs as its own). It keeps one row per Discord Obsidian user:
 ## Who's on it right now
 
 The badge's green dot ("Using Discord Obsidian right now") shows while the row's last hello is
-under 11 minutes old (two hellos missed) and it hasn't said away since. Quitting, logging out and
-going Invisible say away (`POST /v1/away`), so the dot goes within seconds rather than 11 minutes.
-A crash or a lost connection can't say it, so then the 11 minutes apply. The app also checks
-Discord's own presence for that person and shows no dot while Discord shows them offline or
-Invisible, or online only in Discord's other apps (the app connects as a web session).
+under 61 minutes old (two hellos missed) and it hasn't said away since. Quitting, logging out and
+going Invisible say away (`POST /v1/away`), so the dot goes when the row is next looked up rather
+than after 61 minutes. A crash or a lost connection can't say it, so then the 61 minutes apply. The
+app also checks Discord's own presence for that person and shows no dot while Discord shows them
+offline or Invisible, or online only in Discord's other apps (the app connects as a web session).
 
 
 Nothing else is stored: no names, tokens, IP addresses or messages. The secret is a random value
@@ -76,7 +76,9 @@ project create rustcord-registry --production-branch main --force` and `npx wran
   use Discord Obsidian and when they were last seen. That is what the badge shows anyway; Settings
   says so next to "Show that I use Discord Obsidian", which turns it off.
 - **No rate limiting of its own.** Add a Cloudflare rate-limiting rule on `/v1/*` if it's abused.
-- **Free-plan size.** The free plan allows 100,000 requests and 100,000 D1 row writes a day; a user
-  open all day sends 288 hellos plus a lookup now and then for the profiles they open, so roughly
-  300 all-day users before it needs the paid plan or a longer hello interval (`HELLO_EVERY` in
-  `registry.rs`). Past a day's limit nothing is charged: badges stop showing until it resets.
+- **Free-plan size.** Every hello and lookup is a request, and Cloudflare's free plan allows
+  100,000 a day for the whole account; D1's allows 100,000 row writes. Past a day's limit nothing
+  is charged: badges stop updating until 00:00 UTC. Each answer tells the app how often to say
+  hello (`HELLO_EVERY` in `registry.mjs`, 30 minutes): a user open all day sends 48 hellos, so
+  roughly 1,500 all-day users fit, less their lookups. Raise it and redeploy to shed load without
+  a new version; Discord Obsidian 0.6.19 ignores it and says hello every 5 minutes.

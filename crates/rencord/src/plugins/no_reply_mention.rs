@@ -1,7 +1,7 @@
 //! Port of Vencord's NoReplyMention: replies start with the reply bar's "@"
 //! off, so they don't ping the author unless you turn it back on.
 
-use crate::{Cx, Plugin, PluginMeta, SettingDef};
+use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
 use discord::model::Id;
 
 pub struct NoReplyMention;
@@ -15,6 +15,7 @@ impl Plugin for NoReplyMention {
             authors: &["RustCord", "DevModee"],
             vencord_equivalent: Some("NoReplyMention"),
             default_enabled: false,
+            category: Category::Chat,
         }
     }
 

@@ -232,6 +232,107 @@ pub enum OverlayNames {
     Never,
 }
 
+/// The Game Overlay's widgets (Discord's overlay widget types RustCord has).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayWidgetKind {
+    Voice,
+    QuickActions,
+    Notifications,
+    Chat,
+}
+
+impl OverlayWidgetKind {
+    pub const ALL: [Self; 4] = [Self::Voice, Self::QuickActions, Self::Notifications, Self::Chat];
+}
+
+/// A Game Overlay widget: turned on or off, shown in game or not, and where
+/// it is: a distance in points from the screen's nearest edges, like the
+/// anchors Discord keeps.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OverlayWidget {
+    /// Turned on in the overlay's Widgets panel.
+    pub on: bool,
+    /// "Show window in game": on screen while the overlay is locked.
+    pub pinned: bool,
+    /// Quick Actions' "Make clickable in game".
+    pub clickable: bool,
+    /// From the left edge, or the right one when `right`.
+    pub x: f32,
+    /// From the top edge, or the bottom one when `bottom`.
+    pub y: f32,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl Default for OverlayWidget {
+    fn default() -> Self {
+        Self { on: true, pinned: false, clickable: false, x: 24.0, y: 24.0, right: false, bottom: false }
+    }
+}
+
+/// Where the overlay's widgets are (Discord's default layout until moved).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OverlayLayout {
+    pub voice: OverlayWidget,
+    pub quick_actions: OverlayWidget,
+    pub notifications: OverlayWidget,
+    pub chat: OverlayWidget,
+}
+
+impl Default for OverlayLayout {
+    fn default() -> Self {
+        let w = OverlayWidget::default();
+        Self {
+            voice: OverlayWidget { pinned: true, ..w },
+            quick_actions: OverlayWidget { right: true, bottom: true, ..w },
+            notifications: OverlayWidget { pinned: true, right: true, y: 120.0, ..w },
+            chat: OverlayWidget { bottom: true, ..w },
+        }
+    }
+}
+
+impl OverlayLayout {
+    pub fn get(&self, kind: OverlayWidgetKind) -> &OverlayWidget {
+        match kind {
+            OverlayWidgetKind::Voice => &self.voice,
+            OverlayWidgetKind::QuickActions => &self.quick_actions,
+            OverlayWidgetKind::Notifications => &self.notifications,
+            OverlayWidgetKind::Chat => &self.chat,
+        }
+    }
+
+    pub fn get_mut(&mut self, kind: OverlayWidgetKind) -> &mut OverlayWidget {
+        match kind {
+            OverlayWidgetKind::Voice => &mut self.voice,
+            OverlayWidgetKind::QuickActions => &mut self.quick_actions,
+            OverlayWidgetKind::Notifications => &mut self.notifications,
+            OverlayWidgetKind::Chat => &mut self.chat,
+        }
+    }
+
+    /// "Reset Default Layout": every widget back where it starts, the ones
+    /// turned off staying off.
+    pub fn reset_places(&mut self) {
+        let fresh = Self::default();
+        for kind in OverlayWidgetKind::ALL {
+            let on = self.get(kind).on;
+            *self.get_mut(kind) = OverlayWidget { on, ..*fresh.get(kind) };
+        }
+    }
+}
+
+/// A game the Game Overlay is turned off for ("Overlay: Off").
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct OverlayGame {
+    /// Its program's file name, lower case ("mygame.exe").
+    pub exe: String,
+    /// What it's called: its window's title, or its name in Registered Games.
+    pub name: String,
+}
+
 /// Voice & Video choices, saved in `<config>/voice.json` (per device, like Discord's).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -322,22 +423,37 @@ pub struct VoicePrefs {
     pub stream_height: u32,
     pub stream_fps: u32,
     pub stream_audio: bool,
-    /// Game Overlay (Windows, `overlay.rs`): your call shown over games.
-    /// Off until it is turned on.
+    /// Game Overlay (`overlay/`): Discord's in-game overlay, shown over
+    /// games. On for new Windows installs, as in Discord's desktop app (off
+    /// elsewhere, where it's new: Discord has none there); the switch of the
+    /// voice widget it replaces (saved under the same name) carries over, so
+    /// whoever had that one off keeps the overlay off.
     pub game_overlay: bool,
     /// Only while a game is in front, not over the desktop or other apps.
     pub overlay_only_in_games: bool,
-    /// "Display Users: Only while speaking".
+    /// Voice Widget "Display Users: Only While Speaking".
     pub overlay_only_speaking: bool,
     pub overlay_names: OverlayNames,
-    /// "Avatar Size: Large Avatars" (32 px instead of 24).
+    /// Voice Widget "Avatar Size: Large" (32 px instead of 24).
     pub overlay_large_avatars: bool,
-    /// "Toggle overlay lock": a Windows virtual-key code and its modifiers
+    /// Voice Widget "Max Users Displayed" (0: Off); 8 like Discord's.
+    pub overlay_max_users: u32,
+    /// "Toggle Overlay Lock": a Windows virtual-key code and its modifiers
     /// (`overlay::MOD_*`). Shift + ` by default, like Discord's.
     pub overlay_lock_key: u32,
     pub overlay_lock_mods: u32,
-    /// Where the overlay was put (screen pixels); `None`: the top left of the main screen.
-    pub overlay_pos: Option<(i32, i32)>,
+    /// "Enable overlay clickable regions": widgets made clickable in game
+    /// (and notifications) take clicks while the overlay is locked.
+    pub overlay_clickable: bool,
+    /// Overlay notifications: "Messages" (a notice for each text message
+    /// notification) and "Welcome" (a notice when the overlay opens).
+    pub overlay_notify_messages: bool,
+    pub overlay_notify_welcome: bool,
+    /// The overlay's widgets and where they are.
+    pub overlay_widgets: OverlayLayout,
+    /// Games the overlay is turned off for (Settings > Game Overlay > Games,
+    /// or Registered Games' "Overlay: Off").
+    pub overlay_off_games: Vec<OverlayGame>,
 }
 
 impl Default for VoicePrefs {
@@ -391,20 +507,39 @@ impl Default for VoicePrefs {
             stream_height: 1080,
             stream_fps: 60,
             stream_audio: true,
-            game_overlay: false,
+            game_overlay: cfg!(windows),
             overlay_only_in_games: true,
             overlay_only_speaking: false,
             overlay_names: OverlayNames::Always,
-            overlay_large_avatars: false,
+            overlay_large_avatars: true,
+            overlay_max_users: 8,
             // Shift + ` (VK_OEM_3 with MOD_SHIFT).
             overlay_lock_key: 0xc0,
             overlay_lock_mods: 4,
-            overlay_pos: None,
+            overlay_clickable: true,
+            overlay_notify_messages: true,
+            overlay_notify_welcome: true,
+            overlay_widgets: OverlayLayout::default(),
+            overlay_off_games: Vec::new(),
         }
     }
 }
 
 impl VoicePrefs {
+    /// Whether the Game Overlay shows over a game (its program's file name).
+    pub fn overlay_on_for(&self, exe: &str) -> bool {
+        !self.overlay_off_games.iter().any(|g| g.exe == exe)
+    }
+
+    /// A game's "Overlay: On / Off" button.
+    pub fn toggle_overlay_for(&mut self, exe: &str, name: &str) {
+        if self.overlay_on_for(exe) {
+            self.overlay_off_games.push(OverlayGame { exe: exe.to_string(), name: name.to_string() });
+        } else {
+            self.overlay_off_games.retain(|g| g.exe != exe);
+        }
+    }
+
     /// "Reset Voice Settings": everything back to default but your choices about
     /// particular people and sounds.
     pub fn reset(&mut self) {
@@ -427,6 +562,20 @@ impl VoicePrefs {
         self.toggle_screen_share_mods = old.toggle_screen_share_mods;
         self.toggle_streamer_mode_key = old.toggle_streamer_mode_key;
         self.toggle_streamer_mode_mods = old.toggle_streamer_mode_mods;
+        // (The Game Overlay has a settings page of its own.)
+        self.game_overlay = old.game_overlay;
+        self.overlay_only_in_games = old.overlay_only_in_games;
+        self.overlay_only_speaking = old.overlay_only_speaking;
+        self.overlay_names = old.overlay_names;
+        self.overlay_large_avatars = old.overlay_large_avatars;
+        self.overlay_max_users = old.overlay_max_users;
+        self.overlay_lock_key = old.overlay_lock_key;
+        self.overlay_lock_mods = old.overlay_lock_mods;
+        self.overlay_clickable = old.overlay_clickable;
+        self.overlay_notify_messages = old.overlay_notify_messages;
+        self.overlay_notify_welcome = old.overlay_notify_welcome;
+        self.overlay_widgets = old.overlay_widgets;
+        self.overlay_off_games = old.overlay_off_games;
     }
 
     /// A toggle keybind as (key, modifiers), `None` while not set.

@@ -2527,7 +2527,11 @@ impl RustCord {
                             if self.is_speaking(uid) {
                                 ui.painter().circle_stroke(av.center(), av.width() / 2.0 + 1.0, Stroke::new(2.0_f32, Color32::from_rgb(0x23, 0xa5, 0x5a)));
                             }
-                            let flags = self.store.voice_flags_in(*id, uid);
+                            let mut flags = self.store.voice_flags_in(*id, uid);
+                            if Some(uid) == self.store.me_id() && self.voice.as_ref().is_some_and(|v| v.channel == *id) {
+                                flags.muted = self.self_mute || self.self_deaf || flags.server_mute;
+                                flags.deafened = self.self_deaf || flags.server_deaf;
+                            }
                             // Marks on the right, right-most first.
                             let mut right = row.right() - 6.0;
                             let mut marks: Vec<(&str, Color32)> = Vec::new();

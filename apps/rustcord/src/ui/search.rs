@@ -254,6 +254,14 @@ pub struct SearchSuggest {
     pub run: bool,
 }
 
+/// Adds a filter's value once: Discord refuses a search that names one
+/// twice (400, "The set already contains this value"), as `from:a from:a` did.
+fn once<T: PartialEq>(values: &mut Vec<T>, value: T) {
+    if !values.contains(&value) {
+        values.push(value);
+    }
+}
+
 /// The list: 356 px wide, its right edge 4 px inside the box's and its top
 /// 8 px under it; 44 px filter rows 4 px apart, 12 px / 8 px padding.
 const LIST_W: f32 = 356.0;
@@ -279,23 +287,23 @@ impl RustCord {
                 Filter::From | Filter::Mentions => {
                     let id = self.search_user(ch, &v).ok_or_else(|| crate::i18n::trf("Couldn't find anyone called \"{name}\".", &[("name", &v)]))?;
                     if filter == Filter::From {
-                        q.author_id.push(id);
+                        once(&mut q.author_id, id);
                     } else {
-                        q.mentions.push(id);
+                        once(&mut q.mentions, id);
                     }
                 }
                 Filter::In if self.cross_dm_search(ch) => {
                     let id = self.dm_pool().into_iter().find(|(_, n)| same(n, &v)).map(|(id, _)| id);
-                    q.channel_id.push(id.ok_or_else(|| crate::i18n::trf("Couldn't find a DM called \"{name}\".", &[("name", &v)]))?);
+                    once(&mut q.channel_id, id.ok_or_else(|| crate::i18n::trf("Couldn't find a DM called \"{name}\".", &[("name", &v)]))?);
                 }
                 Filter::In => {
                     let name = v.trim_start_matches('#');
                     let id = self.channel_pool(ch).into_iter().find(|c| c.name.as_deref().is_some_and(|n| same(n, name))).map(|c| c.id);
-                    q.channel_id.push(id.ok_or_else(|| crate::i18n::trf("Couldn't find a channel called \"{name}\".", &[("name", &name)]))?);
+                    once(&mut q.channel_id, id.ok_or_else(|| crate::i18n::trf("Couldn't find a channel called \"{name}\".", &[("name", &name)]))?);
                 }
                 Filter::Has => {
                     let api = HAS.iter().find(|(typed, _)| same(typed, &v)).map(|(_, api)| api.to_string());
-                    q.has.push(api.ok_or_else(|| format!("has: can be {}.", HAS.map(|(t, _)| t).join(", ")))?);
+                    once(&mut q.has, api.ok_or_else(|| format!("has: can be {}.", HAS.map(|(t, _)| t).join(", ")))?);
                 }
                 Filter::Before | Filter::During | Filter::After => {
                     let today = chrono::Local::now().date_naive().format("%Y-%m-%d");
@@ -324,7 +332,7 @@ impl RustCord {
                 }
                 Filter::AuthorType => {
                     let kind = AUTHOR_TYPES.iter().find(|t| same(t, &v)).ok_or_else(|| "authorType: is user, bot or webhook.".to_string())?;
-                    q.author_type.push(kind.to_string());
+                    once(&mut q.author_type, kind.to_string());
                 }
             }
         }
@@ -762,6 +770,18 @@ mod tests {
         assert_eq!(h, ["c", "b", "a", "cat", "dog"]);
         remember_search(&mut h, "   ");
         assert_eq!(h.len(), 5);
+    }
+
+    /// `from:a from:a` asks for a once: Discord refuses a set with a repeat.
+    #[test]
+    fn a_filter_value_is_sent_once() {
+        let mut ids = Vec::new();
+        for id in [Id(1), Id(2), Id(1)] {
+            once(&mut ids, id);
+        }
+        assert_eq!(ids, [Id(1), Id(2)]);
+        let q = SearchQuery { author_id: ids, ..Default::default() };
+        assert!(q.to_query_string().starts_with("author_id=1&author_id=2&"));
     }
 
     #[test]

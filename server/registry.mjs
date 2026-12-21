@@ -8,11 +8,15 @@
 //   POST /v1/lookup  {"keys": ["<64 hex>", …]}                   are these RustCord users? (50 at most)
 //
 // Requests are sent with content-type: application/json (anything else gets
-// 415). Every answer is {"now": <unix s>, "users": {"<key>": [joined, seen]}} with
-// only the keys that were asked about (hello: your own), and a third entry, 1,
-// for a row whose owner said it's away (no longer on it, until its next hello).
-// There is no way to list the rows: you can only ask about a user whose ID you
-// already have.
+// 415). Every answer is {"now": <unix s>, "every": <s>, "users": {"<key>":
+// [joined, seen]}} with only the keys that were asked about (hello: your own),
+// and a third entry, 1, for a row whose owner said it's away (no longer on it,
+// until its next hello). There is no way to list the rows: you can only ask
+// about a user whose ID you already have.
+//
+// `every` is how often the app should say hello, and how long it keeps a
+// lookup's answer: the service's way to ask for fewer requests without a new
+// version. Discord Obsidian 0.6.19 ignores it and says hello every 5 minutes.
 //
 // A key is the SHA-256 of "rustcord-user:<Discord user ID>", made by the
 // client: the service never sees an ID. The join date is this service's own
@@ -29,6 +33,13 @@
 
 const KEY = /^[0-9a-f]{64}$/;
 export const MAX_LOOKUP = 50;
+/**
+ * Seconds between a RustCord's hellos (`every` in each answer). Every hello
+ * and lookup is a Functions request, and the free plan allows 100,000 a day
+ * for the whole Cloudflare account: at 30 minutes an app open all day sends
+ * 48 hellos.
+ */
+export const HELLO_EVERY = 1800;
 /** A row nobody has said hello for in this long may be claimed by another secret. */
 export const CLAIMABLE_AFTER = 30 * 86_400;
 /** What `afterHello` and `afterBye` answer when the row is someone else's. */
@@ -139,7 +150,7 @@ export async function handle(request, store, now = Math.floor(Date.now() / 1000)
     if (!Array.isArray(keys) || keys.length > MAX_LOOKUP || !keys.every((k) => typeof k === "string" && KEY.test(k))) {
       return json({ error: "bad keys" }, 400);
     }
-    return json({ now, users: keys.length ? await store.lookup([...new Set(keys)]) : {} });
+    return json({ now, every: HELLO_EVERY, users: keys.length ? await store.lookup([...new Set(keys)]) : {} });
   }
   const key = body?.key;
   if (typeof key !== "string" || !KEY.test(key)) return json({ error: "bad key" }, 400);
@@ -150,7 +161,9 @@ export async function handle(request, store, now = Math.floor(Date.now() / 1000)
   const next = pathname === "/v1/hello" ? afterHello(row, owner, now) : pathname === "/v1/away" ? afterAway(row, owner) : afterBye(row, owner);
   if (next === FORBIDDEN) return json({ error: "this row belongs to another RustCord" }, 403);
   if (next) await store.put(key, next);
-  return json({ now, users: await store.lookup([key]) });
+  // No change (a bye for a row that isn't there or is hidden) answers like a
+  // lookup would: nothing.
+  return json({ now, every: HELLO_EVERY, users: next && !next.hidden ? { [key]: answerOf(next) } : {} });
 }
 
 /** Rows in memory (the local server and the tests). */

@@ -1,13 +1,14 @@
 //! Keys read system-wide (also while Discord Obsidian isn't the focused window):
-//! Push-to-Talk's shortcut, and the Toggle Mute / Toggle Deafen / Toggle
-//! Screen Share / Toggle Streamer Mode keybinds.
+//! Push-to-Talk's shortcut, the Toggle Mute / Toggle Deafen / Toggle
+//! Screen Share / Toggle Streamer Mode keybinds, and the game overlay's
+//! Toggle Overlay Lock while the overlay is over a game.
 //! Windows only; elsewhere nothing is ever pressed.
 //!
 //! One small thread looks at the keys (GetAsyncKeyState, which only reads
 //! them: every app still gets them, as with Discord's keybinds). While Push
 //! to Talk is on it looks every 8 ms and tells the voice engine whether to
-//! send; with only a toggle keybind set, every 20 ms. With neither, it is
-//! parked until one is set.
+//! send; with only shortcuts to watch, every 20 ms. With nothing to watch,
+//! it is parked until something is set.
 
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -47,6 +48,11 @@ impl Toggle {
 /// The toggle keybinds, in [`Toggle::ALL`]'s order: the virtual key with the
 /// modifier bits (`overlay::MOD_*`) shifted above it; 0 = not set.
 static TOGGLE_KEYS: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+/// The game overlay's lock shortcut, packed like the toggles; set only while
+/// the overlay is over a game (`overlay/win.rs`).
+static OVERLAY_LOCK_KEY: AtomicU32 = AtomicU32::new(0);
+/// The overlay's lock shortcut among a look's hits, past the [`Toggle::bit`]s.
+const OVERLAY_LOCK: u8 = 1 << Toggle::ALL.len();
 /// Toggle keybinds pressed since Discord Obsidian's frame last looked ([`Toggle::bit`]s).
 static PRESSED: AtomicU8 = AtomicU8::new(0);
 /// Push to Talk went on (`true`) or off since Discord Obsidian's frame last looked,
@@ -107,7 +113,6 @@ fn push_edge(on: bool) {
 /// not set. Cheap when nothing changed (it's called with every settings change).
 #[cfg(windows)]
 pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
-    let pack = |combo: Option<(u32, u32)>| combo.map_or(0, |(key, mods)| (key & 0xffff) | mods << 16);
     let mut changed = false;
     for (slot, combo) in TOGGLE_KEYS.iter().zip(keys) {
         changed |= slot.swap(pack(combo), Ordering::AcqRel) != pack(combo);
@@ -120,13 +125,34 @@ pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
 #[cfg(not(windows))]
 pub fn set_toggle_keys(_: [Option<(u32, u32)>; 4]) {}
 
-/// The toggle keybinds as (which, (key, modifiers)) while set.
-fn toggle_keys() -> [(Toggle, Option<(u32, u32)>); 4] {
-    let unpack = |which: Toggle| {
-        let v = TOGGLE_KEYS[which.index()].load(Ordering::Acquire);
+/// The game overlay's Toggle Overlay Lock, as (virtual key, `overlay::MOD_*`
+/// bits), while the overlay is over a game; `None` stops watching it. A
+/// press goes straight to the overlay's thread.
+#[cfg(windows)]
+pub fn set_overlay_lock_key(combo: Option<(u32, u32)>) {
+    if OVERLAY_LOCK_KEY.swap(pack(combo), Ordering::AcqRel) != pack(combo) && combo.is_some() {
+        wake_watcher();
+    }
+}
+
+/// (Elsewhere the overlay takes its shortcut from the game itself.)
+#[cfg(not(windows))]
+pub fn set_overlay_lock_key(_: Option<(u32, u32)>) {}
+
+#[cfg(windows)]
+fn pack(combo: Option<(u32, u32)>) -> u32 {
+    combo.map_or(0, |(key, mods)| (key & 0xffff) | mods << 16)
+}
+
+/// The shortcuts watched, as (hit bit, (key, modifiers)) while set: the
+/// toggle keybinds in [`Toggle::ALL`]'s order, then the overlay's lock.
+fn watched_keys() -> [(u8, Option<(u32, u32)>); 5] {
+    let unpack = |slot: &AtomicU32| {
+        let v = slot.load(Ordering::Acquire);
         (v != 0).then_some((v & 0xffff, v >> 16))
     };
-    Toggle::ALL.map(|which| (which, unpack(which)))
+    let [mute, deafen, share, streamer] = Toggle::ALL.map(|which| (which.bit(), unpack(&TOGGLE_KEYS[which.index()])));
+    [mute, deafen, share, streamer, (OVERLAY_LOCK, unpack(&OVERLAY_LOCK_KEY))]
 }
 
 /// The modifiers held right now, as `overlay::MOD_*` bits (Alt, Ctrl, Shift).
@@ -297,19 +323,19 @@ fn wake_watcher() {
 fn watch() {
     let mut released_at: Option<Instant> = None;
     let mut sending = false;
-    // Toggle keys that were down at the last look ([`Toggle::bit`]s), and
+    // Shortcut keys that were down at the last look (their hit bits), and
     // the shortcuts they were looked at with.
     let mut down = 0u8;
-    let mut seen = [None; 4];
+    let mut seen = [None; 5];
     loop {
         let ptt = PTT_KEY.load(Ordering::Acquire);
-        let toggles = toggle_keys();
+        let keys = watched_keys();
         // A shortcut just set (or changed) counts only once its key has been
         // let go: recording it ends while the key is still held.
-        for (which, combo) in toggles {
-            if seen[which.index()] != combo {
-                seen[which.index()] = combo;
-                down |= which.bit();
+        for (slot, (bit, combo)) in seen.iter_mut().zip(keys) {
+            if *slot != combo {
+                *slot = combo;
+                down |= bit;
             }
         }
         if ptt == 0 && sending {
@@ -317,10 +343,10 @@ fn watch() {
             sending = false;
             push_edge(false);
         }
-        if ptt == 0 && toggles.iter().all(|(_, combo)| combo.is_none()) {
+        if ptt == 0 && keys.iter().all(|(_, combo)| combo.is_none()) {
             (released_at, down) = (None, 0);
-            // (Unparked by set_push_to_talk / set_toggle_keys; a wake-up with
-            // nothing set just parks again.)
+            // (Unparked by set_push_to_talk / set_toggle_keys /
+            // set_overlay_lock_key; a wake-up with nothing set parks again.)
             std::thread::park();
             continue;
         }
@@ -343,34 +369,39 @@ fn watch() {
                 }
             }
         }
-        let hit = toggle_hits(&toggles, &mut down, pressed, held_modifiers);
-        if hit != 0 {
-            PRESSED.fetch_or(hit, Ordering::AcqRel);
+        let hit = toggle_hits(&keys, &mut down, pressed, held_modifiers);
+        let toggles = hit & !OVERLAY_LOCK;
+        if toggles != 0 {
+            PRESSED.fetch_or(toggles, Ordering::AcqRel);
             if let Some(ctx) = CTX.get() {
                 ctx.request_repaint();
             }
+        }
+        #[cfg(windows)]
+        if hit & OVERLAY_LOCK != 0 {
+            crate::overlay::lock_key_pressed();
         }
         std::thread::sleep(if ptt != 0 { PTT_POLL } else { TOGGLE_POLL });
     }
 }
 
-/// One look at the toggle keybinds: the ones ([`Toggle::bit`]s) whose key
-/// went down since the last look while exactly their modifiers are held (a
+/// One look at the watched shortcuts: the ones (their bits) whose key went
+/// down since the last look while exactly their modifiers are held (a
 /// mouse button set on its own counts with any: Shift held to run in a
 /// game mustn't stop it). `down` keeps which of their keys are down between
 /// looks.
-fn toggle_hits(toggles: &[(Toggle, Option<(u32, u32)>)], down: &mut u8, key_down: impl Fn(u32) -> bool, modifiers: impl Fn() -> u32) -> u8 {
+fn toggle_hits(keys: &[(u8, Option<(u32, u32)>)], down: &mut u8, key_down: impl Fn(u32) -> bool, modifiers: impl Fn() -> u32) -> u8 {
     let mut hit = 0;
-    for &(which, combo) in toggles {
+    for &(bit, combo) in keys {
         match combo {
             Some((key, mods)) if key_down(key) => {
                 let held = |m: u32| m == mods || (mods == 0 && is_mouse_button(key));
-                if *down & which.bit() == 0 && held(modifiers()) {
-                    hit |= which.bit();
+                if *down & bit == 0 && held(modifiers()) {
+                    hit |= bit;
                 }
-                *down |= which.bit();
+                *down |= bit;
             }
-            _ => *down &= !which.bit(),
+            _ => *down &= !bit,
         }
     }
     hit
@@ -383,7 +414,7 @@ mod tests {
     #[test]
     fn a_toggle_counts_once_per_press_and_only_with_its_modifiers() {
         // Toggle Mute on Shift+M (0x4d), Toggle Deafen not set.
-        let keys = [(Toggle::Mute, Some((0x4d, 4))), (Toggle::Deafen, None)];
+        let keys = [(Toggle::Mute.bit(), Some((0x4d, 4))), (Toggle::Deafen.bit(), None)];
         let mut down = 0;
         let look = |down: &mut u8, m: bool, mods: u32| toggle_hits(&keys, down, |vk| m && vk == 0x4d, || mods);
         assert_eq!(look(&mut down, true, 4), Toggle::Mute.bit());
@@ -403,7 +434,7 @@ mod tests {
     #[test]
     fn a_mouse_button_on_its_own_toggles_with_any_modifier_held() {
         // Toggle Mute on Mouse 4, Toggle Deafen on Ctrl + Mouse 5.
-        let keys = [(Toggle::Mute, Some((5, 0))), (Toggle::Deafen, Some((6, 2)))];
+        let keys = [(Toggle::Mute.bit(), Some((5, 0))), (Toggle::Deafen.bit(), Some((6, 2)))];
         let mut down = 0;
         let look = |down: &mut u8, button: u32, mods: u32| toggle_hits(&keys, down, |vk| vk == button, || mods);
         assert_eq!(look(&mut down, 5, 0), Toggle::Mute.bit());
@@ -416,5 +447,17 @@ mod tests {
         assert_eq!(look(&mut down, 0, 0), 0);
         assert_eq!(look(&mut down, 6, 2), Toggle::Deafen.bit());
         assert!(is_mouse_button(5) && is_mouse_button(MIDDLE_BUTTON) && !is_mouse_button(0x4d));
+    }
+
+    #[test]
+    fn the_overlay_lock_is_watched_beside_the_toggles() {
+        // Toggle Overlay Lock on Shift + ` while the overlay is over a game.
+        let keys = [(Toggle::Mute.bit(), None), (Toggle::StreamerMode.bit(), None), (OVERLAY_LOCK, Some((0xc0, 4)))];
+        assert!(Toggle::ALL.iter().all(|t| t.bit() & OVERLAY_LOCK == 0));
+        let mut down = 0;
+        assert_eq!(toggle_hits(&keys, &mut down, |vk| vk == 0xc0, || 4), OVERLAY_LOCK);
+        assert_eq!(toggle_hits(&keys, &mut down, |_| false, || 0), 0);
+        // ` alone is typing.
+        assert_eq!(toggle_hits(&keys, &mut down, |vk| vk == 0xc0, || 0), 0);
     }
 }

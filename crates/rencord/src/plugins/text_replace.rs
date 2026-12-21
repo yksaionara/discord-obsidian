@@ -1,7 +1,7 @@
 //! Port of Vencord's TextReplace: rewrites matching text in outgoing messages
 //! (and optionally edits) using `find => replace` rules.
 
-use crate::{Cx, Plugin, PluginMeta, SettingDef};
+use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
 use discord::model::{Id, OutgoingMessage};
 
 pub struct TextReplace;
@@ -51,6 +51,7 @@ impl Plugin for TextReplace {
             authors: &["RustCord", "DevModee"],
             vencord_equivalent: Some("TextReplace"),
             default_enabled: false,
+            category: Category::Chat,
         }
     }
 

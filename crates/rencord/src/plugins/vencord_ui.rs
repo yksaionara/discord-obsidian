@@ -2,7 +2,7 @@
 //! for the pattern): RustCord looks each up by its `*_ID`; the switch, the
 //! settings and the small rules live here.
 
-use crate::{Plugin, PluginMeta, PluginSettings, SettingDef};
+use crate::{Category, Plugin, PluginMeta, PluginSettings, SettingDef};
 
 pub const CHARACTER_COUNTER_ID: &str = "CharacterCounter";
 pub const COPY_FILE_CONTENTS_ID: &str = "CopyFileContents";
@@ -13,15 +13,15 @@ pub const REPLY_TIMESTAMP_ID: &str = "ReplyTimestamp";
 pub const SERVER_LIST_INDICATORS_ID: &str = "ServerListIndicators";
 pub const SHOW_TIMEOUT_DURATION_ID: &str = "ShowTimeoutDuration";
 
-fn meta(id: &'static str, description: &'static str) -> PluginMeta {
-    PluginMeta { id, name: id, description, authors: &["RustCord", "EpicSkydex"], vencord_equivalent: Some(id), default_enabled: false }
+fn meta(id: &'static str, category: Category, description: &'static str) -> PluginMeta {
+    PluginMeta { id, name: id, description, authors: &["RustCord", "EpicSkydex"], vencord_equivalent: Some(id), default_enabled: false, category }
 }
 
 pub struct CharacterCounter;
 
 impl Plugin for CharacterCounter {
     fn meta(&self) -> PluginMeta {
-        meta(CHARACTER_COUNTER_ID, "Shows how many characters your message has, and how many Discord allows, above the message box.")
+        meta(CHARACTER_COUNTER_ID, Category::Chat, "Shows how many characters your message has, and how many Discord allows, above the message box.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -51,7 +51,7 @@ pub struct CopyFileContents;
 
 impl Plugin for CopyFileContents {
     fn meta(&self) -> PluginMeta {
-        meta(COPY_FILE_CONTENTS_ID, "Adds a button to text file previews that copies the file's contents (the first 50 KB of a bigger file).")
+        meta(COPY_FILE_CONTENTS_ID, Category::Utility, "Adds a button to text file previews that copies the file's contents (the first 50 KB of a bigger file).")
     }
 }
 
@@ -59,7 +59,7 @@ pub struct FriendsSince;
 
 impl Plugin for FriendsSince {
     fn meta(&self) -> PluginMeta {
-        meta(FRIENDS_SINCE_ID, "Shows when you became friends in a friend's small profile and beside their DM, not only in the full profile.")
+        meta(FRIENDS_SINCE_ID, Category::FriendsAndProfiles, "Shows when you became friends in a friend's small profile and beside their DM, not only in the full profile.")
     }
 }
 
@@ -67,7 +67,7 @@ pub struct ImageFilename;
 
 impl Plugin for ImageFilename {
     fn meta(&self) -> PluginMeta {
-        meta(IMAGE_FILENAME_ID, "Shows a picture's file name when you hover over it.")
+        meta(IMAGE_FILENAME_ID, Category::Media, "Shows a picture's file name when you hover over it.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -79,7 +79,7 @@ pub struct RelationshipNotifier;
 
 impl Plugin for RelationshipNotifier {
     fn meta(&self) -> PluginMeta {
-        meta(RELATIONSHIP_NOTIFIER_ID, "Tells you when a friend, a group or a server is gone from your account.")
+        meta(RELATIONSHIP_NOTIFIER_ID, Category::FriendsAndProfiles, "Tells you when a friend, a group or a server is gone from your account.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -97,7 +97,7 @@ pub struct ReplyTimestamp;
 
 impl Plugin for ReplyTimestamp {
     fn meta(&self) -> PluginMeta {
-        meta(REPLY_TIMESTAMP_ID, "Shows when the message someone replied to was sent, in the line above the reply.")
+        meta(REPLY_TIMESTAMP_ID, Category::Chat, "Shows when the message someone replied to was sent, in the line above the reply.")
     }
 }
 
@@ -105,7 +105,7 @@ pub struct ServerListIndicators;
 
 impl Plugin for ServerListIndicators {
     fn meta(&self) -> PluginMeta {
-        meta(SERVER_LIST_INDICATORS_ID, "Shows how many friends are online, or how many servers you are in, under Home in the server list.")
+        meta(SERVER_LIST_INDICATORS_ID, Category::Appearance, "Shows how many friends are online, or how many servers you are in, under Home in the server list.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -132,7 +132,7 @@ pub struct ShowTimeoutDuration;
 
 impl Plugin for ShowTimeoutDuration {
     fn meta(&self) -> PluginMeta {
-        meta(SHOW_TIMEOUT_DURATION_ID, "Marks people in a timeout in chat, with how long it still lasts.")
+        meta(SHOW_TIMEOUT_DURATION_ID, Category::ServersAndChannels, "Marks people in a timeout in chat, with how long it still lasts.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {

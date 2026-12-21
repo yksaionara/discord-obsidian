@@ -65,6 +65,7 @@ pub enum SettingsTab {
     Language,
     ActivityPrivacy,
     RegisteredGames,
+    GameOverlay,
     Connections,
     Developer,
     ProcessViewer,
@@ -91,6 +92,33 @@ pub struct EditState {
 
 /// Stand-in "server" ID for the Favourites server (no real guild has it).
 pub const FAVORITES: Id = Id(1);
+
+fn ready_place(
+    store: &Store,
+    saved: &mut Option<(Option<Id>, Option<Id>)>,
+    current: (Option<Id>, Option<Id>),
+    cached: bool,
+) -> (Option<Id>, Option<Id>) {
+    let (guild, channel) = saved.unwrap_or(current);
+    let valid = channel.is_some_and(|c| {
+        store.can_open_unasked(c)
+            && (guild == Some(FAVORITES)
+                || (guild.is_none_or(|g| store.guilds.contains_key(&g)) && store.channels[&c].guild_id == guild))
+    });
+    // A channel missing from the cache may still arrive in the live READY.
+    if valid || !cached {
+        *saved = None;
+    }
+    if valid {
+        (guild, channel)
+    } else if !cached && guild.is_some_and(|g| g == FAVORITES || store.guilds.contains_key(&g)) {
+        // The channel is gone but its server isn't: that server (its last or
+        // first channel), as before.
+        (guild, None)
+    } else {
+        (None, None)
+    }
+}
 
 /// Passed to the RustCord a restart starts: it replaces the one running
 /// (which is quitting) rather than asking it to show its window.
@@ -756,9 +784,14 @@ pub struct RustCord {
     pub profiles: HashMap<(Id, Option<Id>), Result<discord::model::UserProfile, String>>,
     /// [`Self::profiles`] in the order they came, for [`PROFILES_KEPT`].
     profile_order: std::collections::VecDeque<(Id, Option<Id>)>,
-    /// What the RustCord registry said about people (the RustCord badge):
-    /// their row for RustCord users, its clock then, and when.
-    pub registry: HashMap<Id, (Option<crate::registry::Row>, u64, Instant)>,
+    /// What the RustCord registry said about people (the RustCord badge),
+    /// kept on disk between runs (`registry::Known`).
+    pub registry: HashMap<Id, crate::registry::Known>,
+    /// Since when [`Self::registry`] has answers not yet on disk.
+    registry_unsaved: Option<Instant>,
+    /// Seconds between hellos the registry last asked for: also how long a
+    /// RustCord user's answer is kept, and (doubled) how long they count as online.
+    pub registry_every: u64,
     /// Users whose badge was wanted while drawing, and when each was last asked about.
     pub registry_wanted: std::cell::RefCell<Vec<Id>>,
     pub registry_asked: HashMap<Id, Instant>,
@@ -784,9 +817,8 @@ pub struct RustCord {
     pub remove_friend: Option<(Id, String)>,
     /// "Invite to Server" picked there: (channel the invite is for, who gets it).
     pub profile_invites: Vec<(Id, Id)>,
-    /// The in-game voice overlay (Voice & Video > Game Overlay); nothing
-    /// runs while it is off or RustCord isn't in a call.
-    #[cfg(windows)]
+    /// The in-game overlay (User Settings > Game Overlay); nothing runs
+    /// while it is off or no game is in front.
     pub overlay: crate::overlay::Overlay,
     /// Which heavy things are open, to hand back what each took once it
     /// closes (see `decompress`).
@@ -1107,6 +1139,8 @@ impl RustCord {
             spotify_fresh: false,
             soundcloud_sent: None,
             registry: HashMap::new(),
+            registry_unsaved: None,
+            registry_every: crate::registry::DEFAULT_EVERY,
             registry_wanted: Default::default(),
             registry_asked: HashMap::new(),
             registry_for: None,
@@ -1156,7 +1190,6 @@ impl RustCord {
             laid_out_at: None,
             window_file,
             window_place,
-            #[cfg(windows)]
             overlay: Default::default(),
             decompress: Default::default(),
             server_settings_shown: false,
@@ -1470,6 +1503,8 @@ impl RustCord {
         self.frame_check = None;
         if self.native_frame != on {
             self.native_frame = on;
+            #[cfg(windows)]
+            crate::window_resize::enable(self.hwnd, !on);
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(on));
         }
     }
@@ -1764,6 +1799,7 @@ impl RustCord {
         self.member_changed.clear();
         self.guild_profiles.clear();
         self.api_results.clear();
+        self.compose.command_picker = None;
         self.clear_onboarding();
         self.api_pending.clear();
         self.api_refreshing.clear();
@@ -1876,6 +1912,7 @@ impl RustCord {
         self.rencord.external = Default::default();
         self.store = Store::default();
         self.registry.clear();
+        self.registry_unsaved = None;
         self.registry_asked.clear();
         self.registry_wanted.borrow_mut().clear();
         self.registry_for = None;
@@ -2329,6 +2366,9 @@ impl RustCord {
                     let tries = if result.is_err() { self.settings_retry.map_or(0, |(_, n)| n) + 1 } else { 0 };
                     self.settings_retry = (tries > 0).then(|| (Instant::now() + Duration::from_secs(30 << tries.min(5).saturating_sub(1)).min(Duration::from_secs(600)), tries));
                 }
+                if tag.starts_with("apps:") || matches!(tag.as_str(), "us:connections" | "spotify:playlists") {
+                    self.compose.command_picker = None;
+                }
                 self.api_results.insert(tag, result);
                 if settings {
                     self.apply_discord_settings();
@@ -2435,7 +2475,11 @@ impl RustCord {
                 self.sync_rpc_presence();
             }
             Event::Registry(answer) => {
-                let at = Instant::now();
+                let at = now_ms() / 1000;
+                self.registry_unsaved.get_or_insert_with(Instant::now);
+                if answer.every.is_some() {
+                    self.registry_every = crate::registry::every(answer.every);
+                }
                 for (user, row) in answer.users {
                     // A slow, older answer doesn't undo a newer one.
                     if self.registry.get(&user).is_some_and(|(_, then, _)| *then > answer.now) {
@@ -2468,13 +2512,7 @@ impl RustCord {
                     start.elapsed().as_millis(),
                     crate::diagnostics::ms_since_start()
                 );
-                if self.current_channel.is_none() {
-                    if crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref() == Ok("home") {
-                        self.select_guild(None);
-                    } else if !self.restore_saved_nav() {
-                        self.select_guild(self.store.guild_order.first().copied());
-                    }
-                }
+                self.restore_ready_nav(true);
             }
         }
     }
@@ -2536,15 +2574,7 @@ impl RustCord {
                 self.spotify_at = None;
                 self.soundcloud_sent = None;
                 self.sync_rpc_presence();
-                let still_exists = self.current_channel.is_some_and(|c| self.store.channels.contains_key(&c));
-                if crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref() == Ok("home") && self.current_channel.is_none() {
-                    self.select_guild(None);
-                } else if !still_exists && !self.restore_saved_nav() {
-                    self.select_guild(self.store.guild_order.first().copied());
-                } else if let Some(c) = self.current_channel {
-                    // New session after a reconnect: subscriptions are gone.
-                    self.subscribe_members(c);
-                }
+                self.restore_ready_nav(false);
                 // (So is the one for the server of the call you're in.)
                 if let Some(guild) = self.voice.as_ref().and_then(|v| v.guild) {
                     self.backend.send(Command::SubscribeGuild(guild));
@@ -3066,21 +3096,27 @@ impl RustCord {
         self.select_channel(channel);
     }
 
-    /// Reopen the server and channel you had open last time (once the
-    /// servers are known). False if there's nothing (left) to reopen.
-    fn restore_saved_nav(&mut self) -> bool {
-        let Some((guild, channel)) = self.restore_nav.take() else { return false };
-        if guild.is_some_and(|g| g != FAVORITES && !self.store.guilds.contains_key(&g)) {
-            return false;
+    fn restore_ready_nav(&mut self, cached: bool) {
+        if self.current_channel.is_none() && crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref() == Ok("home") {
+            self.select_guild(None);
+            return;
         }
-        match channel.filter(|c| self.store.can_open_unasked(*c)) {
-            Some(c) => {
-                self.current_guild = guild;
-                self.select_channel(Some(c));
-            }
-            None => self.select_guild(guild),
+        let current = (self.current_guild, self.current_channel);
+        let (guild, channel) = ready_place(&self.store, &mut self.restore_nav, current, cached);
+        if guild.is_some() && channel.is_none() {
+            self.select_guild(guild);
+            return;
         }
-        true
+        self.current_guild = guild;
+        if current != (guild, channel) {
+            self.select_channel(channel);
+        } else if let Some(c) = channel {
+            // A new session needs fresh subscriptions.
+            self.subscribe_members(c);
+        }
+        if channel.is_none() {
+            self.friends_open = true;
+        }
     }
 
     /// Write nav.json. Test windows (started with RUSTCORD_KEEP_OTHERS) don't,
@@ -3091,9 +3127,10 @@ impl RustCord {
         if self.demo || self.screen != Screen::Main || test_window {
             return;
         }
+        let (guild, channel) = self.restore_nav.unwrap_or((self.current_guild, self.current_channel));
         let nav = crate::features::NavState {
-            guild: self.current_guild,
-            channel: self.current_channel,
+            guild,
+            channel,
             last_channel: self.last_channel.iter().map(|(&g, &c)| (g, c)).collect(),
             collapsed: self.collapsed.iter().copied().collect(),
             // (Like Discord, gone ones are let go once the channels are known.)
@@ -3121,6 +3158,7 @@ impl RustCord {
     }
 
     pub fn select_channel(&mut self, channel: Option<Id>) {
+        self.restore_nav = None;
         if channel.is_some() {
             self.discover = None;
         }
@@ -3580,6 +3618,7 @@ impl RustCord {
                     "settings-billing" => SettingsTab::Billing,
                     "settings-activity" => SettingsTab::ActivityPrivacy,
                     "settings-games" => SettingsTab::RegisteredGames,
+                    "settings-overlay" => SettingsTab::GameOverlay,
                     "settings-appearance" => SettingsTab::Appearance,
                     "settings-themes" => SettingsTab::Themes,
                     "settings-plugins" => SettingsTab::Plugins,
@@ -3813,6 +3852,18 @@ impl RustCord {
         // (to take your badge down), never at start-up.
         let switched_off = restart && self.registry_sent.0 && !share;
         self.registry_sent = (share, invisible);
+        if switched_off {
+            // (What it said about others goes too.)
+            self.registry.clear();
+            self.registry_unsaved = None;
+            crate::cache::forget_registry(me);
+        } else if share && self.registry.is_empty() && !self.demo {
+            // Last run's answers: badges show at once, and people without one
+            // aren't asked about again until their answer is a day old.
+            if let Some(bytes) = crate::cache::load_registry(me) {
+                self.registry = crate::registry::decode_known(&bytes);
+            }
+        }
         if share || switched_off {
             self.backend.send(Command::Registry { me, share, invisible });
         }
@@ -3824,6 +3875,13 @@ impl RustCord {
         if self.registry_for.is_some() && self.registry_sent != (self.prefs.share_rustcord, self.registry_invisible()) {
             self.start_registry(true);
         }
+        // New answers go to disk a minute after the first, together.
+        if self.registry_unsaved.is_some_and(|t| t.elapsed() >= Duration::from_secs(60)) {
+            self.registry_unsaved = None;
+            if let (Some(me), true, false) = (self.registry_for, self.prefs.share_rustcord, self.demo) {
+                crate::cache::save_registry(me, &crate::registry::encode_known(&self.registry, now_ms() / 1000));
+            }
+        }
     }
 
     /// Invisible for the badge's "on RustCord now": the status picked in
@@ -3833,13 +3891,15 @@ impl RustCord {
     }
 
     /// Whether `user` is a RustCord user: since when, and whether they're on
-    /// it right now: the registry says so (a hello within the last few
-    /// minutes, and not away since), and Discord's live presence agrees
+    /// it right now: the registry says so (a hello within the last two
+    /// hellos' time, and not away since), and Discord's live presence agrees
     /// (`registry::presence_allows`: not offline or Invisible, and connected
     /// the way RustCord connects). The first time, when the answer has gone
-    /// stale, and when Discord shows them arriving on it while the answer says
-    /// they're not on it, the registry is asked; the badge shows once it answers.
+    /// stale (`registry::fresh_for`), and when Discord shows them arriving on
+    /// it while the answer says they're not on it, the registry is asked; the
+    /// badge shows once it answers.
     pub fn rustcord_member(&self, user: Id) -> Option<crate::registry::Membership> {
+        let local = now_ms() / 1000;
         let known = self.registry.get(&user);
         let live = if Some(user) == self.store.me_id() {
             !self.registry_invisible()
@@ -3847,18 +3907,20 @@ impl RustCord {
             crate::registry::presence_allows(self.store.presences.get(&user))
         };
         // The service's clock, carried forward by how long ago it answered.
-        let now = known.map(|(_, then, at)| then.saturating_add(at.elapsed().as_secs()));
-        let stale = !known.is_some_and(|(_, _, at)| at.elapsed() < crate::registry::ANSWER_FRESH_FOR);
-        let arrived = live && known.and_then(|(row, ..)| *row).zip(now).is_some_and(|(row, now)| !row.online_at(now));
+        let now = known.map(|(_, then, at)| then.saturating_add(local.saturating_sub(*at)));
+        let every = self.registry_every;
+        let stale = !known.is_some_and(|(row, _, at)| local.saturating_sub(*at) < crate::registry::fresh_for(row.is_some(), every));
+        let arrived = live && known.and_then(|(row, ..)| *row).zip(now).is_some_and(|(row, now)| !row.online_at(now, every));
         if stale || arrived {
             self.registry_wanted.borrow_mut().push(user);
         }
         let row = known?.0?;
-        Some(crate::registry::Membership { joined: row.joined, online: live && now.is_some_and(|now| row.online_at(now)) })
+        Some(crate::registry::Membership { joined: row.joined, online: live && now.is_some_and(|now| row.online_at(now, every)) })
     }
 
     /// Ask the registry about the users whose badge was wanted this frame
-    /// (each at most once a minute, answered or not).
+    /// (each at most once in 5 minutes, answered or not: an open profile
+    /// whose lookup failed would otherwise be asked about every minute).
     pub fn fetch_wanted_registry(&mut self) {
         let mut wanted: Vec<Id> = std::mem::take(&mut *self.registry_wanted.borrow_mut());
         // With "Show that I use RustCord" off, RustCord doesn't contact the
@@ -3868,7 +3930,7 @@ impl RustCord {
         }
         wanted.sort_unstable();
         wanted.dedup();
-        wanted.retain(|u| !self.registry_asked.get(u).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60)));
+        wanted.retain(|u| !self.registry_asked.get(u).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(300)));
         if wanted.is_empty() {
             return;
         }
@@ -5037,7 +5099,14 @@ impl RustCord {
         if sound && self.prefs.sounds_allowed() {
             self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
         }
-        if reading || !self.prefs.desktop_notifications || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
+        if reading || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
+            return;
+        }
+        // In game, the overlay shows it (Game Overlay > Notifications > Messages).
+        if self.overlay_message(guild, channel, author, who, text) {
+            return;
+        }
+        if !self.prefs.desktop_notifications {
             return;
         }
         let title = match guild.and_then(|g| self.store.guilds.get(&g)) {
@@ -5991,6 +6060,8 @@ impl eframe::App for RustCord {
                     self.hwnd = w.hwnd.get();
                     crate::tray::watch_close(w.hwnd.get());
                     crate::window_place::follow_display(w.hwnd.get());
+                    #[cfg(windows)]
+                    crate::window_resize::enable(self.hwnd, !self.native_frame);
                     crate::tray::round_corners(w.hwnd.get());
                     crate::tray::set_window_icons(w.hwnd.get());
                     // Where it was last closed. Still hidden: eframe shows
@@ -6165,7 +6236,6 @@ impl eframe::App for RustCord {
         self.registry_tick();
         self.calls_tick();
         self.streams_tick();
-        #[cfg(windows)]
         self.overlay_tick(ctx);
         // An AutoMod alert's "Remove Restrictions" finished.
         match self.api_take("automod_clear_raid") {
@@ -6326,4 +6396,44 @@ impl eframe::App for RustCord {
 /// picker's spellings are an Unknown Emoji to its reactions endpoint (#278).
 pub(crate) fn as_discord_spells(emoji: ReactionEmoji) -> ReactionEmoji {
     crate::emoji::discord_reaction(emoji)
+}
+
+#[cfg(test)]
+mod ready_nav_tests {
+    use super::*;
+
+    #[test]
+    fn ready_restores_only_an_available_channel_otherwise_home() {
+        let mut store = Store::default();
+        store.load_ready(&serde_json::json!({
+            "user": {"id": "2", "username": "me"},
+            "guilds": [{"id": "500", "properties": {"name": "S"}, "roles": [],
+                "channels": [{"id": "11", "type": 0, "name": "general", "position": 0}]}],
+        }));
+        let home = (None, None);
+        let server = (Some(Id(500)), Some(Id(11)));
+        assert_eq!(ready_place(&store, &mut None, home, false), home);
+        assert_eq!(ready_place(&store, &mut Some(home), home, true), home);
+        assert_eq!(ready_place(&store, &mut Some(server), home, true), server);
+        assert_eq!(ready_place(&store, &mut None, server, false), server);
+        // A channel that's gone opens its server, if that's still there.
+        assert_eq!(ready_place(&store, &mut Some((server.0, Some(Id(12)))), home, false), (server.0, None));
+        assert_eq!(ready_place(&store, &mut Some((Some(Id(501)), Some(Id(12)))), home, false), home);
+        store.guilds.clear();
+        assert_eq!(ready_place(&store, &mut None, server, false), home);
+    }
+
+    #[test]
+    fn ready_retries_a_dm_missing_from_cache_only_until_live_ready() {
+        let mut store = Store::default();
+        let dm = (None, Some(Id(9)));
+        let home = (None, None);
+        let mut saved = Some(dm);
+        assert_eq!(ready_place(&store, &mut saved, home, true), home);
+        store.channels.insert(Id(9), discord::model::Channel { id: Id(9), kind: 1, ..Default::default() });
+        assert_eq!(ready_place(&store, &mut saved, home, false), dm);
+        assert_eq!(saved, None);
+        store.channels.clear();
+        assert_eq!(ready_place(&store, &mut saved, dm, false), home);
+    }
 }

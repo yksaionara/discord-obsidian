@@ -1,7 +1,7 @@
 //! Port of Vencord's PlatformIndicators: shows which devices people are
 //! online from (desktop, mobile, web, or console).
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Category, Plugin, PluginMeta, SettingDef};
 
 pub struct PlatformIndicators;
 
@@ -14,6 +14,7 @@ impl Plugin for PlatformIndicators {
             authors: &["RustCord", "p4han"],
             vencord_equivalent: Some("PlatformIndicators"),
             default_enabled: false,
+            category: Category::Appearance,
         }
     }
 

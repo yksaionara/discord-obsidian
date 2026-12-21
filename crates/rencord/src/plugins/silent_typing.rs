@@ -1,7 +1,7 @@
 //! Port of Vencord's SilentTyping: stops sending typing indicators when you
 //! compose messages.
 
-use crate::{Cx, Plugin, PluginMeta, SettingDef};
+use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
 use discord::model::Id;
 
 pub struct SilentTyping;
@@ -15,6 +15,7 @@ impl Plugin for SilentTyping {
             authors: &["RustCord", "DevModee"],
             vencord_equivalent: Some("SilentTyping"),
             default_enabled: false,
+            category: Category::PrivacyAndSafety,
         }
     }
 

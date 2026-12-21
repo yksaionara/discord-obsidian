@@ -1,7 +1,7 @@
 //! Port of Vencord's ClearURLs: strips tracking parameters from links in
 //! messages before they're sent (and when editing).
 
-use crate::{Cx, Plugin, PluginMeta, SettingDef};
+use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
 use discord::model::{Id, OutgoingMessage};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -178,6 +178,7 @@ impl Plugin for ClearUrls {
             authors: &["RustCord"],
             vencord_equivalent: Some("ClearURLs"),
             default_enabled: true,
+            category: Category::PrivacyAndSafety,
         }
     }
 

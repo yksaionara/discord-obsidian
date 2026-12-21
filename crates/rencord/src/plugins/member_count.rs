@@ -1,7 +1,7 @@
 //! Port of Vencord's MemberCount: shows online and total member counts in
 //! server list tooltips and at the top of the member list.
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Category, Plugin, PluginMeta, SettingDef};
 
 pub struct MemberCount;
 
@@ -14,6 +14,7 @@ impl Plugin for MemberCount {
             authors: &["RustCord", "p4han"],
             vencord_equivalent: Some("MemberCount"),
             default_enabled: false,
+            category: Category::ServersAndChannels,
         }
     }
 

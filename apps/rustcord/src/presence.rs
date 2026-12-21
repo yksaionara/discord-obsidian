@@ -12,6 +12,7 @@
 //! - Being away is counted from the last click, wheel turn, typed character,
 //!   window focus, channel switch or word said in a call, taken half a
 //!   second after a burst of them ends (moving the pointer isn't using it).
+//!   On Linux, input anywhere in the desktop session also counts.
 //!   It's checked every 30 seconds, and as soon as you're back. After 10
 //!   minutes you're idle (`since` = when you were last active); after the
 //!   account's "Push Notification Inactive Timeout" (60 s unless set, 10
@@ -302,6 +303,9 @@ fn activity_order(a: &Value, b: &Value) -> std::cmp::Ordering {
 
 // ---- being away ----------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
+mod linux_idle;
+
 static STARTED: OnceLock<u64> = OnceLock::new();
 /// When RustCord was last used, as far as it has counted (ms since the
 /// epoch; 0: not since the start).
@@ -362,6 +366,10 @@ fn nudge() {
 /// When you last used RustCord, as web's IdleStore has it at `now`: a burst
 /// of input counts from half a second after it stopped.
 fn active_at(now: u64) -> u64 {
+    #[cfg(target_os = "linux")]
+    if linux_idle::WAYLAND_ACTIVE.load(Relaxed) {
+        return now;
+    }
     last_used(*STARTED.get_or_init(crate::app::now_ms), ACTIVE.load(Relaxed), TYPED.load(Relaxed), now)
 }
 
@@ -383,6 +391,8 @@ fn away(now: u64, active_at: u64, afk_timeout: u32) -> (Option<u64>, bool) {
 /// For the life of the app: the away check, and the custom status's expiry.
 pub async fn watch(shared: Shared) {
     active_at(0);
+    #[cfg(target_os = "linux")]
+    let _ = std::thread::Builder::new().name("session-idle".into()).spawn(linux_idle::watch);
     let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + CHECK, CHECK);
     loop {
         let expiry = shared.lock().ok().and_then(|p| p.expiry());

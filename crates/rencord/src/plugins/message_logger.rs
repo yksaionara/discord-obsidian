@@ -1,7 +1,7 @@
 //! Port of Vencord's MessageLogger: keeps deleted messages (drawn in red) and
 //! the edit history of messages visible.
 
-use crate::{ActionOutcome, Cx, DeleteAction, MessageAction, Plugin, PluginMeta, SettingDef};
+use crate::{ActionOutcome, Category, Cx, DeleteAction, MessageAction, Plugin, PluginMeta, SettingDef};
 use discord::model::{DeletedStyle, Id, Message, PastEdit};
 
 pub struct MessageLogger;
@@ -35,6 +35,7 @@ impl Plugin for MessageLogger {
             authors: &["RustCord"],
             vencord_equivalent: Some("MessageLogger"),
             default_enabled: true,
+            category: Category::Chat,
         }
     }
 

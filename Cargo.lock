@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.6.19"
+version = "0.6.20"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4191,7 +4191,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying"
-version = "0.6.19"
+version = "0.6.20"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -4205,7 +4205,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying-mac-helper"
-version = "0.6.19"
+version = "0.6.20"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4385,6 +4385,7 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -5718,7 +5719,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.6.19"
+version = "0.6.20"
 dependencies = [
  "chrono",
  "discord",
@@ -5907,15 +5908,17 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.6.19"
+version = "0.6.20"
 dependencies = [
  "ab_glyph",
  "arboard",
  "base64 0.22.1",
+ "block2 0.6.2",
  "bytemuck",
  "chrono",
  "directories",
  "discord",
+ "dispatch2",
  "ed25519-dalek",
  "eframe",
  "egui_extras",
@@ -5937,6 +5940,8 @@ dependencies = [
  "nowplaying",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "rand 0.8.8",
  "raw-window-handle",
@@ -5955,6 +5960,8 @@ dependencies = [
  "ttf-parser",
  "url",
  "voice",
+ "wayland-client",
+ "wayland-protocols",
  "webview2-com",
  "whatlang",
  "windows 0.58.0",
@@ -5962,6 +5969,8 @@ dependencies = [
  "windows-sys 0.59.0",
  "winit",
  "wry",
+ "x11rb",
+ "xkeysym",
  "zbus 5.19.0",
  "zstd",
 ]

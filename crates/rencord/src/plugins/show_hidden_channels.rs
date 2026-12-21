@@ -2,7 +2,7 @@
 //! locked, as Vencord's plugin of that name shows them. Only what Discord
 //! already sent is used: opening one shows a lock screen and fetches nothing.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub struct ShowHiddenChannels;
 
@@ -15,6 +15,7 @@ impl Plugin for ShowHiddenChannels {
             authors: &["aliorg11", "krppd"],
             vencord_equivalent: Some("ShowHiddenChannels"),
             default_enabled: false,
+            category: Category::ServersAndChannels,
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Port of Vencord's ReverseImageSearch: "Reverse Image Search" on a
 //! message with a picture opens it in the search engine you pick.
 
-use crate::{ActionOutcome, Cx, MessageAction, Plugin, PluginMeta, SettingDef};
+use crate::{ActionOutcome, Category, Cx, MessageAction, Plugin, PluginMeta, SettingDef};
 use discord::model::Message;
 
 pub struct ReverseImageSearch;
@@ -25,6 +25,7 @@ impl Plugin for ReverseImageSearch {
             authors: &["RustCord", "MidnightKingg"],
             vencord_equivalent: Some("ReverseImageSearch"),
             default_enabled: false,
+            category: Category::Media,
         }
     }
 

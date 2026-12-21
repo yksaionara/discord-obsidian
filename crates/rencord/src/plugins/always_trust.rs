@@ -2,7 +2,7 @@
 //! "Leaving RustCord" prompt. Off unless switched on, since that prompt is
 //! what shows where a link really goes.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 
 pub struct AlwaysTrust;
 
@@ -15,6 +15,7 @@ impl Plugin for AlwaysTrust {
             authors: &["RustCord", "p4han"],
             vencord_equivalent: Some("AlwaysTrust"),
             default_enabled: false,
+            category: Category::PrivacyAndSafety,
         }
     }
 

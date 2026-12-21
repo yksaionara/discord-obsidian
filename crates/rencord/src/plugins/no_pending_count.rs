@@ -2,7 +2,7 @@
 //! message requests on Home, Friends and Message Requests (the requests
 //! themselves stay where they are).
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Category, Plugin, PluginMeta, SettingDef};
 
 pub const ID: &str = "NoPendingCount";
 pub const HIDE_FRIEND_REQUESTS: &str = "hideFriendRequestsCount";
@@ -19,6 +19,7 @@ impl Plugin for NoPendingCount {
             authors: &["RustCord", "zFoudaz"],
             vencord_equivalent: Some("NoPendingCount"),
             default_enabled: false,
+            category: Category::FriendsAndProfiles,
         }
     }
 

@@ -5,7 +5,7 @@
 //! Vencord also adds a chat-bar button with a date picker; RustCord has no
 //! chat-bar button API yet, so only the text shortcut is ported.
 
-use crate::{Cx, Plugin, PluginMeta, SettingDef};
+use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeZone};
 use discord::model::OutgoingMessage;
 use regex::Regex;
@@ -91,6 +91,7 @@ impl Plugin for SendTimestamps {
             authors: &["RustCord", "krppd"],
             vencord_equivalent: Some("SendTimestamps"),
             default_enabled: false,
+            category: Category::Chat,
         }
     }
 

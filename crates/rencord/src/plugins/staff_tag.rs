@@ -2,7 +2,7 @@
 //! names of the people who run a server. RustCord draws it; who gets which
 //! is decided here.
 
-use crate::{Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta};
 use discord::model::permissions;
 
 pub const ID: &str = "StaffTag";
@@ -18,6 +18,7 @@ impl Plugin for StaffTag {
             authors: &["RustCord", "EpicSkydex"],
             vencord_equivalent: None,
             default_enabled: false,
+            category: Category::Appearance,
         }
     }
 }

@@ -10,7 +10,7 @@
 //! Nothing here unmutes you: muted, deafened, server muted or unable to
 //! speak, nothing goes through the microphone.
 
-use crate::{Plugin, PluginMeta, PluginSettings, SettingDef};
+use crate::{Category, Plugin, PluginMeta, PluginSettings, SettingDef};
 
 pub const ID: &str = "MicSoundboard";
 
@@ -33,6 +33,7 @@ impl Plugin for MicSoundboard {
             authors: &["RustCord"],
             vencord_equivalent: None,
             default_enabled: false,
+            category: Category::VoiceAndVideo,
         }
     }
 
