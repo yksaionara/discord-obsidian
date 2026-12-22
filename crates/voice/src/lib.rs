@@ -93,8 +93,8 @@ pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMess
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
-    set_audio_settings, set_macos_cameras, set_push_to_talk,
-    set_video_hardware_acceleration,
+    plugged_in_speakers, set_audio_settings, set_macos_cameras, set_push_to_talk,
+    set_video_hardware_acceleration, speakers_chosen_are,
 };
 
 /// The browser user agent voice sockets open with (the app's, set once at

@@ -248,6 +248,17 @@ pub(crate) fn wanted_devices() -> (Option<String>, Option<String>) {
     devices().clone()
 }
 
+/// Whether `id` is the speakers chosen now (`None`: the system default), for
+/// the app's own sounds, which play where the call does.
+pub fn speakers_chosen_are(id: Option<&str>) -> bool {
+    devices().1.as_deref() == id
+}
+
+/// The speakers with this id, if they are plugged in.
+pub fn plugged_in_speakers(id: &str) -> Option<cpal::Device> {
+    crate::audio::chosen_device(&cpal::default_host(), id, false)
+}
+
 /// Scale a frame in place (skipped at unity gain).
 pub(crate) fn scale(frame: &mut Frame, gain: f32) {
     if gain != 1.0 {

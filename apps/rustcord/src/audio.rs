@@ -169,42 +169,95 @@ const PLAY_ON_WITHIN: Duration = Duration::from_secs(10);
 /// Downloaded audio files kept, in all (besides the one playing).
 const CACHE_BYTES: usize = 32 << 20;
 
-/// The PC's default speakers, open.
+/// The speakers sounds play on, open: the ones chosen in Voice & Video, as for
+/// calls, or the PC's default without a choice or while those are away.
 struct Output {
     sink: MixerDeviceSink,
-    /// Set from the audio thread once these aren't the speakers to play on any
-    /// more: unplugged, reconfigured, or another device became the default.
+    /// The speakers chosen when these were opened (`None`: the default).
+    wanted: Option<String>,
+    /// Set from another thread once these aren't the speakers to play on any
+    /// more: unplugged, reconfigured, another device became the default, or
+    /// the chosen ones are back.
     lost: Arc<AtomicBool>,
 }
 
 impl Output {
-    /// Open the default speakers, and only those. (rodio's `open_default_sink`
-    /// goes on to any other device when they can't be opened, say a monitor
-    /// without speakers while a headset reconnects, where nobody hears it.)
-    fn open() -> Result<Self, String> {
+    /// Open the `wanted` speakers, else the default ones, and never any other.
+    /// (rodio's `open_default_sink` goes on to whichever device opens, say a
+    /// monitor without speakers while a headset reconnects, where nobody
+    /// hears it.)
+    fn open(wanted: Option<String>) -> Result<Self, String> {
         use rodio::cpal::traits::{DeviceTrait, HostTrait};
-        let default = || rodio::cpal::default_host().default_output_device().and_then(|d| d.id().ok());
         let lost = Arc::new(AtomicBool::new(false));
-        let flag = lost.clone();
+        if let Some(id) = &wanted {
+            match Self::open_chosen(id, &lost) {
+                Ok(sink) => {
+                    log::info!("audio: sounds play on the speakers chosen in the voice settings");
+                    return Ok(Self { sink, wanted, lost });
+                }
+                Err(e) => log::info!("audio: the chosen speakers can't be used ({e}); sounds play on the default ones until they can"),
+            }
+        }
+        // (Its own: an attempt at the chosen ones may have set theirs.)
+        let lost = Arc::new(AtomicBool::new(false));
+        let default = || rodio::cpal::default_host().default_output_device().and_then(|d| d.id().ok());
         let before = default();
-        let mut sink = DeviceSinkBuilder::from_default_device()
-            .and_then(|speakers| {
-                speakers
-                    .with_error_callback(move |e: rodio::cpal::Error| {
-                        if ends_output(e.kind()) && !flag.swap(true, Ordering::Relaxed) {
-                            log::info!("audio: the speakers went away or changed ({e}); the next sound opens them again");
-                        }
-                    })
-                    .open_sink_or_fallback()
-            })
-            .map_err(|e| e.to_string())?;
-        sink.log_on_drop(false);
+        let sink = DeviceSinkBuilder::from_default_device().and_then(|speakers| Self::stream(speakers, &lost)).map_err(|e| e.to_string())?;
         // Another device became the default while this one opened, maybe
         // before the stream was told of changes.
         if default() != before {
             lost.store(true, Ordering::Relaxed);
         }
-        Ok(Self { sink, lost })
+        if let Some(id) = wanted.clone() {
+            Self::watch_for(id, &lost);
+        }
+        Ok(Self { sink, wanted, lost })
+    }
+
+    fn open_chosen(id: &str, lost: &Arc<AtomicBool>) -> Result<MixerDeviceSink, String> {
+        let speakers = voice::plugged_in_speakers(id).ok_or("not plugged in")?;
+        DeviceSinkBuilder::from_device(speakers).and_then(|speakers| Self::stream(speakers, lost)).map_err(|e| e.to_string())
+    }
+
+    fn stream(speakers: DeviceSinkBuilder, lost: &Arc<AtomicBool>) -> Result<MixerDeviceSink, rodio::DeviceSinkError> {
+        let lost = lost.clone();
+        let mut sink = speakers
+            .with_error_callback(move |e: rodio::cpal::Error| {
+                if ends_output(e.kind()) && !lost.swap(true, Ordering::Relaxed) {
+                    log::info!("audio: the speakers went away or changed ({e}); the next sound opens them again");
+                }
+            })
+            .open_sink_or_fallback()?;
+        sink.log_on_drop(false);
+        Ok(sink)
+    }
+
+    /// While sounds play on the default speakers in place of the chosen ones:
+    /// look for those until they open, then have them opened (`lost`), or
+    /// until the output is closed.
+    fn watch_for(id: String, lost: &Arc<AtomicBool>) {
+        let lost = Arc::downgrade(lost);
+        let watch = move || loop {
+            std::thread::sleep(OUTPUT_RETRY);
+            if lost.upgrade().is_none_or(|lost| lost.load(Ordering::Relaxed)) {
+                return;
+            }
+            // (Opened to see that they can be, as a headset is listed before
+            // it is ready, and let go again.)
+            if Self::open_chosen(&id, &Arc::default()).is_ok() {
+                if let Some(lost) = lost.upgrade() {
+                    log::info!("audio: the chosen speakers are back; the next sound plays on them");
+                    lost.store(true, Ordering::Relaxed);
+                }
+                return;
+            }
+        };
+        let _ = std::thread::Builder::new().name("obsidian-speakers-back".into()).spawn(watch);
+    }
+
+    /// Not the speakers to play on any more.
+    fn gone(&self) -> bool {
+        self.lost.load(Ordering::Relaxed) || !voice::speakers_chosen_are(self.wanted.as_deref())
     }
 }
 
@@ -217,7 +270,7 @@ fn ends_output(kind: ErrorKind) -> bool {
 #[derive(Default)]
 pub struct AudioPlayer {
     output: Option<Output>,
-    /// The output before the default speakers changed, open while a video
+    /// The output before the speakers changed, open while a video
     /// that began on it may still be playing there.
     replaced: Option<Output>,
     /// The speakers being opened, on a thread of their own.
@@ -680,7 +733,7 @@ impl AudioPlayer {
         self.cue_sounds.insert(cue.asset().0, bytes);
     }
 
-    /// The default speakers, opened if they aren't, for a sound to play on.
+    /// The speakers (see [`Output`]), opened if they aren't, for a sound to play on.
     fn open_output(&mut self) -> Result<Mixer, String> {
         self.let_go_of_lost_output();
         if let Some(output) = &self.output {
@@ -694,7 +747,8 @@ impl AudioPlayer {
                     return Err(why.clone());
                 }
                 let (tx, rx) = mpsc::channel();
-                let open = move || drop(tx.send(Output::open()));
+                let wanted = voice::audio_settings().output_device;
+                let open = move || drop(tx.send(Output::open(wanted)));
                 std::thread::Builder::new().name("obsidian-speakers".into()).spawn(open).map_err(|e| e.to_string())?;
                 (rx, OUTPUT_WAIT)
             }
@@ -720,19 +774,19 @@ impl AudioPlayer {
                 Ok(mixer)
             }
             Err(e) => {
-                log::warn!("audio: couldn't open the default speakers: {e}");
+                log::warn!("audio: couldn't open the speakers: {e}");
                 self.failed = Some((Instant::now(), e.clone()));
                 Err(e)
             }
         }
     }
 
-    /// The speakers went away or aren't the default any more: the next sound
+    /// The speakers went away or aren't the ones to use any more: the next sound
     /// opens the ones that are. What was playing on them would never end, so
     /// it goes: the ringing starts again by itself, and a track is parked, to
     /// play on once the new ones are open if it was playing.
     fn let_go_of_lost_output(&mut self) {
-        let Some(lost) = self.output.take_if(|o| o.lost.load(Ordering::Relaxed)) else { return };
+        let Some(lost) = self.output.take_if(|o| o.gone()) else { return };
         self.replaced = Some(lost);
         self.effects.clear();
         self.ring = None;
@@ -744,7 +798,7 @@ impl AudioPlayer {
         }
     }
 
-    /// Play one of Discord's sounds on the system's default speakers. Independent of the
+    /// Play one of Discord's sounds on the call's speakers. Independent of the
     /// call's own audio, so a deafen cue is heard even though the call just went silent.
     /// Silent until Discord's file has been downloaded.
     /// `volume`: the output volume (1.0 = 100 %).
@@ -997,6 +1051,48 @@ mod tests {
         a.output.as_ref().expect("open").lost.store(true, Ordering::Relaxed);
         a.play_effect(Arc::from(wav(2, 48_000, 4_800, 0)), 1.0);
         assert!(ended(&a) && a.is_playing(), "both play");
+    }
+
+    /// On this PC's speakers (silent), all of them:
+    /// `cargo test -p rustcord -- --ignored chosen_speakers`.
+    #[test]
+    #[ignore]
+    fn sounds_play_on_the_chosen_speakers() {
+        let choose = |id: Option<&str>| voice::set_audio_settings(&voice::AudioSettings { output_device: id.map(Into::into), ..Default::default() });
+        let sound: Arc<[u8]> = Arc::from(wav(2, 48_000, 4_800, 0));
+        let mut a = AudioPlayer::default();
+        let mut opened = 0;
+        for speakers in voice::audio_devices().outputs {
+            // Chosen while the others are open: the next sound moves there.
+            choose(Some(&speakers.id));
+            a.play_effect(sound.clone(), 1.0);
+            for _ in 0..100 {
+                if a.effects.iter().all(|s| s.empty()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(a.effects.iter().all(|s| s.empty()), "{} plays", speakers.name);
+            let Some(output) = &a.output else { continue };
+            assert_eq!(output.wanted.as_deref(), Some(speakers.id.as_str()));
+            let chosen = Output::open_chosen(&speakers.id, &Arc::default()).is_ok();
+            println!("{}: {}", speakers.name, if chosen { "opens" } else { "doesn't open, on the default" });
+            opened += usize::from(chosen);
+        }
+        assert!(opened > 0);
+        // Chosen ones that are away: the default's, until they are back.
+        choose(Some("wasapi:{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}"));
+        let _ = a.open_output();
+        std::thread::sleep(OUTPUT_WAIT);
+        a.open_output().expect("the default speakers");
+        assert!(!a.output.as_ref().expect("open").gone());
+        // The watch itself, for ones that are there.
+        let id = voice::audio_devices().outputs.into_iter().map(|d| d.id).find(|id| Output::open_chosen(id, &Arc::default()).is_ok()).expect("one opens");
+        let lost = Arc::new(AtomicBool::new(false));
+        Output::watch_for(id, &lost);
+        std::thread::sleep(OUTPUT_RETRY + Duration::from_secs(1));
+        assert!(lost.load(Ordering::Relaxed), "noticed once back");
+        choose(None);
     }
 
     /// Equal to within float rounding.
