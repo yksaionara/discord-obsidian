@@ -8,7 +8,7 @@ use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player as
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 pub fn is_audio(filename: &str, content_type: Option<&str>) -> bool {
@@ -157,10 +157,15 @@ pub struct Playing {
 /// The speakers are let go this long after the last sound stopped: an open
 /// output keeps an audio thread mixing silence for as long as it is open.
 const OUTPUT_IDLE: Duration = Duration::from_secs(30);
-/// Speakers that couldn't be opened are tried again no sooner than this: the
-/// ringing asks for them every frame, and a headset that is reconnecting can
-/// take seconds to say no.
+/// Speakers that couldn't be opened are tried again no sooner than this (the
+/// ringing asks for them every frame).
 const OUTPUT_RETRY: Duration = Duration::from_secs(2);
+/// How long a sound waits for the speakers to open, which takes a few
+/// hundredths of a second. A headset that is reconnecting can take many
+/// seconds: the window doesn't wait for that, and the sound is skipped.
+const OUTPUT_WAIT: Duration = Duration::from_millis(300);
+/// A track plays on by itself on new speakers that open within this.
+const PLAY_ON_WITHIN: Duration = Duration::from_secs(10);
 /// Downloaded audio files kept, in all (besides the one playing).
 const CACHE_BYTES: usize = 32 << 20;
 
@@ -177,8 +182,11 @@ impl Output {
     /// goes on to any other device when they can't be opened, say a monitor
     /// without speakers while a headset reconnects, where nobody hears it.)
     fn open() -> Result<Self, String> {
+        use rodio::cpal::traits::{DeviceTrait, HostTrait};
+        let default = || rodio::cpal::default_host().default_output_device().and_then(|d| d.id().ok());
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
+        let before = default();
         let mut sink = DeviceSinkBuilder::from_default_device()
             .and_then(|speakers| {
                 speakers
@@ -191,6 +199,11 @@ impl Output {
             })
             .map_err(|e| e.to_string())?;
         sink.log_on_drop(false);
+        // Another device became the default while this one opened, maybe
+        // before the stream was told of changes.
+        if default() != before {
+            lost.store(true, Ordering::Relaxed);
+        }
         Ok(Self { sink, lost })
     }
 }
@@ -207,6 +220,10 @@ pub struct AudioPlayer {
     /// The output before the default speakers changed, open while a video
     /// that began on it may still be playing there.
     replaced: Option<Output>,
+    /// The speakers being opened, on a thread of their own.
+    opening: Option<mpsc::Receiver<Result<Output, String>>>,
+    /// The track that was playing when the speakers went away, and when.
+    play_on: Option<(String, Instant)>,
     /// When the speakers last couldn't be opened, and why (see [`OUTPUT_RETRY`]).
     failed: Option<(Instant, String)>,
     /// Sounds started and left to play out (cues, the soundboard): kept to
@@ -464,6 +481,7 @@ impl AudioPlayer {
     /// Start playing `url` from bytes. Errors are human-readable.
     pub fn start(&mut self, url: &str, bytes: Arc<[u8]>) -> Result<(), String> {
         self.waiting_for = None;
+        self.play_on = None;
         if let Some(old) = self.current.take() {
             old.sink.stop();
         }
@@ -664,18 +682,41 @@ impl AudioPlayer {
 
     /// The default speakers, opened if they aren't, for a sound to play on.
     fn open_output(&mut self) -> Result<Mixer, String> {
-        let track = self.let_go_of_lost_output();
+        self.let_go_of_lost_output();
         if let Some(output) = &self.output {
             return Ok(output.sink.mixer().clone());
         }
-        if let Some((_, why)) = self.failed.as_ref().filter(|(at, _)| at.elapsed() < OUTPUT_RETRY) {
-            return Err(why.clone());
-        }
-        match Output::open() {
+        let (opening, wait) = match self.opening.take() {
+            // Slow ones: a look, without waiting again.
+            Some(opening) => (opening, Duration::ZERO),
+            None => {
+                if let Some((_, why)) = self.failed.as_ref().filter(|(at, _)| at.elapsed() < OUTPUT_RETRY) {
+                    return Err(why.clone());
+                }
+                let (tx, rx) = mpsc::channel();
+                let open = move || drop(tx.send(Output::open()));
+                std::thread::Builder::new().name("obsidian-speakers".into()).spawn(open).map_err(|e| e.to_string())?;
+                (rx, OUTPUT_WAIT)
+            }
+        };
+        let opened = match opening.recv_timeout(wait) {
+            Ok(opened) => opened,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.opening = Some(opening);
+                return Err("the speakers are still opening".into());
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("the speakers' thread stopped".into()),
+        };
+        match opened {
             Ok(output) => {
                 self.failed = None;
                 let mixer = self.output.insert(output).sink.mixer().clone();
-                self.play_on(track);
+                // Not over another track on its way.
+                if let Some((url, since)) = self.play_on.take().filter(|_| self.waiting_for.is_none() && self.current.is_none()) {
+                    if let Some(bytes) = self.cache.get(&url).cloned().filter(|_| since.elapsed() < PLAY_ON_WITHIN) {
+                        let _ = self.start(&url, bytes);
+                    }
+                }
                 Ok(mixer)
             }
             Err(e) => {
@@ -686,27 +727,21 @@ impl AudioPlayer {
         }
     }
 
-    /// Play a track parked by [`Self::let_go_of_lost_output`] on from where it
-    /// was, unless another is on its way.
-    fn play_on(&mut self, track: Option<String>) {
-        let Some(url) = track.filter(|_| self.waiting_for.is_none()) else { return };
-        if let Some(bytes) = self.cache.get(&url).cloned() {
-            let _ = self.start(&url, bytes);
-        }
-    }
-
     /// The speakers went away or aren't the default any more: the next sound
     /// opens the ones that are. What was playing on them would never end, so
-    /// it goes: the ringing starts again by itself, a track is parked. Returns
-    /// the track that was playing.
-    fn let_go_of_lost_output(&mut self) -> Option<String> {
-        self.replaced = Some(self.output.take_if(|o| o.lost.load(Ordering::Relaxed))?);
+    /// it goes: the ringing starts again by itself, and a track is parked, to
+    /// play on once the new ones are open if it was playing.
+    fn let_go_of_lost_output(&mut self) {
+        let Some(lost) = self.output.take_if(|o| o.lost.load(Ordering::Relaxed)) else { return };
+        self.replaced = Some(lost);
         self.effects.clear();
         self.ring = None;
-        let track = self.current.take_if(|p| !p.sink.empty())?;
-        let playing = !track.sink.is_paused();
-        self.parked = Some((track.url.clone(), track.sink.get_pos(), track.duration));
-        playing.then_some(track.url)
+        if let Some(track) = self.current.take_if(|p| !p.sink.empty()) {
+            if !track.sink.is_paused() {
+                self.play_on = Some((track.url.clone(), Instant::now()));
+            }
+            self.parked = Some((track.url, track.sink.get_pos(), track.duration));
+        }
     }
 
     /// Play one of Discord's sounds on the system's default speakers. Independent of the
@@ -740,8 +775,10 @@ impl AudioPlayer {
             sink.stop();
         }
         let Some(cue) = cue else { return };
-        let Some(decoder) = self.cue_sounds.get(cue.asset().0).cloned().and_then(|bytes| decode(bytes).ok()) else { return };
+        let Some(bytes) = self.cue_sounds.get(cue.asset().0).cloned() else { return };
+        // (Speakers first: asked every frame until they open.)
         let Ok(mixer) = self.open_output() else { return };
+        let Ok(decoder) = decode(bytes) else { return };
         let sink = Sink::connect_new(&mixer);
         sink.set_volume(cue.gain(volume));
         sink.append(decoder.repeat_infinite());
@@ -756,12 +793,21 @@ impl AudioPlayer {
     /// at again.
     pub fn release_idle_output(&mut self, others: bool) -> Option<Duration> {
         // A track that was playing on speakers now gone plays on from the new ones.
-        let track = self.let_go_of_lost_output();
-        self.play_on(track);
+        self.let_go_of_lost_output();
         if !others {
             self.replaced = None;
         }
         self.effects.retain(|s| !s.empty());
+        if self.play_on.as_ref().is_some_and(|(_, since)| since.elapsed() >= PLAY_ON_WITHIN) {
+            self.play_on = None;
+        }
+        // Speakers that took long to open are taken in, and a track plays on.
+        if self.play_on.is_some() || self.opening.is_some() {
+            let _ = self.open_output();
+            if self.output.is_none() {
+                return Some(OUTPUT_WAIT);
+            }
+        }
         let playing = self.current.as_ref().is_some_and(|p| !p.sink.empty() && !p.sink.is_paused());
         let busy = others || playing || self.ring.is_some() || !self.effects.is_empty() || self.waiting_for.is_some();
         if self.output.is_none() || busy {
@@ -887,6 +933,26 @@ mod tests {
         assert!(ends_output(ErrorKind::DeviceNotAvailable), "unplugged");
         assert!(ends_output(ErrorKind::StreamInvalidated), "another default device, or a new format");
         assert!(!ends_output(ErrorKind::Xrun) && !ends_output(ErrorKind::RealtimeDenied) && !ends_output(ErrorKind::DeviceChanged));
+    }
+
+    #[test]
+    fn a_sound_never_waits_long_for_the_speakers() {
+        let (tx, rx) = mpsc::channel();
+        let sound: Arc<[u8]> = Arc::from(wav(2, 48_000, 4_800, 0));
+        // A headset still reconnecting: nothing opened, nothing failed yet.
+        let mut a = AudioPlayer { opening: Some(rx), ..Default::default() };
+        let start = Instant::now();
+        for _ in 0..20 {
+            a.play_effect(sound.clone(), 1.0);
+        }
+        assert!(start.elapsed() < OUTPUT_WAIT, "{:?}", start.elapsed());
+        assert!(a.effects.is_empty() && a.opening.is_some(), "skipped, and still opening");
+        assert_eq!(a.release_idle_output(true), Some(OUTPUT_WAIT), "looked at again");
+        // It couldn't be opened: known, and not tried again at once.
+        tx.send(Err("no headset".into())).expect("still waited for");
+        assert_eq!(a.open_output().err().as_deref(), Some("no headset"));
+        assert_eq!(a.open_output().err().as_deref(), Some("no headset"));
+        assert!(a.opening.is_none() && a.output.is_none());
     }
 
     /// On this PC's speakers (silent), which GitHub's machines don't have:
