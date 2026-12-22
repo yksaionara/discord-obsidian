@@ -469,7 +469,7 @@ fn worker(
             }
             // The sensitivity and meters judge the microphone's own level, not the gain
             // control's: raised room noise must not open the gate.
-            let (raised, speech) = processing.apply(&mut frame);
+            let raised = processing.apply(&mut frame);
             // "Listen to Microphone": your own voice, mixed in by the speaker callback.
             // A full ring drops the frame, which bounds the delay.
             if !loopback && crate::settings::listen_to_mic() {
@@ -487,10 +487,17 @@ fn worker(
                 }
             }
             // (The mic test ignores Push to Talk: it shows what your microphone picks up.)
-            let threshold = crate::settings::gate_threshold_db(loopback, speech);
-            // Push to Talk's "held" (everything) and "let go" (nothing) aren't levels.
+            // Push to Talk sends what the key is held for (its i16::MIN and i16::MAX aren't
+            // levels). Otherwise, with Voice Isolation, only a voice opens the gate: above the
+            // input sensitivity, or above the gate's floor (-80) with automatic sensitivity.
+            // Without it, automatic sensitivity's detector does.
+            let ptt = !loopback && crate::settings::push_to_talk_on();
+            let speech = if ptt { None } else { processing.isolation_speech() };
+            let threshold = crate::settings::gate_threshold_db(loopback, processing.detected_speech());
             let threshold = if matches!(threshold, i16::MIN | i16::MAX) {
                 threshold
+            } else if speech.is_some() && crate::settings::auto_sensitivity() {
+                -80
             } else {
                 threshold.saturating_add(raised.round() as i16)
             };
@@ -499,9 +506,9 @@ fn worker(
             // after "Listen to Microphone" and the meters, which are your own voice; and after
             // the send gate, so it goes out whatever the input sensitivity or Push to Talk
             // say while the microphone itself only goes where the gate lets it.
-            if sounds.mix_after_gate(&mut active.send_gate, &mut frame, threshold) {
+            if sounds.mix_after_gate(&mut active.send_gate, &mut frame, threshold, speech) {
                 let lead = active.send_gate.take_lead();
-                for mut frame in lead.into_iter().chain([frame]) {
+                for mut frame in lead.iter().copied().chain([frame]) {
                     if loopback {
                         crate::settings::scale(&mut frame, speaker);
                         let _ = active.output.push(frame);
@@ -784,7 +791,7 @@ fn open_input_on(
 ) -> Result<(cpal::Stream, rtrb::Consumer<Frame>, Option<String>), &'static str> {
     let input_id = input.id().ok().map(|id| id.to_string());
     let input_config = input_config(&input)?;
-    let stream_config = input_config.config();
+    let stream_config = input_stream_config(&input_config);
     let (input_write, input_read) = rtrb::RingBuffer::new(QUEUE);
     let capture = Capture::with_channels(
         input_config.sample_rate(),
@@ -836,6 +843,18 @@ pub(crate) fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStrea
         .default_input_config()
         .map_err(|_| "Default audio format is unavailable")?;
     checked(config)
+}
+/// How the microphone is opened in its `input_config`. On Windows with room for 100 ms of sound
+/// in the system's buffer, as Chrome asks for: CPAL's default is the smallest there is (about
+/// 20 ms), and virtual microphones (Voicemod's), whose sound comes in bursts, overflowed it, so
+/// the voice was choppy. It adds no delay, everything there is read every 10 ms. Elsewhere this
+/// size would be how much sound arrives at a time, so it stays CPAL's.
+pub(crate) fn input_stream_config(config: &cpal::SupportedStreamConfig) -> cpal::StreamConfig {
+    let mut stream = config.config();
+    if cfg!(target_os = "windows") {
+        stream.buffer_size = cpal::BufferSize::Fixed(config.sample_rate() / 10);
+    }
+    stream
 }
 /// Windows keeps the native shared-mode mix format, avoiding converted WASAPI formats that
 /// some drivers advertise but reject when opening a stream. Elsewhere prefer 48 kHz with
@@ -930,6 +949,9 @@ where
                 capture.process(data, channels, &gate);
             },
             move |error| {
+                if error.kind() == cpal::ErrorKind::Xrun {
+                    crate::health::count(&crate::health::CAPTURE_GAPS);
+                }
                 if is_fatal_error(&error) {
                     // Only the first failure of a stream is logged; it runs on CPAL's thread.
                     let previous = failure
@@ -1482,6 +1504,58 @@ mod tests {
         assert!(rendered[6..].iter().all(|s| (*s - i16::MAX / 2).abs() <= 1));
     }
 
+    #[test]
+    fn a_microphone_has_room_for_bursts_on_windows() {
+        use cpal::{BufferSize, SampleFormat, SupportedBufferSize, SupportedStreamConfig};
+        let config = SupportedStreamConfig::new(2, 44_100, SupportedBufferSize::Unknown, SampleFormat::F32);
+        let size = input_stream_config(&config).buffer_size;
+        let expected = if cfg!(target_os = "windows") { BufferSize::Fixed(4_410) } else { BufferSize::Default };
+        assert_eq!(size, expected);
+    }
+    /// How much of 3 s of sound arrives when the reader is held up for 60 ms now and then, with
+    /// CPAL's buffer and with RustCord's. Opens the default microphone; nothing is kept:
+    /// `cargo test -p voice -- --ignored --nocapture a_held_up_microphone`.
+    #[test]
+    #[ignore = "needs a microphone"]
+    fn a_held_up_microphone_loses_nothing() {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::{Duration, Instant};
+        let device = cpal::default_host().default_input_device().expect("a microphone");
+        let config = input_config(&device).unwrap();
+        let bytes_per_second = config.sample_rate() as usize * usize::from(config.channels()) * config.sample_format().sample_size();
+        let arrived = |stream_config: cpal::StreamConfig| {
+            let (bytes, gaps) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let (heard, lost) = (bytes.clone(), gaps.clone());
+            let mut held = Instant::now();
+            let stream = device
+                .build_input_stream_raw(
+                    stream_config,
+                    config.sample_format(),
+                    move |data, _| {
+                        heard.fetch_add(data.bytes().len(), Ordering::Relaxed);
+                        if held.elapsed() > Duration::from_millis(300) {
+                            std::thread::sleep(Duration::from_millis(60));
+                            held = Instant::now();
+                        }
+                    },
+                    move |_| {
+                        lost.fetch_add(1, Ordering::Relaxed);
+                    },
+                    None,
+                )
+                .unwrap();
+            stream.play().unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            let before = bytes.load(Ordering::Relaxed);
+            let start = Instant::now();
+            std::thread::sleep(Duration::from_secs(3));
+            let part = (bytes.load(Ordering::Relaxed) - before) as f64 / (start.elapsed().as_secs_f64() * bytes_per_second as f64);
+            println!("{:?}: {:.1} % arrived, {} gaps", stream_config.buffer_size, part * 100.0, gaps.load(Ordering::Relaxed));
+            part
+        };
+        arrived(config.config());
+        assert!(arrived(input_stream_config(&config)) > 0.96);
+    }
     #[test]
     fn resampling_buffers_and_capture_gate_are_bounded_without_devices() {
         let gate = Gate::default();

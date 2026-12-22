@@ -409,6 +409,8 @@ fn external_plugins(ui: &mut Ui, t: &Theme, plugins: &mut rencord::wasm::Externa
         }
     }
     ui.add_space(8.0);
+    // (A folder without both files isn't listed, so say what one holds.)
+    note(ui, t, "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).");
     if plugins.entries().is_empty() {
         note(ui, t, "Put a plugin's folder in Discord Obsidian's plugins folder, then press Reload.");
         return;

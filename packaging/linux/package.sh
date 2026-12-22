@@ -1,11 +1,16 @@
 #!/bin/sh
-# Packs a release build into dist/RustCord-<version>-linux-x86_64.tar.gz with
+# Packs a release build into dist/RustCord-<version>-linux-<arch>.tar.gz with
 # its .sha256. Run from the repository root after
 # `cargo build --release -p rustcord`.
 set -eu
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-name="RustCord-$version-linux-x86_64"
+arch=$(uname -m)
+case "$arch" in
+    x86_64|aarch64) ;;
+    *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
+esac
+name="RustCord-$version-linux-$arch"
 stage="dist/$name"
 
 rm -rf "$stage"

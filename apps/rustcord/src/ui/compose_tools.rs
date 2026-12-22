@@ -1771,7 +1771,7 @@ impl RustCord {
 
     pub(super) fn app_launcher_ui(&mut self, ctx: &egui::Context) {
         let Some((ch, composer)) = self.compose.composer_rect else { return };
-        if Some(ch) != self.current_channel || self.compose.command.is_some() {
+        if (Some(ch) != self.viewport_channel() && Some(ch) != self.split_thread()) || self.compose.command.is_some() {
             self.compose.apps_listing = None;
             return;
         }
@@ -2240,6 +2240,18 @@ impl RustCord {
                     self.api("cmd:run", Method::POST, "/interactions", Some(body));
                 }
                 Err(e) => self.toast(crate::i18n::trf("Couldn't run the command: {error}", &[("error", &e)]), true),
+            }
+        }
+        // A new forum post's files are stored: make the post, naming them.
+        if let Some(stored) = self.api_take("forum:files") {
+            match (stored, self.compose.post_files.take()) {
+                (Ok(attachments), Some((forum, mut body))) => {
+                    body["message"]["attachments"] = attachments;
+                    self.api("forum:create", Method::POST, format!("/channels/{forum}/threads"), Some(body));
+                }
+                (Err(e), Some(_)) => self.toast(crate::i18n::trf("Couldn't create the post: {e}", &[("e", &e)]), true),
+                // (Given up meanwhile.)
+                (_, None) => {}
             }
         }
         if let Some(r) = self.api_take("sched:create") {

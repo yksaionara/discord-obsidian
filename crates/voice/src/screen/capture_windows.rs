@@ -606,11 +606,14 @@ impl Capture {
             once: false,
             pointer: None,
         };
+        let mut app = None;
         let started = match settings.source {
             SourceId::Display(id) => {
                 start_display(find_monitor(id)?, settings.cursor, flags, &cancel)
             }
             SourceId::Window(id) => {
+                let window = find_window(id)?;
+                app = audio::app_of(HWND(window.as_raw_hwnd()));
                 let parts = Parts {
                     frames: flags.frames,
                     recycle: flags.recycle.expect("a share's recycled buffers"),
@@ -618,14 +621,14 @@ impl Capture {
                     pending: flags.pending,
                     interval: flags.interval,
                 };
-                start_window(find_window(id)?, settings.cursor, parts, cancel.clone())
+                start_window(window, settings.cursor, parts, cancel.clone())
             }
             SourceId::Camera(_) => Err("A camera is not a screen source"),
         }?;
         // System audio is best effort: without it (older Windows, no output device) the
         // video share continues and the transport sends no soundshare packets.
         let audio = audio.and_then(|send| {
-            audio::Audio::start(send, ready, audio_epoch)
+            audio::Audio::start(send, ready, audio_epoch, app)
                 .inspect_err(|error| log::warn!("Go Live: sharing without system audio ({error})"))
                 .ok()
         });

@@ -884,6 +884,7 @@ impl Store {
                         if uid == Some(me) {
                             self.my_roles.insert(gid, ids(&m["roles"]));
                             self.my_member.insert(gid, MyMember::from_member(m));
+                            self.note_timeout(gid, me, m);
                         }
                     }
                 }
@@ -1135,6 +1136,7 @@ impl Store {
                 let uid = Id::from_value(&m["user"]["id"]).or_else(|| Id::from_value(&m["user_id"]));
                 if uid == Some(me) {
                     self.my_roles.insert(id, ids(&m["roles"]));
+                    self.note_timeout(id, me, m);
                     self.my_member.insert(id, MyMember::from_member(m));
                 }
             }
@@ -1473,15 +1475,61 @@ impl Store {
         self.channels.get(&channel).and_then(|c| c.guild_id).is_some_and(|g| self.lurking.contains(&g))
     }
 
-    /// What a lurker keeps of any permissions (Discord's client masks them
-    /// to View Channel and Read Message History in a server you preview).
+    /// What a lurker, or someone timed out, keeps of any permissions
+    /// (Discord's client masks them to View Channel and Read Message History
+    /// in a server you preview).
     fn lurker_mask(&self, gid: Id, perms: u64) -> u64 {
         const READ_MESSAGE_HISTORY: u64 = 1 << 16;
         if self.lurking.contains(&gid) {
             perms & (permissions::VIEW_CHANNEL | READ_MESSAGE_HISTORY)
+        } else if perms & permissions::ADMINISTRATOR == 0 && self.viewed_role(gid).is_none() && self.my_timeout(gid).is_some() {
+            // Timed out: nothing but looking (and your nickname), as in
+            // Discord's client.
+            perms & (permissions::VIEW_CHANNEL | READ_MESSAGE_HISTORY | permissions::CHANGE_NICKNAME)
         } else {
             perms
         }
+    }
+
+    /// When your own timeout in `gid` ends (unix seconds), while it lasts.
+    pub fn my_timeout(&self, gid: Id) -> Option<i64> {
+        // (The clock is read only for a server that has timed you out: this is
+        // asked for every channel's permissions.)
+        self.timeouts.get(&(gid, self.me_id()?)).copied().filter(|until| *until > chrono::Utc::now().timestamp())
+    }
+
+    /// Whether you may join a voice channel. Unknown data errs on yes.
+    pub fn can_connect(&self, ch: &Channel) -> bool {
+        self.channel_perms(ch).is_none_or(|p| p & permissions::CONNECT != 0)
+    }
+
+    /// Whether a voice channel has all the people it takes. Those who may
+    /// move members get in anyway, as in Discord.
+    pub fn voice_full(&self, ch: &Channel) -> bool {
+        // (10000 is a Stage's "no limit".)
+        (1..10_000).contains(&ch.user_limit)
+            && self.voice.get(&ch.id).is_some_and(|u| u.len() >= ch.user_limit as usize)
+            && !self.channel_perms(ch).is_some_and(|p| p & permissions::MOVE_MEMBERS != 0)
+    }
+
+    /// Whether Discord draws a padlock on the channel's icon: @everyone can't
+    /// see it, or can't join it (a voice channel).
+    pub fn draws_lock(&self, ch: &Channel) -> bool {
+        self.is_private(ch) || channel_kind::is_voice(ch.kind) && !self.everyone_connects(ch)
+    }
+
+    /// Whether @everyone may join a voice channel.
+    fn everyone_connects(&self, ch: &Channel) -> bool {
+        let Some(gid) = ch.guild_id else { return true };
+        let Some(role) = self.guilds.get(&gid).and_then(|g| g.guild.roles.iter().find(|r| r.id == gid)) else { return true };
+        let mut perms = role.permission_bits();
+        if perms & permissions::ADMINISTRATOR != 0 {
+            return true;
+        }
+        if let Some(o) = ch.permission_overwrites.iter().find(|o| o.id == gid && !o.is_member()) {
+            perms = perms & !o.deny_bits() | o.allow_bits();
+        }
+        perms & permissions::CONNECT != 0
     }
 
     /// Your server-wide permissions (all of them for the owner / admins).
@@ -1993,7 +2041,6 @@ impl Store {
     /// (`base`: the server-wide permissions, from `base_perms`.)
     fn countable_mentions(&self, c: &Channel, base: Option<u64>) -> u32 {
         const GUILD_RESOURCE_CHANNEL: u32 = 1 << 7;
-        const CONNECT: u64 = 1 << 20;
         let n = self.mentions(c.id);
         if n == 0 || c.flags & GUILD_RESOURCE_CHANNEL != 0 {
             return 0;
@@ -2001,7 +2048,7 @@ impl Store {
         if c.guild_id.is_none() {
             return n;
         }
-        let needed = if channel_kind::is_voice(c.kind) { permissions::VIEW_CHANNEL | CONNECT } else { permissions::VIEW_CHANNEL };
+        let needed = if channel_kind::is_voice(c.kind) { permissions::VIEW_CHANNEL | permissions::CONNECT } else { permissions::VIEW_CHANNEL };
         let allowed = base.and_then(|b| self.channel_perms_from(c, b)).is_none_or(|p| p & needed == needed);
         if allowed {
             n
@@ -4495,6 +4542,52 @@ mod tests {
         }));
         assert_eq!(store.members[&(Id(500), Id(1))].nick.as_deref(), Some("alice"));
         assert_eq!(store.members[&(Id(500), Id(2))].nick.as_deref(), Some("bobby"));
+    }
+
+    /// Which voice channels let you in, which have a padlock, and what your
+    /// own timeout leaves you.
+    #[test]
+    fn voice_channels_that_wont_let_you_in() {
+        let (view, connect, send) = (permissions::VIEW_CHANNEL, permissions::CONNECT, permissions::SEND_MESSAGES);
+        let deny = |bits: u64| json!([{ "id": "500", "type": 0, "allow": "0", "deny": bits.to_string() }]);
+        let ready = |until: Value| {
+            let mut store = Store::default();
+            store.load_ready(&json!({
+                "user": { "id": "1", "username": "me" },
+                "guilds": [{
+                    "id": "500", "name": "Server", "owner_id": "9",
+                    "roles": [
+                        { "id": "500", "name": "@everyone", "permissions": (view | connect | send).to_string(), "position": 0 },
+                        { "id": "600", "name": "Mover", "permissions": permissions::MOVE_MEMBERS.to_string(), "position": 1 },
+                    ],
+                    "channels": [
+                        { "id": "10", "type": 2, "name": "Open", "user_limit": 1 },
+                        { "id": "11", "type": 2, "name": "Locked", "permission_overwrites": deny(connect) },
+                        { "id": "12", "type": 0, "name": "general" },
+                    ],
+                }],
+                "merged_members": [[{ "user_id": "1", "roles": [], "communication_disabled_until": until }]],
+            }));
+            store
+        };
+        let mut store = ready(Value::Null);
+        let ch = |store: &Store, id: u64| store.channels[&Id(id)].clone();
+        assert!(store.can_connect(&ch(&store, 10)) && !store.draws_lock(&ch(&store, 10)));
+        assert!(!store.can_connect(&ch(&store, 11)) && store.draws_lock(&ch(&store, 11)));
+        assert!(!store.draws_lock(&ch(&store, 12)), "a text channel needs no Connect");
+        // Full, but for those who may move members.
+        assert!(!store.voice_full(&ch(&store, 10)));
+        store.voice_state_in(Some(Id(500)), &json!({ "user_id": "2", "channel_id": "10" }));
+        assert!(store.voice_full(&ch(&store, 10)));
+        store.my_roles.insert(Id(500), vec![Id(600)]);
+        assert!(!store.voice_full(&ch(&store, 10)));
+        // Timed out: looking is all that's left, until it ends.
+        let at = |minutes: i64| json!((chrono::Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339());
+        let store = ready(at(5));
+        assert!(store.my_timeout(Id(500)).is_some());
+        assert_eq!(store.channel_perms(&ch(&store, 12)), Some(view));
+        assert!(!store.can_send(&ch(&store, 12)) && !store.can_connect(&ch(&store, 10)));
+        assert!(ready(at(-5)).can_send(&ch(&store, 12)));
     }
 
     /// A timeout comes with any member object, ends with `null` or by itself,

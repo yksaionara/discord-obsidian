@@ -1357,8 +1357,6 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1"
 dependencies = [
  "alsa",
  "block2 0.6.2",
@@ -1773,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4191,7 +4189,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -4205,7 +4203,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying-mac-helper"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -5719,7 +5717,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "chrono",
  "discord",
@@ -5908,7 +5906,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.6.21"
+version = "0.6.22"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -5969,6 +5967,7 @@ dependencies = [
  "windows-sys 0.59.0",
  "winit",
  "wry",
+ "wuff",
  "x11rb",
  "xkeysym",
  "zbus 5.19.0",
@@ -9343,6 +9342,16 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-version",
  "x11-dl",
+]
+
+[[package]]
+name = "wuff"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6a992b57b3d1ee972b2e3fd9225e44793104d49818836dd812d5459187712dd"
+dependencies = [
+ "brotli-decompressor 6.4.2",
+ "bytes",
 ]
 
 [[package]]

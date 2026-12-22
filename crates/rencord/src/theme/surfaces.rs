@@ -217,6 +217,13 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
         // the picture's own filter.
         let panels = filters.iter().filter_map(|(_, d)| d.as_ref()).map(|d| d.value).fold(Backdrop::default(), |a, b| if b.blur > a.blur { b } else { a });
         t.backdrop = if panels.is_plain() { roots[at].filter.as_ref().map_or(panels, |d| d.value) } else { panels };
+    } else if t.wallpaper.is_none() {
+        // No picture, `body` cleared and nothing on the page's root painted:
+        // a theme for a see-through window, which shows through where the
+        // theme clears Discord's surfaces (the rest keep Discord's colours).
+        let colours = || roots.iter().filter_map(|r| r.colour.as_ref());
+        let body = roots.iter().find(|r| r.key == "body").and_then(|r| r.colour.as_ref());
+        t.clear_window = body.is_some() && colours().all(|d| d.value[3] == 0);
     }
 
     for (i, (slot, _, _)) in SURFACES.iter().enumerate() {

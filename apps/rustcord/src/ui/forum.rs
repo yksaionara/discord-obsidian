@@ -14,9 +14,10 @@
 use std::collections::HashMap;
 
 use crate::app::RustCord;
-use crate::features::ForumView;
+use crate::features::{ForumView, PendingUpload};
 use crate::sensitive::Scan;
 use crate::store::Store;
+use super::chat::UploadAction;
 use crate::style::{bold_font, icon, icon_font, medium, overlay, Theme};
 use discord::model::permissions::{ADMINISTRATOR, MANAGE_CHANNELS, MANAGE_THREADS, SEND_MESSAGES, VIEW_CHANNEL};
 use discord::model::{channel_kind, Channel, ForumTag, Id, Message};
@@ -67,6 +68,8 @@ pub struct ForumState {
     /// The search box, which is also a new post's title.
     query: String,
     draft: Option<PostDraft>,
+    /// The new post's files are opened out in a row (see `post_media`).
+    media_open: bool,
     /// What the box searches for, and the posts Discord found (None until
     /// it has answered).
     search: Option<(String, Option<Vec<Id>>)>,
@@ -129,6 +132,66 @@ impl ForumState {
             self.listed.insert(channel);
         }
     }
+}
+
+/// Discord's "Add Media" box of a new post.
+fn paint_add_media(ui: &Ui, t: &Theme, r: Rect, hovered: bool) {
+    ui.painter().rect(r, 12.0, if hovered { t.controls.hover } else { overlay(0.16) }, Stroke::new(1.0_f32, t.border_subtle));
+    let color = if hovered { t.interactive_hover } else { t.interactive_normal };
+    super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(28.0, 28.0)), icon::IMAGE_PLUS, color);
+}
+
+/// A new post's file: its picture filling `r`, or a file icon and its name.
+fn media_thumb(ui: &Ui, t: &Theme, u: &PendingUpload, r: Rect) {
+    let rounding = egui::Rounding::same(12.0);
+    if u.spoiler {
+        ui.painter().rect_filled(r, rounding, super::chat::spoiler_colors(t).0);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Spoiler"), bold_font(12.0), Color32::WHITE);
+        return;
+    }
+    ui.painter().rect_filled(r, rounding, overlay(0.12));
+    if let (true, discord::model::UploadData::Memory(bytes)) = (u.is_image, &u.data) {
+        ui.ctx().include_bytes(u.uri.clone(), egui::load::Bytes::Shared(bytes.clone()));
+        super::paint_cover(ui, r, &u.uri, rounding);
+        return;
+    }
+    super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.center().x, r.top() + 32.0), vec2(28.0, 28.0)), icon::FILE, t.interactive_normal);
+    let font = FontId::proportional(12.0);
+    let name = super::elide_text_emoji(ui, &u.name, &font, r.width() - 12.0);
+    let w = super::text_emoji_width(ui, &name, &font);
+    super::paint_text_emoji(ui, ui.painter(), pos2(r.center().x - w / 2.0, r.bottom() - 16.0), &name, font, t.text_muted);
+}
+
+/// How far along a file's compression is, over its picture (CompressToFit).
+fn media_progress(ui: &Ui, tile: Rect, label: &str) {
+    ui.painter().rect_filled(tile.shrink(1.0), 12.0, Color32::from_black_alpha(170));
+    ui.painter().text(tile.center(), Align2::CENTER_CENTER, label, bold_font(13.0), Color32::WHITE);
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+}
+
+/// A new post's file's Spoiler / Modify / Remove buttons; the one clicked.
+fn media_buttons(ui: &Ui, t: &Theme, u: &PendingUpload, bar: Rect) -> Option<UploadAction> {
+    ui.painter().rect(bar, 4.0, t.bg_floating, Stroke::new(1.0_f32, t.border_subtle));
+    let eye = if u.spoiler { icon::EYE_SLASH } else { "\u{E7B3}" };
+    let mut picked = None;
+    for (i, (action, glyph, label)) in [
+        (UploadAction::Spoiler, eye, "Spoiler Attachment"),
+        (UploadAction::Modify, icon::EDIT, "Modify Attachment"),
+        (UploadAction::Remove, icon::DELETE, "Remove Attachment"),
+    ].into_iter().enumerate() {
+        let cell = Rect::from_min_size(bar.min + vec2(i as f32 * 26.0, 0.0), vec2(26.0, 24.0));
+        let r = ui.interact(cell, egui::Id::new(("forum_media_action", &u.uri, i)), Sense::click());
+        if r.hovered() {
+            ui.painter().rect_filled(cell, 4.0, t.bg_hover);
+        }
+        let color = if matches!(action, UploadAction::Remove) { t.danger } else if r.hovered() { t.interactive_hover } else { t.interactive_normal };
+        super::paint_icon(ui.painter(), Rect::from_center_size(cell.center(), vec2(16.0, 16.0)), glyph, color);
+        super::a11y(&r, egui::WidgetType::Button, crate::i18n::tr(label));
+        if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(label)).clicked() {
+            picked = Some(action);
+        }
+    }
+    picked
 }
 
 #[derive(Default)]
@@ -289,7 +352,7 @@ struct Card<'a> {
     title: &'a str,
     tags: Vec<&'a ForumTag>,
     /// "Author" and the first message (inner None: it was deleted; outer
-    /// None: not known yet).
+    /// None: not known yet), custom emoji as `<:name:id>`.
     preview: Option<Option<(String, String)>>,
     /// The author's role colour, for "Author:" (as in Discord).
     author_color: Option<Color32>,
@@ -406,8 +469,7 @@ fn post_card(ui: &mut Ui, t: &Theme, c: &Card) -> Response {
             let r = super::paint_text_emoji(ui, &clip, pos2(left, y + 9.0), &label, bold_font(14.0), c.author_color.unwrap_or(dim));
             if !text.is_empty() {
                 let font = medium(14.0);
-                let text = super::elide_text_emoji(ui, text, &font, right - r.right() - 4.0);
-                super::paint_text_emoji(ui, &clip, pos2(r.right() + 4.0, y + 9.0), &text, font, dim);
+                super::paint_topic(ui, &clip, pos2(r.right() + 4.0, y + 9.0), text, font, dim, right - r.right() - 4.0);
             }
         }
         Some(None) => {
@@ -506,7 +568,7 @@ fn grid_card(ui: &mut Ui, t: &Theme, c: &Card, w: f32) -> Response {
         let color = if c.unread { t.header_primary } else { t.text_muted };
         match &c.preview {
             Some(Some((_, text))) if !text.is_empty() => {
-                let g = body.layout(text.clone(), FontId::proportional(14.0), color, inner.width());
+                let g = body.layout(super::chat::emoji_names(text), FontId::proportional(14.0), color, inner.width());
                 body.galley(inner.min, g, color);
             }
             Some(None) => {
@@ -542,6 +604,15 @@ fn grid_columns(w: f32) -> (usize, f32) {
     let t = w / GRID_MAX;
     let n = ((t + (w / GRID_MIN - t) / 2.0).floor() as usize).max(1);
     (n, (w - GRID_GAP * (n - 1) as f32) / n as f32)
+}
+
+/// Discord's "Older Posts" row above the closed posts (closed by hand or
+/// for inactivity): 14 px muted text, 16 px above it and 8 below.
+fn older_posts_divider(ui: &mut Ui, t: &Theme) {
+    ui.add_space(16.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, crate::i18n::tr("Older Posts"), medium(14.0), t.text_muted);
+    ui.add_space(8.0);
 }
 
 /// One step of the "Get Started" checklist.
@@ -929,7 +1000,7 @@ impl RustCord {
             title,
             tags: post.applied_tags.iter().filter_map(|id| forum.available_tags.iter().find(|g| g.id == *id)).collect(),
             preview: match first {
-                Some(m) => Some(Some((crate::streamer::author(m).into_owned(), self.plain_mentions(m, &m.content).split_whitespace().collect::<Vec<_>>().join(" ")))),
+                Some(m) => Some(Some((crate::streamer::author(m).into_owned(), self.named_mentions(m, &m.content).split_whitespace().collect::<Vec<_>>().join(" ")))),
                 None if self.forum.listed.contains(&post.id) => Some(None),
                 None => None,
             },
@@ -944,6 +1015,98 @@ impl RustCord {
             pinned: post.flags & Channel::FLAG_PINNED != 0,
             locked: post.locked(),
             open: self.thread_panel == Some(post.id),
+        }
+    }
+
+    /// A new post's files, as Discord has them at the form's top right: "Add
+    /// Media", then the first file with how many there are. Clicked, that
+    /// opens out into all of them (each with Spoiler / Modify / Remove).
+    /// `left`: how far left the row may reach.
+    fn post_media(&mut self, ui: &mut Ui, t: &Theme, ch: Id, r: Rect, left: f32, enabled: bool) {
+        let count = self.uploads.get(&ch).map_or(0, Vec::len);
+        self.forum.media_open &= enabled && count > 0;
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        if !self.forum.media_open {
+            let resp = ui.interact(r, egui::Id::new(("forum_media", ch.0)), sense).on_hover_cursor(egui::CursorIcon::PointingHand);
+            super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Add Media"));
+            match self.uploads.get(&ch).and_then(|l| l.first()) {
+                None => paint_add_media(ui, t, r, resp.hovered()),
+                Some(first) => {
+                    media_thumb(ui, t, first, r);
+                    let badge = pos2(r.right() - 6.0, r.top() + 6.0);
+                    ui.painter().circle_filled(badge, 10.0, t.accent);
+                    ui.painter().text(badge, Align2::CENTER_CENTER, count, bold_font(12.0), Color32::WHITE);
+                }
+            }
+            if resp.clicked() {
+                if count == 0 {
+                    self.pick_files(ch);
+                } else {
+                    self.forum.media_open = true;
+                }
+            }
+            return;
+        }
+
+        // Opened out: Add Media stays where it was, the files to its left.
+        let (mut add, mut action) = (false, None);
+        let corner = pos2(r.right() + 9.0, r.top() - 9.0);
+        let area = egui::Area::new(egui::Id::new("forum_media_row")).order(egui::Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(corner).show(ui.ctx(), |ui| {
+            Frame::none()
+                .fill(t.surface_high)
+                .rounding(16.0)
+                .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                .inner_margin(Margin { left: 9.0, right: 9.0, top: 0.0, bottom: 9.0 })
+                .show(ui, |ui| {
+                    ui.set_max_width((corner.x - left - 18.0).max(200.0));
+                    crate::ui::scroll::horizontal().id_salt("forum_media_scroll").show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                        // (Room for the buttons that stick out of a file's top.)
+                        ui.add_space(9.0);
+                        ui.horizontal(|ui| {
+                            let mut tiles = Vec::new();
+                            for u in self.uploads.get(&ch).into_iter().flatten() {
+                                let (tile, _) = ui.allocate_exact_size(vec2(80.0, 80.0), Sense::hover());
+                                ui.painter().rect_stroke(tile, 12.0, Stroke::new(1.0_f32, t.border_subtle));
+                                media_thumb(ui, t, u, tile.shrink(1.0));
+                                match self.compression_control(ch, u) {
+                                    Some(crate::compress::Control::Running(p)) => media_progress(ui, tile, &format!("{p}%")),
+                                    Some(crate::compress::Control::Queued) => media_progress(ui, tile, "…"),
+                                    _ => {}
+                                }
+                                tiles.push((tile, u));
+                            }
+                            let (r, resp) = ui.allocate_exact_size(vec2(78.0, 78.0), Sense::click());
+                            super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Add Media"));
+                            paint_add_media(ui, t, r, resp.hovered());
+                            // The buttons go over the files beside theirs.
+                            let bar = |tile: &Rect| Rect::from_min_size(pos2(tile.right() + 19.0 - 78.0, tile.top() - 6.0), vec2(78.0, 24.0));
+                            let over = |r: Rect| ui.rect_contains_pointer(r);
+                            // (Moving onto a file's buttons keeps them, over its neighbour too.)
+                            let seen = egui::Id::new("forum_media_hover");
+                            let hovered = ui
+                                .data(|d| d.get_temp::<usize>(seen))
+                                .filter(|i| tiles.get(*i).is_some_and(|(tile, _)| over(bar(tile))))
+                                .or_else(|| tiles.iter().position(|(tile, _)| over(*tile)));
+                            ui.data_mut(|d| d.insert_temp(seen, hovered.unwrap_or(usize::MAX)));
+                            if let Some(i) = hovered {
+                                let (tile, u) = &tiles[i];
+                                action = media_buttons(ui, t, u, bar(tile)).map(|a| (i, a));
+                            }
+                            add = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        });
+                    });
+                });
+        });
+        let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+        // (The Modify dialog opens in its place.)
+        if outside || matches!(action, Some((_, UploadAction::Modify))) {
+            self.forum.media_open = false;
+        }
+        if let Some(action) = action {
+            self.apply_upload_action(ui.ctx(), ch, action);
+        } else if add {
+            self.pick_files(ch);
         }
     }
 
@@ -988,6 +1151,7 @@ impl RustCord {
                 self.store.upsert_channel(&v);
                 self.forum.draft = None;
                 self.forum.query.clear();
+                self.drop_uploads(Id::from_value(&v["parent_id"]).unwrap_or(ch));
                 if let Some(id) = Id::from_value(&v["id"]) {
                     self.store.joined_threads.insert(id);
                     self.open_thread(id);
@@ -1002,8 +1166,28 @@ impl RustCord {
 
         let can_post = self.store.can_send(channel);
         let can_moderate = self.store.channel_perms(channel).is_none_or(|p| p & MANAGE_THREADS != 0);
-        let posting = self.api_busy("forum:create");
+        let posting = self.api_busy("forum:create") || self.api_busy("forum:files");
         let title_id = egui::Id::new("forum_title");
+        let message_id = egui::Id::new("forum_message");
+        let may_attach = can_post && self.may_attach(ch);
+        // Files or a picture pasted in the form go with the post, as in the message box.
+        let pasting = can_post
+            && !posting
+            && ui.memory(|m| m.has_focus(title_id) || m.has_focus(message_id))
+            && ui.input(|i| !(i.modifiers.command && i.modifiers.shift) && (self.compose.paste_key || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+        if pasting {
+            self.compose.paste_key = false;
+            if let Some(clip) = crate::clipboard::read_attachments() {
+                ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+                self.add_clip(ch, clip);
+            }
+        }
+        // Files pasted in the search box or dropped on the forum start a post.
+        let attached = self.uploads.get(&ch).is_some_and(|l| !l.is_empty());
+        if attached && can_post && self.forum.draft.is_none() {
+            self.forum.draft = Some(PostDraft::default());
+            ui.memory_mut(|m| m.request_focus(title_id));
+        }
         let mut thread_menu = None;
         let (mut open, mut reload, mut more, mut submit, mut cancel) = (None, false, false, false, false);
         let mut toggle_tag = None;
@@ -1040,6 +1224,10 @@ impl RustCord {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let drafting = self.forum.draft.is_some();
+                            // Discord's Add Media box: 78 px, 9 px in from the card's
+                            // corner; the title and message stop 8 px before it.
+                            let card = ui.max_rect();
+                            let media = (drafting && may_attach).then(|| Rect::from_min_size(pos2(card.right() - 9.0 - 78.0, card.top() + 1.0), vec2(78.0, 78.0)));
                             ui.horizontal(|ui| {
                                 ui.set_height(32.0);
                                 ui.add_space(12.0);
@@ -1047,7 +1235,7 @@ impl RustCord {
                                 let glyph = if drafting { icon::FORUM } else { icon::SEARCH };
                                 super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0)), glyph, t.interactive_normal);
                                 ui.add_space(8.0);
-                                let buttons = if can_post && !drafting { 117.0 } else { 12.0 };
+                                let buttons = if can_post && !drafting { 117.0 } else { media.map_or(12.0, |r| card.right() - r.left() + 8.0) };
                                 let hint = crate::i18n::tr(if drafting {
                                     "Title"
                                 } else if can_post {
@@ -1083,16 +1271,20 @@ impl RustCord {
                                     ui.memory_mut(|m| m.request_focus(if self.forum.query.trim().is_empty() { title_id } else { egui::Id::new("forum_message") }));
                                 }
                             });
+                            if let Some(r) = media {
+                                self.post_media(ui, &t, ch, r, card.left(), !posting);
+                            }
                             let Some(draft) = self.forum.draft.as_mut() else { return };
                             ui.add_space(8.0);
-                            ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
+                            let line = card.left()..=media.map_or(card.right(), |r| r.left() - 8.0);
+                            ui.painter().hline(line, ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
                             Frame::none().inner_margin(Margin { left: 12.0, right: 12.0, top: 12.0, bottom: 4.0 }).show(ui, |ui| {
                                 ui.add(
                                     TextEdit::multiline(&mut draft.message)
-                                        .id(egui::Id::new("forum_message"))
+                                        .id(message_id)
                                         .frame(false)
                                         .desired_rows(4)
-                                        .desired_width(ui.available_width())
+                                        .desired_width(media.map_or(ui.available_width(), |r| r.left() - 8.0 - ui.cursor().left()))
                                         .hint_text(RichText::new(crate::i18n::tr("Enter a message…")).color(t.text_muted))
                                         .font(FontId::proportional(16.0))
                                         .text_color(t.text_normal)
@@ -1101,7 +1293,7 @@ impl RustCord {
                                 post_tags(ui, &t, channel, can_moderate, &mut draft.tags);
                                 ui.add_space(12.0);
                                 let need_tag = channel.flags & Channel::FLAG_REQUIRE_TAG != 0 && draft.tags.is_empty();
-                                let ready = !self.forum.query.trim().is_empty() && !draft.message.trim().is_empty() && !need_tag && !posting;
+                                let ready = !self.forum.query.trim().is_empty() && (attached || !draft.message.trim().is_empty()) && !need_tag && !posting;
                                 ui.horizontal(|ui| {
                                     ui.set_height(32.0);
                                     if need_tag {
@@ -1122,8 +1314,9 @@ impl RustCord {
                                 });
                             });
                         });
-                    if self.forum.draft.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                        cancel = true;
+                    if self.forum.draft.is_some() && self.compose.upload_edit.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                        // (The files opened out: Escape just folds them.)
+                        cancel = !std::mem::take(&mut self.forum.media_open);
                     }
 
                     // ---- Sort & View, then the tags to filter by ----
@@ -1307,13 +1500,21 @@ impl RustCord {
                     if searching {
                         posts = found.into_iter().flatten().filter_map(|id| self.store.channels.get(id)).collect();
                     }
-                    // Pinned posts lead, as in Discord.
-                    posts.sort_by_key(|p| p.flags & Channel::FLAG_PINNED == 0);
+                    // Pinned posts lead, as in Discord; outside a search the
+                    // closed ones follow under "Older Posts".
+                    posts.sort_by_key(|p| (!searching && p.archived(), p.flags & Channel::FLAG_PINNED == 0));
+                    let older = if searching { posts.len() } else { posts.iter().position(|p| p.archived()).unwrap_or(posts.len()) };
                     let shown = posts.len();
                     let thumb_px = if gallery { 600 } else { 144 };
                     if gallery {
                         let (cols, w) = grid_columns(ui.available_width());
-                        for row in posts.chunks(cols) {
+                        let (open_posts, closed_posts) = posts.split_at(older);
+                        let rows = open_posts.chunks(cols).map(|row| (row, false));
+                        let rows = rows.chain(closed_posts.chunks(cols).enumerate().map(|(i, row)| (row, i == 0)));
+                        for (row, first_closed) in rows {
+                            if first_closed {
+                                older_posts_divider(ui, &t);
+                            }
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(GRID_GAP, 0.0);
                                 for post in row {
@@ -1333,7 +1534,10 @@ impl RustCord {
                             ui.add_space(GRID_GAP);
                         }
                     } else {
-                        for post in posts {
+                        for (i, post) in posts.into_iter().enumerate() {
+                            if i == older {
+                                older_posts_divider(ui, &t);
+                            }
                             let title = Store::channel_label(post);
                             let resp = post_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px));
                             if ui.is_rect_visible(resp.rect) {
@@ -1439,8 +1643,12 @@ impl RustCord {
         if cancel {
             self.forum.draft = None;
             self.forum.query.clear();
+            self.compose.post_files = None;
+            self.drop_uploads(ch);
         }
-        if submit {
+        if submit && self.compressing(ch) {
+            self.toast(crate::i18n::tr("Wait for compression to finish."), true);
+        } else if submit {
             if let Some(d) = &self.forum.draft {
                 let body = json!({
                     "name": self.forum.query.trim(),
@@ -1448,7 +1656,19 @@ impl RustCord {
                     "applied_tags": d.tags.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
                     "message": { "content": d.message.trim() },
                 });
-                self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads"), Some(body));
+                let uploads: Vec<_> = self.uploads.get(&ch).into_iter().flatten().map(crate::features::PendingUpload::to_upload).collect();
+                self.forum.media_open = false;
+                if uploads.is_empty() {
+                    self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads"), Some(body));
+                } else {
+                    // The files are stored first, then the post names them (see
+                    // `compose_tick`). They stay in the form until it's made.
+                    let tag = "forum:files".to_owned();
+                    self.api_results.remove(&tag);
+                    self.api_pending.insert(tag.clone());
+                    self.backend.send(crate::backend::Command::StoreFiles { tag, channel: ch, uploads });
+                    self.compose.post_files = Some((ch, body));
+                }
             }
         }
         if setup_hide {

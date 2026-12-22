@@ -45,6 +45,8 @@ counters! {
     // Microphone: frames lost before they could be sent.
     CAPTURE_OVERRUNS: "microphone overruns",
     CAPTURE_DROPPED: "microphone frames dropped",
+    // Sound the system lost before RustCord could read it.
+    CAPTURE_GAPS: "microphone gaps",
 }
 /// The worst lateness of a media tick since the last report, in milliseconds.
 pub(crate) static WORST_LATE_MS: AtomicU32 = AtomicU32::new(0);

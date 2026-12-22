@@ -669,7 +669,7 @@ impl RustCord {
     pub(super) fn mention_list_ui(&mut self, ctx: &egui::Context) {
         let query = match (self.compose.composer_rect, self.compose.mention.clone()) {
             // (Not while the emoji, sticker or GIF picker is open, as on Discord.)
-            (Some((ch, rect)), Some(m)) if m.channel == ch && (Some(ch) == self.current_channel || Some(ch) == self.split_thread()) && self.compose.command.is_none() && self.compose.expression.is_none() => Some((rect, m)),
+            (Some((ch, rect)), Some(m)) if m.channel == ch && (Some(ch) == self.viewport_channel() || Some(ch) == self.split_thread()) && self.compose.command.is_none() && self.compose.expression.is_none() => Some((rect, m)),
             _ => None,
         };
         let Some((composer, m)) = query else {

@@ -403,13 +403,22 @@ fn glass_popover(ui: &Ui, t: &Theme, cog: &egui::Response, glass: &mut GlassSett
 
 /// Dev aid (`RUSTCORD_DEV_WALLPAPER=1`): a soft wallpaper of four colours
 /// behind the see-through window, which a window capture then shows (the
-/// system's blur never reaches one). For the UI Themes picture.
+/// system's blur never reaches one). For the UI Themes picture. A picture's
+/// path instead of `1` shows that one, to judge text over a busy background.
 pub fn dev_wallpaper(ctx: &egui::Context) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_WALLPAPER").is_some()) {
+    static ON: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    static PICTURE: std::sync::OnceLock<Option<egui::TextureHandle>> = std::sync::OnceLock::new();
+    let Some(which) = ON.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_WALLPAPER")) else { return };
+    let r = ctx.screen_rect();
+    let picture = PICTURE.get_or_init(|| {
+        let image = image::load_from_memory(&std::fs::read(which).ok()?).ok()?.to_rgba8();
+        let size = [image.width() as usize, image.height() as usize];
+        Some(ctx.load_texture("dev_wallpaper", egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR))
+    });
+    if let Some(picture) = picture {
+        ctx.layer_painter(egui::LayerId::background()).image(picture.id(), r, Rect::from_min_size(pos2(0.0, 0.0), vec2(1.0, 1.0)), Color32::WHITE);
         return;
     }
-    let r = ctx.screen_rect();
     let corners = [
         Color32::from_rgb(58, 92, 196),
         Color32::from_rgb(132, 74, 178),

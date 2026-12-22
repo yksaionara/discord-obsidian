@@ -163,6 +163,9 @@ pub struct ComposeTools {
     /// Commands with files, waiting for them to be stored: the store
     /// request's tag and the interaction to send then.
     pub command_files: Vec<(String, serde_json::Value)>,
+    /// A new forum post waiting for its files to be stored: the forum and
+    /// the post to make then.
+    pub post_files: Option<(Id, serde_json::Value)>,
     /// The composer's rect this frame (the command list sits above it).
     pub composer_rect: Option<(Id, egui::Rect)>,
     /// The message box last in use when two are drawn (a channel's and its
@@ -665,6 +668,8 @@ pub struct AccountEdit {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LocalPrefs {
+    /// Call window's outer position and inner size in egui points.
+    pub call_window: Option<[f32; 4]>,
     /// UI zoom (1.0 = 100%).
     pub zoom: f32,
     pub reduced_motion: bool,
@@ -686,6 +691,9 @@ pub struct LocalPrefs {
     /// Server list + channel list width (Discord: 375 by default, dragged
     /// between 264 and 432).
     pub sidebar_width: f32,
+    /// How wide a call's text chat is, dragged by its edge (Discord: 480 by
+    /// default).
+    pub call_chat_width: f32,
     /// Your Discord "Play sticker animations" setting as last seen (0 always,
     /// 1 on hover, 2 never), used from launch until your settings arrive:
     /// before, stickers played for the first seconds and then stopped.
@@ -729,6 +737,10 @@ pub struct LocalPrefs {
     /// graphics driver drawing the frameless window out of place (see
     /// window_frame.rs), which makes it Some(true).
     pub windows_title_bar: Option<bool>,
+    /// RustCord's own Minimize, Maximize and Close in the title bar (Linux).
+    /// None until chosen: shown, unless a tiling window manager arranges the
+    /// window (see window_buttons.rs).
+    pub window_buttons: Option<bool>,
     /// Capture method and graphics driver last seen drawing the frameless
     /// window in place. A change to either triggers a new check.
     pub frame_checked: String,
@@ -769,11 +781,19 @@ pub struct LocalPrefs {
     /// The whole-UI theme (Settings → Appearance → UI Themes): Classic is
     /// Discord's own look.
     pub ui_theme: crate::ui::ui_theme::UiTheme,
-    /// How see-through the macOS UI theme's window is, 0 (solid) to 100 %.
+    /// How see-through the see-through window's panels are, 0 (solid) to 100 %.
     pub glass_transparency: f32,
-    /// The macOS UI theme's window stays see-through while another window
+    /// An Acrylic see-through window stays see-through while another window
     /// is active (Windows turns its own see-through windows solid then).
     pub glass_unfocused: bool,
+    /// What shows through the window under a theme made for a see-through
+    /// window (Settings → Themes); the macOS UI theme's is always Acrylic.
+    pub see_through_material: crate::backdrop::Material,
+    /// Appearance → Window Transparency: how far any colour theme lets what
+    /// is behind the window show through, 0 (off) to 100 %, and whether that
+    /// is blurred.
+    pub window_transparency: f32,
+    pub window_blur: bool,
     /// Write the theme you pick to your Discord account too.
     pub sync_theme: bool,
     /// A send button in the message box.
@@ -925,7 +945,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { zoom: 1.0, reduced_motion: false, high_performance: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
+        Self { call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, theme_color: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -938,6 +958,7 @@ impl Default for LocalPrefs {
             skin_tone: 0,
             minimize_to_tray: true,
             windows_title_bar: None,
+            window_buttons: None,
             frame_checked: String::new(),
             start_minimized: false,
             desktop_notifications: true,
@@ -956,6 +977,9 @@ impl Default for LocalPrefs {
             ui_theme: Default::default(),
             glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
             glass_unfocused: false,
+            see_through_material: Default::default(),
+            window_transparency: 0.0,
+            window_blur: true,
             sync_theme: true,
             send_button: false,
             streamer_mode: false,
@@ -1040,6 +1064,15 @@ pub fn windows_title_bar(dir: Option<&Path>) -> bool {
         .and_then(|s| serde_json::from_str::<Saved>(&s).ok())
         .and_then(|s| s.windows_title_bar)
         .unwrap_or(false)
+}
+
+/// Whether "Window Transparency" is on, read before the window is made: off
+/// Windows only a window made transparent can be see-through.
+#[cfg(not(windows))]
+pub fn window_transparency_on(dir: Option<&Path>) -> bool {
+    dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| v["window_transparency"].as_f64().is_some_and(|p| p > 0.0))
 }
 
 pub fn save_prefs(dir: Option<&Path>, prefs: &LocalPrefs) {
@@ -1605,6 +1638,13 @@ impl RustCord {
     pub fn pick_files(&mut self, channel: Id) {
         if let Some(paths) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a file")).pick_files() {
             self.add_upload_paths(channel, paths);
+        }
+    }
+
+    /// Every file waiting in `channel` goes (a new forum post made or given up).
+    pub fn drop_uploads(&mut self, channel: Id) {
+        for u in self.uploads.remove(&channel).into_iter().flatten() {
+            self.ctx.forget_image(&u.uri);
         }
     }
 

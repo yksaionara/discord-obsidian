@@ -699,6 +699,10 @@ impl RustCord {
                     Some(i) if d.options[i].pick.is_some() && d.options[i].text.is_empty() => d.options[i].pick = None,
                     Some(i) if d.options[i].text.is_empty() => {
                         d.options.remove(i);
+                        // The caret is after the pills now: the list below must
+                        // not look for the pill that was at `i` (with the last
+                        // pill gone that was past the end, and RustCord crashed).
+                        d.at = None;
                         d.focus = Some(None);
                     }
                     Some(i) if i > 0 => d.focus = Some(Some(i - 1)),
@@ -837,8 +841,14 @@ impl RustCord {
                             }
                         }
                     }
-                    // The text after the pills, and Discord's "+2 more" after it.
-                    let room = ui.available_width().max(40.0);
+                    // The text after the pills, and Discord's "+2 more" after it:
+                    // on the pills' row while the hint fits beside them. (In a
+                    // wrapping row egui's available_width() is a whole row, which
+                    // always put this on a second row and doubled the box.)
+                    let hint = if d.tail.is_empty() { trailing_hint(&defs, &d.options) } else { None };
+                    let need = hint.as_ref().map_or(40.0, |h| ui.painter().layout_no_wrap(h.clone(), FontId::proportional(16.0), t.text_muted).size().x + 16.0);
+                    let left = ui.available_size_before_wrap().x;
+                    let room = if left >= need { left } else { ui.available_width() }.max(40.0);
                     let out = ui.add(
                         TextEdit::singleline(&mut d.tail)
                             .id(tail_id(ch))
@@ -852,10 +862,8 @@ impl RustCord {
                     if out.has_focus() {
                         keep_keys(ui, tail_id(ch));
                     }
-                    if d.tail.is_empty() {
-                        if let Some(hint) = trailing_hint(&defs, &d.options) {
-                            ui.painter().text(pos2(out.rect.left() + 6.0, out.rect.center().y), Align2::LEFT_CENTER, hint, FontId::proportional(16.0), t.text_muted);
-                        }
+                    if let Some(hint) = hint {
+                        ui.painter().text(pos2(out.rect.left() + 6.0, out.rect.center().y), Align2::LEFT_CENTER, hint, FontId::proportional(16.0), t.text_muted);
                     }
                     tail_resp = Some(out);
                 });
@@ -918,6 +926,10 @@ impl RustCord {
     /// What the option the caret is in can be, or the options still to add,
     /// in Discord's list above the bar. A pick fills the pill (or adds one).
     fn command_suggestions(&mut self, ui: &mut Ui, ch: Id, d: &mut CommandDraft, defs: &[Value], pick: &mut crate::features::CommandPick) {
+        // (A pill the keys removed this frame isn't one to suggest for.)
+        if d.at.is_some_and(|i| i >= d.options.len()) {
+            d.at = None;
+        }
         // An empty file option (or files dragged over the window while one
         // waits): Discord's upload box instead of a list.
         let dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
@@ -1374,7 +1386,7 @@ impl RustCord {
     /// The file option a file dropped on the window goes to (see
     /// [`file_target`]), while a command is filled in where you are.
     pub(crate) fn command_file_target(&self) -> Option<usize> {
-        let d = self.compose.command.as_ref().filter(|d| Some(d.channel) == self.current_channel)?;
+        let d = self.compose.command.as_ref().filter(|d| Some(d.channel) == self.current_channel || Some(d.channel) == self.split_thread())?;
         file_target(d, &Self::command_defs(d))
     }
 
@@ -1443,7 +1455,7 @@ fn is_file_option(defs: &[Value], opt: &CommandOption) -> bool {
 /// Where a dropped file goes: the file option the caret is in, or the first
 /// one still empty.
 fn file_target(d: &CommandDraft, defs: &[Value]) -> Option<usize> {
-    d.at.filter(|&i| is_file_option(defs, &d.options[i])).or_else(|| d.options.iter().position(|o| o.pick.is_none() && is_file_option(defs, o)))
+    d.at.filter(|&i| d.options.get(i).is_some_and(|o| is_file_option(defs, o))).or_else(|| d.options.iter().position(|o| o.pick.is_none() && is_file_option(defs, o)))
 }
 
 /// "/name group sub", as the command shows in the box.
@@ -1619,5 +1631,16 @@ mod tests {
         assert_eq!(order("never"), ["Never"]);
         assert_eq!(order("week every"), ["Every week"]);
         assert!(fuzzy("rmv", "role remove") && !fuzzy("vmr", "role remove") && fuzzy("ab", "ab") && !fuzzy("abc", "ab"));
+    }
+
+    #[test]
+    fn a_removed_last_pill_is_no_file_target() {
+        // Backspace in the last, empty pill removed it; the caret's pill
+        // was still that one for the rest of the frame.
+        let defs = [serde_json::json!({ "type": ATTACHMENT, "name": "image" })];
+        let mut d = CommandDraft { channel: Id(1), cmd: Value::Null, app_name: String::new(), app_icon: None, path: Vec::new(), options: vec![opt("image", "")], tail: String::new(), at: Some(1), focus: None, error: None };
+        assert_eq!(file_target(&d, &defs), Some(0), "the empty file option instead");
+        d.options.clear();
+        assert_eq!(file_target(&d, &defs), None);
     }
 }

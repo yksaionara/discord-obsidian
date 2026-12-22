@@ -9,7 +9,7 @@ use crate::i18n::{tr, trf};
 use crate::store::Store;
 use crate::style::{bold, icon, medium};
 use discord::model::{channel_kind, permissions::MANAGE_THREADS, Channel, Id, User};
-use eframe::egui::{self, pos2, vec2, Align2, Pos2, Rect, Sense, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Pos2, Rect, Sense, Ui};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -331,7 +331,7 @@ impl RustCord {
                     };
                     field(ui, if post { "Post Title" } else { "Thread Name" });
                     let name =
-                        ui.add(TextEdit::singleline(&mut draft.name).id(egui::Id::new(("thread_name", id))).desired_width(f32::INFINITY).char_limit(100).margin(vec2(8.0, 6.0)));
+                        super::emoji_field(ui, &mut draft.name, false, |e| e.id(egui::Id::new(("thread_name", id))).desired_width(f32::INFINITY).char_limit(100).margin(vec2(8.0, 6.0)));
                     if std::mem::take(focus) {
                         name.request_focus();
                     }

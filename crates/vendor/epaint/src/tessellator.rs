@@ -534,6 +534,15 @@ impl Path {
     }
 }
 
+/// RustCord: a soft outline round every glyph, dark round light text and
+/// light round dark text, at this strength (0: none). For text over a
+/// see-through window, where anything can be behind it.
+pub static TEXT_OUTLINE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// RustCord: text at least this bright (in percent) gets the dark outline,
+/// dimmer text the light one.
+pub static TEXT_OUTLINE_LIGHT_FROM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(50);
+
 pub mod path {
     //! Helpers for constructing paths
     use crate::shape::Rounding;
@@ -2002,6 +2011,11 @@ impl Tessellator {
                 continue;
             }
 
+            let outline = TEXT_OUTLINE.load(std::sync::atomic::Ordering::Relaxed);
+            if outline > 0 && *angle == 0.0 {
+                outline_glyphs(text_shape, row, galley_pos, uv_normalizer, self.pixels_per_point, outline, out);
+            }
+
             let index_offset = out.vertices.len() as u32;
 
             out.indices.extend(
@@ -2374,5 +2388,32 @@ fn path_bounding_box() {
             }),
             &mut mesh,
         );
+    }
+}
+
+/// The glyphs of `row` again, four times, most of a pixel off to each corner,
+/// under the row itself (see [`TEXT_OUTLINE`]).
+fn outline_glyphs(shape: &TextShape, row: &crate::text::Row, at: Pos2, uv_normalizer: Vec2, pixels_per_point: f32, strength: u8, out: &mut Mesh) {
+    let glyphs = &row.visuals.glyph_vertex_range;
+    let mesh = &row.visuals.mesh;
+    let far = 0.8 / pixels_per_point;
+    let strength = f32::from(strength) / 255.0 * shape.opacity_factor.min(1.0);
+    let light_from = u32::from(TEXT_OUTLINE_LIGHT_FROM.load(std::sync::atomic::Ordering::Relaxed));
+    for corner in [vec2(-far, -far), vec2(far, -far), vec2(-far, far), vec2(far, far)] {
+        let first = out.vertices.len() as u32;
+        for vertex in &mesh.vertices[glyphs.clone()] {
+            let color = match (shape.override_text_color, vertex.color) {
+                (Some(color), _) => color,
+                (None, Color32::PLACEHOLDER) => shape.fallback_color,
+                (None, color) => color,
+            };
+            // (Premultiplied: a dim colour is told from a faint one by its alpha.)
+            let light = (u32::from(color.r()) * 3 + u32::from(color.g()) * 6 + u32::from(color.b())) * 10 >= u32::from(color.a()) * light_from;
+            let edge = if light { Color32::BLACK } else { Color32::WHITE };
+            let edge = edge.gamma_multiply(f32::from(color.a()) / 255.0 * strength);
+            out.vertices.push(Vertex::new(at + vertex.pos.to_vec2() + corner, (vertex.uv.to_vec2() * uv_normalizer).to_pos2(), edge));
+        }
+        let start = glyphs.start as u32;
+        out.indices.extend(mesh.indices.iter().filter(|i| glyphs.contains(&(**i as usize))).map(|i| i - start + first));
     }
 }

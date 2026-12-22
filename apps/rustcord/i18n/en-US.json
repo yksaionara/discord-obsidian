@@ -215,5 +215,7 @@
   "{n} more friends, groups or servers are gone.": {"plural": "n", "one": "{n} more friend, group or server is gone.", "other": "{n} more friends, groups or servers are gone."},
   "{n} servers": {"plural": "n", "one": "{n} server", "other": "{n} servers"},
   "{total} Results": {"plural": "total", "=0": "No Results", "one": "{total} Result", "other": "{total} Results"},
-  "{user} timed out": "{user} Timed Out"
+  "{user} timed out": "{user} Timed Out",
+  "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Let what is behind Discord Obsidian, such as your wallpaper, show through your color theme. 0% turns it off.",
+  "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica with more of your wallpaper's color, as Windows' tabbed windows have it. Windows turns it plain while another window is in use."
 }

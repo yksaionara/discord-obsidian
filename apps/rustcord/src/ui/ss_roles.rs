@@ -47,12 +47,26 @@ fn moved(list: &[(Id, i64)], from: usize, to: usize) -> Vec<(Id, i64)> {
 }
 
 /// [`moved`] among the roles from index `first` down: the ones above (yours
-/// and higher) keep their positions, as Discord requires.
-fn moved_below(list: &[(Id, i64)], first: usize, from: usize, to: usize) -> Vec<(Id, i64)> {
+/// and higher) keep their positions, as Discord requires, and none goes to
+/// `top` (your highest role's position) or above it, which Discord refuses
+/// with "Missing Permissions". Counted from 1 up, the roles under yours can
+/// need more places than there are below it: in a server where some share a
+/// position, as bots often leave them. Then the new order counts down from
+/// the place just under yours, and the last roles share position 1.
+fn moved_below(list: &[(Id, i64)], first: usize, from: usize, to: usize, top: i64) -> Vec<(Id, i64)> {
     if from < first {
         return Vec::new();
     }
-    moved(&list[first..], from - first, to.saturating_sub(first))
+    let below = &list[first..];
+    let moves = moved(below, from - first, to.saturating_sub(first));
+    if moves.iter().all(|&(_, p)| p < top) {
+        return moves;
+    }
+    let (from, to) = (from - first, to.saturating_sub(first).min(below.len().saturating_sub(1)));
+    let mut order = below.to_vec();
+    let role = order.remove(from);
+    order.insert(to, role);
+    order.iter().enumerate().map(|(i, &(id, old))| (id, old, (top - 1 - i as i64).max(1))).filter(|(_, old, new)| old != new).map(|(id, _, new)| (id, new)).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +156,7 @@ impl RustCord {
             let (Some(p), Some(start)) = (ctx.pointer_latest_pos(), rows.first().map(|r| r.1.top())) else { continue };
             let to = (((p.y - start) / ROLE_ROW).floor().max(0.0) as usize).clamp(first, order.len() - 1);
             if resp.drag_stopped() {
-                acts.push(Act::MoveRoles(moved_below(&order, first, from, to)));
+                acts.push(Act::MoveRoles(moved_below(&order, first, from, to, top)));
             } else {
                 let y = start + ROLE_ROW * (to + usize::from(to > from)) as f32;
                 ui.painter().hline(row.x_range(), y, Stroke::new(3.0_f32, t.text_link));
@@ -195,8 +209,8 @@ impl RustCord {
             }
             Some(RoleAct::ViewAs) => acts.push(Act::ViewAs(id)),
             Some(RoleAct::Duplicate) => acts.push(Act::DuplicateRole(id)),
-            Some(RoleAct::Up) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from - 1))),
-            Some(RoleAct::Down) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from + 1))),
+            Some(RoleAct::Up) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from - 1, top))),
+            Some(RoleAct::Down) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from + 1, top))),
             Some(RoleAct::CopyId) => ctx.copy_text(id.to_string()),
             Some(RoleAct::Delete) => st.modal = Some(Modal::DeleteRole { id, name: role.name.clone() }),
             None => {}
@@ -409,9 +423,20 @@ mod tests {
 
     #[test]
     fn roles_above_yours_are_never_renumbered() {
-        // Yours is the second one; the three under it share a position.
+        let list = [(Id(9), 6), (Id(8), 5), (Id(3), 3), (Id(2), 2), (Id(1), 1)];
+        assert_eq!(moved_below(&list, 2, 4, 2, 5), vec![(Id(1), 3), (Id(3), 2), (Id(2), 1)]);
+        // The owner moves any of them.
+        assert_eq!(moved_below(&list, 0, 4, 0, i64::MAX), vec![(Id(1), 5), (Id(9), 4), (Id(8), 3), (Id(3), 2), (Id(2), 1)]);
+    }
+
+    #[test]
+    fn no_role_goes_to_your_place_when_roles_under_it_share_positions() {
+        // Yours (8) is at 3; the three under it share position 1, so counting
+        // from 1 would put the moved one at 3, yours.
         let list = [(Id(9), 5), (Id(8), 3), (Id(3), 1), (Id(2), 1), (Id(1), 1)];
-        assert_eq!(moved_below(&list, 2, 4, 2), vec![(Id(1), 3), (Id(3), 2)]);
+        let moves = moved_below(&list, 2, 4, 2, 3);
+        assert!(moves.iter().all(|&(_, p)| p < 3), "{moves:?}");
+        assert_eq!(moves, vec![(Id(1), 2)]);
     }
 
     #[test]

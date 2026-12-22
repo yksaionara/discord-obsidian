@@ -2596,7 +2596,7 @@ impl RustCord {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new(("profile_dm", user.id.0))));
         }
         if let Some(name) = out.command.take() {
-            if let Some(ch) = self.current_channel {
+            if let Some(ch) = self.viewport_channel() {
                 *self.drafts.entry(ch).or_default() = format!("/{name} ");
                 self.compose.focus_composer = true;
             }

@@ -909,7 +909,7 @@ impl RustCord {
             h.stop();
         }
         if w.fullscreen {
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            self.set_call_fullscreen(false);
         }
         if self.golive_ui.focused == Some(w.streamer) {
             self.golive_ui.focused = None;
@@ -1438,7 +1438,7 @@ impl RustCord {
         if on {
             self.golive_ui.focused = Some(streamer);
         }
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        self.set_call_fullscreen(on);
     }
 
     /// `streamer`'s stream volume (0–2, or past it with VolumeBooster),
@@ -1723,6 +1723,12 @@ impl RustCord {
     }
 
     fn open_call_view_for(&mut self, channel: Id) {
+        if self.call_popout.is_some() && self.voice.as_ref().is_some_and(|v| v.channel == channel) {
+            return;
+        }
+        if self.call_popout.is_some() && self.voice.as_ref().is_some_and(|v| v.channel == channel) {
+            return;
+        }
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         self.current_guild = guild;
         self.select_channel(Some(channel));

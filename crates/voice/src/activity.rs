@@ -2,7 +2,7 @@
 // file `crates/discord-voice/src/activity.rs`.
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
-//! Display-only activity; never gates or changes transmitted audio.
+//! Display activity, microphone levels and the send gate.
 // (A -45 dBFS level threshold detects sound, not speech: steady noise above it shows as talking.)
 pub(crate) fn hold(energy: f32, previous: u8) -> u8 {
     if energy.is_finite() && energy > 960.0 * 0.000_031_623 {
@@ -22,23 +22,40 @@ pub(crate) fn level_db(frame: &[f32; 960]) -> f32 {
     (10.0 * (energy / 960.0).max(1e-10).log10()).clamp(-100.0, 0.0)
 }
 
+/// Frames the gate keeps from before it opens. With Voice Isolation it opens on the first
+/// voiced frame, and a word's unvoiced start ("s", "f", a "t") can come up to 60 ms before it.
+const KEPT: usize = 3;
+
 /// Manual sensitivity with 3 dB hysteresis, 200 ms release and a 5 ms click-free ramp.
 ///
 /// The gate decides per 20 ms frame, so the soft start of a word ("h", "f", "s") usually
 /// sits in the frame before the one loud enough to open it. That frame is kept, and when
 /// the gate opens it goes out first ([`InputGate::take_lead`]), so words are not clipped;
-/// each burst of speech is sent 20 ms later for it.
-#[derive(Default)]
+/// each burst of speech is sent 20 ms later for it. With Voice Isolation the last three
+/// frames go out first (60 ms later), because there only a voice opens the gate.
 pub(crate) struct InputGate {
     remaining: u8,
     gain: f32,
-    /// The last frame the gate dropped.
-    previous: Option<[f32; 960]>,
-    /// That frame, ramped in, when the gate has just opened.
-    lead: Option<[f32; 960]>,
+    /// The last frames the gate dropped, oldest first; the newest `kept` of them count.
+    previous: [[f32; 960]; KEPT],
+    kept: usize,
+    /// How many of those (the newest), ramped in, go out before the frame the gate has
+    /// just opened on.
+    lead: usize,
+}
+impl Default for InputGate {
+    fn default() -> Self {
+        Self { remaining: 0, gain: 0.0, previous: [[0.0; 960]; KEPT], kept: 0, lead: 0 }
+    }
 }
 impl InputGate {
-    pub fn apply(&mut self, frame: &mut [f32; 960], threshold: Option<i16>) -> bool {
+    /// `threshold`: dBFS, or `i16::MIN` for Push to Talk held and `i16::MAX` released;
+    /// `None` sends everything. `speech` is Voice Isolation's verdict on the frame (`None`
+    /// while it is off): with it, only speech above the threshold opens the gate or keeps
+    /// it open. Typing and breathing in a pause stay home, while anything within 200 ms of
+    /// a voice goes out with it, so sentences come through whole.
+    pub fn apply(&mut self, frame: &mut [f32; 960], threshold: Option<i16>, speech: Option<bool>) -> bool {
+        self.lead = 0;
         let Some(threshold) = threshold else {
             self.gain = 1.0;
             self.remaining = 0;
@@ -48,45 +65,49 @@ impl InputGate {
         let closing = self.remaining > 0;
         let held = threshold == i16::MIN;
         let threshold = f32::from(threshold.clamp(-80, 0)) - if closing { 3.0 } else { 0.0 };
-        if level_db(frame) > threshold {
+        if speech != Some(false) && level_db(frame) > threshold {
             self.remaining = 10;
         } else {
             self.remaining = self.remaining.saturating_sub(1);
         }
         let open = self.remaining > 0;
-        let audible = open || self.gain > 0.0;
-        if !audible {
-            self.previous = Some(*frame);
+        if !open && self.gain == 0.0 {
+            self.previous.copy_within(1.., 0);
+            self.previous[KEPT - 1] = *frame;
+            self.kept = (self.kept + 1).min(KEPT);
             frame.fill(0.0);
             return false;
         }
         // Opening from silence: the ramp goes on the lead-in. Push to Talk sends nothing
         // from before the key went down.
-        let previous = self.previous.take();
-        if self.gain == 0.0
-            && !held
-            && let Some(mut lead) = previous
-        {
-            self.ramp(&mut lead, true);
-            self.lead = Some(lead);
+        if self.gain == 0.0 && !held {
+            let lead = self.kept.min(if speech.is_some() { KEPT } else { 1 });
+            for kept in &mut self.previous[KEPT - lead..] {
+                ramp(&mut self.gain, kept, 1.0 / 240.0);
+            }
+            self.lead = lead;
         }
-        self.ramp(frame, open);
+        self.kept = 0;
+        ramp(&mut self.gain, frame, if open { 1.0 / 240.0 } else { -1.0 / 240.0 });
         true
     }
-    fn ramp(&mut self, frame: &mut [f32; 960], open: bool) {
-        for sample in frame {
-            self.gain = (self.gain + if open { 1.0 / 240.0 } else { -1.0 / 240.0 }).clamp(0.0, 1.0);
-            *sample *= self.gain;
-        }
+    /// The lead-in frames, oldest first, to send before the one [`InputGate::apply`] just
+    /// opened on (none on any other frame).
+    pub fn take_lead(&mut self) -> &[[f32; 960]] {
+        let lead = std::mem::take(&mut self.lead);
+        &self.previous[KEPT - lead..]
     }
-    /// The lead-in frame to send before the one [`InputGate::apply`] just opened on.
-    pub fn take_lead(&mut self) -> Option<[f32; 960]> {
-        self.lead.take()
-    }
-    /// Drop the kept frame, for when the audio after it is not continuous (muted, a reset).
+    /// Drop the kept frames, for when the audio after them is not continuous (muted, a reset).
     pub fn forget(&mut self) {
-        self.previous = None;
-        self.lead = None;
+        self.kept = 0;
+        self.lead = 0;
+    }
+}
+
+fn ramp(gain: &mut f32, frame: &mut [f32; 960], step: f32) {
+    for sample in frame {
+        *gain = (*gain + step).clamp(0.0, 1.0);
+        *sample *= *gain;
     }
 }
 
@@ -108,45 +129,78 @@ mod tests {
     fn energy_gate_opens_ramps_and_releases_after_200ms() {
         let mut gate = InputGate::default();
         let mut quiet = [0.0001; 960];
-        assert!(!gate.apply(&mut quiet, Some(-55)) && quiet == [0.0; 960]);
+        assert!(!gate.apply(&mut quiet, Some(-55), None) && quiet == [0.0; 960]);
         let mut speech = [0.1; 960];
-        assert!(gate.apply(&mut speech, Some(-55)));
-        let lead = gate.take_lead().unwrap();
+        assert!(gate.apply(&mut speech, Some(-55), None));
+        let lead = gate.take_lead()[0];
         assert!(lead[0] < lead[959], "opening ramps instead of clicking");
         for _ in 0..11 {
-            gate.apply(&mut [0.0; 960], Some(-55));
+            gate.apply(&mut [0.0; 960], Some(-55), None);
         }
-        assert!(!gate.apply(&mut [0.0; 960], Some(-55)));
+        assert!(!gate.apply(&mut [0.0; 960], Some(-55), None));
         let mut quiet = [0.0001; 960];
-        assert!(gate.apply(&mut quiet, None) && quiet == [0.0001; 960]);
+        assert!(gate.apply(&mut quiet, None, None) && quiet == [0.0001; 960]);
         assert!(level_db(&[0.0; 960]) <= -100.0);
         assert!((level_db(&[1.0; 960])).abs() < 0.001);
         assert!(level_db(&[f32::NAN; 960]).is_finite());
     }
+
+    #[test]
+    fn isolation_opens_on_a_voice_with_its_start_and_holds_through_the_pause() {
+        let mut gate = InputGate::default();
+        // Loud, but not speech (a key strike, a breath): it stays home.
+        assert!(!gate.apply(&mut [0.1; 960], Some(-55), Some(false)));
+        // A voice under the manual sensitivity doesn't open the gate either.
+        assert!(!gate.apply(&mut [0.000_5; 960], Some(-55), Some(true)));
+        // A word's unvoiced start, then its vowel: the 60 ms before the vowel go out first.
+        for level in [0.01, 0.02, 0.03] {
+            assert!(!gate.apply(&mut [level; 960], Some(-55), Some(false)));
+        }
+        let mut vowel = [0.1; 960];
+        assert!(gate.apply(&mut vowel, Some(-55), Some(true)));
+        let lead = gate.take_lead();
+        assert_eq!(lead.len(), 3);
+        assert!((lead[0][0] - 0.01 / 240.0).abs() < 1e-9, "the ramp is on the oldest");
+        assert_eq!((lead[0][959], lead[1], lead[2]), (0.01, [0.02; 960], [0.03; 960]));
+        assert_eq!(vowel, [0.1; 960]);
+        assert!(gate.take_lead().is_empty());
+        // Whatever comes in the next 200 ms goes out with the voice, then the gate fades.
+        for _ in 0..9 {
+            let mut pause = [0.1; 960];
+            assert!(gate.apply(&mut pause, Some(-55), Some(false)) && pause == [0.1; 960]);
+        }
+        let mut tail = [0.1; 960];
+        assert!(gate.apply(&mut tail, Some(-55), Some(false)));
+        assert!(tail[0] > 0.09 && tail[959] == 0.0);
+        assert!(!gate.apply(&mut [0.1; 960], Some(-55), Some(false)));
+    }
+
     #[test]
     fn opening_sends_the_word_start_first() {
         let mut gate = InputGate::default();
         let mut onset = [0.0005; 960]; // -66 dBFS: below the gate, but part of the word.
-        assert!(!gate.apply(&mut onset, Some(-55)));
-        assert!(gate.take_lead().is_none());
+        assert!(!gate.apply(&mut [0.0001; 960], Some(-55), None));
+        assert!(!gate.apply(&mut onset, Some(-55), None));
+        assert!(gate.take_lead().is_empty());
         let mut speech = [0.1; 960];
-        assert!(gate.apply(&mut speech, Some(-55)));
-        let lead = gate.take_lead().expect("the frame before the gate opened");
-        assert!((lead[0] - 0.0005 / 240.0).abs() < 1e-9, "the ramp is on the lead-in");
-        assert_eq!(lead[959], 0.0005);
+        assert!(gate.apply(&mut speech, Some(-55), None));
+        let lead = gate.take_lead();
+        assert_eq!(lead.len(), 1, "one frame without Voice Isolation");
+        assert!((lead[0][0] - 0.0005 / 240.0).abs() < 1e-9, "the ramp is on the lead-in");
+        assert_eq!(lead[0][959], 0.0005);
         assert!(speech.iter().all(|s| *s == 0.1), "the opening frame at full level");
-        assert!(gate.take_lead().is_none());
+        assert!(gate.take_lead().is_empty());
         // While open, nothing extra is sent.
-        assert!(gate.apply(&mut [0.1; 960], Some(-55)) && gate.take_lead().is_none());
+        assert!(gate.apply(&mut [0.1; 960], Some(-55), None) && gate.take_lead().is_empty());
         // Push to Talk: nothing from before the key went down.
         let mut gate = InputGate::default();
-        assert!(!gate.apply(&mut [0.1; 960], Some(i16::MAX)));
-        assert!(gate.apply(&mut [0.1; 960], Some(i16::MIN)) && gate.take_lead().is_none());
+        assert!(!gate.apply(&mut [0.1; 960], Some(i16::MAX), None));
+        assert!(gate.apply(&mut [0.1; 960], Some(i16::MIN), None) && gate.take_lead().is_empty());
         // A muted stretch in between drops the kept frame.
         let mut gate = InputGate::default();
-        assert!(!gate.apply(&mut [0.0005; 960], Some(-55)));
+        assert!(!gate.apply(&mut [0.0005; 960], Some(-55), None));
         gate.forget();
-        assert!(gate.apply(&mut [0.1; 960], Some(-55)) && gate.take_lead().is_none());
+        assert!(gate.apply(&mut [0.1; 960], Some(-55), None) && gate.take_lead().is_empty());
     }
 
     #[test]

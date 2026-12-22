@@ -375,10 +375,10 @@ impl RustCord {
         let video = crate::golive::fit(stage, tex.size_vec2().x, tex.size_vec2().y);
         egui::Image::new((tex.id(), video.size())).rounding(8.0).paint_at(ui, video);
         // Whose camera it is, bottom-left.
-        let gid = self.current_channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
+        let gid = self.viewport_channel().and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
         let name = self
             .store
-            .nick_in(gid, self.current_channel, user)
+            .nick_in(gid, self.viewport_channel(), user)
             .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_default();
         let g = p.layout_no_wrap(name, crate::style::bold_font(12.5), Color32::WHITE);
@@ -388,7 +388,7 @@ impl RustCord {
         if resp.double_clicked() {
             self.toggle_camera_fullscreen();
         }
-        if let (true, Some(channel)) = (resp.secondary_clicked(), self.current_channel) {
+        if let (true, Some(channel)) = (resp.secondary_clicked(), self.viewport_channel()) {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
@@ -398,7 +398,7 @@ impl RustCord {
     /// Full screen for the focused camera or your own stream (or back).
     pub fn toggle_camera_fullscreen(&mut self) {
         self.camera.fullscreen = !self.camera.fullscreen && (self.camera.focused.is_some() || self.golive_ui.own_stage);
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.camera.fullscreen));
+        self.set_call_fullscreen(self.camera.fullscreen);
     }
 
     /// Full screen: the focused camera (or your own stream) over everything,

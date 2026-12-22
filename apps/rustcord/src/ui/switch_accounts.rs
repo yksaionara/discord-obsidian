@@ -59,7 +59,12 @@ pub fn flyout_rows(ui: &mut Ui, t: &Theme, accounts: &[Account], active: Option<
         let av = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 12.0), vec2(24.0, 24.0));
         let user = a.user();
         paint_avatar(ui, av, Some(user.avatar_or_default(64)), user.display_name());
-        let name = ui.painter().text(pos2(av.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &a.username, FontId::proportional(14.0), t.header_primary);
+        // (A long name is cut with "…" before the edge, and the active
+        // account's check.)
+        let font = FontId::proportional(14.0);
+        let room = r.right() - 8.0 - (av.right() + 8.0) - if active == Some(a.id) { 8.0 + 18.0 } else { 0.0 };
+        let shown = super::elide_text_emoji(ui, &a.username, &font, room);
+        let name = ui.painter().text(pos2(av.right() + 8.0, r.center().y), Align2::LEFT_CENTER, shown, font, t.header_primary);
         if active == Some(a.id) {
             paint_active_check(ui.painter(), t, pos2(name.right() + 8.0 + 9.0, r.center().y));
         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -139,11 +144,13 @@ impl RustCord {
                         let user = a.user();
                         paint_avatar(ui, av, Some(user.avatar_or_default(80)), user.display_name());
                         let x = av.right() + 8.0;
+                        // (Cut with "…" before the ⋯ button.)
+                        let name = super::elide_text_emoji(ui, &a.username, &bold_font(16.0), more.left() - 8.0 - x);
                         if is_active {
-                            ui.painter().text(pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, &a.username, bold_font(16.0), t.header_primary);
+                            ui.painter().text(pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, name, bold_font(16.0), t.header_primary);
                             ui.painter().text(pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Active account"), bold_font(14.0), POSITIVE_TEXT);
                         } else {
-                            ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, &a.username, bold_font(16.0), t.header_primary);
+                            ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, bold_font(16.0), t.header_primary);
                         }
                         if more_resp.hovered() || menu.is_some_and(|(id, _)| id == a.id) {
                             ui.painter().rect_filled(more, 8.0, overlay(0.12));

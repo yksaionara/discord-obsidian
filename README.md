@@ -357,13 +357,13 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Voice channels and calls: mute, deafen, devices, volumes, ping stats and automatic rejoin. The
   microphone goes out as Discord's own client sends it: WebRTC's echo cancellation (AEC3) and
   automatic gain control (AGC2) around Voice Isolation's noise suppression (RNNoise, where
-  Discord uses Krisp), a speech detector for "Automatically determine input sensitivity" (on, as
+  Discord uses Krisp), which also keeps typing and breathing out, a speech detector for "Automatically determine input sensitivity" (on, as
   in Discord), and mono Opus with forward error correction
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
 - Drag someone in voice onto another voice channel to move them there (Move Members), or yourself to switch
 - Camera video in calls
 - Go Live: share a screen or window at 720p, 1080p, 1440p or source quality, 15–360 fps, with audio
-  (Windows 10 version 2004 or newer); watch other people's streams, up to four at once, each
+  (Windows 10 version 2004 or newer; a shared window brings only its own app's sound); watch other people's streams, up to four at once, each
   playing in its tile, or one on the stage with the call in one row under it (click a stream
   there to bring it up; the row hides with its button). A stream's tile has the stream's own
   menu, and your own preview pauses while the window isn't focused, as in Discord. Click
@@ -376,6 +376,10 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
   the pointer, and dragging looks around
 - Leave the call's view while watching and the stream keeps playing in a small popout you can
   move; click it to go back to the call
+- Pop a server call out into a window of its own, as in Discord's desktop app: streams keep
+  playing there while the main window is minimized or in the tray
+- Join, mute and the other sounds play on the output device chosen in Voice & Video, and return to
+  it when a headset reconnects
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
 - Push to Talk (with Discord's sounds), and Toggle Mute / Toggle Deafen / Toggle Screen Share /
   Toggle Streamer Mode keybinds that work in any app, also on Mouse 4, Mouse 5 or the middle
@@ -424,7 +428,7 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - UI Themes (Settings → Appearance): Classic, Discord's look; macOS, with a see-through window
   (Windows 11), a Dock-like server list and rounder controls; or Horizontal, with the server list
   along the top, so the channels and chat get the full width
-- Discord's font (gg sans), icons and layout sizes, including a resizable sidebar
+- Discord's font (gg sans, downloaded from Discord at the first start), icons and layout sizes, including a resizable sidebar
 - Discord Obsidian's menus and settings in all 32 of Discord's languages, following your account's
   language (Settings → Language & Time)
 - Vencord and BetterDiscord themes, a themes folder and wallpapers through [Rencord](#rencord)
@@ -548,7 +552,9 @@ QuickCSS, and lists the `.css` files in Discord Obsidian's themes folder (Open T
 File…, or drop one onto the page), one switched on at a time. Rencord follows a theme's `@import`s
 (https only), resolves its CSS variables (ClearVision's and CSS's relative colours too) and maps
 its colours onto Discord Obsidian. A wallpaper the theme names (`--background-image`, https only) shows
-behind see-through panels, with a Transparency slider. The font a theme names (`font-family` on
+behind see-through panels, with a Transparency slider. A theme made for a see-through window
+(Discord Mica and others that clear the page's background) gets one with Windows 11's Mica behind
+its panels; elsewhere its see-through colours lie over the base theme's. The font a theme names (`font-family` on
 `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is used when it's installed on the
 PC; layout rules don't carry over.
 
@@ -693,7 +699,7 @@ login stay. For scripts: `Discord-Setup.exe /VERYSILENT` installs silently.
 | `crates/discord` | Discord's data models, REST client with rate-limit pacing, gateway |
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
-| `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn |
+| `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with a fix for virtual microphones |
 | `server` | The optional registry behind the Discord Obsidian badge (a Cloudflare Worker) |
 
 <a id="faq"></a>

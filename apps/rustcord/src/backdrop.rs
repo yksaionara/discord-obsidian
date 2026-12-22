@@ -1,6 +1,10 @@
-//! The macOS UI theme's see-through window: Windows 11's own Acrylic
-//! material (what is behind the window, blurred and tinted) under RustCord's
-//! translucent panels.
+//! The see-through window: one of Windows 11's own materials under
+//! RustCord's translucent panels. The macOS UI theme asks for Acrylic (what
+//! is behind the window, other windows included, blurred and tinted); a
+//! theme made for a see-through window (Discord Mica, see
+//! `rencord::theme::Translation::clear_window`) for the material picked in
+//! Settings → Themes, Mica (the desktop's wallpaper, blurred and tinted:
+//! never the windows behind) unless another is picked, as in Vesktop.
 //!
 //! RustCord's OpenGL picture always has an alpha channel, but Windows only
 //! uses it once blur-behind is switched on for the window (that is how
@@ -17,14 +21,84 @@
 //! Windows 10 and other systems have no such backdrop: `set` says so and the
 //! theme keeps its panels opaque there.
 
+/// What shows through the see-through window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Material {
+    Acrylic,
+    #[default]
+    Mica,
+    /// Mica with more of the wallpaper's colour, as Windows' tabbed windows
+    /// have it.
+    MicaAlt,
+    /// Settings → Appearance → Window Transparency: what is behind the
+    /// window, blurred or as it is. Not among a theme's choices.
+    Blurred,
+    Clear,
+}
+
+impl Material {
+    /// The materials a theme's see-through window offers, in Settings' order.
+    pub const CHOICES: [Material; 3] = [Material::Mica, Material::MicaAlt, Material::Acrylic];
+
+    /// Windows' name for it, which stays as it is in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Material::Acrylic => "Acrylic",
+            Material::Mica => "Mica",
+            Material::MicaAlt => "Mica Alt",
+            Material::Blurred => "Blurred",
+            Material::Clear => "Clear",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Material::Acrylic => "acrylic",
+            Material::Mica => "mica",
+            Material::MicaAlt => "mica-alt",
+            Material::Blurred => "blurred",
+            Material::Clear => "clear",
+        }
+    }
+
+    /// About what it looks like where nothing colourful is behind it: Windows
+    /// 11's own fallback colours (a theme's solid colours are mixed over it).
+    pub fn tint(self, dark: bool) -> [u8; 3] {
+        match (self, dark) {
+            (Material::Mica, true) => [32, 32, 32],
+            (Material::Mica, false) => [243, 243, 243],
+            (Material::MicaAlt, true) => [10, 10, 10],
+            (Material::MicaAlt, false) => [218, 218, 218],
+            (Material::Acrylic | Material::Blurred | Material::Clear, true) => [44, 44, 44],
+            (Material::Acrylic | Material::Blurred | Material::Clear, false) => [249, 249, 249],
+        }
+    }
+}
+
+impl serde::Serialize for Material {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.key())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Material {
+    /// One this version doesn't know (saved by a newer RustCord) reads as
+    /// Mica instead of making the whole prefs file unreadable.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(v.as_str().and_then(|k| Material::CHOICES.into_iter().find(|m| m.key() == k)).unwrap_or_default())
+    }
+}
+
 /// Turns the see-through window on or off. `dark` picks a dark or light
 /// tint, and `unfocused` keeps the window see-through while another window
-/// is active. Returns whether the window is now see-through.
+/// is active (Acrylic only; Blurred and Clear always do, and work before
+/// Windows 11 22H2 too). Returns whether the window is now see-through.
 #[cfg(windows)]
-pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
+pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Material) -> bool {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
     };
     use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
@@ -38,7 +112,13 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
     unsafe {
         if on {
             // Windows 11 22H2 and later; earlier versions refuse the attribute.
-            if !attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW) {
+            let backdrop = match material {
+                Material::Acrylic => DWMSBT_TRANSIENTWINDOW,
+                Material::Mica => DWMSBT_MAINWINDOW,
+                Material::MicaAlt => DWMSBT_TABBEDWINDOW,
+                Material::Blurred | Material::Clear => DWMSBT_NONE,
+            };
+            if !attribute(DWMWA_SYSTEMBACKDROP_TYPE, backdrop) && backdrop != DWMSBT_NONE {
                 return false;
             }
             attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as i32);
@@ -53,13 +133,15 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
             let ok = DwmEnableBlurBehindWindow(hwnd, &behind) >= 0;
             DeleteObject(region);
             if !ok {
-                set(hwnd as isize, false, dark, false);
+                set(hwnd as isize, false, dark, false, material);
                 return false;
             }
             // Staying see-through: the accent's acrylic in place of the
             // system backdrop (one of them at a time). Where the accent
             // fails, the system backdrop stays.
-            if unfocused && accent(hwnd, Accent::Acrylic { dark }) {
+            if material == Material::Blurred {
+                accent(hwnd, Accent::Blur { dark });
+            } else if unfocused && material == Material::Acrylic && accent(hwnd, Accent::Acrylic { dark }) {
                 attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
             } else {
                 accent(hwnd, Accent::Off);
@@ -77,9 +159,14 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
     }
 }
 
+/// Off Windows a window is see-through only if it was made so when RustCord
+/// started (see `main`), and nothing here blurs what is behind it.
 #[cfg(not(windows))]
-pub fn set(_hwnd: isize, _on: bool, _dark: bool, _unfocused: bool) -> bool {
-    false
+pub static MADE_TRANSPARENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(windows))]
+pub fn set(_hwnd: isize, on: bool, _dark: bool, _unfocused: bool, material: Material) -> bool {
+    on && matches!(material, Material::Blurred | Material::Clear) && MADE_TRANSPARENT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Gives the window its system menu back, or takes it away.
@@ -165,6 +252,8 @@ enum Accent {
     Off,
     /// Blurred, with RustCord's tint over it.
     Acrylic { dark: bool },
+    /// Blurred, hardly tinted: the theme's own colours lie over it.
+    Blur { dark: bool },
 }
 
 /// Sets the window accent through `SetWindowCompositionAttribute`: user32
@@ -202,6 +291,8 @@ fn accent(hwnd: windows_sys::Win32::Foundation::HWND, effect: Accent) -> bool {
     let (state, tint) = match effect {
         Accent::Off => (DISABLED, 0),
         Accent::Acrylic { dark } => (ACRYLIC, if dark { DARK_TINT } else { LIGHT_TINT }),
+        // (A tint of nothing at all would switch the blur off.)
+        Accent::Blur { dark } => (ACRYLIC, 0x2600_0000 | (if dark { DARK_TINT } else { LIGHT_TINT }) & 0x00FF_FFFF),
     };
     let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
     // SAFETY: user32 is loaded in every process with a window, and the

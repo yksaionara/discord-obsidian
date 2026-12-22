@@ -235,11 +235,11 @@ impl RustCord {
                     });
                 let off = modal(ctx, &t, "Channel Settings", |ui| {
                     field(ui, &t, "CHANNEL NAME");
-                    ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+                    super::emoji_field(ui, name, false, |e| e.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
                     if is_text {
                         ui.add_space(10.0);
                         field(ui, &t, "CHANNEL TOPIC");
-                        ui.add(TextEdit::multiline(topic).desired_width(f32::INFINITY).desired_rows(3).char_limit(1024).hint_text(tr("Let everyone know how to use this channel!")));
+                        super::emoji_field(ui, topic, true, |e| e.desired_width(f32::INFINITY).desired_rows(3).char_limit(1024).hint_text(tr("Let everyone know how to use this channel!")));
                         ui.add_space(10.0);
                         field(ui, &t, "SLOWMODE");
                         // (A value set elsewhere that isn't one of the stops shows as seconds.)

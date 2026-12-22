@@ -311,7 +311,7 @@ struct Ghost {
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     open: HashMap<LayerId, Open>,
     ghosts: Vec<Ghost>,
     /// This frame's [`tag`]s.
@@ -320,6 +320,11 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+/// Each window has its own layers and pointer.
+pub(super) fn swap_window(other: &mut State) {
+    STATE.with(|s| std::mem::swap(&mut *s.borrow_mut(), other));
 }
 
 pub fn enabled() -> bool {

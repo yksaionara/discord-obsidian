@@ -25,6 +25,8 @@ const TILE_GAP: f32 = 12.0;
 /// Narrowest a tile in the row under a stage gets (width over height) before
 /// the row scrolls instead.
 const MIN_STRIP_RATIO: f32 = 1.2;
+/// The text chat beside a call is at least this wide.
+const CHAT_MIN_W: f32 = 300.0;
 /// Tile colours for people without a profile colour: deep, calm tones that
 /// keep white text readable (picked by user ID, so they stay put).
 const TILE_COLORS: [u32; 8] = [0x3d4f9f, 0x2e7470, 0x6d3f86, 0x8a5130, 0x2f6497, 0x5d6e2e, 0x96405f, 0x4b5470];
@@ -217,14 +219,17 @@ impl RustCord {
     }
 
     /// The main area for a voice channel (see the module docs).
-    pub fn call_view_ui(&mut self, ui: &mut Ui) {
+    pub fn call_view_ui(&mut self, ui: &mut Ui, channel: Id) {
         let t = self.theme.clone();
-        let Some(channel) = self.current_channel else { return };
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, t.bg_tertiary);
         let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let name = self.store.channels.get(&channel).and_then(|c| c.name.clone()).unwrap_or_default();
         let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
+        if in_call && self.call_popout.is_some() && ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+            self.call_placeholder(ui, full);
+            return;
+        }
         let can_invite = gid.is_some_and(|g| self.store.has_perm(g, permissions::CREATE_INSTANT_INVITE));
         let mut invite = false;
 
@@ -255,6 +260,10 @@ impl RustCord {
         if header_button(ui, "call_header_chat", crate::style::icon::MESSAGE, chat_on, if chat_on { "Hide Chat" } else { "Show Chat" }) {
             self.golive_ui.chat_open = !chat_on;
         }
+        // (A server's call only: the window closes with any other.)
+        if in_call && gid.is_some() && ui.ctx().viewport_id() == egui::ViewportId::ROOT && header_button(ui, "call_header_popout", icon::WINDOW_LAUNCH, false, "Pop Out") {
+            self.open_call_popout(channel);
+        }
         if let Some((streamer, viewers)) = &watching {
             self.paint_watching_header(ui, &p, &t, channel, gid, *streamer, viewers, title.right(), right, cy, true);
         } else if in_call {
@@ -280,7 +289,9 @@ impl RustCord {
 
         let bar_h: f32 = if in_call { 88.0 } else { 0.0 };
         // The voice channel's text chat, on the right.
-        let chat_w = if self.golive_ui.chat_open { (full.width() * 0.34).clamp(300.0, 420.0) } else { 0.0 };
+        // (As wide as it was last dragged, but never more than half the call.)
+        let chat_max = (full.width() / 2.0).max(CHAT_MIN_W);
+        let chat_w = if self.golive_ui.chat_open { self.prefs.call_chat_width.clamp(CHAT_MIN_W, chat_max).round() } else { 0.0 };
         let main_right = full.right() - chat_w;
         let body = Rect::from_min_max(pos2(full.left() + 16.0, header.bottom() + 16.0), pos2(main_right - 16.0, full.bottom() - bar_h.max(16.0)));
         if in_call && stage && !self.store.stage_instances.contains_key(&channel) {
@@ -315,6 +326,16 @@ impl RustCord {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::top_down(egui::Align::Min)));
             if self.voice_chat_panel(&mut child, channel) {
                 self.golive_ui.chat_open = false;
+            }
+            // Its left edge is dragged for more or less room, as in Discord.
+            let grab = ui.style().interaction.resize_grab_radius_side;
+            let edge = Rect::from_x_y_ranges(panel.left() - grab..=panel.left() + grab, panel.y_range());
+            let grip = ui.interact(edge, egui::Id::new("call_chat_grip"), Sense::drag()).on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+            if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+                self.prefs.call_chat_width = (full.right() - at.x).clamp(CHAT_MIN_W, chat_max).round();
+            }
+            if grip.drag_stopped() {
+                self.save_prefs();
             }
         }
         if invite {
@@ -1049,7 +1070,7 @@ impl RustCord {
             }
             let glyph = if muted || volume <= 0.001 { SPEAKER_OFF } else { crate::style::icon::SPEAK };
             let vr = round_button(ui, vol, egui::Id::new("call_stream_volume"), Color32::TRANSPARENT, overlay(0.16), glyph, 17.0, t.header_primary, "Stream Volume");
-            let open_id = egui::Id::new("call_stream_volume_open");
+            let open_id = egui::Id::new(("call_stream_volume_open", ui.ctx().viewport_id()));
             let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
             if vr.clicked() {
                 open = !open;
@@ -1083,7 +1104,7 @@ impl RustCord {
                     self.set_watch_volume(streamer, v, done);
                 }
                 let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !resp.response.rect.contains(p) && !vol.contains(p)));
-                if outside {
+                if outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     open = false;
                 }
             }

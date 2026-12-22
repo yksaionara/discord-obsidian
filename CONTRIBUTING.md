@@ -114,3 +114,9 @@ The README's [Writing a plugin](README.md#rencord) shows the plugin API. A plugi
 RustCord is released under the [PolyForm Noncommercial License 1.0.0](LICENSE) (the voice crate
 under MIT OR Apache-2.0, see its [NOTICE](crates/voice/NOTICE.md)). By opening a pull request you
 agree that your contribution is released under the same licence as the code it changes.
+
+RustCord is planned to move to the GNU General Public License, version 3
+([#547](https://github.com/VRonGitHub/RustCord/issues/547)). So by opening a pull request you also
+agree that your contribution may be released under GPL-3.0-only with the
+[additional terms](https://github.com/VRonGitHub/RustCord/blob/f29bac377b2e8ce634f42ed4df77882136938657/ADDITIONAL_TERMS.md)
+that keep RustCord's credit visible. You keep the copyright to your work.

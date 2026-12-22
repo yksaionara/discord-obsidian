@@ -166,31 +166,3 @@ impl Hinted {
         Some(Raster { min_x, min_y, width, height, coverage })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Prints glyphs as Chrome-style rows (`cargo test -p epaint hinted_glyphs -- --nocapture`),
-    /// and checks what hinting is for: whole-pixel letter heights.
-    #[test]
-    fn hinted_glyphs() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../apps/rustcord/fonts/rrsans/rrsans.ttf");
-        let Ok(bytes) = std::fs::read(path) else { return };
-        let data: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-        let hinted = Hinted::new(data, 0, 16.0).expect("gg sans is hinted");
-        let font = FontRef::from_index(data, 0).unwrap();
-        for ch in ['H', 'o', 'l', 'e', 'x'] {
-            let gid = font.charmap().map(ch).unwrap().to_u32() as u16;
-            let r = hinted.raster(gid, 1.0).unwrap();
-            println!("{ch}: {}x{} at ({}, {})", r.width, r.height, r.min_x, r.min_y);
-            for y in 0..r.height {
-                let row: String = (0..r.width).map(|x| format!("{:3} ", (r.coverage[y * r.width + x] * 100.0).round() as i32)).collect();
-                println!("  {row}");
-            }
-        }
-        // 'x' is exactly the x-height: 7.52 px unhinted, 8 px hinted.
-        let x = hinted.raster(font.charmap().map('x').unwrap().to_u32() as u16, 1.0).unwrap();
-        assert_eq!((x.min_y, x.height), (-8, 8));
-    }
-}

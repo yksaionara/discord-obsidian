@@ -84,6 +84,11 @@ pub struct Translation {
     /// box's, messages', menus' and embeds' lie on one of those. False: the
     /// surfaces' alpha means nothing (RustCord makes them see-through itself).
     pub see_through: bool,
+    /// The theme clears the page's own background and lays no wallpaper on
+    /// it (Discord Mica and other themes made for BetterDiscord's and
+    /// Vesktop's transparent window): the system's backdrop is to show
+    /// wherever its surfaces let it through, and their alpha is kept.
+    pub clear_window: bool,
     /// What the theme's `backdrop-filter` does to the wallpaper behind its
     /// panels.
     pub backdrop: Backdrop,
@@ -1139,11 +1144,56 @@ mod tests {
         // Colours on Discord's classes count without a wallpaper too, over
         // the variables, and nothing is see-through.
         let t = translate(":root { --background-secondary: #111111; } .sidebar_abc123 { background: #222222 } .theme-light .chat_abc123 { background: #ffffff }");
-        assert!(!t.see_through && t.wallpaper.is_none());
+        assert!(!t.see_through && t.wallpaper.is_none() && !t.clear_window);
         assert_eq!(t.palette.get("bg_secondary"), Some([0x22, 0x22, 0x22, 255]));
         assert_eq!(t.palette.get("bg_primary"), None);
         // An http:// picture isn't one.
         assert!(translate(".appMount_abc123 { background: url(http://a.example/b.png) }").wallpaper.is_none());
+    }
+
+    /// Discord Mica 1.0.1 (PL7963): the shape of the main.css it imports.
+    const MICA_SOURCE: &str = r#"
+        :root { --dark-bg: transparent; --dark-layer1: 255,255,255; --dark-flyout: rgba(30,30,30); --light-bg: transparent; --light-layer1: 255,255,255; --light-flyout: rgb(255, 255, 255); }
+        .theme-dark {
+          --app-bg: var(--dark-bg);
+          --background-primary: rgba(var(--dark-layer1),0.05);
+          --background-secondary-alt: rgba(var(--dark-layer1),0.05);
+          --background-secondary: rgba(var(--dark-layer1),0.05);
+          --background-tertiary: rgba(var(--dark-layer1),0.06);
+          --channeltextarea-background: rgba(var(--dark-layer1),0.05);
+          --flyout: var(--dark-flyout);
+          --status-panel: var(--background-gradient-highest, color-mix(in oklab,var(--neutral-66) 100%,var(--custom-theme-base-color,#000) var(--custom-theme-base-color-amount,0%)));
+        }
+        .theme-light { --app-bg: var(--light-bg); --background-primary: rgba(var(--light-layer1),0.7); --flyout: var(--light-flyout); }
+        .app_QbT-Jy, .bg_Fd0FEH, .appMount_gEkNtR, .chat_z_gUBg, .chatContent_z_gUBg, .container_H5ozaj, .sidebar_pog62O, .sidebar_pog62O:after {
+          background-color: transparent !important;
+          background: transparent !important;
+        }
+        .channelTextArea_z_gUBg { background-color: var(--channeltextarea-background); }
+        .menu_M3qk4j { background-color: var(--flyout); }
+        .panels_pog62O { background: var(--status-panel); }
+        body { background-color: var(--app-bg) !important; }
+    "#;
+
+    #[test]
+    fn translates_discord_mica() {
+        let t = translate(MICA_SOURCE);
+        assert!(t.clear_window && !t.see_through && t.wallpaper.is_none());
+        // The alpha stays: the window's backdrop is what shows under it.
+        assert_eq!(t.palette.get("bg_tertiary"), Some([255, 255, 255, 15]));
+        assert_eq!(t.palette.get("bg_secondary"), Some([0, 0, 0, 0]), "the channel list's class rule");
+        assert_eq!(t.palette.get("bg_primary"), Some([0, 0, 0, 0]), "the chat's class rule");
+        assert_eq!(t.palette.get("bg_secondary_alt"), Some([255, 255, 255, 13]));
+        assert_eq!(t.palette.get("input_bg"), Some([255, 255, 255, 13]));
+        assert_eq!(t.palette.get("bg_floating"), Some([30, 30, 30, 255]));
+        // Over the light base, the light colours.
+        let light = translate_for(MICA_SOURCE, "light");
+        assert!(light.clear_window);
+        assert_eq!(light.palette.get("bg_floating"), Some([255, 255, 255, 255]));
+        // Something painted on the page's root covers the window.
+        assert!(!translate(&format!("{MICA_SOURCE} .bg_Fd0FEH {{ background: #101010 !important }}")).clear_window);
+        // So does a page whose `body` is left alone.
+        assert!(!translate(".chat_z_gUBg { background: transparent }").clear_window);
     }
 
     #[test]

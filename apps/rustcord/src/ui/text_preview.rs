@@ -12,6 +12,7 @@ use crate::i18n::{tr, trf};
 use crate::style::{icon, icon_font, Theme};
 use discord::model::{Attachment, Message};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Galley, Order, Pos2, Rect, Rounding, Sense, Stroke, TextEdit, Ui};
+use egui::text_selection::{CursorRange, TextCursorState};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -304,8 +305,8 @@ impl RustCord {
                 let galley = galley.clone().expect("laid out above");
                 let scroll = if view.wrap { crate::ui::scroll::vertical() } else { crate::ui::scroll::both() };
                 scroll.id_salt(("text_preview", a.id)).max_height(code_rect.height() - 8.0).auto_shrink([false, true]).show(&mut child, |ui| {
-                    let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                    ui.painter().galley(r.min, galley, t.syntax.code);
+                    let file = ready.as_ref().map_or("", |(text, _)| text.as_ref());
+                    selectable_text(ui, view_id.with("text"), galley, file, t);
                 });
             }
         }
@@ -434,6 +435,8 @@ impl RustCord {
 
     pub(super) fn open_text_preview(&mut self, a: Attachment, view: View) {
         self.text_previews.touch(&a.url);
+        // (Out of the message box: the window's text takes the keys.)
+        self.ctx.memory_mut(|m| m.request_focus(full_text_id(a.id)));
         self.text_previews.full = Some((a, view));
     }
 
@@ -472,8 +475,12 @@ impl RustCord {
                         } else {
                             let full = format!("{text}{notice}");
                             let galley = self.text_preview_galley(ui, &a.url, 2, &view.lang, &full, view.wrap.then_some(size.x - 64.0));
-                            let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                            ui.painter().galley(r.min, galley, t.syntax.code);
+                            let id = full_text_id(a.id);
+                            // (Ctrl+A works right away, and after a click beside the text.)
+                            if ui.memory(|m| m.focused().is_none()) {
+                                ui.memory_mut(|m| m.request_focus(id));
+                            }
+                            selectable_text(ui, id, galley, &text, &t);
                         }
                     });
                 });
@@ -518,6 +525,70 @@ impl RustCord {
         }
         if !close {
             self.text_previews.full = Some((a, view));
+        }
+    }
+}
+
+/// The whole file's text in the "View whole file" window.
+fn full_text_id(attachment: discord::model::Id) -> egui::Id {
+    egui::Id::new(("text_preview_full_text", attachment))
+}
+
+/// A file's laid-out text, selected and copied as in a browser: by dragging,
+/// a double or triple click, Ctrl+A and Ctrl+C. What follows `file` in the
+/// layout ("... (3 KB left)") isn't part of a copy.
+fn selectable_text(ui: &mut Ui, id: egui::Id, galley: Arc<Galley>, file: &str, t: &Theme) {
+    let (_, rect) = ui.allocate_space(galley.size());
+    let resp = ui.interact(rect, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::Text);
+    let mut selection: TextCursorState = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if resp.is_pointer_button_down_on() {
+        resp.request_focus();
+    } else if resp.clicked_elsewhere() {
+        resp.surrender_focus();
+        selection = TextCursorState::default();
+    }
+    if let Some(at) = resp.interact_pointer_pos().filter(|_| !resp.secondary_clicked()) {
+        selection.pointer_interaction(ui, &resp, galley.cursor_from_pos(at - rect.min), &galley, resp.dragged());
+    }
+    if resp.has_focus() {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+            selection.set_range(Some(CursorRange::select_all(&galley)));
+        }
+        if let Some(range) = selection.range(&galley).filter(|r| !r.is_empty()) {
+            let copied = ui.input_mut(|i| {
+                let events = i.events.len();
+                i.events.retain(|e| !matches!(e, egui::Event::Copy));
+                i.events.len() != events
+            });
+            if copied {
+                ui.ctx().copy_text(copied_text(file, range.as_sorted_char_range()));
+            }
+        }
+    }
+    if let Some(range) = selection.range(&galley).filter(|r| !r.is_empty()) {
+        paint_selection(ui, rect.min, &galley, &range);
+    }
+    ui.data_mut(|d| if selection.is_empty() { d.remove::<TextCursorState>(id) } else { d.insert_temp(id, selection) });
+    ui.painter().galley(rect.min, galley, t.syntax.code);
+}
+
+/// The selected characters of a preview that are the file's own.
+fn copied_text(file: &str, chars: std::ops::Range<usize>) -> String {
+    file.chars().skip(chars.start).take(chars.len()).collect()
+}
+
+/// The selection's rows, behind the text. (egui's own colours a copy of the
+/// whole layout, every frame.)
+fn paint_selection(ui: &Ui, at: Pos2, galley: &Galley, range: &CursorRange) {
+    let [from, to] = range.sorted_cursors().map(|c| c.rcursor);
+    let (color, clip) = (ui.visuals().selection.bg_fill, ui.clip_rect());
+    for (n, row) in galley.rows.iter().enumerate().take(to.row + 1).skip(from.row) {
+        let left = if n == from.row { row.x_offset(from.column) } else { row.rect.left() };
+        // (A selected line break shows as a sliver past the row's end.)
+        let right = if n == to.row { row.x_offset(to.column) } else { row.rect.right() + if row.ends_with_newline { row.height() / 2.0 } else { 0.0 } };
+        let rect = Rect::from_min_max(pos2(left, row.min_y()), pos2(right, row.max_y())).translate(at.to_vec2());
+        if rect.intersects(clip) {
+            ui.painter().rect_filled(rect, 0.0, color);
         }
     }
 }
@@ -609,6 +680,14 @@ mod tests {
         assert!(notice.starts_with("... (") && notice.ends_with(" left)"));
         let (_, notice) = shown(&text, 0, 8, 6, true);
         assert_eq!(notice, "\n... (2 lines left)");
+    }
+
+    #[test]
+    fn a_copy_leaves_out_the_notice() {
+        let file = "héllo\nwörld";
+        assert_eq!(copied_text(file, 1..4), "éll");
+        // (Everything selected, "... (3 KB left)" with it.)
+        assert_eq!(copied_text(file, 0..40), file);
     }
 
     #[test]

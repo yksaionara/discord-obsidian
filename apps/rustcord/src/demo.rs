@@ -38,6 +38,7 @@ const C_GIFS: u64 = 17;
 const C_STICKERS: u64 = 18;
 /// A second voice channel, to drag someone in voice to.
 const C_GAMING: u64 = 19;
+const C_IDEAS: u64 = 26;
 
 const G_VEN: u64 = 20;
 /// Dev aid for applications: a server you applied to and aren't in.
@@ -46,6 +47,8 @@ const C_VEN_CAT: u64 = 21;
 const C_VEN_CHAT: u64 = 22;
 const C_THEMES: u64 = 23;
 const C_MOD_ONLY: u64 = 24;
+/// A voice channel you see but can't join.
+const C_STAFF_VOICE: u64 = 25;
 
 const DM_FERRIS: u64 = 30;
 const DM_GROUP: u64 = 31;
@@ -129,7 +132,8 @@ const ROLES: &[(u64, u64, &str, u32, i32, Option<&str>)] = &[
 ];
 
 fn roles_json(guild: u64) -> Value {
-    let mut roles = vec![json!({ "id": guild.to_string(), "name": "@everyone", "permissions": "3072", "position": 0 })];
+    // (View Channels, Send Messages, Connect and Speak.)
+    let mut roles = vec![json!({ "id": guild.to_string(), "name": "@everyone", "permissions": "3148800", "position": 0 })];
     for (rust, ven, name, color, pos, emoji) in ROLES {
         let id = if guild == G_RUST { rust } else { ven };
         roles.push(json!({ "id": id.to_string(), "name": name, "color": color, "position": pos, "permissions": "0", "unicode_emoji": emoji }));
@@ -316,6 +320,20 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
             "thumbnail": { "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg", "width": 1280, "height": 720 },
             "video": { "url": "https://www.youtube.com/embed/dQw4w9WgXcQ", "width": 1280, "height": 720 },
         }]);
+        return v;
+    }
+    // Someone joining the server, with the button to wave at them.
+    if content == "[[join]]" {
+        let mut v = message(id, channel, author, "");
+        v["type"] = json!(7);
+        return v;
+    }
+    // A reply to a message with a server's own emoji in it, on two lines.
+    if content == "[[emojireply]]" {
+        let mut v = message(id, channel, author, "the quoted line shows them as pictures");
+        v["type"] = json!(19);
+        v["message_reference"] = json!({ "channel_id": channel.to_string(), "message_id": (id - 1).to_string(), "guild_id": G_RUST.to_string() });
+        v["referenced_message"] = message(id - 1, channel, FERRIS, "both <:cry:1126160979865120818><a:partyblob:392938283556143104>\nand 🦀 too");
         return v;
     }
     // "[[sticker:id:format:name]]": a sticker message (Discord's own Lottie
@@ -616,7 +634,9 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         "channel_id": channel.to_string(),
         "guild_id": guild.map(|g| g.to_string()),
         "author": user(author),
-        "member": guild.map(|g| json!({ "roles": member_roles(author, g) })),
+        // (Corro is in a timeout: the red clock before the name.)
+        "member": guild.map(|g| json!({ "roles": member_roles(author, g),
+            "communication_disabled_until": (author == CORRO && g == G_RUST).then(|| iso(crate::app::now_ms() + 3_600_000)) })),
         "content": content,
         "timestamp": iso(Id(id).timestamp_ms()),
         "edited_timestamp": null,
@@ -719,6 +739,10 @@ fn demo_ready() -> Value {
     // @everyone is denied VIEW_CHANNEL here, so RustCord's permission
     // calculation hides it like the official client would.
     mod_only["permission_overwrites"] = json!([{ "id": G_VEN.to_string(), "type": 0, "allow": "0", "deny": "1024" }]);
+    let mut staff_voice = chan(C_STAFF_VOICE, 2, "Staff Voice", Some(C_VEN_CAT), 4);
+    staff_voice["permission_overwrites"] = json!([{ "id": G_VEN.to_string(), "type": 0, "allow": "0", "deny": "1048576" }]);
+    // Dev aid: RUSTCORD_DEV_TIMEOUT=1 times you out in the second server.
+    let timed_out = crate::diagnostics::dev_var_os("RUSTCORD_DEV_TIMEOUT").map(|_| iso(crate::app::now_ms() + 7_509_000));
     // A user limit, for Discord's "people / limit" pill on the row.
     let mut hangout = chan(C_HANGOUT, 2, "Hangout", Some(C_RUST_VOICE_CAT), 0);
     hangout["user_limit"] = json!(5);
@@ -759,6 +783,7 @@ fn demo_ready() -> Value {
                     chan(C_LINKS, 0, "🔗・links", Some(C_RUST_TEXT), 2),
                     chan(C_GIFS, 0, "gifs", Some(C_RUST_TEXT), 3),
                     chan(C_STICKERS, 0, "stickers", Some(C_RUST_TEXT), 4),
+                    chan(C_IDEAS, 15, "ideas", Some(C_RUST_TEXT), 5),
                     chan(C_RUST_VOICE_CAT, 4, "Voice Channels", None, 1),
                     hangout,
                     chan(C_GAMING, 2, "Gaming", Some(C_RUST_VOICE_CAT), 1),
@@ -774,6 +799,7 @@ fn demo_ready() -> Value {
                     chan(C_VEN_CHAT, 0, "chat", Some(C_VEN_CAT), 0),
                     chan(C_THEMES, 0, "themes", Some(C_VEN_CAT), 1),
                     mod_only,
+                    staff_voice,
                 ],
             },
         ],
@@ -789,7 +815,7 @@ fn demo_ready() -> Value {
         ],
         "merged_members": [
             [{ "user_id": ME.to_string(), "roles": [] }],
-            [{ "user_id": ME.to_string(), "roles": [] }],
+            [{ "user_id": ME.to_string(), "roles": [], "communication_disabled_until": timed_out }],
         ],
         "user_settings": {},
         // Unread channels and mention badges.
@@ -1016,6 +1042,8 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (CLIPPY, "[[oldlink]]"),
             (CORRO, "[[gameinvite]]"),
             (FERRIS, "[[gamemention]]"),
+            (CORRO, "[[emojireply]]"),
+            (CLIPPY, "[[join]]"),
         ],
         C_GIFS => &[
             (FERRIS, "[[gifv:xT9IgG50Fb7Mi0prBC]]"),
@@ -1099,6 +1127,26 @@ const PAGE: u64 = 50;
 fn history_now() -> u64 {
     static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *START.get_or_init(crate::app::now_ms)
+}
+
+/// #ideas' posts and their first messages, as Discord's search answers.
+fn forum_posts() -> Value {
+    let posts = [
+        (CORRO, "Crab themed cursors", "a **crab** for every state <:cry:1126160979865120818><a:partyblob:392938283556143104>"),
+        (FERRIS, "A dark mode for the light mode", "for <@1002>, who keeps asking 🦀"),
+    ];
+    let (mut threads, mut firsts) = (Vec::new(), Vec::new());
+    for (i, (author, name, text)) in posts.into_iter().enumerate() {
+        let at = history_now() - (i as u64 + 1) * 3_600_000;
+        let id = Id::from_timestamp_ms(at).0;
+        threads.push(json!({
+            "id": id.to_string(), "type": 11, "name": name, "guild_id": G_RUST.to_string(), "parent_id": C_IDEAS.to_string(),
+            "owner_id": author.to_string(), "message_count": 0, "last_message_id": id.to_string(),
+            "thread_metadata": { "archived": false, "archive_timestamp": iso(at), "auto_archive_duration": 4320, "locked": false },
+        }));
+        firsts.push(message(id, id, author, text));
+    }
+    json!({ "threads": threads, "first_messages": firsts, "has_more": false })
 }
 
 /// A channel's whole scripted history, newest first (the newest page, then
@@ -1784,6 +1832,11 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let (channel, message) = (ids.next().unwrap_or_default().to_string(), ids.next().unwrap_or_default().to_string());
                 em.emit(Event::Api { tag, result: Ok(Value::Null) });
                 dispatch(&em, "SAVED_MESSAGE_DELETE", json!({ "channel_id": channel, "message_id": message }));
+            }
+            // The forum's posts, all of them active.
+            Command::Api { tag, path, body: None, .. } if path.starts_with(&format!("/channels/{C_IDEAS}/threads/search")) => {
+                let active = path.contains("archived=false");
+                em.emit(Event::Api { tag, result: Ok(if active { forum_posts() } else { json!({ "threads": [], "first_messages": [], "has_more": false }) }) });
             }
             // One message waiting in the scheduler (tomorrow at 1 PM).
             Command::Api { tag, path, body: None, .. } if path == "/users/@me/scheduled-messages" => {

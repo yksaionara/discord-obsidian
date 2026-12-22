@@ -401,7 +401,7 @@ impl Microphone {
             resampler: crate::mic::Resampler::new(config.sample_rate()),
             framer: Framer { frame: [0.0; 960], index: 0, output: write },
         };
-        let stream_config = config.config();
+        let stream_config = crate::audio::input_stream_config(&config);
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => input_stream::<f32>(device, stream_config, capture, failed.clone()),
             cpal::SampleFormat::I16 => input_stream::<i16>(device, stream_config, capture, failed.clone()),

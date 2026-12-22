@@ -15,6 +15,10 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin
 use reqwest::Method;
 use serde_json::json;
 
+/// Developer Mode in Discord's settings proto: appearance (13), field 2, a
+/// plain bool. (Field 9 is the debug section.)
+pub(super) const DEVELOPER_MODE: &[u64] = &[13, 2];
+
 /// Free accounts may keep this many favourites (categories don't count).
 pub const FREE_FAVORITES: usize = 3;
 /// With Nitro, and the most anyone may have.
@@ -172,7 +176,7 @@ impl RustCord {
 
     /// Whether the account's Developer Mode is on (Discord's own setting).
     pub(crate) fn developer_mode(&self) -> bool {
-        self.account_proto.bool(&[9, 2]).unwrap_or(false)
+        self.account_proto.bool(DEVELOPER_MODE).unwrap_or(false)
     }
 
     // ---- the channel list -------------------------------------------------

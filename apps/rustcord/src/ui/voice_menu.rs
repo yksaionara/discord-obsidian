@@ -1116,7 +1116,7 @@ impl RustCord {
                 }
                 Act::Mention(uid) => {
                     // Into the chat you're looking at (the call's own chat in the call view).
-                    if let Some(ch) = self.current_channel {
+                    if let Some(ch) = self.viewport_channel() {
                         let draft = self.drafts.entry(ch).or_default();
                         if !draft.is_empty() && !draft.ends_with(' ') {
                             draft.push(' ');

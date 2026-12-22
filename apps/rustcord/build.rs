@@ -34,20 +34,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
 
-    // rrsans (gg sans, Discord's font) is compiled into the exe from fonts/rrsans.
-    // Without those files RustCord still builds, with Segoe UI.
-    println!("cargo::rustc-check-cfg=cfg(rustcord_gg_sans)");
-    println!("cargo:rerun-if-changed=fonts/rrsans");
-    let dir = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()).join("fonts").join("rrsans");
-    let needed = ["rrsans.ttf", "rrsanssemibold.ttf", "rrsansmono.ttf", "rrsansmedium.ttf", "rrsansbold.ttf", "rrsansitalic.ttf", "rrsansbolditalic.ttf"];
-    for f in needed {
-        println!("cargo:rerun-if-changed=fonts/rrsans/{f}");
-    }
-    if needed.iter().all(|f| dir.join(f).is_file()) {
-        println!("cargo:rustc-cfg=rustcord_gg_sans");
-    }
-
-    // Discord's display-name fonts (Nitro "Display Name Styles"), from
+    // The display-name fonts (Nitro "Display Name Styles") under the SIL Open Font License, from
     // fonts/dns/dns<font_id>-<Name>.ttf|otf: a table of (font id, bytes).
     println!("cargo:rerun-if-changed=fonts/dns");
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();

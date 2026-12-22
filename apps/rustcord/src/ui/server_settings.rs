@@ -3441,16 +3441,12 @@ fn input(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, ro
         .stroke(Stroke::new(1.0_f32, overlay(0.2)))
         .inner_margin(Margin::symmetric(10.0, 8.0))
         .show(ui, |ui| {
-            let edit = if rows > 1 { TextEdit::multiline(text).desired_rows(rows) } else { TextEdit::singleline(text) };
-            ui.add(
-                edit.id(id)
-                    .frame(false)
-                    .hint_text(tr(hint))
-                    .char_limit(limit)
-                    .desired_width((width - 22.0).max(40.0))
-                    .font(FontId::proportional(15.0))
-                    .text_color(t.text_normal),
-            )
+            // (Emoji in a name or topic show as pictures.)
+            super::emoji_text_edit(ui, text, rows > 1, FontId::proportional(15.0), t.text_normal, |edit| {
+                let edit = if rows > 1 { edit.desired_rows(rows) } else { edit };
+                edit.id(id).frame(false).hint_text(tr(hint)).char_limit(limit).desired_width((width - 22.0).max(40.0))
+            })
+            .response
         });
     if out.inner.has_focus() {
         ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.text_link));

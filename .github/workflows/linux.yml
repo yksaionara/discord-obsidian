@@ -18,7 +18,15 @@ jobs:
   build:
     # The oldest supported Ubuntu with WebKitGTK 4.1: the binary then runs on
     # Ubuntu 22.04+, Debian 12+, Fedora 36+ and other distributions this new.
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,6 +55,7 @@ jobs:
         run: sh packaging/linux/package.sh
 
       - name: Memory check
+        if: matrix.arch == 'x86_64'
         # How much RAM the build holds on Linux (the demo on a virtual screen,
         # sampled for 75 s), in the run's summary. For information only: it
         # never fails the build.
@@ -57,7 +66,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: rustcord-linux-x86_64
+          name: rustcord-linux-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
@@ -83,7 +92,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: rustcord-linux-x86_64
+          pattern: rustcord-linux-*
+          merge-multiple: true
           path: dist
 
       - name: Attach to the release
@@ -91,4 +101,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
+        run: gh release upload "$TAG" dist/*-linux-{x86_64,aarch64}.tar.gz{,.sha256} --clobber

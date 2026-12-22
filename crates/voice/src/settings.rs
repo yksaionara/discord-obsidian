@@ -202,9 +202,9 @@ pub(crate) fn call_threshold_db() -> i16 {
 }
 
 /// The send gate's threshold for one frame: `speech` is the speech detector's verdict,
-/// there while automatic sensitivity is on. The mic test ignores Push to Talk.
+/// there while automatic sensitivity is on without Voice Isolation. The mic test ignores Push to Talk.
 pub(crate) fn gate_threshold_db(mic_test: bool, speech: Option<bool>) -> i16 {
-    let push_to_talk = !mic_test && PUSH_TO_TALK.load(Ordering::Acquire) != 0;
+    let push_to_talk = !mic_test && push_to_talk_on();
     match speech {
         Some(speech) if !push_to_talk => {
             if speech {
@@ -223,6 +223,11 @@ const AUDIBLE_DB: i16 = -80;
 
 pub(crate) fn auto_sensitivity() -> bool {
     AUTO_SENSITIVITY.load(Ordering::Acquire)
+}
+
+/// Push to Talk decides what a call hears, held or not.
+pub(crate) fn push_to_talk_on() -> bool {
+    PUSH_TO_TALK.load(Ordering::Acquire) != 0
 }
 
 /// The send gate's and the speaking indicator's threshold, in dBFS.
@@ -272,8 +277,8 @@ pub(crate) fn scale(frame: &mut Frame, gain: f32) {
 /// cancellation with its high-pass filter (`echo.rs`, about 9 ms of added latency), "Voice
 /// Isolation" (RNNoise at 48 kHz, two 10 ms hops per 20 ms frame, about 10 ms of added
 /// latency), automatic gain control (WebRTC's AGC2, `agc.rs`) and the microphone volume.
-/// With automatic sensitivity, RNNoise's speech detector also judges each frame (the
-/// denoiser's own when Voice Isolation is on). Each stage only exists while it is on.
+/// Voice Isolation also judges whether each frame is a voice; with automatic sensitivity
+/// and without it, RNNoise's speech detector does. Each stage only exists while it is on.
 #[derive(Default)]
 pub(crate) struct Processing {
     echo: Option<Box<crate::echo::Canceller>>,
@@ -281,8 +286,15 @@ pub(crate) struct Processing {
     denoiser: Option<Box<nnnoiseless::DenoiseState<'static>>>,
     /// RNNoise run only for its speech detector, while Voice Isolation is off.
     detector: Option<Box<nnnoiseless::DenoiseState<'static>>>,
-    /// Frames the speech verdict still holds after the detector last heard speech.
+    /// Frames the detector's verdict still holds after it last heard speech.
     speech_hold: u8,
+    /// The detector's verdict on the last frame (automatic sensitivity without Voice
+    /// Isolation).
+    detected: Option<bool>,
+    /// Whether the last frame can open the send gate (None in Studio).
+    speech: Option<bool>,
+    /// Frames left in which a key strike's ringing can't count as a voice.
+    transient: u8,
 }
 
 /// RNNoise's speech probability from which a 10 ms hop counts as speech.
@@ -327,9 +339,8 @@ impl Processing {
         self.echo = None;
     }
     /// Processes `frame` in place; returns the automatic gain it was raised by (dB), which
-    /// the send gate discounts so the input sensitivity keeps meaning the microphone's level,
-    /// and with automatic sensitivity whether it is speech.
-    pub fn apply(&mut self, frame: &mut Frame) -> (f32, Option<bool>) {
+    /// the send gate discounts so the input sensitivity keeps meaning the microphone's level.
+    pub fn apply(&mut self, frame: &mut Frame) -> f32 {
         // First, as in WebRTC: the gain control and denoiser would change the echo path the
         // canceller learns.
         if ECHO_CANCELLATION.load(Ordering::Acquire) {
@@ -337,36 +348,45 @@ impl Processing {
         } else {
             self.echo = None;
         }
-        let auto = auto_sensitivity();
-        let probability = if ISOLATION.load(Ordering::Acquire) {
-            self.detector = None;
+        if ISOLATION.load(Ordering::Acquire) {
+            // Measure before denoising. RNNoise can turn a broadband burst into
+            // something narrow enough to resemble a vowel.
+            let residual = prediction_error(frame);
+            let (crest, low, periodic) = voice_features(frame);
             let denoiser = self.denoiser.get_or_insert_with(nnnoiseless::DenoiseState::new);
-            Some(rnnoise(denoiser, frame, true))
+            // (Its voice activity estimate comes with the denoising, at no extra cost.)
+            let likely = rnnoise(denoiser, frame, true) >= 0.3;
+            // A voice is pitched, mostly below 2 kHz, and not a sudden broadband click. Only
+            // that opens the gate: RNNoise alone also calls key strikes and breaths speech.
+            // (Its output is a hop behind its input, so a click's ringing can still
+            // resemble a vowel in the next frame.)
+            let attack = residual > 0.25 && crest > 0.45;
+            let voiced = likely && low > 0.3 && crest < 0.6 && periodic;
+            // The hiss of an "s" or "sh" can come 150 ms before its vowel, longer than the
+            // gate's lead-in. Unlike clicks and breaths it is steady, predictable and
+            // almost all above 4 kHz.
+            let sibilant = likely && low < 0.15 && crest < 0.45 && residual < 0.05;
+            self.speech = Some((voiced || sibilant) && !attack && self.transient <= 1);
+            self.transient = if attack { 2 } else { self.transient.saturating_sub(1) };
         } else {
             self.denoiser = None;
-            if auto {
-                let detector = self.detector.get_or_insert_with(nnnoiseless::DenoiseState::new);
-                let mut copy = *frame;
-                Some(rnnoise(detector, &mut copy, false))
+            self.speech = None;
+            self.transient = 0;
+        }
+        if auto_sensitivity() && self.speech.is_none() {
+            let detector = self.detector.get_or_insert_with(nnnoiseless::DenoiseState::new);
+            let mut copy = *frame;
+            self.speech_hold = if rnnoise(detector, &mut copy, false) >= SPEECH_PROBABILITY {
+                SPEECH_HOLD
             } else {
-                self.detector = None;
-                None
-            }
-        };
-        let speech = match probability {
-            Some(p) if auto => {
-                if p >= SPEECH_PROBABILITY {
-                    self.speech_hold = SPEECH_HOLD;
-                } else {
-                    self.speech_hold = self.speech_hold.saturating_sub(1);
-                }
-                Some(self.speech_hold > 0)
-            }
-            _ => {
-                self.speech_hold = 0;
-                None
-            }
-        };
+                self.speech_hold.saturating_sub(1)
+            };
+            self.detected = Some(self.speech_hold > 0);
+        } else {
+            self.detector = None;
+            self.speech_hold = 0;
+            self.detected = None;
+        }
         // After noise suppression, as in WebRTC: the gain follows the voice, not the room.
         let raised = if GAIN_CONTROL.load(Ordering::Acquire) {
             self.agc.get_or_insert_default().apply(frame)
@@ -375,8 +395,79 @@ impl Processing {
             0.0
         };
         scale(frame, input_gain());
-        (raised, speech)
+        raised
     }
+
+    /// With automatic sensitivity and no Voice Isolation: whether the last frame is speech.
+    pub fn detected_speech(&self) -> Option<bool> {
+        self.detected
+    }
+
+    /// Voice Isolation's verdict. Use the processing state for this frame, even if the setting changed meanwhile.
+    pub fn isolation_speech(&self) -> Option<bool> {
+        self.speech
+    }
+}
+
+/// Energy in the strongest 2.5 ms, low-frequency fraction and pitch evidence.
+/// Average groups of twelve samples for a 4 kHz pitch search. Compare both
+/// halves' energy together so a dying resonance scores below a steady vowel.
+fn voice_features(frame: &Frame) -> (f32, f32, bool) {
+    let mut signal = [0.0; 80];
+    let mut energy = 0.0;
+    let mut strongest = 0.0f32;
+    let mut low = 0.0;
+    for (block, samples) in frame.as_chunks::<120>().0.iter().enumerate() {
+        let mut power = 0.0;
+        for (i, group) in samples.as_chunks::<12>().0.iter().enumerate() {
+            let mut sum = 0.0;
+            for &value in group {
+                power += value * value;
+                sum += value;
+            }
+            signal[block * 10 + i] = sum;
+            low += sum * sum;
+        }
+        energy += power;
+        strongest = strongest.max(power);
+    }
+    if !energy.is_finite() || energy <= 1e-12 {
+        return (1.0, 0.0, false);
+    }
+    let periodic = (10..=54).any(|lag| {
+        let mut cross = 0.0;
+        let mut power = 0.0;
+        for (&a, &b) in signal.iter().zip(&signal[lag..]) {
+            cross += a * b;
+            power += a * a + b * b;
+        }
+        2.0 * cross > 0.6 * power
+    });
+    (strongest / energy, low / (12.0 * energy), periodic)
+}
+
+/// Fraction of the energy left after predicting each sample from the previous
+/// two (second-order linear prediction). Broadband noise stays hard to predict
+/// even when a gentle low-pass filter gives adjacent samples some correlation.
+fn prediction_error(frame: &Frame) -> f32 {
+    let mut energy = 0.0;
+    let mut lag1 = 0.0;
+    let mut lag2 = 0.0;
+    let (mut last, mut older) = (0.0, 0.0);
+    for &sample in frame {
+        energy += sample * sample;
+        lag1 += sample * last;
+        lag2 += sample * older;
+        (last, older) = (sample, last);
+    }
+    if !energy.is_finite() || energy <= 1e-12 {
+        return 1.0;
+    }
+    // Levinson-Durbin recursion for the two lags.
+    let first = lag1 / energy;
+    let error = (1.0 - first * first).max(1e-6);
+    let second = lag2 / energy - first * first;
+    error - second * second / error
 }
 
 /// One microphone or speaker device.
@@ -511,6 +602,108 @@ mod tests {
         set_audio_settings(&AudioSettings::default());
     }
 
+    /// A key strike every 300 ms, or low-pass noise swelling with each breath.
+    fn noise(clicks: bool, filtered: bool) -> impl FnMut(usize) -> f32 {
+        let mut seed = 1u32;
+        let (mut first, mut second, mut bass) = (0.0, 0.0, 0.0);
+        move |i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let white = seed as i32 as f32 / i32::MAX as f32;
+            first += 0.24 * (white - first);
+            second += 0.24 * (first - second);
+            bass += 0.02 * (second - bass);
+            if clicks && filtered {
+                let t = (i % 7900) as f32 / 48_000.0;
+                let phase = t * std::f32::consts::TAU;
+                let ring = (1300.0 * phase).sin() + (3100.0 * phase).sin() + (5600.0 * phase).sin();
+                0.1 * ring * (-t / 0.003).exp() + 0.2 * white * (-t / 0.001).exp()
+            } else if clicks {
+                white * 0.6 * (-((i % 14_400) as f32) / 150.0).exp()
+            } else {
+                let band = if filtered { second - bass } else { first };
+                band * 0.12 * (1.0 - (i as f32 * std::f32::consts::TAU / 72_000.0).cos())
+            }
+        }
+    }
+
+    #[test]
+    fn isolation_rejects_clicks_and_breaths_above_manual_sensitivity() {
+        let _serial = test_serial();
+        ISOLATION.store(true, Ordering::Release);
+        GAIN_CONTROL.store(true, Ordering::Release);
+        for (clicks, filtered) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut sample = noise(clicks, filtered);
+            let mut processing = Processing::default();
+            let mut gates = [crate::activity::InputGate::default(), crate::activity::InputGate::default()];
+            let mut energy = [0.0f32; 2];
+            for n in 0..150 {
+                let mut frame = std::array::from_fn(|i| sample(n * 960 + i));
+                let threshold = -55 + processing.apply(&mut frame).round() as i16;
+                for (i, gate) in gates.iter_mut().enumerate() {
+                    let mut out = frame;
+                    let speech = if i == 0 { None } else { processing.isolation_speech() };
+                    gate.apply(&mut out, Some(threshold), speech);
+                    for sent in gate.take_lead().iter().chain([&out]) {
+                        energy[i] += sent.iter().map(|s| s * s).sum::<f32>();
+                    }
+                }
+            }
+            assert!(energy[0] > 0.0 && energy[1] < energy[0] * 0.01,
+                "clicks={clicks}, filtered={filtered}, energy before and after: {energy:?}");
+        }
+        GAIN_CONTROL.store(false, Ordering::Release);
+        ISOLATION.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn isolation_keeps_noise_onset_before_a_voiced_harmonic() {
+        let _serial = test_serial();
+        ISOLATION.store(true, Ordering::Release);
+        let mut processing = Processing::default();
+        let mut gate = crate::activity::InputGate::default();
+        let mut seed = 3u32;
+        let mut onset = std::array::from_fn(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed as i32 as f32 / i32::MAX as f32 * 0.04
+        });
+        processing.apply(&mut onset);
+        let mut sent = gate.apply(&mut onset, Some(-55), processing.isolation_speech());
+        let mut voiced = 0;
+        for n in 0..10 {
+            let mut frame = std::array::from_fn(|i| {
+                let phase = (n * 960 + i) as f32 * std::f32::consts::TAU * 175.0 / 48_000.0;
+                0.1 * (phase.sin() + 0.5 * (2.0 * phase).sin() + 0.3 * (3.0 * phase).sin())
+            });
+            processing.apply(&mut frame);
+            if gate.apply(&mut frame, Some(-55), processing.isolation_speech()) {
+                voiced += 1;
+            }
+            if n == 0 {
+                sent |= gate.take_lead().iter().any(|lead| crate::activity::level_db(lead) > -90.0);
+            }
+        }
+        ISOLATION.store(false, Ordering::Release);
+        assert!(sent && voiced >= 9, "onset sent: {sent}, voiced frames: {voiced}");
+    }
+
+    #[test]
+    fn white_noise_is_not_speech() {
+        let _serial = test_serial();
+        let mut processing = Processing::default();
+        ISOLATION.store(true, Ordering::Release);
+        // Fresh white noise each frame: RNNoise denoises it and doesn't call it speech.
+        let mut seed = 1u32;
+        for _ in 0..50 {
+            let mut frame: Frame = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 16_777_216.0 * 0.1 - 0.05
+            });
+            processing.apply(&mut frame);
+        }
+        assert!(processing.isolation_speech() == Some(false), "steady noise isn't speech");
+        ISOLATION.store(false, Ordering::Release);
+    }
+
     #[test]
     fn processing_scales_and_denoises_finitely() {
         let _serial = test_serial();
@@ -529,6 +722,7 @@ mod tests {
         ISOLATION.store(false, Ordering::Release);
         processing.apply(&mut noisy);
         assert!(processing.denoiser.is_none(), "Studio frees the denoiser");
+        assert!(processing.isolation_speech().is_none(), "no verdict without it");
         INPUT_GAIN.store(1.0f32.to_bits(), Ordering::Release);
     }
 
@@ -572,14 +766,16 @@ mod tests {
         AUTO_SENSITIVITY.store(true, Ordering::Release);
         for _ in 0..20 {
             let mut frame = [0.0; 960];
-            assert_eq!(processing.apply(&mut frame).1, Some(false));
+            processing.apply(&mut frame);
+            assert_eq!(processing.detected_speech(), Some(false));
         }
         assert!(processing.detector.is_some(), "Voice Isolation off: a detector of its own");
         assert_eq!(gate_threshold_db(false, Some(false)), i16::MAX, "no speech: nothing is sent");
         assert_eq!(gate_threshold_db(false, Some(true)), AUDIBLE_DB);
         AUTO_SENSITIVITY.store(false, Ordering::Release);
         let mut frame = [0.0; 960];
-        assert_eq!(processing.apply(&mut frame).1, None);
+        processing.apply(&mut frame);
+        assert_eq!(processing.detected_speech(), None);
         assert!(processing.detector.is_none());
         assert_eq!(gate_threshold_db(true, None), send_threshold_db());
         AUTO_SENSITIVITY.store(true, Ordering::Release);

@@ -60,8 +60,8 @@ pub fn member_search_tag(guild: Id) -> String {
 /// What the member menu and its dialogs remember between frames.
 #[derive(Default)]
 pub struct ModState {
-    menu: Option<Menu>,
-    dialog: Option<Dialog>,
+    pub(super) menu: Option<Menu>,
+    pub(super) dialog: Option<Dialog>,
     /// Requests on their way: (api tag, what to do with the answer).
     pending: Vec<(String, Op)>,
     /// Numbers the api tags.
@@ -107,7 +107,7 @@ pub enum ModPanel {
     AuditLog,
 }
 
-struct Menu {
+pub(super) struct Menu {
     guild: Id,
     thread: Option<Id>,
     user: User,
@@ -126,7 +126,7 @@ enum Sub {
     Apps,
 }
 
-enum Dialog {
+pub(super) enum Dialog {
     Nickname { guild: Id, user: User, nick: String },
     Timeout { guild: Id, user: User, secs: i64, reason: String },
     Kick { guild: Id, user: User, reason: String },
@@ -1004,7 +1004,7 @@ impl RustCord {
 
     /// Whether the role hierarchy lets you act on `user`: not yourself, never
     /// the owner, and their highest role below yours unless you own the server.
-    fn mod_outranks(&self, guild: Id, user: Id) -> bool {
+    pub(super) fn mod_outranks(&self, guild: Id, user: Id) -> bool {
         let (Some(gs), Some(me)) = (self.store.guilds.get(&guild), self.store.me_id()) else { return false };
         if user == me || gs.guild.owner_id == Some(user) {
             return false;
@@ -1088,7 +1088,7 @@ impl RustCord {
         };
 
         // "Apps" ▸ runs an app's user command in the chat you're in.
-        let apps_channel = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|c| c.guild_id == Some(g) && channel_kind::is_text(c.kind) && c.kind != channel_kind::GUILD_MEDIA));
+        let apps_channel = self.viewport_channel().filter(|c| self.store.channels.get(c).is_some_and(|c| c.guild_id == Some(g) && channel_kind::is_text(c.kind) && c.kind != channel_kind::GUILD_MEDIA));
         let app_commands = (apps_channel.is_some() && open_sub.is_some_and(|(s, _)| s == Sub::Apps)).then(|| self.context_commands(apps_channel.unwrap_or(g), super::context_apps::USER_COMMAND));
         let mut rows = Rows { t: &t, pick: None, other_hovered: false, any: false, new_group: false };
         let mut roles_row: Option<Response> = None;
@@ -1312,7 +1312,7 @@ impl RustCord {
             Pick::Profile => self.open_profile(user, Some(g), pos),
             Pick::Mention => {
                 // Into the chat you're looking at, like the voice menu's.
-                if let Some(ch) = self.current_channel {
+                if let Some(ch) = self.viewport_channel() {
                     let draft = self.drafts.entry(ch).or_default();
                     if !draft.is_empty() && !draft.ends_with(' ') {
                         draft.push(' ');

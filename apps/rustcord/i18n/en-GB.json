@@ -229,5 +229,8 @@
   "{n} Members": {"plural": "n", "one": "{n} Member", "other": "{n} Members"},
   "Spectators — {n}": "Spectators – {n}",
   "{n} more friends, groups or servers are gone.": {"plural": "n", "one": "{n} more friend, group or server is gone.", "other": "{n} more friends, groups or servers are gone."},
-  "{n} servers": {"plural": "n", "one": "{n} server", "other": "{n} servers"}
+  "{n} servers": {"plural": "n", "one": "{n} server", "other": "{n} servers"},
+  "Minimize, Maximize and Close in Discord Obsidian's title bar. Tiling window managers (i3, sway, Hyprland and the like) arrange windows themselves, so there Discord Obsidian leaves them out unless this is on.": "Minimise, Maximise and Close in Discord Obsidian's title bar. Tiling window managers (i3, sway, Hyprland and the like) arrange windows themselves, so there Discord Obsidian leaves them out unless this is on.",
+  "You can not chat, reply, react, or join voice channels during timeout.": "You can not chat, reply, react or join voice channels during time-out.",
+  "You received a timeout in {guildName}.": "You received a time-out in {guildName}."
 }

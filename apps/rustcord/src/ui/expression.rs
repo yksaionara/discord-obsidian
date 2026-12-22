@@ -1040,6 +1040,9 @@ impl RustCord {
     /// the picker if that tab is already showing. `anchor`: the composer's
     /// top-right corner (the picker sits above it).
     pub fn toggle_expression(&mut self, channel: Id, tab: ExpressionTab, anchor: Pos2) {
+        // (Of two message boxes, the channel's and a thread's beside it, this is
+        // the one in use: the picker follows it.)
+        self.compose.composer_owner = Some(channel);
         install_posters(&self.ctx);
         match self.compose.expression.as_mut() {
             Some(p) if p.channel == channel && p.tab == tab => self.close_expression(),
@@ -1226,7 +1229,7 @@ impl RustCord {
         self.gif_search_tick();
         let Some(p) = self.compose.expression.as_ref() else { return };
         // Gone with its channel, or a reaction picker took over.
-        if self.current_channel != Some(p.channel) || self.emoji_picker.is_some() {
+        if (self.current_channel != Some(p.channel) && self.split_thread() != Some(p.channel)) || self.emoji_picker.is_some() {
             self.close_expression();
             return;
         }

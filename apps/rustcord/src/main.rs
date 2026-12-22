@@ -32,6 +32,7 @@ mod dates;
 mod decompress;
 mod demo;
 mod diagnostics;
+mod discord_fonts;
 mod emoji;
 mod emoji_data;
 mod features;
@@ -71,6 +72,7 @@ mod updater;
 mod video;
 mod wallpaper_filter;
 mod window_frame;
+mod window_buttons;
 mod window_place;
 #[cfg(windows)]
 mod window_resize;
@@ -186,6 +188,13 @@ fn main() -> eframe::Result<()> {
     let viewport = viewport.with_decorations(cfg!(windows) && features::windows_title_bar(paths::config_dir().as_deref()));
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    // (Windows' can turn see-through at any time, see backdrop.rs.)
+    #[cfg(not(windows))]
+    let viewport = {
+        let clear = features::window_transparency_on(paths::config_dir().as_deref());
+        backdrop::MADE_TRANSPARENT.store(clear, std::sync::atomic::Ordering::Relaxed);
+        viewport.with_transparent(clear)
+    };
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames as on a 200 Hz
     // screen, whatever screen the (test) window is on.

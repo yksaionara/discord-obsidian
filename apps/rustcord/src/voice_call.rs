@@ -1082,6 +1082,11 @@ impl RustCord {
                 gateway_session: None,
                 bitrate_sent: None,
             });
+            // Combine with RUSTCORD_DEV_VIEW=guild:Rust Lounge/Hangout in the demo.
+            #[cfg(debug_assertions)]
+            if self.showing_call_view() && crate::diagnostics::dev_var("RUSTCORD_DEV_POPOUT").as_deref() == Ok("1") {
+                self.open_call_popout(channel);
+            }
         }
         if let (Ok(kind), Some(channel), Some(me)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL"), self.current_channel.filter(|_| self.current_guild.is_none()), self.store.me_id()) {
             if kind != "connected" && !self.calls.contains_key(&channel) && !self.dismissed_calls.contains(&channel) {
@@ -1303,6 +1308,20 @@ impl RustCord {
         self.voice_ui.changed();
     }
 
+    /// Why Discord wouldn't let you into a voice channel. It doesn't answer
+    /// such a join at all: RustCord kept asking, and each try looked like
+    /// being thrown out of the call.
+    fn join_refused(&self, channel: Id) -> Option<&'static str> {
+        let ch = self.store.channels.get(&channel)?;
+        if ch.guild_id.is_some_and(|g| self.held_by_timeout(g).is_some()) {
+            return Some(crate::i18n::tr("You can not chat, reply, react, or join voice channels during timeout."));
+        }
+        if !self.store.can_connect(ch) {
+            return Some(crate::i18n::tr("You don’t have permission to join this Voice Channel."));
+        }
+        self.store.voice_full(ch).then(|| crate::i18n::tr("Sorry, this channel has the max number of people!"))
+    }
+
     /// Join (or switch to) a voice channel. Clicking the channel you're
     /// already in opens the call view.
     pub fn join_voice(&mut self, channel: Id) {
@@ -1338,6 +1357,10 @@ impl RustCord {
         }
         if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
             self.open_call_view();
+            return;
+        }
+        if let Some(why) = self.join_refused(channel) {
+            self.toast(why, true);
             return;
         }
         if self.voice.is_some() {

@@ -43,7 +43,8 @@ struct FavMenu {
 
 /// The menu is open: the picker under it leaves presses and Esc to it.
 pub fn menu_open(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<FavMenu>(egui::Id::new(MENU)).is_some())
+    let id = egui::Id::new((MENU, ctx.viewport_id()));
+    ctx.data(|d| d.get_temp::<FavMenu>(id).is_some())
 }
 
 /// Right-clicked in a picker (`resp` a cell): its menu opens at the pointer.
@@ -54,16 +55,18 @@ pub fn context_click(resp: &egui::Response, target: impl FnOnce() -> FavTarget) 
     let at = resp.ctx.input(|i| i.pointer.interact_pos()).unwrap_or(resp.rect.center());
     let opened = resp.ctx.cumulative_pass_nr();
     let menu = FavMenu { at, opened, target: target() };
-    resp.ctx.data_mut(|d| d.insert_temp(egui::Id::new(MENU), menu));
+    let id = egui::Id::new((MENU, resp.ctx.viewport_id()));
+    resp.ctx.data_mut(|d| d.insert_temp(id, menu));
 }
 
 impl RustCord {
     /// The picker's right-click menu, if one is open.
     pub fn picker_favorites_menu_ui(&mut self, ctx: &egui::Context) {
-        let Some(menu) = ctx.data(|d| d.get_temp::<FavMenu>(egui::Id::new(MENU))) else { return };
+        let id = egui::Id::new((MENU, ctx.viewport_id()));
+        let Some(menu) = ctx.data(|d| d.get_temp::<FavMenu>(id)) else { return };
         // (Gone with the picker.)
         if self.compose.expression.is_none() && self.emoji_picker.is_none() {
-            ctx.data_mut(|d| d.remove::<FavMenu>(egui::Id::new(MENU)));
+            ctx.data_mut(|d| d.remove::<FavMenu>(id));
             return;
         }
         let t = self.theme.clone();
@@ -130,9 +133,9 @@ impl RustCord {
         }
         let closed = toggle || copied || away || empty || ctx.input(|i| i.key_pressed(Key::Escape));
         // (A newer right-click replaced it: keep that one.)
-        let replaced = ctx.data(|d| d.get_temp::<FavMenu>(egui::Id::new(MENU))).is_some_and(|m| m.opened != menu.opened);
+        let replaced = ctx.data(|d| d.get_temp::<FavMenu>(id)).is_some_and(|m| m.opened != menu.opened);
         if closed && !replaced {
-            ctx.data_mut(|d| d.remove::<FavMenu>(egui::Id::new(MENU)));
+            ctx.data_mut(|d| d.remove::<FavMenu>(id));
         }
     }
 

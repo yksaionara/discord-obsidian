@@ -36,7 +36,7 @@ struct Pressed {
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     pressed: Option<Pressed>,
     /// Widgets that asked for the look on part of themselves this frame (or
     /// though they drag): id → the part that shrinks.
@@ -45,6 +45,11 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+/// Each window has its own layers and pointer.
+pub(super) fn swap_window(other: &mut State) {
+    STATE.with(|s| std::mem::swap(&mut *s.borrow_mut(), other));
 }
 
 /// Give the widget `id` the press look on `visual` only (a rail icon in its

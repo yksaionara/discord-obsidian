@@ -452,11 +452,20 @@ impl<'app> WinitApp for GlowWinitApp<'app> {
         let running = self.running.as_ref()?;
         let glutin = running.glutin.borrow();
         let viewport_id = *glutin.viewport_from_window.get(&window_id)?;
-        if let Some(viewport) = glutin.viewports.get(&viewport_id) {
-            viewport.window.clone()
-        } else {
-            None
+        let window = glutin.viewports.get(&viewport_id)?.window.as_ref()?;
+        // RustCord: run.rs requests redraws here. A minimized or hidden
+        // root may never receive RedrawRequested. Let its immediate window
+        // drive the same update, including repaints requested by decoders.
+        if viewport_id == ViewportId::ROOT && glutin.viewports.len() > 1
+            && (window.is_minimized() == Some(true) || window.is_visible() == Some(false))
+        {
+            if let Some(child) = glutin.viewports.values().find(|v| v.ids.this != ViewportId::ROOT && v.viewport_ui_cb.is_none()) {
+                if let Some(child) = &child.window {
+                    return Some(child.clone());
+                }
+            }
         }
+        Some(window.clone())
     }
 
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId> {
@@ -586,14 +595,19 @@ impl<'app> GlowWinitRunning<'app> {
     ) -> Result<EventResult> {
         crate::profile_function!();
 
-        let Some(viewport_id) = self
-            .glutin
-            .borrow()
-            .viewport_from_window
-            .get(&window_id)
-            .copied()
-        else {
-            return Ok(EventResult::Wait);
+        // An immediate viewport borrows the app in its parent's update.
+        // Run that update directly instead of queuing another OS redraw.
+        let viewport_id = {
+            let glutin = self.glutin.borrow();
+            let Some(id) = glutin.viewport_from_window.get(&window_id) else {
+                return Ok(EventResult::Wait);
+            };
+            let viewport = &glutin.viewports[id];
+            if *id != ViewportId::ROOT && viewport.viewport_ui_cb.is_none() {
+                viewport.ids.parent
+            } else {
+                *id
+            }
         };
 
         // RustCord: see [`Pace`].
@@ -610,22 +624,6 @@ impl<'app> GlowWinitRunning<'app> {
 
         let mut frame_timer = crate::stopwatch::Stopwatch::new();
         frame_timer.start();
-
-        {
-            let glutin = self.glutin.borrow();
-            let viewport = &glutin.viewports[&viewport_id];
-            let is_immediate = viewport.viewport_ui_cb.is_none();
-            if is_immediate && viewport_id != ViewportId::ROOT {
-                // This will only happen if this is an immediate viewport.
-                // That means that the viewport cannot be rendered by itself and needs his parent to be rendered.
-                if let Some(parent_viewport) = glutin.viewports.get(&viewport.ids.parent) {
-                    if let Some(window) = parent_viewport.window.as_ref() {
-                        return Ok(EventResult::RepaintNext(window.id()));
-                    }
-                }
-                return Ok(EventResult::Wait);
-            }
-        }
 
         let (raw_input, viewport_ui_cb) = {
             let mut glutin = self.glutin.borrow_mut();
@@ -695,6 +693,14 @@ impl<'app> GlowWinitRunning<'app> {
             viewport_output,
         } = full_output;
 
+        // The last swap can have left the shared context on the child
+        // surface, even for several frames if the root hasn't changed.
+        if glutin.viewports.len() > viewport_output.len() {
+            let GlutinWindowContext { current_gl_context, not_current_gl_context, viewports, .. } = &mut *glutin;
+            if let Some(surface) = viewports[&ViewportId::ROOT].gl_surface.as_ref() {
+                change_gl_context(current_gl_context, not_current_gl_context, surface);
+            }
+        }
         glutin.remove_viewports_not_in(&viewport_output);
 
         let GlutinWindowContext {
@@ -704,6 +710,7 @@ impl<'app> GlowWinitRunning<'app> {
             ..
         } = &mut *glutin;
 
+        let has_child = viewport_id == ViewportId::ROOT && viewports.len() > 1;
         on_screen.retain(|id, _| viewports.contains_key(id));
         pace.retain(|id, _| viewports.contains_key(id));
 
@@ -730,7 +737,21 @@ impl<'app> GlowWinitRunning<'app> {
             text_lcd: egui_glow::painter::TEXT_LCD.load(std::sync::atomic::Ordering::Relaxed),
             emoji_pictures: egui::epaint::emoji::generation(),
         };
-        let unchanged = textures_delta.is_empty()
+        // Update shared textures without tessellating or swapping the
+        // hidden root. Invalidate its cached frame for when it comes back.
+        let hidden = has_child && !look.shown && on_screen.contains_key(&viewport_id);
+        if hidden {
+            for (id, delta) in &textures_delta.set {
+                painter.set_texture(*id, delta);
+            }
+            for id in &textures_delta.free {
+                painter.free_texture(*id);
+            }
+            if let Some(last) = on_screen.get_mut(&viewport_id) {
+                last.look.shown = false;
+            }
+        }
+        let unchanged = hidden || textures_delta.is_empty()
             && !viewport
                 .actions_requested
                 .contains(&ActionRequested::Screenshot)
@@ -853,7 +874,7 @@ impl<'app> GlowWinitRunning<'app> {
 
         integration.maybe_autosave(app.as_mut(), Some(&window));
 
-        if window.is_minimized() == Some(true) {
+        if !has_child && window.is_minimized() == Some(true) {
             // On Mac, a minimized Window uses up all CPU:
             // https://github.com/emilk/egui/issues/325
             crate::profile_scope!("minimized_sleep");
@@ -1292,6 +1313,12 @@ impl GlutinWindowContext {
                 &viewport.builder,
             );
 
+            // RustCord: a saved call window may have been on a display
+            // that's since been unplugged. Clamp once, after winit knows
+            // the scale and native decoration sizes of the new window.
+            if viewport_id != ViewportId::ROOT && viewport.builder.position.is_some() {
+                fit_to_monitor(&window);
+            }
             egui_winit::update_viewport_info(&mut viewport.info, &self.egui_ctx, &window, true);
             viewport.window.insert(Arc::new(window))
         };
@@ -1494,6 +1521,25 @@ impl GlutinWindowContext {
         self.initialize_all_windows(event_loop);
 
         self.remove_viewports_not_in(viewport_output);
+    }
+}
+
+fn fit_to_monitor(window: &Window) {
+    let Ok(pos) = window.outer_position() else { return };
+    let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()).or_else(|| window.available_monitors().next()) else { return };
+    let origin = monitor.position();
+    let size = monitor.size();
+    let outer = window.outer_size();
+    let inner = window.inner_size();
+    let width = size.width.saturating_sub(outer.width.saturating_sub(inner.width));
+    let height = size.height.saturating_sub(outer.height.saturating_sub(inner.height));
+    if inner.width > width || inner.height > height {
+        let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(inner.width.min(width).max(1), inner.height.min(height).max(1)));
+    }
+    let x = pos.x.clamp(origin.x, origin.x + size.width.saturating_sub(outer.width) as i32);
+    let y = pos.y.clamp(origin.y, origin.y + size.height.saturating_sub(outer.height) as i32);
+    if (x, y) != (pos.x, pos.y) {
+        window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
     }
 }
 

@@ -111,11 +111,12 @@ impl Player {
         gate: &mut InputGate,
         frame: &mut Frame,
         threshold: i16,
+        speech: Option<bool>,
     ) -> bool {
-        let open = gate.apply(frame, Some(threshold));
+        let open = gate.apply(frame, Some(threshold), speech);
         if self.mix(frame) && !open {
-            // (The frame the gate kept as a word's lead-in has had its turn, under the
-            // sound: it isn't sent again when the gate opens.)
+            // (The frames the gate kept as a word's lead-in have had their turn, under the
+            // sound: they aren't sent again when the gate opens.)
             gate.forget();
             return true;
         }
@@ -298,7 +299,7 @@ mod tests {
         // Push to Talk up (the gate's i16::MAX): the microphone stays home, the sound goes.
         let mut frame = [0.5; 960];
         assert!(send.play(sound(&[0.1; 1920])));
-        assert!(play.mix_after_gate(&mut gate, &mut frame, i16::MAX));
+        assert!(play.mix_after_gate(&mut gate, &mut frame, i16::MAX, None));
         assert!(
             frame.iter().all(|s| (*s - 0.1).abs() < 1e-6),
             "the sound, not the mic"
@@ -306,12 +307,12 @@ mod tests {
         // Speech opens the gate mid-sound: both, and the frame the gate kept from before
         // isn't sent again as a lead-in (it went out under the sound).
         let mut frame = [0.5; 960];
-        assert!(play.mix_after_gate(&mut gate, &mut frame, -55));
-        assert!(gate.take_lead().is_none());
+        assert!(play.mix_after_gate(&mut gate, &mut frame, -55, None));
+        assert!(gate.take_lead().is_empty());
         assert!(frame[959] > 0.55, "the microphone ramps in under the sound");
         // Without a sound a closed gate sends nothing, as before.
         let mut frame = [0.5; 960];
-        assert!(!play.mix_after_gate(&mut InputGate::default(), &mut frame, i16::MAX));
+        assert!(!play.mix_after_gate(&mut InputGate::default(), &mut frame, i16::MAX, None));
         assert_eq!(frame, [0.0; 960]);
     }
 

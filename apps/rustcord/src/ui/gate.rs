@@ -8,7 +8,7 @@ use super::guild_menu::{dialog, footer, paint_check, radio_row};
 use crate::app::RustCord;
 use crate::store::{JoinRequest, SendGate, ACCOUNT_AGE_MINUTES, MEMBER_AGE_MINUTES};
 use crate::style::{bold_font, Theme};
-use discord::model::{Id, Message};
+use discord::model::{permissions, Channel, Id, Message};
 use eframe::egui::{self, pos2, vec2, Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -16,6 +16,8 @@ use std::time::Duration;
 /// Discord's limits for a short and a paragraph answer.
 const TEXT_MAX: usize = 150;
 const PARAGRAPH_MAX: usize = 1000;
+/// Discord's help article on timeouts.
+const TIMEOUT_HELP: &str = "https://support.discord.com/hc/en-us/articles/4413305239191";
 
 #[derive(Default)]
 pub struct GateUi {
@@ -132,6 +134,18 @@ fn countdown(deadline: i64, now: i64) -> String {
     }
 }
 
+/// The time left of a timeout, as Discord's banner counts it down: "02h 05m
+/// 09s", with the days in front while there are any.
+fn countdown_units(left: i64) -> String {
+    let left = left.max(0);
+    let mut parts = vec![(left / 3600 % 24, "{n}h"), (left / 60 % 60, "{n}m"), (left % 60, "{n}s")];
+    if left >= 86_400 {
+        parts.insert(0, (left / 86_400, "{n}d"));
+    }
+    let parts: Vec<String> = parts.into_iter().map(|(n, unit)| crate::i18n::trf(unit, &[("n", &format!("{n:02}"))])).collect();
+    parts.join(" ")
+}
+
 fn now_ms() -> i64 {
     crate::app::now_ms() as i64
 }
@@ -141,8 +155,32 @@ fn now_ms() -> i64 {
 /// a subtle edge; a 16 px semibold title over a 12 px muted line on the
 /// left, a small button 12 px from the right, then a monospaced countdown.
 /// True when the button was clicked.
-pub(super) fn notice_bar(ui: &mut Ui, t: &Theme, id: &'static str, title: &str, subtitle: Option<&str>, button: Option<(&str, bool)>, countdown: Option<&str>) -> bool {
+pub(super) fn notice_bar(ui: &mut Ui, t: &Theme, id: egui::Id, title: &str, subtitle: Option<&str>, button: Option<(&str, bool)>, countdown: Option<&str>) -> bool {
     let mut clicked = false;
+    notice_panel(ui, t, id, |ui| {
+        if let Some(c) = countdown {
+            ui.add_space(16.0);
+            ui.label(RichText::new(c).font(FontId::monospace(14.0)).color(t.text_muted));
+        }
+        if let Some((label, primary)) = button {
+            ui.add_space(12.0);
+            let b = if primary { Button::primary(label) } else { Button::secondary(label) };
+            clicked = b.size(Size::Sm).show(ui, t).clicked();
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new(title).font(bold_font(16.0)).color(t.header_primary)).wrap());
+                if let Some(s) = subtitle {
+                    ui.label(RichText::new(s).size(12.0).color(t.text_muted));
+                }
+            });
+        });
+    });
+    clicked
+}
+
+/// The box of such a notice, its contents laid out from the right.
+fn notice_panel(ui: &mut Ui, t: &Theme, id: egui::Id, contents: impl FnOnce(&mut Ui)) {
     egui::TopBottomPanel::bottom(id)
         .show_separator_line(false)
         .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 16.0, right: 16.0, top: 4.0, bottom: 12.0 }))
@@ -150,34 +188,88 @@ pub(super) fn notice_bar(ui: &mut Ui, t: &Theme, id: &'static str, title: &str, 
             Frame::none().fill(t.input_bg).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin { left: 16.0, right: 0.0, top: 12.0, bottom: 12.0 }).show(ui, |ui| {
                 ui.set_min_height(32.0);
                 ui.horizontal_centered(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(c) = countdown {
-                            ui.add_space(16.0);
-                            ui.label(RichText::new(c).font(FontId::monospace(14.0)).color(t.text_muted));
-                        }
-                        if let Some((label, primary)) = button {
-                            ui.add_space(12.0);
-                            let b = if primary { Button::primary(label) } else { Button::secondary(label) };
-                            clicked = b.size(Size::Sm).show(ui, t).clicked();
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.vertical(|ui| {
-                                ui.add(egui::Label::new(RichText::new(title).font(bold_font(16.0)).color(t.header_primary)).wrap());
-                                if let Some(s) = subtitle {
-                                    ui.label(RichText::new(s).size(12.0).color(t.text_muted));
-                                }
-                            });
-                        });
-                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), contents);
                 });
             });
         });
-    clicked
+}
+
+/// Discord's banner while you're timed out, with the time left.
+fn timeout_notice(ui: &mut Ui, t: &Theme, id: egui::Id, until: i64) {
+    let now = now_ms();
+    notice_panel(ui, t, id, |ui| {
+        ui.add_space(16.0);
+        ui.label(RichText::new(countdown_units(until - now / 1000)).font(bold_font(14.0)).color(t.text_normal));
+        ui.add_space(12.0);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(egui::Image::new(clock_warning(t)).fit_to_exact_size(vec2(24.0, 24.0)));
+            ui.add_space(16.0 - ui.spacing().item_spacing.x);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(crate::i18n::tr("Timed Out")).font(bold_font(16.0)).color(t.header_primary));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new(crate::i18n::tr("You can not chat, reply, react, or join voice channels during timeout.")).size(14.0).color(t.text_normal));
+                    ui.hyperlink_to(RichText::new(crate::i18n::tr("Learn more")).size(14.0).color(t.text_link), TIMEOUT_HELP);
+                });
+            });
+        });
+    });
+    // The clock ticks; the banner goes when it reaches zero.
+    ui.ctx().request_repaint_after(Duration::from_millis(1000 - (now % 1000) as u64));
+}
+
+/// Discord's red clock with a warning sign, for someone timed out.
+pub(super) fn clock_warning(t: &Theme) -> egui::ImageSource<'static> {
+    super::add_server::tinted_svg("clock-warning", include_bytes!("../../assets/call/clock-warning.svg"), t.danger)
+}
+
+/// The box that says you can't talk in a channel, with no way around it.
+fn no_permission(ui: &mut Ui, t: &Theme, id: egui::Id, text: &str) {
+    egui::TopBottomPanel::bottom(id)
+        .show_separator_line(false)
+        .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 16.0, right: 16.0, top: 2.0, bottom: 24.0 }))
+        .show_inside(ui, |ui| {
+            let width = ui.available_width();
+            let text = ui.painter().layout(text.to_string(), FontId::proportional(15.0), t.text_muted, width - 32.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(width, (text.size().y + 24.0).max(52.0)), Sense::hover());
+            ui.painter().rect(rect, 8.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
+            ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - text.size().y / 2.0), text, t.text_muted);
+        });
 }
 
 impl RustCord {
+    /// When your timeout in `g` ends (unix seconds), while one holds you: an
+    /// administrator can't be timed out.
+    pub(crate) fn held_by_timeout(&self, g: Id) -> Option<i64> {
+        self.store.my_timeout(g).filter(|_| self.store.guild_perms(g) & permissions::ADMINISTRATOR == 0)
+    }
+
+    /// Draws what stands in place of the message box where you can't talk: a
+    /// timeout, the server's rules or verification, or missing permission.
+    /// False when you can. (`place` keeps the chat's and a side panel's apart.)
+    pub(super) fn send_blocker(&mut self, ui: &mut Ui, t: &Theme, channel: &Channel, place: &str) -> bool {
+        let id = |what: &str| egui::Id::new((what, place));
+        let lurking = channel.guild_id.is_some_and(|g| self.store.lurking.contains(&g));
+        if let Some(g) = channel.guild_id.filter(|_| !lurking) {
+            if let Some(until) = self.held_by_timeout(g) {
+                timeout_notice(ui, t, id("timeout_notice"), until);
+                return true;
+            }
+            if let Some(gate) = self.store.send_gate(g, now_ms()) {
+                self.gate_notice(ui, t, id("gate_notice"), g, gate);
+                return true;
+            }
+        }
+        if self.store.can_send(channel) {
+            return false;
+        }
+        no_permission(ui, t, id("no_permission"), crate::i18n::tr(if lurking { "You are in preview mode. Join this server to talk." } else { "You do not have permission to send messages in this channel." }));
+        true
+    }
+
     /// The notice for `gate` in server `g`, in place of the message box.
-    pub(super) fn gate_notice(&mut self, ui: &mut Ui, t: &Theme, g: Id, gate: SendGate) {
+    fn gate_notice(&mut self, ui: &mut Ui, t: &Theme, id: egui::Id, g: Id, gate: SendGate) {
         let tr = crate::i18n::tr;
         let now = now_ms();
         let clock;
@@ -210,7 +302,7 @@ impl RustCord {
             // The clock ticks; the notice goes when it reaches zero.
             ui.ctx().request_repaint_after(Duration::from_millis(1000 - (now % 1000) as u64));
         }
-        if !notice_bar(ui, t, "gate_notice", title, subtitle, button, count) {
+        if !notice_bar(ui, t, id, title, subtitle, button, count) {
             return;
         }
         match gate {
@@ -653,6 +745,13 @@ mod tests {
         assert_eq!(countdown(1, 0), "00:00:01");
         assert_eq!(countdown(0, 5), "00:00:00");
         assert_eq!(countdown(90_061_000, 0), "01:01:01:01");
+    }
+
+    #[test]
+    fn a_timeout_counts_down_with_its_units() {
+        assert_eq!(countdown_units(3 * 86_400 + 2 * 3600 + 5 * 60 + 9), "03d 02h 05m 09s");
+        assert_eq!(countdown_units(59), "00h 00m 59s");
+        assert_eq!(countdown_units(-4), "00h 00m 00s");
     }
 
     #[test]

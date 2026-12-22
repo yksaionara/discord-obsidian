@@ -708,6 +708,17 @@ impl RustCord {
                 false
             });
         });
+        // The mouse's side buttons go back and forward, as in Discord's app,
+        // unless one is a keybind (Push-to-Talk, Toggle Mute, …).
+        if signed_in {
+            ctx.input(|i| {
+                for (button, vk, act) in [(egui::PointerButton::Extra1, crate::hotkey::MOUSE_BACK, Action::Back), (egui::PointerButton::Extra2, crate::hotkey::MOUSE_FORWARD, Action::Forward)] {
+                    if i.pointer.button_pressed(button) && !crate::hotkey::is_bound(vk) {
+                        actions.push(act);
+                    }
+                }
+            });
+        }
         if close_combos {
             self.shortcuts_open = false;
         }
