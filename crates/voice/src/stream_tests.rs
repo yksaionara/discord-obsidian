@@ -47,6 +47,7 @@ async fn connect(
     listener: &TcpListener,
     delivery: &Delivery,
     user: u64,
+    early: bool,
 ) -> (TestSocket, UdpSocket, SocketAddr, Vec<u8>, bool) {
     let (tcp, _) = listener.accept().await.unwrap();
     let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -82,6 +83,10 @@ async fn connect(
     ))
     .await
     .unwrap();
+    if early {
+        // The sender's media, announced before the sender is.
+        event(&mut ws, json!({"op":12,"d":{"user_id":"1","audio_ssrc":41,"video_ssrc":51,"rtx_ssrc":0,"streams":[{"type":"video","rid":"100","ssrc":51,"active":true}]}})).await;
+    }
     event(&mut ws, json!({"op":11,"d":{"user_ids":["1","2"]}})).await;
     event(&mut ws, json!({"op":4,"d":{"mode":MODE,"secret_key":vec![7;32],"dave_protocol_version":1,"video_codec":"H264"}})).await;
     let mut soundshare = false;
@@ -113,19 +118,64 @@ fn credentials(user: u64) -> StreamCredentials {
 fn stream_dave_group_follows_the_rtc_server() {
     assert_eq!(dave_group(4), Ok(3));
     assert!(dave_group(0).is_err() && dave_group(1).is_err());
-    let codecs = stream_codecs(true, false, false);
+    let codecs = stream_codecs(true, &[], false);
     assert_eq!(codecs.len(), 2);
     assert_eq!(codecs[1]["encode"], true);
     // A share NVIDIA's encoder can send as AV1 offers it first; watching never does.
-    let codecs = stream_codecs(true, false, true);
+    let codecs = stream_codecs(true, &[], true);
     assert_eq!((codecs[1]["name"].as_str(), codecs[1]["priority"].as_u64(), codecs[1]["payload_type"].as_u64()), (Some("AV1"), Some(1000), Some(105)));
     assert_eq!((codecs[2]["name"].as_str(), codecs[2]["priority"].as_u64()), (Some("H264"), Some(2000)));
-    assert_eq!(stream_codecs(false, true, true).len(), 2);
-    assert!(av1_selected(&json!({"video_codec":"AV1"})) && av1_selected(&json!({"video_codec":"AV1X"})));
-    assert!(!av1_selected(&json!({"video_codec":"H264"})));
-    assert!(h264_selected(&json!({"video_codec":"h264"})));
-    assert!(!h264_selected(&json!({"video_codec":"H265"})));
-    assert!(!h264_selected(&json!({})));
+    // Watching offers what's decoded here, best first, each on its own payload types.
+    let codecs = stream_codecs(false, &[Codec::Av1, Codec::H264], true);
+    let named: Vec<_> = codecs[1..].iter().map(|c| (c["name"].as_str().unwrap(), c["priority"].as_u64().unwrap(), c["payload_type"].as_u64().unwrap(), c["decode"] == true, c["encode"] == true)).collect();
+    assert_eq!(named, [("AV1", 1000, 105, true, false), ("H264", 2000, 101, true, false)]);
+    let pick = |name: &str, offered: &[Codec]| picked_codec(&json!({"video_codec":name}), offered).ok();
+    assert_eq!(pick("AV1X", &[Codec::Av1]), Some(Codec::Av1));
+    assert_eq!(pick("AV1", &[]), None);
+    assert_eq!(pick("H265", &[Codec::Av1]), None);
+    assert_eq!(pick("h264", &[]), Some(Codec::H264));
+    assert!(picked_codec(&json!({}), &[Codec::Av1]).is_err());
+}
+
+/// A stream announced before its sender is known as a participant isn't lost.
+#[test]
+fn early_announcements_wait_for_their_sender() {
+    let mut dave = Dave::new(1, None, 3).unwrap();
+    let mut early = Early::default();
+    early.keep(12, 9, json!({"video_ssrc":1}));
+    early.keep(12, 9, json!({"video_ssrc":2}));
+    early.keep(5, 9, json!({"ssrc":3}));
+    early.keep(12, 8, json!({"video_ssrc":4}));
+    assert!(early.joined(&dave).is_empty());
+    dave.connect(&[9]).unwrap();
+    assert_eq!(early.joined(&dave), [(12, 9, json!({"video_ssrc":2})), (5, 9, json!({"ssrc":3}))]);
+    assert!(early.joined(&dave).is_empty());
+    early.forget(8);
+    dave.connect(&[8]).unwrap();
+    assert!(early.joined(&dave).is_empty());
+    // Bounded, whoever is announced.
+    for user in 100..200 {
+        early.keep(12, user, json!({}));
+    }
+    assert_eq!(early.0.len(), 2 * crate::video_receive::MAX_SOURCES);
+}
+
+/// Only video that played, keeps arriving and makes no picture ends the connection.
+#[test]
+fn packets_without_pictures_are_noticed() {
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut watch = VideoWatch::new();
+    for ms in (0..10_000).step_by(20) {
+        watch.packet(at(ms));
+    }
+    assert!(!watch.lost(at(10_000)), "no picture yet: the application's call");
+    watch.pictures = 1;
+    assert!(watch.lost(at(10_000)));
+    assert!(!watch.lost(at(12_000)), "nothing arrives any more: paused");
+    watch.unseen = None;
+    watch.packet(at(12_000));
+    assert!(!watch.lost(at(12_000)));
 }
 
 #[test]
@@ -141,12 +191,20 @@ fn stream_wants_follow_primary_sources_only() {
 
 #[tokio::test]
 async fn local_stream_sender_and_viewer_deliver_audio_and_video() {
-    timeout(Duration::from_secs(20), exchange())
+    timeout(Duration::from_secs(20), exchange(false))
         .await
         .expect("Synthetic Go Live exchange timed out");
 }
 
-async fn exchange() {
+/// The same when the stream is announced to the viewer before the streamer is.
+#[tokio::test]
+async fn a_stream_announced_before_its_streamer_is_watched() {
+    timeout(Duration::from_secs(20), exchange(true))
+        .await
+        .expect("Synthetic Go Live exchange timed out");
+}
+
+async fn exchange(early: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (frames_tx, frames) = tokio::sync::mpsc::channel(3);
@@ -194,7 +252,7 @@ async fn exchange() {
     });
     let delivery = Delivery::new();
     let (mut send_ws, send_udp, send_addr, _, mut soundshare) =
-        connect(&listener, &delivery, 1).await;
+        connect(&listener, &delivery, 1, false).await;
     let (playback_tx, playback_rx) = std::sync::mpsc::sync_channel(8);
     let sink = Output::new(|| {});
     let viewer_sink = sink.clone();
@@ -215,7 +273,7 @@ async fn exchange() {
         )
         .await
     });
-    let (mut view_ws, view_udp, view_addr, package, _) = connect(&listener, &delivery, 2).await;
+    let (mut view_ws, view_udp, view_addr, package, _) = connect(&listener, &delivery, 2, early).await;
     // An external MLS Add needs only the existing group ID and epoch; both clients
     // negotiate their actual commit/welcome rather than receiving precomputed media keys.
     let mut group = Dave::new(1, Some(2), 3).unwrap();
@@ -253,7 +311,7 @@ async fn exchange() {
     );
     let subscription = message(&mut view_ws).await;
     let subscription: Value = serde_json::from_str(subscription.to_text().unwrap()).unwrap();
-    assert_eq!(subscription, json!({"op":15,"d":{"any":100}}));
+    assert_eq!(subscription, if early { json!({"op":15,"d":{"any":100,"51":100}}) } else { json!({"op":15,"d":{"any":100}}) });
     loop {
         let announcement = message(&mut send_ws).await;
         let mut value: Value = serde_json::from_str(announcement.to_text().unwrap()).unwrap();
@@ -270,14 +328,18 @@ async fn exchange() {
             assert_eq!(value["d"]["video_ssrc"], 51);
             assert_eq!(value["d"]["streams"][0]["max_resolution"]["width"], 320);
             value["d"]["user_id"] = json!("1");
-            event(&mut view_ws, value).await;
+            if !early {
+                event(&mut view_ws, value).await;
+            }
             break;
         }
     }
     // Forward video only once the viewer explicitly requests the announced source.
-    let subscription = message(&mut view_ws).await;
-    let subscription: Value = serde_json::from_str(subscription.to_text().unwrap()).unwrap();
-    assert_eq!(subscription, json!({"op":15,"d":{"any":100,"51":100}}));
+    if !early {
+        let subscription = message(&mut view_ws).await;
+        let subscription: Value = serde_json::from_str(subscription.to_text().unwrap()).unwrap();
+        assert_eq!(subscription, json!({"op":15,"d":{"any":100,"51":100}}));
+    }
     // An SFU probe has authenticated transport timing, but no valid DAVE media.
     // Exercise the actual UDP -> extension -> feedback path without admitting it
     // to media reconstruction or the primary source's reception report.
@@ -647,4 +709,151 @@ async fn a_replacement_capture_takes_over_without_ending_the_stream() {
             .unwrap(),
         Err("The selected screen or window stopped sharing")
     );
+}
+
+/// H.265 payloads as WebRTC sends them (RFC 7798): small NALs together, big ones cut up.
+fn h265_payloads(frame: &[u8], max: usize) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut together = vec![48 << 1, 1];
+    for nal in crate::video_codec::nals(frame) {
+        if nal.len() < 200 {
+            together.extend((nal.len() as u16).to_be_bytes());
+            together.extend(nal);
+            continue;
+        }
+        if together.len() > 2 {
+            out.push(std::mem::replace(&mut together, vec![48 << 1, 1]));
+        }
+        if nal.len() <= max {
+            out.push(nal.to_vec());
+            continue;
+        }
+        let count = (nal.len() - 2).div_ceil(max);
+        for (i, part) in nal[2..].chunks(max).enumerate() {
+            let flags = u8::from(i == 0) << 7 | u8::from(i + 1 == count) << 6;
+            out.push([&[nal[0] & 0x81 | 49 << 1, nal[1], flags | nal[0] >> 1 & 63], part].concat());
+        }
+    }
+    if together.len() > 2 {
+        out.push(together);
+    }
+    out
+}
+
+/// A stream that changes codec under the viewer: each picture encoded by the graphics card,
+/// encrypted, cut into packets, put together, decrypted and decoded, as when watching.
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "needs an NVIDIA RTX 40 or later and Windows' AV1 and HEVC extensions"]
+fn every_codec_is_watched_from_the_encoder_to_the_picture() {
+    use crate::screen::{hardware::{Config, Output}, nvenc::{Encoder, MAKE_H265}};
+    let (width, height) = (1280u32, 720u32);
+    let available = watchable();
+    eprintln!("watchable: {available:?}");
+    assert_eq!(available, Codec::PREFERRED);
+    let server = Delivery::new();
+    let mut alice = Dave::new(1, Some(2), 3).unwrap();
+    let mut bob = Dave::new(2, Some(1), 3).unwrap();
+    alice.session.set_external_sender(&server.external).unwrap();
+    bob.session.set_external_sender(&server.external).unwrap();
+    let (commit, welcome) = server.add(&mut alice, &bob.key_package().unwrap());
+    alice.group_changed(29, &[&[0, 5], commit.as_slice()].concat()).unwrap();
+    bob.group_changed(30, &[&[0, 5], welcome.as_slice()].concat()).unwrap();
+    alice.execute(5).unwrap();
+    bob.execute(5).unwrap();
+
+    let sink = crate::video_receive::Output::new(|| {});
+    let (decoder, _lost) = spawn_decoder(sink.clone()).unwrap();
+    let mut receivers = Receivers::default();
+    receivers.announce(1, 77).unwrap();
+    let mut sequence = 65_500u16;
+    let mut timestamp = 0u32;
+    let mut late = None;
+    for codec in [Codec::H264, Codec::Av1, Codec::H265, Codec::H264] {
+        MAKE_H265.set(codec == Codec::H265);
+        let config = Config {
+            width,
+            height,
+            fps: 60,
+            bit_rate: 6_000_000,
+            max_bytes: crate::screen::MAX_ENCODED_BYTES,
+            keyframe_interval: 3600,
+            buffer_bits: 1_500_000,
+            tuned: true,
+        };
+        let mut encoder = Encoder::new(config, codec == Codec::Av1, None).unwrap();
+        MAKE_H265.set(false);
+        let before = decoder.counters.pictures.load(Ordering::Relaxed);
+        for index in 0..20u32 {
+            let luma = 40 + index as u8 * 8;
+            encoder
+                .submit((width * height * 3 / 2) as usize, index == 0, |nv12| {
+                    let (y, uv) = nv12.split_at_mut((width * height) as usize);
+                    for (at, value) in y.iter_mut().enumerate() {
+                        // Detail at the left, the picture's own brightness at the right.
+                        *value = if (at as u32 % width) < width / 2 { (at as u32 * 7 + index * 13) as u8 / 2 + 40 } else { luma };
+                    }
+                    uv.fill(128);
+                    Ok(())
+                })
+                .unwrap();
+            let Some(Output::Picture(data, keyframe)) = encoder.take(true).unwrap() else { panic!("no picture") };
+            assert_eq!(codec.is_keyframe(&data), index == 0 && keyframe, "{codec:?} {index}");
+            let (kind, clear) = match codec {
+                Codec::H264 => (davey::Codec::H264, crate::video_sps::normalize(&data).unwrap().to_vec()),
+                Codec::H265 => (davey::Codec::H265, data.to_vec()),
+                Codec::Av1 => (davey::Codec::AV1, data.to_vec()),
+            };
+            let sealed = alice.session.encrypt(davey::MediaType::VIDEO, kind, &clear).unwrap().into_owned();
+            timestamp += 1500;
+            let payloads: Vec<Vec<u8>> = match codec {
+                Codec::H264 => crate::video::packetize(&sealed, &mut 0, 0, 77).unwrap().into_iter().map(|p| p.payload).collect(),
+                Codec::H265 => h265_payloads(&sealed, 1100),
+                Codec::Av1 => crate::video_av1::packetize(&sealed, &mut 0, 0, 77, 1100).unwrap().into_iter().map(|p| p.payload).collect(),
+            };
+            let count = payloads.len();
+            for (i, payload) in payloads.into_iter().enumerate() {
+                let rtp = crate::crypto::Rtp {
+                    ssrc: 77,
+                    sequence,
+                    timestamp,
+                    marker: i + 1 == count,
+                    payload_type: codec.payload_types().0,
+                    transport_sequence: None,
+                    rotation: None,
+                    payload,
+                };
+                sequence = sequence.wrapping_add(1);
+                let rtp = stream_video_packet(&mut receivers, rtp).unwrap();
+                if let Some(received) = receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload) {
+                    let frame = decrypt_video(&mut receivers, &mut bob, &received, false).expect("decrypts");
+                    assert_eq!((frame.codec, frame.keyframe), (codec, index == 0));
+                    assert!(crate::video_receive::offer(&decoder, frame).unwrap());
+                }
+                // A packet of the codec before, come late, changes nothing.
+                if let Some((sequence, payload_type)) = late.take() {
+                    let rtp = crate::crypto::Rtp { ssrc: 77, sequence, timestamp: 1, marker: true, payload_type, transport_sequence: None, rotation: None, payload: vec![1, 2, 3] };
+                    assert!(stream_video_packet(&mut receivers, rtp).is_none());
+                }
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while decoder.counters.pictures.load(Ordering::Relaxed) < before + u64::from(index) + 1 {
+                assert!(std::time::Instant::now() < deadline, "{codec:?} picture {index} wasn't decoded");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        late = Some((sequence.wrapping_sub(1), codec.payload_types().0));
+        // The last picture is published just after it's counted.
+        std::thread::sleep(Duration::from_millis(100));
+        let picture = sink.latest().unwrap();
+        assert_eq!((picture.width, picture.height), (width, height));
+        let at = ((height / 2 * width + width * 3 / 4) * 4) as usize;
+        let expected = (f32::from(40u8 + 19 * 8 - 16) * 255.0 / 219.0) as i32;
+        let shown = i32::from(picture.rgba[at]);
+        let stats = sink.stats.snapshot();
+        eprintln!("{codec:?}: {} {} brightness {shown}, expected {expected}", stats.codec, stats.engine);
+        assert!((shown - expected).abs() <= 4);
+        assert_eq!(stats.codec, codec.name());
+        assert_eq!(decoder.counters.errors.load(Ordering::Relaxed), 0);
+    }
 }

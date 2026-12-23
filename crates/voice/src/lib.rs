@@ -652,7 +652,7 @@ impl Camera {
             settings.cursor = false;
             let preview = video_receive::Output::new(wake);
             let preview_wanted = Arc::new(AtomicBool::new(true));
-            let (worker, video) = screen::Worker::start(settings, preview.clone(), preview_wanted.clone())?;
+            let (worker, video) = screen::Worker::start(settings, None, preview.clone(), preview_wanted.clone())?;
             Ok(Camera { _worker: worker, preview, preview_wanted, failure: video.failure.clone(), video: Mutex::new(Some(video)) })
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -729,13 +729,21 @@ impl fmt::Debug for StreamConfig {
     }
 }
 
-/// A monitor or window that can be shared.
+/// A monitor, window or camera that can be shared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenSource {
-    /// Opaque: `display:<handle>` or `window:<handle>`.
+    /// Opaque: `display:<handle>`, `window:<handle>` or a [`CameraDevice::id`].
     pub id: String,
     pub name: String,
     pub is_window: bool,
+    /// A camera shared with audio brings this microphone's sound ([`AudioDevice::id`];
+    /// `None`: the system's default). A screen or window brings its own.
+    pub microphone: Option<String>,
+}
+impl ScreenSource {
+    pub fn is_camera(&self) -> bool {
+        matches!(screen::SourceId::parse(&self.id), Some(screen::SourceId::Camera(_)))
+    }
 }
 
 /// Monitors first, then windows (blocking, a few ms; call it off the UI thread).
@@ -748,6 +756,7 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
             id: source.id.encode(),
             name: source.name,
             is_window: matches!(source.id, screen::SourceId::Window(_)),
+            microphone: None,
         })
         .collect())
 }
@@ -765,6 +774,25 @@ pub fn screen_thumbnail(source: &ScreenSource, max_width: u32) -> Option<VideoFr
         rgba: Arc::new(rgba),
         seq: SEQ.fetch_add(1, Ordering::Relaxed) + 1,
     })
+}
+
+/// One picture of `camera` ([`CameraDevice::id`]) for the picker (blocking, a second or two:
+/// it opens the camera and gives it a moment to adjust to the light). `None` if it can't be
+/// opened, as while something else uses it.
+pub fn camera_still(camera: &str) -> Option<VideoFrame> {
+    use std::time::{Duration, Instant};
+    let camera = Camera::open(camera, || {}).ok()?;
+    let opened = Instant::now();
+    let mut seen = None;
+    while opened.elapsed() < Duration::from_secs(5) && camera.failure().is_none() {
+        if let Some(picture) = camera.preview()
+            && seen.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(600)
+        {
+            return Some(picture);
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    None
 }
 
 /// Go Live picture quality. Discord's defaults without Nitro are 720p at 30 fps.
@@ -814,7 +842,7 @@ impl fmt::Debug for VideoFrame {
 /// frame (rates are computed on demand from lock-free counters).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamStats {
-    /// "H264" (what's being received / sent).
+    /// "H264", "H265" or "AV1" (what's being received / sent).
     pub codec: &'static str,
     /// Size of the stream as sent (before any display downscale); 0 until known.
     pub width: u32,
@@ -943,10 +971,10 @@ impl StreamHandle {
     /// was and the reason is returned.
     pub fn change(&self, source: &ScreenSource, quality: StreamQuality, with_audio: bool) -> Result<(), &'static str> {
         let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
-        let size = screen::source_size(id)?;
+        let size = screen::share_size(id, quality)?;
         let settings = screen::Settings::new(id, size, quality, with_audio)?;
         let inner = &self.inner;
-        let (worker, video) = screen::Worker::start(settings, inner.preview.clone(), inner.preview_wanted.clone())?;
+        let (worker, video) = screen::Worker::start(settings, source.microphone.clone(), inner.preview.clone(), inner.preview_wanted.clone())?;
         let mut slot = inner.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if inner.stopper.stopping() {
             return Err("The stream has ended");
@@ -1050,9 +1078,9 @@ impl VoiceHandle {
                 let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
                 // Source lookup and capture start enumerate windows: keep them off the runtime.
                 let (worker, video) = tokio::task::spawn_blocking(move || {
-                    let size = screen::source_size(id)?;
+                    let size = screen::share_size(id, quality)?;
                     let settings = screen::Settings::new(id, size, quality, with_audio)?;
-                    screen::Worker::start(settings, preview, preview_wanted)
+                    screen::Worker::start(settings, source.microphone, preview, preview_wanted)
                 })
                 .await
                 .map_err(|_| "Screen capture worker could not start")??;
@@ -1444,6 +1472,7 @@ mod tests {
             id: "display:1".into(),
             name: "Display".into(),
             is_window: false,
+            microphone: None,
         };
         for (endpoint, source) in [
             ("127.0.0.1:9", source.clone()),
@@ -1573,6 +1602,7 @@ mod tests {
             id: "window:1".into(),
             name: "gone".into(),
             is_window: true,
+            microphone: None,
         };
         assert!(screen_thumbnail(&source, 160).is_none());
         let garbage = ScreenSource {

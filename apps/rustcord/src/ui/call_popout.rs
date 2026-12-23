@@ -29,7 +29,7 @@ struct Popups {
     dialog: Option<super::moderation::Dialog>,
     menu_drawn: u64,
     board: Option<(Rect, u64)>,
-    share: Option<crate::golive::SharePicker>,
+    share: Option<crate::share_picker::SharePicker>,
     invite: Option<super::invite::InviteModal>,
     hide_video: Option<bool>,
     profile: Option<crate::features::ProfilePopout>,

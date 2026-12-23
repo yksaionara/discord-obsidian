@@ -344,7 +344,7 @@ impl Encryption {
         packet.extend_from_slice(&nonce[..4]);
         Ok(packet)
     }
-    /// Authenticate and decrypt one Opus, H.264, H.264 RTX (RFC 4588) or probe RTP packet.
+    /// Authenticate and decrypt one Opus, video, video RTX (RFC 4588) or probe RTP packet.
     /// The RTP header, CSRCs and the extension preamble are authenticated in clear; the
     /// extension body is encrypted with the payload and stripped here.
     pub fn open(&self, packet: &[u8]) -> Option<Rtp> {
@@ -353,7 +353,7 @@ impl Encryption {
             || packet[0] >> 6 != 2
             || !matches!(
                 packet[1] & 0x7f,
-                PROBE_PAYLOAD_TYPE | OPUS_PAYLOAD_TYPE | H264_PAYLOAD_TYPE | RTX_PAYLOAD_TYPE
+                PROBE_PAYLOAD_TYPE | OPUS_PAYLOAD_TYPE | H264_PAYLOAD_TYPE..=crate::video_av1::AV1_RTX_PAYLOAD_TYPE
             )
         {
             return None;
@@ -893,13 +893,13 @@ mod tests {
             .unwrap();
         assert_eq!(&second[second.len() - 4..], &[0, 0, 0, 2]);
         assert_ne!(packet, second);
-        // H.264 is accepted with its marker; unadvertised payload types (H.265/AV1 too) are not.
+        // Video is accepted with its marker; payload types never offered are not.
         let mut video = header;
         video[1] = 101 | 0x80;
         let sealed = crypto.seal(&video, b"h264").unwrap();
         let opened = crypto.open(&sealed).unwrap();
         assert!(opened.marker && opened.payload_type == 101);
-        for other_type in [97, 103, 105] {
+        for other_type in [97, 100, 107] {
             let mut other = header;
             other[1] = other_type;
             let sealed = crypto.seal(&other, b"x").unwrap();

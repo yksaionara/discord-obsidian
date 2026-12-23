@@ -4919,5 +4919,12 @@
   "You received a timeout in {guildName}.": "{guildName} sunucusunda sana bir zamanaşımı uygulandı.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Masaüstü duvar kâğıdın, bulanık ve renklendirilmiş: Discord Obsidian'un arkasındaki pencereler görünmez. Başka bir pencere kullanırken Windows onu düz renk yapar.",
   "Your theme decides this itself.": "Buna temanın kendisi karar veriyor.",
-  "{n}s": "{n} sn"
+  "{n}s": "{n} sn",
+  "Devices": "Cihazlar",
+  "Select": "Seç",
+  "Stream": "Yayınla",
+  "Screen {n}": "Ekran {n}",
+  "Audio Device": "Ses Aygıtı",
+  "Hide stream preview": "Yayın ön izlemesini gizle",
+  "Notify my friends in the server": "Sunucudaki arkadaşlarıma bildir"
 }

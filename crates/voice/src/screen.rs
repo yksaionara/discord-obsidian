@@ -35,12 +35,15 @@ mod capture;
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 #[path = "screen/convert.rs"]
 mod convert;
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+#[path = "screen/device_audio.rs"]
+mod device_audio;
 #[cfg(target_os = "windows")]
 #[path = "video_encode_windows.rs"]
-mod hardware;
+pub(crate) mod hardware;
 #[cfg(target_os = "windows")]
 #[path = "nvenc_windows.rs"]
-mod nvenc;
+pub(crate) mod nvenc;
 
 pub(crate) const MAX_RAW_BYTES: usize = 3840 * 2160 * 4;
 
@@ -159,32 +162,16 @@ impl Settings {
             height = u64::from(MAX_SHARE_HEIGHT);
         }
         let even = |value: u64| u32::try_from(value & !1).unwrap_or(0).max(2);
-        let asked = stream_fps(quality.fps);
-        let mut settings = Self {
+        let settings = Self {
             source,
             width: even(width),
             height: even(height),
-            fps: asked,
+            fps: stream_fps(quality.fps),
             cursor: true,
             audio,
         };
         if !settings.valid() {
             return Err("Screen sharing is unavailable for these settings");
-        }
-        // Capture, the encoder and the announcement all run at the rate the top bitrate
-        // keeps sharp, not at the one asked for.
-        let top = settings.bit_rate();
-        settings.fps = budget_fps(settings.width, settings.height, asked, top, MIN_BITS_PER_PIXEL);
-        if settings.fps < asked {
-            log::info!(
-                "Go Live: {asked} fps at {} kbit/s would leave {:.3} bits per pixel of a {}x{} picture; sending {} fps ({:.3})",
-                top / 1000,
-                bits_per_pixel(top, settings.width, settings.height, asked),
-                settings.width,
-                settings.height,
-                settings.fps,
-                bits_per_pixel(top, settings.width, settings.height, settings.fps),
-            );
         }
         Ok(settings)
     }
@@ -215,98 +202,21 @@ fn stream_fps(fps: u32) -> u32 {
     crate::STREAM_FPS.into_iter().rev().find(|rate| *rate <= fps).unwrap_or(15)
 }
 
-/// The fewest bits a share gives each pixel of each picture before it sends fewer pictures
-/// a second instead. H.264 needs about 0.05–0.1 bits per pixel for moving screen content to
-/// keep text and edges clean (the "Kush gauge" puts low-motion video at 0.07); Discord's own
-/// 1080p60 at its 9 Mbit/s cap gives 0.072. 240 fps of 1568x1080 at that cap gives 0.022
-/// (4.7 KB a picture), which viewers see as a smeared, blocky picture.
-const MIN_BITS_PER_PIXEL: f64 = 0.05;
-/// The budget never lowers a share below this many pictures a second (nor below what was
-/// asked for, if that's fewer): Discord's client sends 1440p and 4K at 60 at the same 9 Mbit/s
-/// cap, fewer bits a pixel than [`MIN_BITS_PER_PIXEL`], and motion below 60 looks worse than
-/// a softer picture. Only Discord Obsidian's higher rates give way to sharpness.
-const BUDGET_FLOOR_FPS: u32 = 60;
-/// A share raised again to a higher rate needs this much more than [`MIN_BITS_PER_PIXEL`]
-/// there, so a bitrate near the line doesn't switch it back and forth.
-const BUDGET_RAISE_MARGIN: f64 = 1.25;
-/// How long the bitrate must keep asking for another rate before the share changes to it:
-/// longer than a new stream's rate control takes to reach its cap (about 2 s), and a change
-/// at most this often.
-const BUDGET_HOLD: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// The bits `bitrate` gives each pixel of each picture of `width`x`height` at `fps`.
-fn bits_per_pixel(bitrate: u32, width: u32, height: u32, fps: u32) -> f64 {
-    f64::from(bitrate) / (f64::from(width) * f64::from(height) * f64::from(fps.max(1)))
-}
-
-/// The highest of [`crate::STREAM_FPS`], at most `fps`, at which `bitrate` gives each pixel of
-/// each picture at least `bits`; never below [`BUDGET_FLOOR_FPS`] (or `fps`, if that's lower).
-fn budget_fps(width: u32, height: u32, fps: u32, bitrate: u32, bits: f64) -> u32 {
-    let floor = fps.min(BUDGET_FLOOR_FPS);
-    crate::STREAM_FPS
-        .into_iter()
-        .rev()
-        .filter(|&rate| rate <= fps)
-        .find(|&rate| rate <= floor || bits_per_pixel(bitrate, width, height, rate) >= bits)
-        .unwrap_or(floor)
-}
-
-/// The pictures a second a share encodes as its bitrate moves. It starts at the share's rate
-/// (the top bitrate's budget, which capture delivers); when the rate control's target leaves
-/// fewer than [`MIN_BITS_PER_PIXEL`] there for [`BUDGET_HOLD`] (loss lowered it, or a calm
-/// picture never needed more), it encodes fewer of the pictures, and goes back up once the
-/// target gives the higher rate [`BUDGET_RAISE_MARGIN`] more than that for as long.
-#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
-struct FrameBudget {
-    width: u32,
-    height: u32,
-    /// The share's rate, the most it encodes.
-    top: u32,
-    /// The rate it encodes at now.
-    pace: u32,
-    /// The rate the bitrate has asked for, and since when.
-    pending: Option<(u32, std::time::Instant)>,
-}
-
-#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
-impl FrameBudget {
-    fn new(settings: Settings) -> Self {
-        Self { width: settings.width, height: settings.height, top: settings.fps, pace: settings.fps, pending: None }
-    }
-
-    /// The rate control's target now; the new rate when it changes.
-    fn update(&mut self, bitrate: u32, now: std::time::Instant) -> Option<u32> {
-        let (width, height) = (self.width, self.height);
-        let want = if bits_per_pixel(bitrate, width, height, self.pace) < MIN_BITS_PER_PIXEL {
-            budget_fps(width, height, self.pace, bitrate, MIN_BITS_PER_PIXEL)
-        } else {
-            budget_fps(width, height, self.top, bitrate, MIN_BITS_PER_PIXEL * BUDGET_RAISE_MARGIN).max(self.pace)
-        };
-        if want == self.pace {
-            self.pending = None;
-            return None;
-        }
-        // Asking the same way keeps the time it started; turning round starts again.
-        let since = match self.pending {
-            Some((asked, since)) if (asked < self.pace) == (want < self.pace) => since,
-            _ => now,
-        };
-        if now.saturating_duration_since(since) < BUDGET_HOLD {
-            self.pending = Some((want, since));
-            return None;
-        }
-        self.pending = None;
-        self.pace = want;
-        Some(want)
-    }
-}
-
+/// One captured picture: BGRA rows `stride` bytes apart, or on the graphics card, already at
+/// the share's size and in the encoder's format (`data` is then empty).
 pub(crate) struct RawFrame {
     pub width: u32,
     pub height: u32,
     pub stride: usize,
     pub data: Vec<u8>,
+    pub gpu: Option<GpuPicture>,
 }
+
+#[cfg(target_os = "windows")]
+pub(crate) type GpuPicture = Arc<capture::gpu::Picture>;
+/// Pictures stay on the graphics card on Windows only.
+#[cfg(not(target_os = "windows"))]
+pub(crate) type GpuPicture = std::convert::Infallible;
 
 /// What the screen encoder gave for one picture.
 struct Encoded {
@@ -337,11 +247,10 @@ fn rtp_timestamp(captured: std::time::Instant) -> u32 {
 /// `bitrate / fps` whatever the pictures' times say, so a screen that delivers fewer pictures
 /// than the share asks for (a 240 fps share of a 144 Hz screen, a game running slower) would
 /// send that much less, and the rate control, which only grows while it's used, never climbs.
-/// The same makes up for the pictures [`FrameBudget`] leaves out when it encodes at `pace`,
-/// below the encoder's `fps`. `delivered` is the pictures a second lately; at most three
-/// times what `pace` gives (a 360 fps share of a 144 Hz screen is 2.5).
-fn compensated_bitrate(target: u32, fps: u32, pace: u32, delivered: u32) -> u32 {
-    let delivered = delivered.clamp(pace.min(fps).div_ceil(3).max(1), fps.max(1));
+/// `delivered` is the pictures a second lately; at most three times the target (a 360 fps
+/// share of a 144 Hz screen is 2.5).
+fn compensated_bitrate(target: u32, fps: u32, delivered: u32) -> u32 {
+    let delivered = delivered.clamp(fps.div_ceil(3).max(1), fps.max(1));
     u32::try_from(u64::from(target) * u64::from(fps) / u64::from(delivered)).unwrap_or(u32::MAX)
 }
 
@@ -429,6 +338,27 @@ pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize,
     }
 }
 
+/// The size a source has when shared at `quality`: a screen's or window's own, and the
+/// camera's picture closest to it (a camera has several).
+pub(crate) fn share_size(id: SourceId, quality: crate::StreamQuality) -> Result<(u32, u32), &'static str> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if let SourceId::Camera(camera) = id {
+        let height = if quality.max_height == 0 { MAX_SHARE_HEIGHT } else { quality.max_height };
+        // The last to use it (its still in the picker, the share this one replaces) may
+        // need a moment to let go.
+        let mut tries = 0;
+        return loop {
+            match camera::size(camera, (height * 16 / 9, height)) {
+                Err(_) if tries < 5 => tries += 1,
+                size => break size,
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        };
+    }
+    let _ = quality;
+    source_size(id)
+}
+
 /// The source's current native size.
 pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
     #[cfg(target_os = "windows")]
@@ -448,9 +378,11 @@ pub(crate) struct Worker {
 
 impl Worker {
     /// Start capturing. Previews go to `preview` (whose wake tells the application), one
-    /// each time `preview_wanted` is set, at most every 66 ms.
+    /// each time `preview_wanted` is set, at most every 66 ms. `microphone` is the one a
+    /// camera shared with audio brings (`None`: the system's default).
     pub fn start(
         settings: Settings,
+        microphone: Option<String>,
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
     ) -> Result<(Self, Video), &'static str> {
@@ -484,6 +416,7 @@ impl Worker {
             bitrate: bitrate.clone(),
             av1: av1.clone(),
             audio_epoch: audio_epoch.clone(),
+            microphone,
             preview,
             preview_wanted,
         };
@@ -548,6 +481,8 @@ struct Shared {
     bitrate: Arc<AtomicU32>,
     av1: Arc<AtomicBool>,
     audio_epoch: Arc<AtomicU64>,
+    /// The microphone a shared camera brings.
+    microphone: Option<String>,
     preview: VideoSink,
     preview_wanted: Arc<AtomicBool>,
 }
@@ -577,6 +512,7 @@ fn encode_loop(
         bitrate,
         av1,
         audio_epoch,
+        microphone,
         preview,
         preview_wanted,
     } = shared;
@@ -591,17 +527,26 @@ fn encode_loop(
     let raw_pending = Arc::new(AtomicBool::new(false));
     // Kept alive for the loop: dropping it stops capture.
     let _capture: Box<dyn std::any::Any> = match settings.source {
-        SourceId::Camera(id) => Box::new(camera::Camera::start(
-            id,
-            (settings.width, settings.height),
-            camera::Outputs {
-                frames: raw_send,
-                recycle,
-                stop: capture_stop.clone(),
-                pending: raw_pending.clone(),
-                cancel: stop.clone(),
-            },
-        )?),
+        SourceId::Camera(id) => {
+            let camera = camera::Camera::start(
+                id,
+                (settings.width, settings.height),
+                camera::Outputs {
+                    frames: raw_send,
+                    recycle,
+                    stop: capture_stop.clone(),
+                    pending: raw_pending.clone(),
+                    cancel: stop.clone(),
+                },
+            )?;
+            // Best effort, like a screen's sound: without it the camera is shared silent.
+            let sound = audio.and_then(|send| {
+                device_audio::start(microphone.as_deref(), send, ready.clone(), audio_epoch.clone())
+                    .inspect_err(|error| log::warn!("Go Live: sharing the camera without sound ({error})"))
+                    .ok()
+            });
+            Box::new((camera, sound))
+        }
         #[cfg(target_os = "windows")]
         _ => Box::new(capture::Capture::start(
             settings,
@@ -618,7 +563,7 @@ fn encode_loop(
         )?),
         #[cfg(not(target_os = "windows"))]
         _ => {
-            let _ = (audio, audio_epoch);
+            let _ = (audio, audio_epoch, microphone);
             return Err("Screen sharing is available on Windows only");
         }
     };
@@ -651,10 +596,8 @@ fn encode_loop(
     let (mut timed, mut encode_time, mut encode_longest) = (0u32, Duration::ZERO, Duration::ZERO);
     let mut timed_since = Instant::now();
     let mut last_preview: Option<Instant> = None;
-    // Pictures are encoded `interval` apart, at the rate the bitrate keeps sharp; capture
-    // delivers the share's rate, the most the budget goes back up to.
-    let mut budget = FrameBudget::new(settings);
-    let mut interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
+    // Pictures are encoded `interval` apart: the share's rate, whatever the bitrate.
+    let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
     // Sends what the encoder gave for one picture.
     let deliver = |encoded: Encoded| {
         if encoded.forced && (encoded.data.is_empty() || !encoded.keyframe) {
@@ -738,7 +681,7 @@ fn encode_loop(
                     preview_size(frame.width as usize, frame.height as usize, PREVIEW_WIDTH);
                 let mut result = Ok(());
                 publisher.publish(width, height, |out| {
-                    result = downscale_bgra(frame, width, height, out);
+                    result = scaled_preview(frame, width, height, out);
                 })?;
                 result?;
             }
@@ -774,16 +717,6 @@ fn encode_loop(
         let target = bitrate
             .load(Ordering::Acquire)
             .clamp(250_000, settings.bit_rate());
-        if let Some(pace) = budget.update(target, now) {
-            log::info!(
-                "Go Live: at {} kbit/s, {} fps leaves {:.3} bits per pixel; encoding {pace} of the {} pictures a second",
-                target / 1000,
-                pace,
-                bits_per_pixel(target, settings.width, settings.height, pace),
-                settings.fps,
-            );
-            interval = Duration::from_secs_f64(1.0 / f64::from(pace));
-        }
         // Pace on an accumulating schedule with a little tolerance: capture timing jitter must
         // not skip every other frame, and a stalled encoder resumes from now instead of bursting.
         if now + Duration::from_millis(2) < next_frame {
@@ -810,7 +743,7 @@ fn encode_loop(
             encoding = None;
         }
         if encoding.is_none() {
-            encoding = Some(ScreenEncoder::new(settings, target, wants_av1)?);
+            encoding = Some(ScreenEncoder::new(settings, target, wants_av1, latest_frame.as_ref())?);
             given = target;
             buffer_bits = direct_buffer_bits(target);
         }
@@ -824,7 +757,7 @@ fn encode_loop(
         let wanted = if matches!(encoder.engine(), Engine::MediaFoundationHardware | Engine::Nvenc) && span >= DELIVERED_WINDOW / 2 {
             // Over the last second, or the last quarter if it's faster: a still screen that
             // starts moving gets its per-picture share back within a quarter second.
-            compensated_bitrate(target, settings.fps, budget.pace, delivered_rate(&encoded_at).round() as u32)
+            compensated_bitrate(target, settings.fps, delivered_rate(&encoded_at).round() as u32)
         } else {
             target
         };
@@ -886,7 +819,7 @@ fn retain_screen_frame(
                 *latest = previous;
                 return Err(error);
             }
-            if let Some(previous) = previous {
+            if let Some(previous) = previous.filter(|previous| previous.gpu.is_none()) {
                 let _ = recycle.try_send(previous.data);
             }
             *latest = Some(frame);
@@ -918,6 +851,7 @@ impl Gpu {
             Self::MediaFoundation(encoder) => encoder.submit(length, force_keyframe, fill),
         }
     }
+
 
     fn take(&mut self, wait: bool) -> Result<Option<hardware::Output>, &'static str> {
         match self {
@@ -959,6 +893,9 @@ struct ScreenEncoder {
     /// Discord's server picked AV1: NVIDIA's encoder is opened in it.
     av1_asked: bool,
     settings: Settings,
+    /// The graphics card's device the pictures come on, which NVIDIA's encoder is opened on
+    /// to take them as they are.
+    device: Option<Arc<capture::gpu::Device>>,
     bitrate: u32,
     /// The rate-control buffer given with `bitrate`.
     buffer_bits: u32,
@@ -1021,8 +958,10 @@ fn direct_buffer_bits(target: u32) -> u32 {
 
 #[cfg(target_os = "windows")]
 impl ScreenEncoder {
-    fn new(settings: Settings, bitrate: u32, av1: bool) -> Result<Self, &'static str> {
-        Self::with(settings, bitrate, false, true, av1)
+    /// For pictures like `frame`.
+    fn new(settings: Settings, bitrate: u32, av1: bool, frame: Option<&RawFrame>) -> Result<Self, &'static str> {
+        let device = frame.and_then(|frame| frame.gpu.as_ref()).map(|picture| picture.device.clone());
+        Self::with(settings, bitrate, false, true, av1, device)
     }
 
     /// The codec Discord's server picked when this encoder opened.
@@ -1039,13 +978,20 @@ impl ScreenEncoder {
     /// through Media Foundation, tuned unless `plain`; a refusal of the tuned setup tries the
     /// plain one (what every GPU encoder takes) before OpenH264, which can't keep up with a
     /// fast 1080p share.
-    fn with(settings: Settings, bitrate: u32, mut plain: bool, mut direct: bool, av1: bool) -> Result<Self, &'static str> {
+    fn with(
+        settings: Settings,
+        bitrate: u32,
+        mut plain: bool,
+        mut direct: bool,
+        av1: bool,
+        device: Option<Arc<capture::gpu::Device>>,
+    ) -> Result<Self, &'static str> {
         let mut hardware = None;
         let buffer_bits = direct_buffer_bits(bitrate);
         if crate::settings::video_hardware_acceleration() && direct && !plain {
             let config = hardware::Config { buffer_bits, ..hardware_config(settings, bitrate, false) };
             if av1 {
-                match nvenc::Encoder::new(config, true) {
+                match nvenc::Encoder::new(config, true, device.as_ref()) {
                     Ok(encoder) => hardware = Some(Gpu::Nvenc(encoder)),
                     // Viewers expect AV1 now: H.264 from here on shows them nothing until
                     // the server picks it again.
@@ -1053,7 +999,7 @@ impl ScreenEncoder {
                 }
             }
             if hardware.is_none() {
-                match nvenc::Encoder::new(config, false) {
+                match nvenc::Encoder::new(config, false, device.as_ref()) {
                     Ok(encoder) => hardware = Some(Gpu::Nvenc(encoder)),
                     Err(reason) => {
                         log::info!("Go Live: not encoding on NVIDIA's encoder directly ({reason})");
@@ -1097,6 +1043,7 @@ impl ScreenEncoder {
             direct,
             av1_asked: av1,
             settings,
+            device,
             bitrate,
             buffer_bits,
             restart: false,
@@ -1161,12 +1108,13 @@ impl ScreenEncoder {
             if direct { "direct NVIDIA" } else if self.plain { "plain" } else { "tuned" }
         );
         self.hardware = None;
+        let device = self.device.take();
         if direct {
-            *self = Self::with(self.settings, self.bitrate, false, false, self.av1_asked)?;
+            *self = Self::with(self.settings, self.bitrate, false, false, self.av1_asked, device)?;
         } else if self.plain {
             self.software = Some(encoder(self.settings, self.bitrate)?);
         } else {
-            *self = Self::with(self.settings, self.bitrate, true, false, self.av1_asked)?;
+            *self = Self::with(self.settings, self.bitrate, true, false, self.av1_asked, device)?;
         }
         self.forced.clear();
         self.restart = true;
@@ -1200,7 +1148,8 @@ impl ScreenEncoder {
             // Reopen native encoders that refuse a live rate change at the target rate.
             // Release scarce hardware sessions before requesting their replacement.
             self.hardware = None;
-            *self = Self::with(self.settings, bitrate, self.plain, self.direct, self.av1_asked)?;
+            let device = self.device.take();
+            *self = Self::with(self.settings, bitrate, self.plain, self.direct, self.av1_asked, device)?;
         }
         Ok(true)
     }
@@ -1213,6 +1162,23 @@ impl ScreenEncoder {
         }
     }
 
+    /// Opens NVIDIA's encoder again on the device `frame` came on, when that's another (the
+    /// graphics driver was reset, or the share moved to a screen on another card).
+    fn move_to(&mut self, frame: &RawFrame) -> Result<(), &'static str> {
+        let Some(picture) = &frame.gpu else { return Ok(()) };
+        if self.device.as_ref().is_some_and(|device| Arc::ptr_eq(device, &picture.device)) {
+            return Ok(());
+        }
+        self.device = Some(picture.device.clone());
+        if matches!(self.hardware, Some(Gpu::Nvenc(_))) {
+            log::info!("Go Live: the share's pictures come on another device; opening the encoder on it");
+            self.hardware = None;
+            *self = Self::with(self.settings, self.bitrate, false, true, self.av1_asked, self.device.take())?;
+            self.restart = true;
+        }
+        Ok(())
+    }
+
     /// Encodes `frame`. On the GPU, a picture encodes while the next is prepared, so what
     /// comes back is the one before (None while it isn't done).
     fn encode(
@@ -1222,11 +1188,17 @@ impl ScreenEncoder {
         captured: std::time::Instant,
     ) -> Result<Option<Encoded>, &'static str> {
         let (width, height) = (self.settings.width as usize, self.settings.height as usize);
+        self.move_to(frame)?;
         let force_keyframe = force_keyframe || self.restart;
         if let Some(hardware) = self.hardware.as_mut() {
-            let submitted = hardware.submit(width * height * 3 / 2, force_keyframe, |picture| {
-                convert::bgra_to_yuv420(frame, width, height, convert::Chroma::Interleaved, picture)
-            });
+            let submitted = match (&mut *hardware, &frame.gpu) {
+                (Gpu::Nvenc(encoder), Some(picture)) if encoder.on(&picture.device) => {
+                    encoder.submit_picture(picture, force_keyframe)
+                }
+                (hardware, _) => hardware.submit(width * height * 3 / 2, force_keyframe, |out| {
+                    yuv420(frame, width, height, convert::Chroma::Interleaved, out)
+                }),
+            };
             let taken = submitted.and_then(|()| {
                 self.restart = false;
                 self.forced.push_back((force_keyframe, captured));
@@ -1266,7 +1238,7 @@ struct ScreenEncoder {
 
 #[cfg(target_os = "macos")]
 impl ScreenEncoder {
-    fn new(settings: Settings, bitrate: u32, _av1: bool) -> Result<Self, &'static str> {
+    fn new(settings: Settings, bitrate: u32, _av1: bool, _frame: Option<&RawFrame>) -> Result<Self, &'static str> {
         Ok(Self {
             software: encoder(settings, bitrate)?,
             i420: Vec::new(),
@@ -1316,6 +1288,32 @@ impl ScreenEncoder {
     }
 }
 
+/// `frame` as the encoder's picture: scaled and converted, or read back from the graphics
+/// card, where it already was.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn yuv420(
+    frame: &RawFrame,
+    width: usize,
+    height: usize,
+    chroma: convert::Chroma,
+    out: &mut [u8],
+) -> Result<(), &'static str> {
+    #[cfg(target_os = "windows")]
+    if let Some(picture) = &frame.gpu {
+        picture.read(out)?;
+        if chroma == convert::Chroma::Planar {
+            let planes = &mut out[width * height..];
+            let pairs = planes.to_vec();
+            let (u, v) = planes.split_at_mut(width * height / 4);
+            for ((pair, u), v) in pairs.as_chunks::<2>().0.iter().zip(u).zip(v) {
+                (*u, *v) = (pair[0], pair[1]);
+            }
+        }
+        return Ok(());
+    }
+    convert::bgra_to_yuv420(frame, width, height, chroma, out)
+}
+
 /// Scale `frame` into a reused I420 picture of `width` x `height` and encode it with
 /// OpenH264.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -1327,7 +1325,7 @@ fn encode_bgra(
     force_keyframe: bool,
 ) -> Result<(Vec<u8>, bool), &'static str> {
     i420.resize(width * height * 3 / 2, 0);
-    convert::bgra_to_yuv420(frame, width, height, convert::Chroma::Planar, i420)?;
+    yuv420(frame, width, height, convert::Chroma::Planar, i420)?;
     let (y, chroma) = i420.split_at(width * height);
     let (u, v) = chroma.split_at(width * height / 4);
     encode_yuv(
@@ -1440,6 +1438,9 @@ fn encode_yuv(
 }
 
 fn validate_frame(frame: &RawFrame) -> Result<(usize, usize), &'static str> {
+    if frame.gpu.is_some() {
+        return Ok((0, 0));
+    }
     let row_bytes = (frame.width as usize)
         .checked_mul(4)
         .ok_or("Screen capture returned an unsupported frame size")?;
@@ -1467,6 +1468,61 @@ pub(crate) fn preview_size(width: usize, height: usize, max_width: usize) -> (us
         return (width.max(1), height.max(1));
     }
     (max_width, ((height * max_width + width / 2) / width).max(1))
+}
+
+/// `frame` scaled into the RGBA preview.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn scaled_preview(
+    frame: &RawFrame,
+    width: usize,
+    height: usize,
+    out: &mut [u8],
+) -> Result<(), &'static str> {
+    #[cfg(target_os = "windows")]
+    if let Some(picture) = &frame.gpu {
+        let (source_width, source_height) = (frame.width as usize, frame.height as usize);
+        let mut nv12 = vec![0; source_width * source_height * 3 / 2];
+        picture.read(&mut nv12)?;
+        return downscale_nv12(&nv12, (source_width, source_height), width, height, out);
+    }
+    downscale_bgra(frame, width, height, out)
+}
+
+/// Scale an NV12 picture into RGBA (opaque): the average of a 2x2 tap footprint's luma, as
+/// [`downscale_bgra`] takes it, and the chroma at its corner.
+#[cfg(target_os = "windows")]
+fn downscale_nv12(
+    nv12: &[u8],
+    (source_width, source_height): (usize, usize),
+    width: usize,
+    height: usize,
+    out: &mut [u8],
+) -> Result<(), &'static str> {
+    if width == 0
+        || height == 0
+        || out.len() != width * height * 4
+        || nv12.len() != source_width * source_height * 3 / 2
+    {
+        return Err("Invalid screen preview size");
+    }
+    let (luma, chroma) = nv12.split_at(source_width * source_height);
+    let (step_x, step_y) = (source_width / width / 2, source_height / height / 2);
+    crate::video_rgba::for_each_band(out, width * 4, width * height, |first, rows| {
+        for (index, line) in rows.chunks_exact_mut(width * 4).enumerate() {
+            let y = (first + index) * source_height / height;
+            let top = &luma[y * source_width..][..source_width];
+            let bottom = &luma[(y + step_y).min(source_height - 1) * source_width..][..source_width];
+            let uv = &chroma[y / 2 * source_width..][..source_width];
+            for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let left = x * source_width / width;
+                let right = (left + step_x).min(source_width - 1);
+                let sum = [top[left], top[right], bottom[left], bottom[right]].map(u16::from).iter().sum::<u16>();
+                let [r, g, b] = crate::video_rgba::rgb(((sum + 2) / 4) as u8, uv[left & !1], uv[left | 1]);
+                *pixel = [r, g, b, 255];
+            }
+        }
+    });
+    Ok(())
 }
 
 /// Scale a BGRA capture into RGBA (opaque), averaging a 2x2 tap footprint per pixel, in
@@ -1579,85 +1635,26 @@ mod tests {
     #[test]
     fn a_screen_slower_than_the_share_still_gets_the_bitrate() {
         // A 360 fps share of a 144 Hz screen: each picture gets 2.5 times the share.
-        assert_eq!(compensated_bitrate(4_000_000, 360, 360, 144), 10_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 360, 144), 10_000_000);
         // Delivering what it asks for, or more, changes nothing.
-        assert_eq!(compensated_bitrate(4_000_000, 240, 240, 240), 4_000_000);
-        assert_eq!(compensated_bitrate(4_000_000, 240, 240, 300), 4_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 240), 4_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 300), 4_000_000);
         // A still screen delivering a few pictures doesn't get more than three times.
-        assert_eq!(compensated_bitrate(4_000_000, 240, 240, 2), 12_000_000);
-        assert_eq!(compensated_bitrate(u32::MAX, 240, 240, 80), u32::MAX);
-        // A 360 fps share the budget encodes 60 of: each of the 60 gets a sixtieth.
-        assert_eq!(compensated_bitrate(4_000_000, 360, 60, 60), 24_000_000);
-        assert_eq!(compensated_bitrate(4_000_000, 360, 60, 2), 72_000_000, "three times at most");
+        assert_eq!(compensated_bitrate(4_000_000, 240, 2), 12_000_000);
+        assert_eq!(compensated_bitrate(u32::MAX, 240, 80), u32::MAX);
     }
 
-    /// The share from the log: 1568x1080 at 240 fps and Discord's 9 Mbit/s cap gave each
-    /// picture 4.7 KB, 0.022 bits a pixel. A share runs at the highest rate that keeps 0.05,
-    /// never below 60 (Discord's own rate at these sizes) or what was asked.
+    /// The rate picked is the rate sent, at every size: the bitrate makes the pictures softer,
+    /// never fewer.
     #[test]
-    fn a_share_sends_no_more_pictures_than_its_bitrate_keeps_sharp() {
+    fn a_share_runs_at_the_rate_picked() {
         let source = SourceId::Display(7);
-        let fps = |size, max_height, fps| Settings::new(source, size, quality(max_height, fps), false).unwrap().fps;
-        assert!(bits_per_pixel(9_000_000, 1568, 1080, 240) < 0.023);
-        assert_eq!(fps((1568, 1080), 0, 240), 60);
-        assert_eq!(fps((1920, 1080), 1080, 144), 60);
-        assert_eq!(fps((2560, 1440), 1440, 360), 60);
-        // 720p: 240 would leave 0.041, 144 leaves 0.068.
-        assert_eq!(fps((1920, 1080), 720, 240), 144);
-        assert_eq!(fps((1920, 1080), 720, 144), 144);
-        assert_eq!(fps((1920, 1080), 720, 120), 120);
-        // Discord's own rates stay as they are, though 1440p60 and 4K at 9 Mbit/s are leaner.
-        assert_eq!(fps((2560, 1440), 1440, 60), 60);
-        assert_eq!(fps((3840, 2160), 0, 60), 60);
-        assert_eq!(fps((3840, 2160), 0, 30), 30);
-        assert_eq!(fps((1920, 1080), 1080, 30), 30);
-        // What capture, the encoder and the announcement run at is the lowered rate, and
-        // still Discord's 9 Mbit/s cap.
-        let lowered = Settings::new(source, (1568, 1080), quality(0, 240), false).unwrap();
-        assert!(lowered.valid());
-        assert_eq!((lowered.fps, lowered.bit_rate()), (60, 9_000_000));
-    }
-
-    /// The rate follows the rate control's target, but only once it has asked for another
-    /// rate for five seconds, and goes back up only with room to spare: a bitrate near the
-    /// line, or a new stream climbing to its cap, doesn't switch it back and forth.
-    #[test]
-    fn the_encoded_rate_follows_the_bitrate_without_flapping() {
-        use std::time::{Duration, Instant};
-        let source = SourceId::Display(7);
-        let settings = Settings::new(source, (1920, 1080), quality(720, 240), false).unwrap();
-        assert_eq!((settings.width, settings.height, settings.fps), (1280, 720, 144));
-        let mut budget = FrameBudget::new(settings);
-        let start = Instant::now();
-        let mut changes = Vec::new();
-        // One update per encoded picture would do the same; ten a second keep the test short.
-        let mut run = |from_ms: u64, to_ms: u64, bitrate: u32| {
-            for ms in (from_ms..to_ms).step_by(100) {
-                if let Some(pace) = budget.update(bitrate, start + Duration::from_millis(ms)) {
-                    changes.push((ms, pace));
-                }
+        for size in [(1280, 720), (1568, 1080), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            for fps in crate::STREAM_FPS {
+                let settings = Settings::new(source, size, quality(0, fps), false).unwrap();
+                assert_eq!((settings.width, settings.height, settings.fps), (size.0, size.1, fps));
             }
-            budget.pace
-        };
-        // A new stream's rate control starts at 4 Mbit/s and reaches its 9 within seconds.
-        run(0, 2_000, 4_000_000);
-        assert_eq!(run(2_000, 20_000, 9_000_000), 144);
-        // Loss holds it at 4 Mbit/s (0.030 at 144): 60 fps (0.072) after five seconds.
-        assert_eq!(run(20_000, 30_000, 4_000_000), 60);
-        // 6.8 Mbit/s would carry 144 (0.051), but not with room to spare, nor 120 (0.061):
-        // it stays at 60.
-        assert_eq!(run(30_000, 60_000, 6_800_000), 60);
-        // A bitrate wavering across the line every two seconds changes nothing.
-        for second in (60..100).step_by(2) {
-            let bitrate = if second % 4 == 0 { 9_000_000 } else { 4_000_000 };
-            assert_eq!(run(second * 1000, second * 1000 + 2000, bitrate), 60);
         }
-        // The cap again, for good: back to 144 five seconds on.
-        assert_eq!(run(100_000, 110_000, 9_000_000), 144);
-        // Never above the share's rate, nor below 60.
-        assert_eq!(run(110_000, 120_000, 100_000_000), 144);
-        assert_eq!(run(120_000, 130_000, 250_000), 60);
-        assert_eq!(changes, [(25_000, 60), (105_000, 144), (125_000, 60)]);
     }
 
     #[test]
@@ -1742,6 +1739,7 @@ mod tests {
             height: 2,
             stride: 8,
             data: vec![value; 16],
+            gpu: None,
         };
         let (recycle, returned) = std::sync::mpsc::sync_channel(2);
         let mut latest = None;
@@ -1778,6 +1776,7 @@ mod tests {
             height: 3840,
             stride: 1100 * 4,
             data: vec![0; 1100 * 3840 * 4],
+            gpu: None,
         };
         assert!(validate_frame(&tall).is_ok());
         let wide = RawFrame {
@@ -1785,6 +1784,7 @@ mod tests {
             height: 1440,
             stride: 5120 * 4,
             data: vec![0; 5120 * 1440 * 4],
+            gpu: None,
         };
         assert!(validate_frame(&wide).is_ok());
         // More pixels than 4K stays refused.
@@ -1793,6 +1793,7 @@ mod tests {
             height: 2160,
             stride: 5120 * 4,
             data: vec![0; 5120 * 2160 * 4],
+            gpu: None,
         };
         assert!(validate_frame(&big).is_err());
         let source = SourceId::Display(1);
@@ -1807,6 +1808,7 @@ mod tests {
             height: 2,
             stride: 8,
             data: vec![1, 2, 3, 0, 9, 9, 9, 9, 4, 5, 6, 0, 9, 9, 9, 9],
+            gpu: None,
         };
         let mut out = [0; 8];
         downscale_bgra(&frame, 1, 2, &mut out).unwrap();
@@ -1820,6 +1822,7 @@ mod tests {
             height: 1,
             stride: 16,
             data: vec![0, 0, 0, 0, 0, 0, 0, 0, 200, 200, 200, 0, 200, 200, 200, 0],
+            gpu: None,
         };
         let mut out = [0; 4];
         downscale_bgra(&wide, 1, 1, &mut out).unwrap();
@@ -1831,6 +1834,7 @@ mod tests {
                     height: 2,
                     stride: 4,
                     data: vec![0; 8],
+                    gpu: None,
                 },
                 1,
                 1,
@@ -1849,6 +1853,7 @@ mod tests {
             height: 36,
             stride: 64 * 4 + 12,
             data: vec![255; (64 * 4 + 12) * 36],
+            gpu: None,
         };
         let mut encoder = encoder(settings, settings.bit_rate()).unwrap();
         let (width, height) = (1280, 720);
@@ -1889,7 +1894,7 @@ mod tests {
     fn screen_encoder_produces_bounded_h264_keyframes_on_request() {
         let settings =
             Settings::new(SourceId::Display(1), (1920, 1080), quality(720, 30), false).unwrap();
-        let mut encoder = ScreenEncoder::new(settings, settings.bit_rate(), false).unwrap();
+        let mut encoder = ScreenEncoder::new(settings, settings.bit_rate(), false, None).unwrap();
         eprintln!("GPU encoder: {}", encoder.engine().name());
         let mut data = vec![0u8; 1920 * 4 * 1080];
         for (index, pixel) in data.chunks_exact_mut(4).enumerate() {
@@ -1900,6 +1905,7 @@ mod tests {
             height: 1080,
             stride: 1920 * 4,
             data,
+            gpu: None,
         };
         let mut keyframes = 0;
         let mut outputs = Vec::new();
@@ -1951,6 +1957,7 @@ mod tests {
             data: (0..1920 * 1080 * 4)
                 .map(|index| (index % 251) as u8)
                 .collect(),
+            gpu: None,
         };
         let size = (settings.width as usize, settings.height as usize);
         let (encoded, keyframe) =
@@ -2076,9 +2083,10 @@ mod tests {
             height: 1440,
             stride: width * 4,
             data: vec![0; width * height * 4],
+            gpu: None,
         };
         // Sender side: capture-format conversion, preview, encoding.
-        let mut encoder = ScreenEncoder::new(settings, settings.bit_rate(), false).unwrap();
+        let mut encoder = ScreenEncoder::new(settings, settings.bit_rate(), false, None).unwrap();
         eprintln!(
             "encoder: {} at {} kbit/s, {}x{}@{}",
             encoder.engine().name(),
@@ -2233,7 +2241,7 @@ mod tests {
             &mut |data, _, deliver| openh264_decode(&mut openh264, data, deliver),
         );
         for hardware in [false, true] {
-            let mut decoder = crate::video_decode_windows::Decoder::new(hardware).unwrap();
+            let mut decoder = crate::video_decode_windows::Decoder::new(crate::video_codec::Codec::H264, hardware).unwrap();
             let name = if hardware {
                 "after: Media Foundation DXVA + parallel 2560x1440 RGBA"
             } else {
@@ -2256,15 +2264,62 @@ mod tests {
         }
     }
 
-    /// Enumeration only (no capture): names are bounded and IDs round-trip.
-    /// A real share of this PC's main screen at 1080p and 240 fps, through Desktop
-    /// Duplication and the GPU encoder, with nothing but the transport left out. Run by hand,
-    /// in release, while something moves on the screen (a game, a video):
+    /// Real shares of this PC's main screen while a white window moves in its corner, at
+    /// nearly the rate asked for (on a screen that refreshes as fast), with nothing but the transport left out; what viewers decode shows the
+    /// window. By hand, in release:
     /// `cargo test -p voice --lib --release -- --ignored --nocapture share_keeps_its_frame_rate`
     #[cfg(target_os = "windows")]
     #[test]
     #[ignore]
     fn share_keeps_its_frame_rate() {
+        for (height, fps) in [(1080, 144), (1080, 240), (1440, 240), (1080, 360)] {
+            share_runs(height, fps, false);
+        }
+    }
+
+    /// The same as AV1, on an RTX 40 or later.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore]
+    fn av1_share_keeps_its_frame_rate() {
+        assert!(av1_encoding_available());
+        for (height, fps) in [(1080, 144), (1080, 240), (1440, 240), (1080, 360)] {
+            share_runs(height, fps, true);
+        }
+    }
+
+    /// A camera shared from the picker's Devices, with the system's microphone as its sound.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "opens every connected camera and the microphone"]
+    fn a_camera_is_shared_with_its_microphone() {
+        use std::time::{Duration, Instant};
+        for device in camera::devices().unwrap() {
+            let (id, quality) = (SourceId::Camera(device.id), quality(1080, 60));
+            let settings = Settings::new(id, share_size(id, quality).unwrap(), quality, true).unwrap();
+            let preview = crate::video_receive::Output::new(|| {});
+            let (_worker, mut video) = Worker::start(settings, None, preview, Arc::new(AtomicBool::new(false))).unwrap();
+            video.ready.store(true, Ordering::Release);
+            let mut audio = video.audio.take().unwrap();
+            let (mut pictures, mut samples) = (0, 0);
+            let until = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < until {
+                while video.frames.try_recv().is_ok() {
+                    pictures += 1;
+                }
+                while let Ok(chunk) = audio.try_recv() {
+                    samples += chunk.samples.len() / 2;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            println!("{}: {}x{}, {pictures} pictures, {samples} samples a side, {:?}", device.name, settings.width, settings.height, video.failure.get());
+            assert!(pictures > 20 && samples > 48_000);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn share_runs(height: u32, fps: u32, av1: bool) {
+        use crate::video_codec::Codec;
         use std::time::{Duration, Instant};
         let id = sources()
             .unwrap()
@@ -2272,31 +2327,49 @@ mod tests {
             .map(|source| source.id)
             .find(|id| matches!(id, SourceId::Display(_)))
             .unwrap();
-        let settings = Settings::new(id, source_size(id).unwrap(), quality(1080, 240), false).unwrap();
+        let settings = Settings::new(id, source_size(id).unwrap(), quality(height, fps), false).unwrap();
         let preview = crate::video_receive::Output::new(|| {});
         let (worker, mut video) =
-            Worker::start(settings, preview, Arc::new(AtomicBool::new(false))).unwrap();
+            Worker::start(settings, None, preview, Arc::new(AtomicBool::new(false))).unwrap();
+        video.av1.store(av1, Ordering::Release);
         video.ready.store(true, Ordering::Release);
-        let until = Instant::now() + Duration::from_secs(6);
+        let until = Instant::now() + Duration::from_secs(5);
         let (mut frames, mut bytes, mut keyframes) = (0u32, 0usize, 0u32);
         let mut first = None;
+        let window = capture::tests::Swatch::new(6);
+        let codec = if av1 { Codec::Av1 } else { Codec::H264 };
+        let mut decoder = crate::video_decode_windows::Decoder::new(codec, true).unwrap();
+        let (mut step, mut seen) = (0, 0);
         while Instant::now() < until {
             match video.frames.try_recv() {
                 Ok(frame) => {
+                    if frames < 60 {
+                        assert_eq!(frame.av1, av1);
+                        decoder
+                            .decode(&frame.data, frame.keyframe, &mut |picture| {
+                                // Where the window always is, as it moves.
+                                let at = settings.height as usize * 5 / 100 * picture.y_stride + settings.width as usize * 7 / 100;
+                                seen += u32::from(picture.y[at].abs_diff(235) <= 6);
+                                Ok(())
+                            })
+                            .unwrap();
+                    }
                     first.get_or_insert_with(Instant::now);
                     frames += 1;
                     bytes += frame.data.len();
                     keyframes += u32::from(frame.keyframe);
                 }
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
-                    std::thread::sleep(Duration::from_micros(200));
+                    step += 1;
+                    window.step(step);
+                    std::thread::sleep(Duration::from_millis(1));
                 }
                 Err(_) => break,
             }
         }
         let seconds = first.map_or(1.0, |first| first.elapsed().as_secs_f64());
         eprintln!(
-            "{}x{}@{}: {:.0} fps, {:.1} Mbit/s, {keyframes} keyframes, {} dropped, on {}",
+            "{codec:?} {}x{}@{}: {:.0} fps, {:.1} Mbit/s, {keyframes} keyframes, {} dropped, on {}",
             settings.width,
             settings.height,
             settings.fps,
@@ -2307,9 +2380,11 @@ mod tests {
         );
         drop(worker);
         assert!(video.failure.get().is_none(), "{:?}", video.failure.get());
-        assert!(frames > 0);
+        assert!(f64::from(frames) / seconds > f64::from(fps) * 0.9);
+        assert!(seen > 30, "the window shows in {seen} of the first 60 pictures");
     }
 
+    /// Enumeration only (no capture): names are bounded and IDs round-trip.
     #[cfg(target_os = "windows")]
     #[test]
     fn source_enumeration_lists_parseable_ids() {

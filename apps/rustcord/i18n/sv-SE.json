@@ -4903,5 +4903,12 @@
   "You don’t have permission to join this Voice Channel.": "Du har inte behörighet att gå med i den här röstkanalen.",
   "You received a timeout in {guildName}.": "Du har fått en timeout i {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Din skrivbordsbakgrund, suddig och tonad: fönstren bakom Discord Obsidian syns inte. Windows gör den enfärgad medan du använder ett annat fönster.",
-  "Your theme decides this itself.": "Ditt tema bestämmer det här självt."
+  "Your theme decides this itself.": "Ditt tema bestämmer det här självt.",
+  "Devices": "Enheter",
+  "Select": "Välj",
+  "Stream": "Streama",
+  "Screen {n}": "Skärm {n}",
+  "Audio Device": "Ljudenhet",
+  "Hide stream preview": "Dölj streamförhandsvisning",
+  "Notify my friends in the server": "Meddela mina vänner på servern"
 }

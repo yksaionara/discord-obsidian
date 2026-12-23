@@ -4924,5 +4924,12 @@
   "You received a timeout in {guildName}.": "Felfüggesztést kaptál itt: {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Az asztali háttérképed elmosva és színezve: a Discord Obsidian mögötti ablakok nem látszanak. A Windows egyszínűvé teszi, amíg másik ablakot használsz.",
   "Your theme decides this itself.": "Erről maga a témád dönt.",
-  "{n}s": "{n} mp"
+  "{n}s": "{n} mp",
+  "Devices": "Eszközök",
+  "Select": "Kiválasztás",
+  "Stream": "Közvetítés",
+  "Screen {n}": "{n}. képernyő",
+  "Audio Device": "Hangeszköz",
+  "Hide stream preview": "Közvetítés előnézetének elrejtése",
+  "Notify my friends in the server": "Barátaim értesítése a szerveren"
 }

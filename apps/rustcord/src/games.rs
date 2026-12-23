@@ -230,6 +230,92 @@ pub fn window_pid(_: &str) -> Option<u32> {
     None
 }
 
+/// The icon of a Go Live window source, as its title bar has it, else its
+/// program's.
+#[cfg(windows)]
+pub fn window_icon(source_id: &str) -> Option<eframe::egui::ColorImage> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::Shell::ExtractIconExW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, GetClassLongPtrW, SendMessageTimeoutW, DI_NORMAL, GCLP_HICON, GCLP_HICONSM, HICON, ICON_BIG, ICON_SMALL2, SMTO_ABORTIFHUNG, WM_GETICON};
+    const N: i32 = 32;
+    let hwnd = source_id.strip_prefix("window:")?.parse::<u64>().ok()? as usize as _;
+    // SAFETY: a window that has gone, or doesn't answer in time, gives no icon; those the
+    // window gives stay its own, and what is made here is freed here. The bitmap's bits
+    // (N x N x 4 bytes) are read before it is deleted.
+    unsafe {
+        let asked = |kind: u32| {
+            let mut icon = 0usize;
+            SendMessageTimeoutW(hwnd, WM_GETICON, kind as usize, 0, SMTO_ABORTIFHUNG, 100, &mut icon);
+            icon
+        };
+        let mut icon = asked(ICON_BIG);
+        for other in [|h| GetClassLongPtrW(h, GCLP_HICON), |h| GetClassLongPtrW(h, GCLP_HICONSM)] {
+            if icon == 0 {
+                icon = other(hwnd);
+            }
+        }
+        if icon == 0 {
+            icon = asked(ICON_SMALL2);
+        }
+        let mut icon = icon as HICON;
+        let mut programs: HICON = std::ptr::null_mut();
+        if icon.is_null() {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, window_pid(source_id)?);
+            if process.is_null() {
+                return None;
+            }
+            let mut path = [0u16; 1024];
+            // (One short of the buffer, so it always ends in a zero.)
+            let mut length = path.len() as u32 - 1;
+            let named = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) != 0;
+            CloseHandle(process);
+            if !named || ExtractIconExW(path.as_ptr(), 0, &mut programs, std::ptr::null_mut(), 1) == 0 || programs.is_null() {
+                return None;
+            }
+            icon = programs;
+        }
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: N, biHeight: -N, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let mut image = None;
+        if !bitmap.is_null() && !bits.is_null() {
+            let before = SelectObject(dc, bitmap as _);
+            if DrawIconEx(dc, 0, 0, icon, N, N, 0, std::ptr::null_mut(), DI_NORMAL) != 0 {
+                GdiFlush();
+                let bgra = std::slice::from_raw_parts(bits.cast::<u8>(), (N * N * 4) as usize);
+                // An icon of the old kind has no alpha: whatever it drew is opaque.
+                let old = bgra.chunks_exact(4).all(|p| p[3] == 0);
+                let pixels = bgra
+                    .chunks_exact(4)
+                    .map(|p| {
+                        let alpha = if old && p[..3] != [0, 0, 0] { 255 } else { p[3] };
+                        eframe::egui::Color32::from_rgba_premultiplied(p[2], p[1], p[0], alpha)
+                    })
+                    .collect();
+                image = Some(eframe::egui::ColorImage { size: [N as usize; 2], pixels });
+            }
+            SelectObject(dc, before);
+        }
+        if !bitmap.is_null() {
+            DeleteObject(bitmap as _);
+        }
+        DeleteDC(dc);
+        if !programs.is_null() {
+            DestroyIcon(programs);
+        }
+        image
+    }
+}
+
+#[cfg(not(windows))]
+pub fn window_icon(_: &str) -> Option<eframe::egui::ColorImage> {
+    None
+}
+
 /// One process's program, as game detection names it: its file name (lower
 /// case; for a Windows program Wine runs, that program's) and its path.
 /// For the game overlay, about the app in front.

@@ -41,18 +41,19 @@ float4 ps(float4 position : SV_Position) : SV_Target {
 /// The shaders, compiled once (d3dcompiler_47.dll comes with Windows 10 and later).
 fn bytecode() -> Option<&'static (Vec<u8>, Vec<u8>)> {
     static CODE: OnceLock<Option<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
-    CODE.get_or_init(|| Some((compile(s!("vs"), s!("vs_4_0"))?, compile(s!("ps"), s!("ps_4_0"))?)))
+    CODE.get_or_init(|| Some((compile(SHADER, s!("vs"), s!("vs_4_0"))?, compile(SHADER, s!("ps"), s!("ps_4_0"))?)))
         .as_ref()
 }
 
-fn compile(entry: PCSTR, target: PCSTR) -> Option<Vec<u8>> {
+/// `source`'s function `entry` compiled for `target`.
+pub(super) fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Option<Vec<u8>> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source is a live string of the length given; the out pointers are locals.
     let compiled = unsafe {
         D3DCompile(
-            SHADER.as_ptr().cast(),
-            SHADER.len(),
+            source.as_ptr().cast(),
+            source.len(),
             PCSTR::null(),
             None,
             None::<&ID3DInclude>,
@@ -66,7 +67,7 @@ fn compile(entry: PCSTR, target: PCSTR) -> Option<Vec<u8>> {
     };
     if let Err(error) = compiled {
         let detail = errors.map(|blob| String::from_utf8_lossy(blob_bytes(&blob)).into_owned()).unwrap_or_default();
-        log::warn!("Go Live: the HDR shader didn't compile ({error}) {detail}");
+        log::warn!("Go Live: a shader didn't compile ({error}) {detail}");
         return None;
     }
     code.map(|blob| blob_bytes(&blob).to_vec())

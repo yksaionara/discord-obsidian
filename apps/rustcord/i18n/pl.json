@@ -4916,5 +4916,12 @@
   "You received a timeout in {guildName}.": "Serwer {guildName} zastosował wobec Ciebie przerwę.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Tapeta pulpitu, rozmyta i zabarwiona: okna za Discord Obsidianem nie są widoczne. Windows zmienia ją w jednolity kolor, gdy używasz innego okna.",
   "Your theme decides this itself.": "Decyduje o tym sam motyw.",
-  "{n}s": "{n} s"
+  "{n}s": "{n} s",
+  "Devices": "Urządzenia",
+  "Select": "Wybierz",
+  "Stream": "Streamuj",
+  "Screen {n}": "Ekran {n}",
+  "Audio Device": "Urządzenie audio",
+  "Hide stream preview": "Ukryj podgląd streamu",
+  "Notify my friends in the server": "Powiadom moich znajomych na serwerze"
 }

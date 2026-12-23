@@ -24,6 +24,13 @@ pub const FULLSCREEN: &str = "\u{E740}";
 pub const EXIT_FULLSCREEN: &str = "\u{E73F}";
 /// Discord's LIVE red.
 pub const LIVE_RED: Color32 = Color32::from_rgb(0xed, 0x42, 0x45);
+/// The picture others see before they watch your stream: when the first is
+/// sent, how often after that, and how wide it is.
+const STILL_FIRST: Duration = Duration::from_secs(5);
+const STILL_EVERY: Duration = Duration::from_secs(300);
+const STILL_WIDTH: u32 = 512;
+/// The answer to sending it, which only the log wants.
+pub const STILL_TAG: &str = "stream-still";
 /// How long Discord gets to set a stream up.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(25);
 /// How many streams you can watch at once (each is its own video connection
@@ -35,6 +42,18 @@ pub const MAX_WATCHING: usize = 4;
 /// for a while (seen for minutes from the UAE) comes back without a click.
 const REWATCH_WAITS: [Duration; 4] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10), Duration::from_secs(20)];
 const REWATCH_FOR: Duration = Duration::from_secs(300);
+/// A watched stream that's connected but shows no picture for this long is
+/// asked for again, which is what gets one going: `BLANK_TRIES` times, each
+/// waiting this much longer. Then it's left waiting (a paused stream has no
+/// picture until it goes on).
+const BLANK_AFTER: Duration = Duration::from_secs(8);
+const BLANK_TRIES: u32 = 3;
+
+/// Whether a stream connected for `connected` without a picture, after `tries`
+/// at it, is to be asked for again.
+fn blank_too_long(connected: Duration, tries: u32) -> bool {
+    tries < BLANK_TRIES && connected >= BLANK_AFTER * (tries + 1)
+}
 
 /// Stream generations (events of a stopped stream are ignored).
 fn next_gen() -> u64 {
@@ -88,6 +107,10 @@ pub struct GoLive {
     /// Your own picture on your tile.
     pub preview: Option<egui::TextureHandle>,
     preview_seq: u64,
+    /// When the picture others see before they watch is next due.
+    still_due: Instant,
+    /// That picture was asked of the capture.
+    still_asked: bool,
 }
 
 /// Someone's stream you're watching.
@@ -113,6 +136,10 @@ pub struct Watching {
     pub viewers: Vec<Id>,
     /// Asked for again after a dropped connection: (tries so far, since when).
     retry: Option<(usize, Instant)>,
+    /// While it has shown no picture: when it connected, and how often it was
+    /// asked for again for that (`BLANK_AFTER`).
+    connected_at: Option<Instant>,
+    blank: u32,
 }
 
 /// The channel list's "Streaming Now" card.
@@ -227,6 +254,7 @@ struct Rewatch {
     /// Tries so far, and when the first connection dropped.
     tries: usize,
     since: Instant,
+    blank: u32,
 }
 
 /// Discord's "Show New Message Previews" (its call chat toasts): the newest
@@ -278,22 +306,15 @@ struct StreamCell {
 }
 
 /// The "Screen Share" picker: monitors and windows with thumbnails, quality, audio.
-pub struct SharePicker {
-    sources: Option<Result<Vec<voice::ScreenSource>, String>>,
-    rx: std::sync::mpsc::Receiver<PickerMsg>,
-    thumbs: HashMap<String, egui::TextureHandle>,
-    windows_tab: bool,
-    selected: Option<String>,
-    quality: voice::StreamQuality,
-    audio: bool,
-    opened: u64,
-    /// Change Stream: picking switches the stream you're live with.
-    changing: bool,
-}
-
-enum PickerMsg {
-    Sources(Result<Vec<voice::ScreenSource>, String>),
-    Thumb(String, voice::VideoFrame),
+/// A frame as a small JPEG.
+fn still_jpeg(f: &voice::VideoFrame) -> Option<Vec<u8>> {
+    let whole = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(f.width, f.height, f.rgba.as_slice())?;
+    let width = STILL_WIDTH.min(f.width).max(1);
+    let height = (u64::from(f.height) * u64::from(width) / u64::from(f.width.max(1))).max(1) as u32;
+    let small = image::DynamicImage::ImageRgba8(image::imageops::thumbnail(&whole, width, height)).into_rgb8();
+    let mut jpeg = Vec::new();
+    small.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).ok()?;
+    Some(jpeg)
 }
 
 /// Copy a frame into a texture (a video frame is opaque, so straight RGBA is
@@ -600,63 +621,18 @@ impl RustCord {
             .collect()
     }
 
-    pub fn open_share_picker(&mut self) {
-        self.open_share_picker_for(false);
-    }
-
-    /// Discord's "Change Stream": the picker, on what you share now, switching
-    /// your stream to what you pick without ending it.
-    pub fn open_change_stream(&mut self) {
-        self.open_share_picker_for(true);
-    }
-
-    fn open_share_picker_for(&mut self, changing: bool) {
-        let current = self.go_live.as_ref().map(|g| (g.source.id.clone(), g.quality, g.audio));
-        if changing != current.is_some() || (!changing && !self.can_go_live()) {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = self.ctx.clone();
-        // Listing windows and grabbing a still of each takes a moment: off the UI thread.
-        let _ = std::thread::Builder::new().name("obsidian-share-sources".into()).spawn(move || {
-            let sources = voice::screen_sources();
-            let list = sources.clone().unwrap_or_default();
-            let _ = tx.send(PickerMsg::Sources(sources));
-            ctx.request_repaint();
-            for s in list {
-                if let Some(f) = voice::screen_thumbnail(&s, 320) {
-                    if tx.send(PickerMsg::Thumb(s.id.clone(), f)).is_err() {
-                        return;
-                    }
-                    ctx.request_repaint();
-                }
-            }
-        });
-        self.share_picker = Some(SharePicker {
-            sources: None,
-            rx,
-            thumbs: HashMap::new(),
-            windows_tab: false,
-            // Changing: what's shared now (found once the list is in).
-            selected: current.as_ref().map(|(id, _, _)| id.clone()),
-            // As shared now, or as last gone live with (Discord's 1080p60 the first time).
-            quality: current.as_ref().map_or_else(|| self.stream_quality_pref(), |(_, q, _)| *q),
-            audio: current.as_ref().map_or(self.voice_ui.prefs.stream_audio, |(_, _, a)| *a),
-            opened: self.ctx.cumulative_pass_nr(),
-            changing,
-        });
-    }
-
     /// Switch your stream to `source` at `quality`, with or without its audio,
     /// without ending it (viewers keep watching). The new capture starts in the
     /// background; until then the stream goes on as it was.
     pub fn change_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
         let Some(g) = self.go_live.as_ref() else { return };
-        if g.source.id == source.id && g.quality == quality && g.audio == audio {
+        if g.source == source && g.quality == quality && g.audio == audio {
             return;
         }
-        let Some(handle) = g.handle.clone() else {
-            // Not connected yet: nobody is watching, so start over with it.
+        // A camera opens once: at another quality it has to be let go first.
+        let same_camera = g.source.id == source.id && source.is_camera();
+        let Some(handle) = g.handle.clone().filter(|_| !same_camera) else {
+            // Or not connected yet: nobody is watching, so start over with it.
             self.stop_go_live();
             self.start_go_live(source, quality, audio);
             return;
@@ -696,26 +672,35 @@ impl RustCord {
         }
     }
 
-    /// The resolution and frame rate last gone live with, for the picker: ones
-    /// the picker offers, or Discord's 1080p60.
+    /// What to go live at: the Stream Mode last picked, or its own resolution
+    /// and frame rate.
     fn stream_quality_pref(&self) -> voice::StreamQuality {
+        self.voice_ui.prefs.stream_mode.quality().unwrap_or_else(|| self.custom_stream_quality())
+    }
+
+    /// Custom's resolution and frame rate as last gone live with: ones the
+    /// picker offers, or Discord's 1080p60.
+    pub(crate) fn custom_stream_quality(&self) -> voice::StreamQuality {
         let p = &self.voice_ui.prefs;
         let max_height = if [720, 1080, 1440, 0].contains(&p.stream_height) { p.stream_height } else { 1080 };
         let fps = if voice::STREAM_FPS.contains(&p.stream_fps) { p.stream_fps } else { 60 };
         voice::StreamQuality { max_height, fps }
     }
 
-    /// Keep the quality and Share Audio gone live with for next time.
+    /// Keep the quality and Mute stream audio gone live with for next time. A
+    /// quality that isn't the Stream Mode's makes it Custom.
     fn remember_stream_choice(&mut self, quality: voice::StreamQuality, audio: bool) {
         let p = &mut self.voice_ui.prefs;
-        if (p.stream_height, p.stream_fps, p.stream_audio) != (quality.max_height, quality.fps, audio) {
-            (p.stream_height, p.stream_fps, p.stream_audio) = (quality.max_height, quality.fps, audio);
-            self.voice_ui.changed();
+        p.stream_audio = audio;
+        if p.stream_mode.quality() != Some(quality) {
+            p.stream_mode = crate::share_picker::StreamMode::Custom;
+            (p.stream_height, p.stream_fps) = (quality.max_height, quality.fps);
         }
+        self.voice_ui.changed();
     }
 
     /// Op 18: ask Discord for a stream in the call you're in.
-    fn start_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+    pub(crate) fn start_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
         self.remember_stream_choice(quality, audio);
         let Some(me) = self.store.me_id() else { return };
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
@@ -746,6 +731,8 @@ impl RustCord {
             requested_at: Instant::now(),
             preview: None,
             preview_seq: 0,
+            still_due: Instant::now() + STILL_FIRST,
+            still_asked: false,
         });
     }
 
@@ -893,6 +880,8 @@ impl RustCord {
             fullscreen: false,
             viewers: Vec::new(),
             retry: None,
+            connected_at: None,
+            blank: 0,
         });
         if !multiple {
             self.focus_stream(Some(streamer));
@@ -935,11 +924,12 @@ impl RustCord {
         }
         let w = self.drop_watch(i);
         log::info!("watch: lost {}; asking again in {:?}", w.key, REWATCH_WAITS[tries.min(REWATCH_WAITS.len() - 1)]);
+        let blank = w.blank;
         self.backend.send(Command::StreamDelete(w.key));
         let at = Instant::now() + REWATCH_WAITS[tries.min(REWATCH_WAITS.len() - 1)];
         self.golive_ui.rewatch.retain(|r| r.streamer != streamer);
-        self.golive_ui.rewatch.push(Rewatch { streamer, channel, at, tries: tries + 1, since });
-        if tries == 0 {
+        self.golive_ui.rewatch.push(Rewatch { streamer, channel, at, tries: tries + 1, since, blank });
+        if tries == 0 && blank == 0 {
             self.toast(crate::i18n::tr("Lost the stream's connection. Reconnecting…"), false);
         }
         true
@@ -1126,6 +1116,7 @@ impl RustCord {
                     log::info!("watch: connected (stream {gen})");
                     w.connected = true;
                     w.retry = None;
+                    w.connected_at = Some(Instant::now());
                 }
             }
             voice::StreamEvent::Ping(_) => {}
@@ -1162,6 +1153,23 @@ impl RustCord {
             }
             self.toast(crate::i18n::tr("Couldn't connect to the stream. Try again."), true);
         }
+        // Connected, but no picture comes: ask for it again.
+        let mut blank = Vec::new();
+        for w in &mut self.watching {
+            let Some(at) = w.connected_at else { continue };
+            if w.handle.as_ref().is_some_and(|h| h.latest_frame().is_some()) {
+                w.connected_at = None;
+                w.blank = 0;
+            } else if blank_too_long(now.saturating_duration_since(at), w.blank) {
+                log::warn!("watch: no picture from {} in {:?} (try {})", w.key, now.saturating_duration_since(at), w.blank + 1);
+                w.connected_at = None;
+                w.blank += 1;
+                blank.push(w.streamer);
+            }
+        }
+        for streamer in blank {
+            self.rewatch_later(streamer);
+        }
         // Dropped streams due to be asked for again (`rewatch_later`).
         if let Some(i) = self.golive_ui.rewatch.iter().position(|r| now >= r.at) {
             let r = self.golive_ui.rewatch.remove(i);
@@ -1170,6 +1178,7 @@ impl RustCord {
                 self.watch_stream(r.streamer);
                 if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == r.streamer) {
                     w.retry = Some((r.tries, r.since));
+                    w.blank = r.blank;
                 }
             }
         }
@@ -1191,6 +1200,7 @@ impl RustCord {
                 _ => self.golive_ui.pending_watch = None,
             }
         }
+        self.send_stream_still();
         if self.go_live.is_some() || !self.watching.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(500));
             // Every 10 s: what's flowing (for diagnosing quality reports).
@@ -1216,6 +1226,27 @@ impl RustCord {
                     log::info!("go live stats: {}, keyframes sent {}", fmt(&s), s.keyframes);
                 }
             }
+        }
+    }
+
+    /// The picture of your stream others see before they watch it, as Discord
+    /// sends it, unless Hide stream preview is on.
+    fn send_stream_still(&mut self) {
+        if self.voice_ui.prefs.hide_stream_preview {
+            return;
+        }
+        let Some(g) = self.go_live.as_mut().filter(|g| g.connected && Instant::now() >= g.still_due) else { return };
+        let Some(frame) = g.handle.as_ref().and_then(|h| h.preview()) else { return };
+        // (Pictures are only made once asked for: this one may be an old one.)
+        if !std::mem::replace(&mut g.still_asked, true) {
+            return;
+        }
+        (g.still_due, g.still_asked) = (Instant::now() + STILL_EVERY, false);
+        let path = format!("/streams/{}/preview", g.key);
+        if let Some(jpeg) = still_jpeg(&frame) {
+            use base64::Engine;
+            let picture = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg));
+            self.api(STILL_TAG, reqwest::Method::POST, path, Some(serde_json::json!({ "thumbnail": picture })));
         }
     }
 
@@ -1882,205 +1913,6 @@ impl RustCord {
             self.watch_from_list(streamer, channel);
         }
     }
-
-    /// Discord's "Screen Share" window: Screens / Applications with a still of
-    /// each, then Resolution, Frame Rate, "Share audio" and Go Live.
-    pub fn share_picker_ui(&mut self, ctx: &egui::Context) {
-        let t = self.theme.clone();
-        let Some(pk) = self.share_picker.as_mut() else { return };
-        while let Ok(msg) = pk.rx.try_recv() {
-            match msg {
-                PickerMsg::Sources(s) => {
-                    // Start on Screens; preselect the first one (Change Stream: what's
-                    // shared now, on its tab).
-                    if let Ok(list) = &s {
-                        match pk.selected.as_ref().and_then(|id| list.iter().find(|s| &s.id == id)) {
-                            Some(current) => pk.windows_tab = current.is_window,
-                            None => pk.selected = list.iter().find(|s| !s.is_window).or(list.first()).map(|s| s.id.clone()),
-                        }
-                    }
-                    pk.sources = Some(s);
-                }
-                PickerMsg::Thumb(id, f) => {
-                    let mut slot = None;
-                    upload(ctx, &mut slot, &format!("share-thumb-{id}"), &f);
-                    if let Some(tex) = slot {
-                        pk.thumbs.insert(id, tex);
-                    }
-                }
-            }
-        }
-        let screen = ctx.screen_rect();
-        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let mut go: Option<(voice::ScreenSource, voice::StreamQuality, bool)> = None;
-        egui::Area::new(egui::Id::new("share_picker_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(160));
-            close |= resp.clicked() && ctx.cumulative_pass_nr() > pk.opened + 1;
-        });
-        egui::Area::new(egui::Id::new("share_picker")).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-            ui.ctx().move_to_top(ui.layer_id());
-            Frame::none()
-                .fill(t.bg_floating)
-                .rounding(12.0)
-                .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                .shadow(egui::epaint::Shadow { offset: vec2(0.0, 10.0), blur: 30.0, spread: 0.0, color: Color32::from_black_alpha(150) })
-                .inner_margin(Margin::same(20.0))
-                .show(ui, |ui| {
-                    ui.set_width(620.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(crate::i18n::tr(if pk.changing { "Change Stream" } else { "Screen Share" })).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let (x, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                            let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if r.hovered() {
-                                ui.painter().rect_filled(x, 6.0, overlay(0.16));
-                            }
-                            ui.painter().text(x.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(12.0), t.interactive_normal);
-                            close |= r.clicked();
-                        });
-                    });
-                    ui.add_space(12.0);
-                    // Tabs.
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for (windows, label) in [(false, "Screens"), (true, "Applications")] {
-                            let on = pk.windows_tab == windows;
-                            let g = ui.painter().layout_no_wrap(label.into(), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
-                            let (r, resp) = ui.allocate_exact_size(g.size() + vec2(24.0, 12.0), Sense::click());
-                            if on || resp.hovered() {
-                                ui.painter().rect_filled(r, 8.0, overlay(if on { 0.16 } else { 0.08 }));
-                            }
-                            ui.painter().galley(r.min + vec2(12.0, 6.0), g, if on { t.header_primary } else { t.interactive_normal });
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                pk.windows_tab = windows;
-                            }
-                        }
-                    });
-                    ui.add_space(10.0);
-                    // Sources.
-                    crate::ui::scroll::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
-                        None => {
-                            ui.add_space(40.0);
-                            ui.vertical_centered(|ui| ui.spinner());
-                            ui.add_space(40.0);
-                        }
-                        Some(Err(e)) => {
-                            ui.add_space(20.0);
-                            ui.label(RichText::new(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)])).size(14.0).color(t.text_muted));
-                            ui.add_space(20.0);
-                        }
-                        Some(Ok(list)) => {
-                            let shown: Vec<&voice::ScreenSource> = list.iter().filter(|s| s.is_window == pk.windows_tab).collect();
-                            if shown.is_empty() {
-                                ui.add_space(20.0);
-                                ui.label(RichText::new(crate::i18n::tr("Nothing to share here.")).size(14.0).color(t.text_muted));
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                                for s in shown {
-                                    let (cell, resp) = ui.allocate_exact_size(vec2(190.0, 136.0), Sense::click());
-                                    let selected = pk.selected.as_deref() == Some(s.id.as_str());
-                                    let thumb = Rect::from_min_size(cell.min, vec2(190.0, 107.0));
-                                    ui.painter().rect_filled(thumb, 8.0, Color32::BLACK);
-                                    match pk.thumbs.get(&s.id) {
-                                        Some(tex) => {
-                                            let sz = tex.size_vec2();
-                                            let r = fit(thumb.shrink(2.0), sz.x, sz.y);
-                                            egui::Image::new((tex.id(), r.size())).rounding(Rounding::same(6.0)).paint_at(ui, r);
-                                        }
-                                        None => {
-                                            ui.painter().text(thumb.center(), Align2::CENTER_CENTER, SCREEN, icon_font(26.0), t.text_muted);
-                                        }
-                                    }
-                                    let edge = if selected { Stroke::new(2.0_f32, t.accent) } else if resp.hovered() { Stroke::new(1.0_f32, overlay(0.4)) } else { Stroke::new(1.0_f32, overlay(0.12)) };
-                                    ui.painter().rect_stroke(thumb, 8.0, edge);
-                                    let mut job = egui::text::LayoutJob::simple_singleline(s.name.clone(), FontId::proportional(13.0), t.text_normal);
-                                    job.wrap = egui::text::TextWrapping::truncate_at_width(cell.width());
-                                    let g = ui.painter().layout_job(job);
-                                    ui.painter().galley(pos2(cell.left(), thumb.bottom() + 8.0), g, if selected { t.header_primary } else { t.text_normal });
-                                    if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&s.name).clicked() {
-                                        pk.selected = Some(s.id.clone());
-                                    }
-                                }
-                            });
-                        }
-                    });
-                    ui.add_space(14.0);
-                    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
-                    ui.add_space(14.0);
-                    // Quality and audio: every resolution, and frame rates
-                    // past Discord's 60 up to 360, whatever the account's
-                    // Nitro, as Discord Obsidian offered them.
-                    let chip = |ui: &mut Ui, label: &str, on: bool| -> bool {
-                        let g = ui.painter().layout_no_wrap(label.into(), FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
-                        let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 12.0), Sense::click());
-                        ui.painter().rect(r, 16.0, if on { t.accent } else { overlay(if resp.hovered() { 0.16 } else { 0.08 }) }, Stroke::NONE);
-                        let color = if on { Color32::WHITE } else { t.text_normal };
-                        ui.painter().galley(r.min + vec2(11.0, 6.0), g, color);
-                        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-                    };
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new(crate::i18n::tr("RESOLUTION")).size(11.5).strong().color(t.header_secondary));
-                        ui.add_space(6.0);
-                        for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
-                            if chip(ui, crate::i18n::tr(label), pk.quality.max_height == h) {
-                                pk.quality.max_height = h;
-                            }
-                        }
-                    });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new(crate::i18n::tr("FRAME RATE")).size(11.5).strong().color(t.header_secondary));
-                        ui.add_space(6.0);
-                        for fps in voice::STREAM_FPS {
-                            if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps) {
-                                pk.quality.fps = fps;
-                            }
-                        }
-                    });
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        crate::ui::toggle_switch(ui, &mut pk.audio, &t);
-                        ui.label(RichText::new(crate::i18n::tr("Share audio")).size(14.0).color(t.text_normal));
-                    });
-                    ui.add_space(16.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let chosen = pk.selected.as_ref().and_then(|id| pk.sources.as_ref()?.as_ref().ok()?.iter().find(|s| &s.id == id).cloned());
-                            let enabled = chosen.is_some();
-                            let b = ui.add_enabled(
-                                enabled,
-                                egui::Button::new(RichText::new(crate::i18n::tr(if pk.changing { "Change Stream" } else { "Go Live" })).font(FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(Color32::WHITE))
-                                    .fill(t.accent)
-                                    .rounding(8.0)
-                                    .min_size(vec2(110.0, 38.0)),
-                            );
-                            if b.clicked() {
-                                if let Some(s) = chosen {
-                                    go = Some((s, pk.quality, pk.audio));
-                                }
-                            }
-                            if ui.add(egui::Button::new(RichText::new(crate::i18n::tr("Cancel")).size(14.0).color(t.header_primary)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                close = true;
-                            }
-                        });
-                    });
-                });
-        });
-        if let Some((s, q, a)) = go {
-            let changing = self.share_picker.take().is_some_and(|pk| pk.changing);
-            if changing {
-                self.change_go_live(s, q, a);
-            } else {
-                self.start_go_live(s, q, a);
-            }
-        } else if close {
-            self.share_picker = None;
-        }
-    }
 }
 
 /// The "p" number Discord's badge shows for a picture: the standard tier (360, 480, 720,
@@ -2105,6 +1937,16 @@ fn ids(v: &Value) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_without_a_picture_is_asked_for_a_few_times() {
+        let seconds = Duration::from_secs;
+        assert!(!blank_too_long(seconds(7), 0));
+        assert!(blank_too_long(seconds(8), 0));
+        assert!(!blank_too_long(seconds(15), 1) && blank_too_long(seconds(16), 1));
+        assert!(blank_too_long(seconds(24), 2));
+        assert!(!blank_too_long(seconds(3600), 3), "then it's left waiting");
+    }
 
     #[test]
     fn quality_badges_read_like_discords() {

@@ -42,6 +42,19 @@ pub(super) struct Pointer {
     target: Target,
     /// The last drawn cursor, rebuilt when Windows switches to another one.
     shape: Option<Shape>,
+    /// The cursor and where it was on the screen when last drawn; None while it didn't show.
+    drawn: Option<(isize, i32, i32)>,
+    #[cfg(test)]
+    fixed: Option<(i64, i64)>,
+}
+
+/// A pointer's picture: premultiplied BGRA, and which of its pixels invert what's under them.
+pub(super) struct Image<'a> {
+    /// Tells one cursor from another.
+    pub(super) cursor: usize,
+    pub(super) size: (u32, u32),
+    pub(super) pixels: &'a [u8],
+    pub(super) invert: &'a [bool],
 }
 
 struct Shape {
@@ -61,57 +74,102 @@ unsafe impl Send for Shape {}
 
 impl Pointer {
     pub(super) fn new(target: Target) -> Self {
-        Self { target, shape: None }
+        Self {
+            target,
+            shape: None,
+            drawn: None,
+            #[cfg(test)]
+            fixed: None,
+        }
     }
 
     /// Draws the pointer into one BGRA frame of the target, if it is showing over it.
     pub(super) fn draw(&mut self, frame: &mut [u8], width: u32, height: u32) {
+        if let Some(origin) = self.place(width, height)
+            && let Some(shape) = &self.shape
+        {
+            shape.blend(frame, (width as usize, height as usize), origin);
+        }
+    }
+
+    /// Where the pointer's top-left corner goes in a `width`x`height` frame of the target, if
+    /// it is showing over it; [`Pointer::image`] is then its picture.
+    pub(super) fn place(&mut self, width: u32, height: u32) -> Option<(i64, i64)> {
+        #[cfg(test)]
+        if let Some(fixed) = self.fixed {
+            return Some(fixed);
+        }
+        let over = self.over();
+        self.drawn = over.map(|over| over.0);
+        let ((cursor, left, top), bounds) = over?;
+        let cursor = HCURSOR(cursor as *mut _);
+        if self.shape.as_ref().is_none_or(|shape| shape.cursor != cursor) {
+            self.shape = Shape::read(cursor);
+        }
+        let shape = self.shape.as_ref()?;
+        // The frame can briefly lag a resize; place the pointer proportionally.
+        let x = i64::from(left - bounds.left) * i64::from(width) / i64::from(bounds.right - bounds.left);
+        let y = i64::from(top - bounds.top) * i64::from(height) / i64::from(bounds.bottom - bounds.top);
+        Some((x - i64::from(shape.hotspot.0), y - i64::from(shape.hotspot.1)))
+    }
+
+    /// Whether it shows differently over the target than when it was last placed.
+    pub(super) fn moved(&self) -> bool {
+        self.over().map(|over| over.0) != self.drawn
+    }
+
+    /// The cursor Windows shows over the target and where on the screen, and the target's
+    /// rectangle; None while there's none over it.
+    fn over(&self) -> Option<((isize, i32, i32), RECT)> {
         // Cursor, monitor and window positions all in physical pixels, as captured.
         // SAFETY: changes this thread's awareness only, and it is restored below.
         let previous =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        self.draw_physical(frame, width, height);
+        let over = self.over_physical();
         if !previous.is_invalid() {
             // SAFETY: as above.
             unsafe { SetThreadDpiAwarenessContext(previous) };
         }
+        over
     }
 
-    fn draw_physical(&mut self, frame: &mut [u8], width: u32, height: u32) {
+    fn over_physical(&self) -> Option<((isize, i32, i32), RECT)> {
         let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
         // SAFETY: `info` is a correctly sized CURSORINFO.
         if unsafe { GetCursorInfo(&mut info) }.is_err()
             || info.flags.0 & CURSOR_SHOWING.0 == 0
             || info.hCursor.is_invalid()
         {
-            return;
+            return None;
         }
         let point = info.ptScreenPos;
-        let Some(bounds) = self.bounds(point) else {
-            return;
+        let bounds = self.bounds(point)?;
+        ((bounds.left..bounds.right).contains(&point.x) && (bounds.top..bounds.bottom).contains(&point.y))
+            .then_some(((info.hCursor.0 as isize, point.x, point.y), bounds))
+    }
+
+    /// The pointer's picture, as [`Pointer::place`] last found it.
+    pub(super) fn image(&self) -> Option<Image<'_>> {
+        self.shape.as_ref().map(|shape| Image {
+            cursor: shape.cursor.0 as usize,
+            size: (shape.width as u32, shape.height as u32),
+            pixels: &shape.pixels,
+            invert: &shape.invert,
+        })
+    }
+
+    /// A pointer that always shows `image` at `at`.
+    #[cfg(test)]
+    pub(super) fn fixed(at: (i64, i64), image: &Image<'_>) -> Self {
+        let shape = Shape {
+            cursor: HCURSOR(image.cursor as *mut _),
+            hotspot: (0, 0),
+            width: image.size.0 as usize,
+            height: image.size.1 as usize,
+            pixels: image.pixels.to_vec(),
+            invert: image.invert.to_vec(),
         };
-        let (bounds_width, bounds_height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-        if bounds_width <= 0
-            || bounds_height <= 0
-            || !(bounds.left..bounds.right).contains(&point.x)
-            || !(bounds.top..bounds.bottom).contains(&point.y)
-        {
-            return;
-        }
-        if self.shape.as_ref().is_none_or(|shape| shape.cursor != info.hCursor) {
-            self.shape = Shape::read(info.hCursor);
-        }
-        let Some(shape) = &self.shape else {
-            return;
-        };
-        // The frame can briefly lag a resize; place the pointer proportionally.
-        let x = i64::from(point.x - bounds.left) * i64::from(width) / i64::from(bounds_width);
-        let y = i64::from(point.y - bounds.top) * i64::from(height) / i64::from(bounds_height);
-        shape.blend(
-            frame,
-            (width as usize, height as usize),
-            (x - i64::from(shape.hotspot.0), y - i64::from(shape.hotspot.1)),
-        );
+        Self { target: Target::Window(HWND::default()), shape: Some(shape), drawn: None, fixed: Some(at) }
     }
 
     /// The target's screen rectangle, or `None` when the pointer is not over it.

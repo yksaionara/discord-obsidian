@@ -4893,5 +4893,12 @@
   "You received a timeout in {guildName}.": "Ai fost pus/ă pe pauză pe {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Imaginea de fundal a desktopului, estompată și colorată: ferestrele din spatele Discord Obsidian nu se văd. Windows o face uniformă cât timp folosești altă fereastră.",
   "Your theme decides this itself.": "Tema ta decide singură acest lucru.",
-  "{n}s": "{n} s"
+  "{n}s": "{n} s",
+  "Devices": "Dispozitive",
+  "Select": "Selectează",
+  "Stream": "Transmite",
+  "Screen {n}": "Ecran {n}",
+  "Audio Device": "Dispozitiv audio",
+  "Hide stream preview": "Ascunde previzualizarea transmisiunii",
+  "Notify my friends in the server": "Anunță-mi prietenii de pe server"
 }

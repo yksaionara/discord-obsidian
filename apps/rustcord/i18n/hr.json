@@ -4901,5 +4901,12 @@
   "You received a timeout in {guildName}.": "Pogodio te je timeout na serveru {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Pozadina tvoje radne površine, zamućena i obojena: prozori iza Discord Obsidiana ne vide se. Windows je čini jednobojnom dok koristiš drugi prozor.",
   "Your theme decides this itself.": "Tvoja tema sama odlučuje o tome.",
-  "{n}s": "{n} s"
+  "{n}s": "{n} s",
+  "Devices": "Uređaji",
+  "Select": "Odaberi",
+  "Stream": "Streamaj",
+  "Screen {n}": "Zaslon {n}",
+  "Audio Device": "Audiouređaj",
+  "Hide stream preview": "Sakrij pretpregled streama",
+  "Notify my friends in the server": "Obavijesti moje prijatelje na poslužitelju"
 }

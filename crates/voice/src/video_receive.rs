@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: H.264 only. Decoding uses Media Foundation (DXVA hardware, else its
-// software decoder) on Windows with OpenH264 as the fallback, straight to bounded RGBA
+// RustCord changes: decoding uses Media Foundation (DXVA hardware, else its software
+// decoder) on Windows with OpenH264 as H.264's fallback, straight to bounded RGBA
 // pictures published for the UI (no I420 sink, no diagnostics); a decoder is replaced only
 // when it fails, never because of queueing; a backlog is decoded without being shown;
 // keyframe requests are at least a second apart per source; statistics for the app.
@@ -54,6 +54,7 @@ const MAX_LIVE_PIXELS: usize = 3840 * 2160;
 #[path = "video_reorder.rs"]
 mod reorder;
 
+use crate::video_codec::Codec;
 #[cfg(test)]
 use crate::video_codec::is_keyframe;
 
@@ -124,9 +125,11 @@ pub(crate) struct DecoderCounters {
     pub decode_us: AtomicU64,
 }
 
-/// A cleartext Annex-B access unit handed to the decoder thread.
+/// A cleartext picture handed to the decoder thread: an Annex-B access unit, or for AV1 a
+/// temporal unit whose OBUs all have their size.
 pub(crate) struct Encoded {
     pub user: u64,
+    pub codec: Codec,
     pub data: Vec<u8>,
     pub keyframe: bool,
     /// Quarter turns clockwise to show the picture upright.
@@ -152,9 +155,12 @@ pub(crate) fn has_parameter_sets(frame: &[u8]) -> bool {
     crate::video_codec::has_parameter_sets(frame)
 }
 
-/// Reassembles RTP payloads of one SSRC into Annex-B access units (single NAL, STAP-A, FU-A).
+/// Reassembles RTP payloads of one SSRC into encrypted pictures: Annex-B access units for
+/// H.264 (single NAL, STAP-A, FU-A) and H.265 (single NAL, AP, FU), OBUs for AV1.
 #[derive(Default)]
 pub(crate) struct Assembler {
+    codec: Codec,
+    obus: crate::video_av1::Fragments,
     timestamp: u32,
     next_sequence: Option<u16>,
     frame: Vec<u8>,
@@ -165,6 +171,10 @@ pub(crate) struct Assembler {
     lost: bool,
 }
 impl Assembler {
+    /// Start over after a loss, in `codec`.
+    fn after_loss(codec: Codec) -> Self {
+        Self { codec, lost: true, ..Self::default() }
+    }
     fn push(
         &mut self,
         sequence: u16,
@@ -172,7 +182,7 @@ impl Assembler {
         marker: bool,
         payload: &[u8],
     ) -> Option<Vec<u8>> {
-        // Empty RTP payloads are padding/keepalives, not H.264 access units. They
+        // Empty RTP payloads are padding/keepalives, not pictures. They
         // consume a sequence number but have no picture timestamp or marker semantics.
         if payload.is_empty() {
             if self
@@ -202,7 +212,13 @@ impl Assembler {
             self.broken = true;
         }
         self.next_sequence = Some(sequence.wrapping_add(1));
-        if !self.broken && self.append(payload).is_err() {
+        let appended = match self.codec {
+            _ if self.broken => Ok(()),
+            Codec::H264 => self.append(payload),
+            Codec::H265 => self.append_h265(payload),
+            Codec::Av1 => self.obus.append(payload, marker, &mut self.frame),
+        };
+        if appended.is_err() {
             self.broken = true;
         }
         self.lost |= self.broken;
@@ -223,6 +239,49 @@ impl Assembler {
         }
         self.fragmenting = false;
         self.broken = false;
+        self.obus.clear();
+    }
+    /// RFC 7798: the two-byte NAL header, then a NAL, an aggregation packet (48) or a
+    /// fragmentation unit (49). WebRTC never sends the optional decoding order numbers.
+    fn append_h265(&mut self, payload: &[u8]) -> Result<(), ()> {
+        let (&[first, second], body) = payload.split_first_chunk().ok_or(())?;
+        let kind = first >> 1 & 63;
+        if self.fragmenting && kind != 49 {
+            return Err(());
+        }
+        match kind {
+            0..=47 if !body.is_empty() => self.extend(&[&START_CODE, payload]),
+            48 => self.aggregate(body),
+            49 => {
+                let (&header, body) = body.split_first().ok_or(())?;
+                let start = header & 0x80 != 0;
+                if start == self.fragmenting || body.is_empty() {
+                    return Err(());
+                }
+                if start {
+                    self.extend(&[&START_CODE, &[first & 0x81 | (header & 63) << 1, second], body])?;
+                } else {
+                    self.extend(&[body])?;
+                }
+                self.fragmenting = header & 0x40 == 0;
+                Ok(())
+            }
+            _ => Err(()),
+        }
+    }
+    /// The NALs of an aggregation packet, each after its 16-bit size.
+    fn aggregate(&mut self, mut nals: &[u8]) -> Result<(), ()> {
+        while !nals.is_empty() {
+            let (size, rest) = nals.split_first_chunk().ok_or(())?;
+            let size = usize::from(u16::from_be_bytes(*size));
+            if size == 0 || size > rest.len() {
+                return Err(());
+            }
+            let (nal, rest) = rest.split_at(size);
+            self.extend(&[&START_CODE, nal])?;
+            nals = rest;
+        }
+        Ok(())
     }
     fn extend(&mut self, parts: &[&[u8]]) -> Result<(), ()> {
         let total: usize = parts.iter().map(|part| part.len()).sum();
@@ -254,20 +313,7 @@ impl Assembler {
                 if self.fragmenting {
                     return Err(());
                 }
-                let mut at = 1;
-                while at < payload.len() {
-                    if at + 2 > payload.len() {
-                        return Err(());
-                    }
-                    let size = usize::from(u16::from_be_bytes([payload[at], payload[at + 1]]));
-                    at += 2;
-                    if size == 0 || at + size > payload.len() {
-                        return Err(());
-                    }
-                    self.extend(&[&START_CODE, &payload[at..at + size]])?;
-                    at += size;
-                }
-                Ok(())
+                self.aggregate(&payload[1..])
             }
             28 => {
                 if payload.len() < 2 {
@@ -334,6 +380,7 @@ pub(crate) struct ReceiveStats {
 /// One complete encrypted access unit, retaining its source's 90 kHz RTP clock.
 pub(crate) struct Received {
     pub user: u64,
+    pub codec: Codec,
     pub source: u32,
     pub timestamp: u32,
     pub rotation: u8,
@@ -535,6 +582,23 @@ impl Receivers {
             source.rotation = Some((sequence, rotation));
         }
     }
+    /// The codec of the packet about to be queued. A sender changes codec at a keyframe, with
+    /// its sequence numbers going on: what was left of the old one is dropped. False: a late
+    /// packet of the old codec, of no use any more.
+    pub fn in_codec(&mut self, ssrc: u32, sequence: u16, codec: Codec) -> bool {
+        let Some((_, user, source)) = self.sources.iter_mut().find(|(s, _, _)| *s == ssrc) else { return true };
+        if source.assembler.codec == codec {
+            return true;
+        }
+        if source.activity.is_some_and(|(last, _)| last.wrapping_sub(sequence) < 32768) {
+            return false;
+        }
+        let user = *user;
+        source.window = reorder::Window::default();
+        source.assembler = Assembler { codec, ..Assembler::default() };
+        self.require_keyframe(user);
+        true
+    }
     /// Queue RTP and return the first ready access unit. Call `pop` afterwards: filling
     /// one hole can release several pictures, including later RTP timestamps.
     #[cfg(test)]
@@ -581,10 +645,7 @@ impl Receivers {
             .window
             .push(sequence, timestamp, marker, payload, now)
         {
-            source.assembler = Assembler {
-                lost: true,
-                ..Assembler::default()
-            };
+            source.assembler = Assembler::after_loss(source.assembler.codec);
         }
         self.pop_timed_at(now)
     }
@@ -609,10 +670,7 @@ impl Receivers {
             loop {
                 let (packet, expired) = source.window.pop(now);
                 if expired {
-                    source.assembler = Assembler {
-                        lost: true,
-                        ..Assembler::default()
-                    };
+                    source.assembler = Assembler::after_loss(source.assembler.codec);
                 }
                 let Some(packet) = packet else {
                     break;
@@ -629,6 +687,7 @@ impl Receivers {
             }
             let lost = std::mem::take(&mut source.assembler.lost);
             let timestamp = source.assembler.timestamp;
+            let codec = source.assembler.codec;
             let rotation = source.rotation.map_or(0, |(_, rotation)| rotation);
             self.stats.repaired += std::mem::take(&mut source.window.repaired);
             self.stats.lost_packets += std::mem::take(&mut source.window.expired_packets);
@@ -641,6 +700,7 @@ impl Receivers {
             if let Some(frame) = frame {
                 return Some(Received {
                     user,
+                    codec,
                     source: ssrc,
                     timestamp,
                     rotation,
@@ -900,11 +960,11 @@ impl Tier {
             Self::MediaFoundation
         }
     }
-    fn next(self) -> Option<Self> {
+    fn next(self, codec: Codec) -> Option<Self> {
         match self {
             Self::Hardware => Some(Self::MediaFoundation),
-            Self::MediaFoundation => Some(Self::OpenH264),
-            Self::OpenH264 => None,
+            Self::MediaFoundation if codec == Codec::H264 => Some(Self::OpenH264),
+            Self::MediaFoundation | Self::OpenH264 => None,
         }
     }
 }
@@ -916,15 +976,16 @@ enum Backend {
     OpenH264(openh264::decoder::Decoder),
 }
 impl Backend {
-    fn new(tier: Tier) -> Result<Self, &'static str> {
+    fn new(tier: Tier, codec: Codec) -> Result<Self, &'static str> {
         match tier {
             #[cfg(target_os = "windows")]
             Tier::Hardware | Tier::MediaFoundation => {
-                crate::video_decode_windows::Decoder::new(tier == Tier::Hardware)
+                crate::video_decode_windows::Decoder::new(codec, tier == Tier::Hardware)
                     .map(Self::MediaFoundation)
             }
             #[cfg(not(target_os = "windows"))]
             Tier::Hardware | Tier::MediaFoundation => Err("Media Foundation is Windows-only"),
+            Tier::OpenH264 if codec != Codec::H264 => Err("OpenH264 only decodes H.264"),
             Tier::OpenH264 => openh264::decoder::Decoder::new()
                 .map(Self::OpenH264)
                 .map_err(|_| "OpenH264 decoder is unavailable"),
@@ -988,10 +1049,20 @@ const SILENT_LIMIT: u32 = 10;
 
 struct Decoding {
     backend: Backend,
+    codec: Codec,
     tier: Tier,
     /// Whether this decoder has produced a picture, i.e. it can handle the stream.
     decoded: bool,
     silent: u32,
+}
+
+/// The kind of decoder to try after `tier`; `Err` when none is left. A codec no decoder here
+/// takes isn't offered for the streams watched from now on.
+fn next_tier(tier: Tier, codec: Codec) -> Result<Tier, ()> {
+    tier.next(codec).ok_or_else(|| {
+        #[cfg(target_os = "windows")]
+        crate::video_decode_windows::failed(codec);
+    })
 }
 
 /// Decode `frame` with its sender's decoder, creating one if needed. A keyframe a decoder
@@ -1021,6 +1092,11 @@ fn decode_frame(
             decoders.remove(&user);
         }
     }
+    // The stream changed codec: a new decoder, from its best kind.
+    if decoders.get(&user).is_some_and(|decoding| decoding.codec != frame.codec) {
+        decoders.remove(&user);
+        tiers.remove(&user);
+    }
     let mut retried = false;
     for _ in 0..6 {
         let tier = tiers.get(&user).map_or_else(Tier::first, |(tier, _)| *tier);
@@ -1028,12 +1104,13 @@ fn decode_frame(
             if decoders.len() >= MAX_DECODERS {
                 return Ok(None);
             }
-            match Backend::new(tier) {
+            match Backend::new(tier, frame.codec) {
                 Ok(backend) => {
                     decoders.insert(
                         user,
                         Decoding {
                             backend,
+                            codec: frame.codec,
                             tier,
                             decoded: false,
                             silent: 0,
@@ -1041,7 +1118,7 @@ fn decode_frame(
                     );
                 }
                 Err(_) => {
-                    tiers.insert(user, (tier.next().ok_or(())?, now));
+                    tiers.insert(user, (next_tier(tier, frame.codec)?, now));
                     continue;
                 }
             }
@@ -1072,7 +1149,7 @@ fn decode_frame(
         }
         if !worked {
             // This kind of decoder cannot handle the stream (or the GPU went away).
-            tiers.insert(user, (tier.next().ok_or(())?, now));
+            tiers.insert(user, (next_tier(tier, frame.codec)?, now));
         }
         if !frame.keyframe {
             return Err(());
@@ -1181,7 +1258,10 @@ fn decode_loop(
         let decoded = decode_frame(&frame, &mut decoders, &mut tiers, counters, &mut deliver);
         record_decode_time(counters, started.elapsed());
         match decoded {
-            Ok(Some(engine)) => stats.set_engine(engine),
+            Ok(Some(engine)) => {
+                stats.set_engine(engine);
+                stats.set_codec(frame.codec);
+            }
             Ok(None) => {}
             Err(()) => {
                 // Corrupt data or no decoder that can handle it: wait for a keyframe.
@@ -1598,6 +1678,7 @@ mod tests {
                     &queue,
                     Encoded {
                         user: 1,
+                    codec: Codec::H264,
                         data: data.clone(),
                         keyframe: true,
                         rotation: 0,
@@ -1623,6 +1704,7 @@ mod tests {
                 &queue,
                 Encoded {
                     user: 2,
+                    codec: Codec::H264,
                     data: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
                     keyframe: true,
                     rotation: 0,
@@ -1673,7 +1755,7 @@ mod tests {
         let (queue, _lost) = spawn_decoder(sink.clone()).unwrap();
         let data = keyframe(64, 48);
         for (rotation, size) in [(1, (48, 64)), (2, (64, 48)), (3, (48, 64)), (0, (64, 48))] {
-            assert!(offer(&queue, Encoded { user: 1, data: data.clone(), keyframe: true, rotation }).unwrap());
+            assert!(offer(&queue, Encoded { user: 1, codec: Codec::H264, data: data.clone(), keyframe: true, rotation }).unwrap());
             sync(&queue);
             let frame = sink.latest().unwrap();
             assert_eq!((frame.width, frame.height), size, "{rotation} quarter turns");
@@ -1727,6 +1809,7 @@ mod tests {
                 .send(Decode::Frame(
                     Encoded {
                         user: 3,
+                    codec: Codec::H264,
                         data: data.clone(),
                         keyframe: is_keyframe(data),
                         rotation: 0,

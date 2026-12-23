@@ -22,6 +22,7 @@ mod voice_call;
 mod voice_message;
 mod camera;
 mod golive;
+mod share_picker;
 mod audio;
 mod autostart;
 mod backdrop;

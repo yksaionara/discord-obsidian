@@ -4932,5 +4932,12 @@
   "You received a timeout in {guildName}.": "Ти получи таймаут в(ъв) {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Тапетът на работния плот, размазан и оцветен: прозорците зад Discord Obsidian не се виждат. Windows го прави плътен, докато използвате друг прозорец.",
   "Your theme decides this itself.": "Темата ти сама определя това.",
-  "{n}s": "{n}сек"
+  "{n}s": "{n}сек",
+  "Devices": "Устройства",
+  "Select": "Избери",
+  "Stream": "Стрийм",
+  "Screen {n}": "Екран {n}",
+  "Audio Device": "Аудио устройство",
+  "Hide stream preview": "Скриване на визуализацията на стрийма",
+  "Notify my friends in the server": "Извести приятелите ми в сървъра"
 }

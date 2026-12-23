@@ -4936,5 +4936,12 @@
   "You received a timeout in {guildName}.": "Вас отправили подумать о своём поведении на сервере {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Обои рабочего стола, размытые и тонированные: окна за Discord Obsidian не видны. Windows делает его сплошным, пока вы пользуетесь другим окном.",
   "Your theme decides this itself.": "Это определяет сама ваша тема.",
-  "{n}s": "{n} сек."
+  "{n}s": "{n} сек.",
+  "Devices": "Устройства",
+  "Select": "Выбрать",
+  "Stream": "Стримить",
+  "Screen {n}": "Экран {n}",
+  "Audio Device": "Аудиоустройство",
+  "Hide stream preview": "Скрыть предпросмотр стрима",
+  "Notify my friends in the server": "Уведомить моих друзей на сервере"
 }

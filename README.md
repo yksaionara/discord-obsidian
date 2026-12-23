@@ -59,20 +59,23 @@ Discord's voice by its first packet. A `drover-packet.bin` beside `Discord Obsid
 out first, for networks those two don't fool; `OBSIDIAN_NO_VOICE_PREAMBLE` set to anything turns
 it all off.
 
-**360 fps screen sharing:** Go Live offers 15, 30 and 60 fps, as Discord does, then 120, 144, 240
-and 360, and every resolution, with or without Nitro. A shared screen is captured with DXGI
-Desktop Duplication, as Discord's client and the earlier Discord Obsidian capture one: it keeps
-seeing a game in full screen, and gives every frame the screen shows, so it runs at up to the
-screen's refresh rate (and as fast as the PC encodes it). While a game in full screen keeps
-Windows from handing the screen over, or the screen shows nothing new with a game in front
-(one that bypasses the desktop), the game's window is captured with Windows Graphics Capture
-instead, until the game leaves the front or the screen shows pictures steadily again. A shared window
-that fills its screen in front, as a game being played does, is duplicated the same way, at
-every frame the screen shows; otherwise it's captured with Windows Graphics Capture on the
-graphics adapter drawing it, as the earlier Discord Obsidian did, so windows in front don't
-show. A game shared while minimized is sent at its screen's size and appears once it's back
-in front. Both ask Direct3D for the highest GPU priority, so a game using the whole GPU doesn't
-hold the share's copies back.
+**360 fps screen sharing:** the share window is laid out as Discord's (Applications, Entire Screen,
+Devices, and the gear's menu). It offers 15, 30 and 60 fps, as Discord does, then 120, 144, 240
+and 360, and every resolution, with or without Nitro. Shares are captured the ways Discord's
+client captures them, in its order: Windows Graphics Capture, then DXGI Desktop Duplication
+(whole screens only), then GDI (at most 30 fps). A way Windows refuses gives way to the next
+(`crates/voice/src/screen/ways.rs`). Windows Graphics Capture of a screen can go quiet when a
+game in full screen takes the display over; Desktop Duplication then takes its place until that
+game leaves the front, except while VALORANT is open, whose window seems to hide itself from
+every capture some minutes after Desktop Duplication starts beside it. A shared window that
+fills its screen in front, as a game being played does, is captured as that screen; otherwise
+it's captured as a window, so windows in front don't show. A game that hides its window from
+capture can't be shown: sharing it stops with the reason. A game shared while minimized is sent
+at its screen's size and appears once it's back in front.
+The pictures stay on the graphics card on their way to NVIDIA's encoder: a shader scales and
+converts each one there, and only your own preview, or an encoder that can't take them, copies
+one to memory. The capture asks Direct3D for the highest GPU priority, so a game using the
+whole GPU doesn't hold it back.
 A stream's bitrate is estimated the way Discord's client estimates it (libwebrtc's GoogCC,
 with the settings its own log shows; `crates/voice/src/bwe.rs`). Every video packet carries
 Discord's header extensions (send time, a transport-wide sequence number, and that it's a
@@ -87,13 +90,9 @@ the picture is calm, so the server keeps reporting) and Discord's own ceiling (9
 takes for the share (its REMB). A server that sends no arrival reports leaves loss
 alone in charge, climbing 1.5x a second until the first loss. A camera in a call is
 estimated the same way, from 150 kbit/s and without padding to a minimum.
-Each picture gets at least 0.05 bits a pixel: a frame rate the ceiling can't feed that well
-(240 fps of 1080p at 9 Mbit/s leaves 0.02, a smeared, blocky picture) runs at the highest one
-it can instead, never below 60 (Discord's own 1440p and 4K run at 60 on the same ceiling), so
-360 fps is for 480p, 144 for 720p and 1080p sends 60; the log says so when a share starts.
-While loss or a calm picture holds the bitrate lower, fewer of the captured pictures are
-encoded, once the bitrate has asked for it for five seconds, and the rate goes back up five
-seconds after the bitrate carries it with a quarter to spare. Lost packets are resent; a
+The frame rate picked is the one sent, at every resolution: the bitrate is shared among that
+many pictures, so 240 fps of 1080p is softer in motion than 60 at the same 9 Mbit/s, and a
+smaller resolution makes it sharper. Lost packets are resent; a
 viewer's request for a keyframe, or a packet lost since the last keyframe that can't be resent,
 gets at most one keyframe a second.
 On an NVIDIA graphics card the stream is encoded the way Discord's client encodes it: NVIDIA's
@@ -103,9 +102,12 @@ renewed with each bitrate change, so a busy picture takes the bits it needs and 
 sharp. On an RTX 40 or later the share also offers AV1, first, as Discord's client does, and
 Discord's server picks it while everyone watching can decode it (switching to H.264 when
 someone who can't joins, and back): AV1 at preset P6 with high-quality tuning and two passes,
-Discord's own setup, up to 60 fps, and P4 with low-latency tuning above. Watching a share is
-H.264 only, so Discord Obsidian viewers keep a share in H.264. The pictures behind such a picture wait in a send queue of half a second instead of
-being skipped. Other graphics cards, or an NVIDIA driver older than 522, use the GPU encoder
+Discord's own setup, up to 60 fps, and P4 with low-latency tuning above. The pictures
+behind a big one wait in a send queue of half a second instead of being skipped.
+Watching takes AV1, H.265 and H.264, in Discord's order; AV1 and H.265 only where the graphics
+card decodes them and Windows has its video extension for them (H.264 always). A stream that's
+connected but shows no picture is asked for again after 8 s, up to three times.
+When sharing, other graphics cards, or an NVIDIA driver older than 522, use the GPU encoder
 through Media Foundation, whose rate-control buffer holds four frames: it overshoots a larger
 one. Either way packets leave at no more than one and a half times the target. The GPU encoder
 spends its bitrate per picture, so when the screen or game delivers fewer pictures than the

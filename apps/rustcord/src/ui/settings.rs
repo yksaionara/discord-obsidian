@@ -731,7 +731,7 @@ impl RustCord {
 
     /// Change one of your Discord settings that only exists in Discord's newer
     /// settings store (`path`: its field numbers; see `settings_proto`).
-    pub(super) fn set_proto(&mut self, path: &[u64], leaf: Leaf) {
+    pub(crate) fn set_proto(&mut self, path: &[u64], leaf: Leaf) {
         match self.account_proto.set(path, leaf) {
             Ok(patch) => {
                 self.apply_proto_settings();

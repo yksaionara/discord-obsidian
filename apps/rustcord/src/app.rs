@@ -808,7 +808,7 @@ pub struct RustCord {
     /// Your camera (see camera.rs).
     pub camera: crate::camera::CameraState,
     pub watching: Vec<crate::golive::Watching>,
-    pub share_picker: Option<crate::golive::SharePicker>,
+    pub share_picker: Option<crate::share_picker::SharePicker>,
     pub golive_ui: crate::golive::GoLiveUi,
     /// Your full profile's server tag dropdown: where it opens.
     pub tag_picker: Option<Pos2>,
@@ -2335,6 +2335,12 @@ impl RustCord {
                         self.api(&format!("reaction-remove:{path}"), reqwest::Method::DELETE, path, None);
                     }
                     Err(e) => self.toast(e, true),
+                }
+            }
+            Event::Api { tag, result } if tag == crate::golive::STILL_TAG => {
+                self.api_pending.remove(&tag);
+                if let Err(e) = result {
+                    log::warn!("go live: couldn't send the stream's preview: {e}");
                 }
             }
             // Discord answers a scan over the gateway (MESSAGE_UPDATE).

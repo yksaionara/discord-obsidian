@@ -203,6 +203,7 @@ mod tests {
         Timed {
             frame: Encoded {
                 user: 7,
+                codec: crate::video_codec::Codec::H264,
                 data: vec![1],
                 keyframe: true,
                 rotation: 0,

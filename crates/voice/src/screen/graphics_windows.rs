@@ -1,19 +1,23 @@
-//! One window through Windows Graphics Capture, as the earlier Discord Obsidian captured
-//! one: what the window draws, games in full screen included, even with other windows over
-//! it and nothing of those windows.
+//! A screen or one window through Windows Graphics Capture, the way every share tries first:
+//! what the screen shows, or what the window draws, even with other windows over it and
+//! nothing of those windows.
 //!
-//! Its Direct3D device is made on the graphics adapter driving the window's screen. A device
-//! on the system's first adapter (what `windows-capture` makes) isn't the GPU drawing the game
-//! on a PC with a second adapter or a virtual display driver (as game streaming hosts
-//! install), and there games came out black or stuck on one picture.
+//! Its Direct3D device is made on the graphics adapter driving the source's screen (gpu_windows.rs).
+//! A device on the system's first adapter isn't the GPU drawing the game on a PC with a second
+//! adapter or a virtual display driver (as game streaming hosts install), and there games came
+//! out black or stuck on one picture.
 //!
-//! Each picture is copied on the GPU into one reused staging texture as it comes, and the
-//! latest goes out when a frame is due. A window that changes size gets a frame pool at its
-//! new size; one that's minimized (a game in full screen while another app has the focus)
-//! gives no pictures, and the last one stays until it's back.
+//! Each picture is copied on the GPU into one reused texture as it comes, and the latest goes
+//! out when a frame is due, converted on the GPU too; where that can't be, it's read back. A
+//! source that changes size gets a frame pool at its new size; a window that's minimized (a
+//! game in full screen while another app has the focus) gives no pictures, and the last one
+//! stays until it's back.
 #![allow(unsafe_code)]
 
-use super::Flags;
+use super::{
+    Flags,
+    gpu::{Device, Held},
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -32,20 +36,19 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{HMODULE, HWND},
+        Foundation::HWND,
         Graphics::{
-            Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::{
-                D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-                D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-                D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
-                ID3D11Texture2D,
+                D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+                D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D,
             },
             Dxgi::{
                 Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
                 CreateDXGIFactory1, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1,
             },
-            Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+            Gdi::{
+                GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+            },
         },
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -55,18 +58,19 @@ use windows::{
     core::Interface,
 };
 
-/// The highest GPU priority Direct3D lets a process ask for.
-pub(super) const GPU_PRIORITY: i32 = 7;
 /// Frames the pool keeps: one being read while the next is drawn.
 const BUFFERS: i32 = 2;
-/// How long [`Window::next`] waits for a picture, so that a stop is noticed soon.
+/// How long [`Graphics::next`] waits for a picture, so that a stop is noticed soon.
 const WAIT: Duration = Duration::from_millis(100);
 /// The pause between checks for a new picture.
 const POLL: Duration = Duration::from_millis(1);
 /// The pause before capturing again after the capture stopped with its device.
 const REOPEN_DELAY: Duration = Duration::from_millis(250);
+/// How many times in a row it may be refused then, before another way of capturing is left to
+/// take over.
+const REOPEN_TRIES: u32 = 8;
 
-/// Why the window's pictures stopped.
+/// Why the source's pictures stopped.
 pub(super) enum Error {
     /// The capture stopped with its device (the screen turned off, the graphics driver
     /// reset): opened again, the last picture staying meanwhile.
@@ -75,62 +79,83 @@ pub(super) enum Error {
     Failed(&'static str),
 }
 
-/// A window being captured.
-pub(super) struct Window {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
+/// What's captured: a window (an `HWND`) or a whole screen (an `HMONITOR`), as a number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Source {
+    Window(usize),
+    Screen(usize),
+}
+
+impl Source {
+    pub(super) fn exists(self) -> bool {
+        match self {
+            Self::Window(hwnd) => super::window_exists(hwnd),
+            Self::Screen(monitor) => {
+                let mut info =
+                    MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                // SAFETY: writes into the sized local; a screen that's gone fails the call.
+                unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut info) }.as_bool()
+            }
+        }
+    }
+
+    /// The screen it is, or is on (for a minimized window, where it was).
+    fn monitor(self) -> HMONITOR {
+        match self {
+            // SAFETY: a window that's gone gives the nearest screen, or none.
+            Self::Window(hwnd) => unsafe {
+                MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST)
+            },
+            Self::Screen(monitor) => HMONITOR(monitor as *mut _),
+        }
+    }
+}
+
+/// A screen or window being captured.
+pub(super) struct Graphics {
+    device: Arc<Device>,
     winrt_device: IDirect3DDevice,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     /// The size the pool's frames are made at.
     size: SizeInt32,
-    /// A copy of the latest picture the processor can read, and its size.
+    /// The latest picture on the graphics card, on its way to the encoder.
+    held: Option<Held>,
+    /// Without that, a copy of it the processor can read, and its size.
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     /// The staging copy holds a picture not handed on yet.
     dirty: bool,
+    /// Pictures Windows gave and pictures handed on since `counted`, for a log line every ten
+    /// seconds.
+    given: u32,
+    handed: u32,
+    counted: Instant,
 }
 
-impl Window {
-    /// Starts capturing the window `hwnd`. Windows draws no pointer into its pictures where
-    /// it can be asked not to (the share draws its own).
-    pub(super) fn open(hwnd: usize) -> Result<Self, &'static str> {
-        let window = HWND(hwnd as *mut core::ffi::c_void);
+impl Graphics {
+    /// Starts capturing `source`. Windows draws no pointer into its pictures where it can be
+    /// asked not to (the share draws its own).
+    pub(super) fn open(source: Source) -> Result<Self, &'static str> {
         // SAFETY: Direct3D and WinRT calls on interfaces this function holds; every out
-        // pointer is a local of the type the call writes, and a window that's gone fails
-        // CreateForWindow.
+        // pointer is a local of the type the call writes, and a source that's gone fails
+        // the call that makes its item.
         unsafe {
-            let adapter = adapter_of(window).ok_or("no graphics adapter drives the window's screen")?;
-            let mut device = None;
-            let mut context = None;
-            D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
-            .map_err(|_| "no Direct3D 11 device")?;
-            let (Some(device), Some(context)) = (device, context) else {
-                return Err("no Direct3D 11 device");
-            };
-            let dxgi: IDXGIDevice = device.cast().map_err(|_| "no DXGI device")?;
-            // A game keeps the GPU busy; its copies of the window's pictures go first, as OBS
-            // asks for its own.
-            let _ = dxgi.SetGPUThreadPriority(GPU_PRIORITY);
+            let adapter = adapter_of(source.monitor())
+                .ok_or("no graphics adapter drives the source's screen")?;
+            let device = Device::on(&adapter)?;
+            let dxgi: IDXGIDevice = device.device.cast().map_err(|_| "no DXGI device")?;
             let winrt_device: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)
                 .and_then(|inspectable| inspectable.cast())
                 .map_err(|_| "no WinRT Direct3D device")?;
             let interop =
                 windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
                     .map_err(|_| "Windows Graphics Capture is unavailable on this Windows build")?;
-            let item: GraphicsCaptureItem = interop.CreateForWindow(window).map_err(|error| {
-                super::capture_refusal(error.code().0 as u32)
-            })?;
-            let size = item.Size().map_err(|_| "the window's size is unavailable")?;
+            let item: GraphicsCaptureItem = match source {
+                Source::Window(hwnd) => interop.CreateForWindow(HWND(hwnd as *mut _)),
+                Source::Screen(monitor) => interop.CreateForMonitor(HMONITOR(monitor as *mut _)),
+            }
+            .map_err(|error| super::capture_refusal(error.code().0 as u32))?;
+            let size = item.Size().map_err(|_| "the source's size is unavailable")?;
             let size = SizeInt32 {
                 Width: size.Width.max(2),
                 Height: size.Height.max(2),
@@ -141,10 +166,10 @@ impl Window {
                 BUFFERS,
                 size,
             )
-            .map_err(|_| "the window's frames could not be set up")?;
+            .map_err(|_| "the source's frames could not be set up")?;
             let session = pool
                 .CreateCaptureSession(&item)
-                .map_err(|_| "the window could not be captured")?;
+                .map_err(|_| "the source could not be captured")?;
             // Each is newer than window capture itself: Windows 11 draws no yellow border
             // without being asked, and 24H2 lets frames come faster than 60 a second. Older
             // Windows keeps its defaults.
@@ -156,18 +181,21 @@ impl Window {
                 .map_err(|error| super::capture_refusal(error.code().0 as u32))?;
             Ok(Self {
                 device,
-                context,
                 winrt_device,
                 pool,
                 session,
                 size,
+                held: None,
                 staging: None,
                 dirty: false,
+                given: 0,
+                handed: 0,
+                counted: Instant::now(),
             })
         }
     }
 
-    /// Waits up to `wait` for the window to draw, copying the newest picture, and hands the
+    /// Waits up to `wait` for the source to draw, copying the newest picture, and hands the
     /// latest one on when a frame is due: `true` once one went out.
     pub(super) fn next(&mut self, flags: &mut Flags, wait: Duration) -> Result<bool, Error> {
         let deadline = Instant::now() + wait;
@@ -179,21 +207,30 @@ impl Window {
                 }
             }
             if let Some(frame) = newest {
-                let taken = self.take(&frame);
+                let taken = self.take(&frame, flags);
                 let _ = frame.Close();
                 if taken? {
                     self.dirty = true;
+                    self.given += 1;
+                    flags.arrived.fetch_add(1, Ordering::Relaxed);
                 }
+            }
+            // Windows gives no picture for a pointer moving over a still source: the last one
+            // goes out again with the pointer where it is now.
+            if !self.dirty && (self.held.is_some() || self.staging.is_some()) {
+                self.dirty = flags.pointer_moved();
             }
             if self.dirty && flags.due() {
                 self.dirty = false;
+                self.handed += 1;
+                self.count();
                 return self.deliver(flags).map(|()| true);
             }
             if Instant::now() >= deadline {
                 // Frames stop coming, without an error, once the device is gone with the
                 // screen.
                 // SAFETY: a plain call on the device this capture holds.
-                if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+                if unsafe { self.device.device.GetDeviceRemovedReason() }.is_err() {
                     return Err(Error::Lost);
                 }
                 return Ok(false);
@@ -202,9 +239,23 @@ impl Window {
         }
     }
 
-    /// Copies `frame`'s picture into the staging texture: whether it had one. A window that
+    fn count(&mut self) {
+        let seconds = self.counted.elapsed().as_secs_f64();
+        if seconds < 10.0 {
+            return;
+        }
+        log::info!(
+            "Go Live: Windows Graphics Capture gave {:.0} pictures a second, {:.0} went on, {}",
+            f64::from(self.given) / seconds,
+            f64::from(self.handed) / seconds,
+            if self.held.is_some() { "kept on the graphics card" } else { "read back" },
+        );
+        (self.given, self.handed, self.counted) = (0, 0, Instant::now());
+    }
+
+    /// Copies `frame`'s picture into this capture's texture: whether it had one. A source that
     /// changed size gets a pool at its new size, and its picture comes with the next frame.
-    fn take(&mut self, frame: &Direct3D11CaptureFrame) -> Result<bool, Error> {
+    fn take(&mut self, frame: &Direct3D11CaptureFrame, flags: &mut Flags) -> Result<bool, Error> {
         let content = frame.ContentSize().map_err(|_| Error::Lost)?;
         if content.Width <= 0 || content.Height <= 0 {
             return Ok(false);
@@ -230,11 +281,23 @@ impl Window {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             texture.GetDesc(&mut desc);
             if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-                return Err(Error::Failed("the window's picture format is not BGRA"));
+                return Err(Error::Failed("the picture format is not BGRA"));
             }
             // Even sides, as codecs want; the pool's texture may be larger than the picture.
             let even = |value: i32, limit: u32| ((value.max(2) as u32) & !1).min(limit & !1).max(2);
             let (width, height) = (even(content.Width, desc.Width), even(content.Height, desc.Height));
+            let region = D3D11_BOX {
+                left: 0,
+                top: 0,
+                front: 0,
+                right: width,
+                bottom: height,
+                back: 1,
+            };
+            if Held::take(&mut self.held, &self.device, flags, &texture, (width, height)) {
+                self.staging = None;
+                return Ok(true);
+            }
             let staging = match &self.staging {
                 Some((staging, w, h)) if (*w, *h) == (width, height) => staging.clone(),
                 _ => {
@@ -256,6 +319,7 @@ impl Window {
                     let mut staging = None;
                     // (A device gone with a driver reset fails here too: opened again.)
                     self.device
+                        .device
                         .CreateTexture2D(&staging_desc, None, Some(&mut staging))
                         .map_err(|_| Error::Lost)?;
                     let staging = staging.ok_or(Error::Lost)?;
@@ -263,29 +327,26 @@ impl Window {
                     staging
                 }
             };
-            let region = D3D11_BOX {
-                left: 0,
-                top: 0,
-                front: 0,
-                right: width,
-                bottom: height,
-                back: 1,
-            };
-            self.context
+            self.device
+                .context
                 .CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&raw const region));
         }
         Ok(true)
     }
 
-    /// Hands the staging picture on.
+    /// Hands the latest picture on.
     fn deliver(&mut self, flags: &mut Flags) -> Result<(), Error> {
+        if let Some(held) = &mut self.held {
+            return if held.deliver(flags, 0) { Ok(()) } else { Err(Error::Lost) };
+        }
         let Some((staging, width, height)) = self.staging.clone() else {
             return Ok(());
         };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: the staging texture is the processor-readable one made for this device.
         unsafe {
-            self.context
+            self.device
+                .context
                 .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
         }
         .map_err(|_| Error::Lost)?;
@@ -296,24 +357,22 @@ impl Window {
             unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * height as usize) };
         let delivered = flags.deliver(picture, stride, width, height);
         // SAFETY: mapped above.
-        unsafe { self.context.Unmap(&staging, 0) };
+        unsafe { self.device.context.Unmap(&staging, 0) };
         delivered.map_err(Error::Failed)
     }
 }
 
-impl Drop for Window {
+impl Drop for Graphics {
     fn drop(&mut self) {
         let _ = self.session.Close();
         let _ = self.pool.Close();
     }
 }
 
-/// The graphics adapter driving the screen `window` is on (where it was before it was
-/// minimized), or else the first one.
-fn adapter_of(window: HWND) -> Option<IDXGIAdapter1> {
+/// The graphics adapter driving the screen `monitor`, or else the first one.
+fn adapter_of(monitor: HMONITOR) -> Option<IDXGIAdapter1> {
     // SAFETY: DXGI enumeration over interfaces this function holds.
     unsafe {
-        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let mut adapter_index = 0;
         while let Ok(adapter) = factory.EnumAdapters1(adapter_index) {
@@ -330,7 +389,7 @@ fn adapter_of(window: HWND) -> Option<IDXGIAdapter1> {
     }
 }
 
-/// A shared window being captured on a thread of its own; dropping it ends the thread.
+/// A source being captured on a thread of its own; dropping it ends the thread.
 pub(super) struct Capture {
     quit: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -345,25 +404,25 @@ impl Drop for Capture {
     }
 }
 
-/// Captures the window `hwnd` into `flags`' frames until it's gone or the capture is dropped.
-pub(super) fn start(hwnd: usize, flags: Flags) -> Result<Capture, &'static str> {
+/// Captures `source` into `flags`' frames until it's gone or the capture is dropped.
+pub(super) fn start(source: Source, flags: Flags) -> Result<Capture, &'static str> {
     let quit = Arc::new(AtomicBool::new(false));
     let thread_quit = quit.clone();
     let (opened, outcome) = sync_channel(1);
     // The capture is made, used and closed on the thread that uses it.
     let thread = std::thread::Builder::new()
-        .name("obsidian-window-capture".into())
+        .name("obsidian-graphics-capture".into())
         .spawn(move || {
             let mut flags = flags;
-            let window = match Window::open(hwnd) {
-                Ok(window) => window,
+            let graphics = match Graphics::open(source) {
+                Ok(graphics) => graphics,
                 Err(reason) => {
                     let _ = opened.send(Err(reason));
                     return;
                 }
             };
             let _ = opened.send(Ok(()));
-            run(window, hwnd, &mut flags, &thread_quit);
+            run(graphics, source, &mut flags, &thread_quit);
         })
         .map_err(|_| "no thread could be started")?;
     match outcome.recv() {
@@ -377,52 +436,63 @@ pub(super) fn start(hwnd: usize, flags: Flags) -> Result<Capture, &'static str> 
         }
         Err(_) => {
             let _ = thread.join();
-            Err("Selected window is no longer available")
+            Err("Selected source is no longer available")
         }
     }
 }
 
-/// Hands on pictures until stopped or the window is gone, capturing again whenever the
+/// Hands on pictures until stopped or the source is gone, capturing again whenever the
 /// capture stops with its device.
-fn run(mut window: Window, hwnd: usize, flags: &mut Flags, quit: &AtomicBool) {
+fn run(mut graphics: Graphics, source: Source, flags: &mut Flags, quit: &AtomicBool) {
     let stopped =
         |flags: &Flags| quit.load(Ordering::Acquire) || flags.stop.load(Ordering::Acquire);
     let mut checked = Instant::now();
     while !stopped(flags) {
         if checked.elapsed() >= WAIT {
             checked = Instant::now();
-            if !super::window_exists(hwnd) {
+            if !source.exists() {
                 flags.stop.store(true, Ordering::Release);
                 return;
             }
         }
-        match window.next(flags, WAIT) {
+        match graphics.next(flags, WAIT) {
             Ok(sent) => {
                 if sent && flags.once {
                     return;
                 }
             }
             Err(Error::Failed(reason)) => {
-                log::warn!("Go Live: the window can't be shared any more ({reason})");
+                log::warn!("Go Live: the source can't be captured any more ({reason})");
                 flags.stop.store(true, Ordering::Release);
                 return;
             }
             Err(Error::Lost) => {
                 // A picture that didn't go out frees the encoder's slot for the next one.
                 flags.pending.store(false, Ordering::Release);
-                log::info!("Go Live: the window's capture stopped; starting it again");
+                log::info!("Go Live: the capture stopped; starting it again");
+                let mut tries = 0;
                 loop {
                     std::thread::sleep(REOPEN_DELAY);
                     if stopped(flags) {
                         return;
                     }
-                    if !super::window_exists(hwnd) {
+                    if !source.exists() {
                         flags.stop.store(true, Ordering::Release);
                         return;
                     }
-                    if let Ok(reopened) = Window::open(hwnd) {
-                        window = reopened;
-                        break;
+                    match Graphics::open(source) {
+                        Ok(reopened) => {
+                            graphics = reopened;
+                            break;
+                        }
+                        Err(reason) => {
+                            tries += 1;
+                            if tries >= REOPEN_TRIES {
+                                log::info!("Go Live: the capture can't be started again ({reason})");
+                                flags.stop.store(true, Ordering::Release);
+                                return;
+                            }
+                        }
                     }
                 }
             }

@@ -1,34 +1,37 @@
-//! A whole screen through DXGI Desktop Duplication: every shared screen, and a shared window
-//! while it fills its screen in front (a game being played).
+//! A whole screen through DXGI Desktop Duplication, which takes over when Windows Graphics
+//! Capture is refused or goes quiet (ways.rs), except while VALORANT is open
+//! (`valorant_open` in capture_windows.rs says why).
 //!
-//! It is what WebRTC's screen capturer (Discord's client), OBS's display capture and the
-//! earlier Discord Obsidian use. It keeps seeing a game in full screen, exclusive or
-//! borderless, anti-cheat-protected ones included, where Windows Graphics Capture of a
-//! screen gets no new pictures once the game takes the display over; it gives every frame
-//! the screen shows (360 fps on a 360 Hz screen), and draws no border. A screen turned to
-//! portrait comes out of it unturned, and is turned back here. Where it can't be used (a
-//! refusal), Windows Graphics Capture shares the screen.
+//! It keeps seeing a game in full screen, exclusive or borderless, where Windows Graphics
+//! Capture of a screen gets no new pictures once the game takes the display over; it gives
+//! every frame the screen shows (360 fps on a 360 Hz screen), and draws no border. A screen
+//! turned to portrait comes out of it unturned, and is turned back here.
 //!
 //! It always hands over 8-bit BGRA. A screen in HDR (Windows' "Use HDR", or a game in full
 //! screen showing HDR) gives some pictures in half floats, turned into BGRA on the graphics
-//! card as Windows turns the others (hdr_windows.rs); a picture in any other format is treated as the screen being taken away,
-//! never as the end of the share.
+//! card as Windows turns the others (hdr_windows.rs); a picture in any other format is treated as the
+//! screen being taken away, never as the end of the capture.
 //!
 //! The screen is found by its name (`\\.\DISPLAY1`), as the earlier Discord Obsidian did:
 //! its monitor handle changes when a game in full screen changes its mode.
 //!
 //! While the screen shows nothing new with a game filling it in front, or Windows keeps taking
 //! it away (a game in full screen that bypasses the desktop), the game's window is captured
-//! through Windows Graphics Capture instead (window_windows.rs), which keeps getting such a
+//! through Windows Graphics Capture instead (graphics_windows.rs), which keeps getting such a
 //! game's pictures, so the share shows the game rather than the last desktop picture. It
 //! stays until the game leaves the front or the screen shows pictures steadily again
-//! (stand_in.rs decides).
+//! (stand_in.rs decides). A game that hides itself from capture is left out of both:
+//! the share stays on the screen, which shows what's behind the game.
 #![allow(unsafe_code)]
 
 #[path = "stand_in.rs"]
 mod stand_in;
 
-use super::Flags;
+use super::{
+    Flags,
+    gpu::{Device, Held},
+    graphics::{Error as WindowError, Graphics, Source},
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -37,14 +40,11 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::{
-    Foundation::{E_ACCESSDENIED, HMODULE},
+    Foundation::E_ACCESSDENIED,
     Graphics::{
-        Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
         Direct3D11::{
-            D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_FLAG_DO_NOT_WAIT,
-            D3D11_MAP_READ,
-            D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-            D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+            D3D11_CPU_ACCESS_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
+            D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D,
         },
         Dxgi::{
             Common::{
@@ -52,7 +52,7 @@ use windows::Win32::{
                 DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_SAMPLE_DESC,
             },
             CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_ERROR_WAS_STILL_DRAWING,
-            DXGI_OUTDUPL_FRAME_INFO, IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
+            DXGI_OUTDUPL_FRAME_INFO, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
             IDXGIResource,
         },
         Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW},
@@ -88,9 +88,6 @@ enum Error {
     Failed(&'static str),
 }
 
-/// Why a screen couldn't be duplicated, with the flags for Windows Graphics Capture.
-pub(super) type Refused = (&'static str, Flags);
-
 /// A screen being duplicated on a thread of its own; dropping it ends the thread.
 pub(super) struct Duplication {
     quit: Arc<AtomicBool>,
@@ -106,18 +103,15 @@ impl Drop for Duplication {
     }
 }
 
-/// Duplicate `monitor` into `flags`' frames. When it can't be, the flags come back with the
-/// reason, for Windows Graphics Capture to use instead.
-pub(super) fn start(monitor: HMONITOR, flags: Flags) -> Result<Duplication, Box<Refused>> {
+/// Duplicates `monitor` into `flags`' frames until it can't be any more or is dropped.
+pub(super) fn start(monitor: HMONITOR, mut flags: Flags) -> Result<Duplication, &'static str> {
     let quit = Arc::new(AtomicBool::new(false));
     let (opened, outcome) = sync_channel(1);
-    let (hand_over, handed) = sync_channel::<Flags>(1);
     // (As a number: the handle only names the screen, and the thread must be sendable.)
     let screen_id = monitor.0 as usize;
     let thread_quit = quit.clone();
-    // The screen is opened on the thread that uses it (Direct3D objects stay on one thread);
-    // the flags follow once it's open, so a refusal leaves them here.
-    let spawned = std::thread::Builder::new()
+    // The screen is opened on the thread that uses it.
+    let thread = std::thread::Builder::new()
         .name("obsidian-screen-duplication".into())
         .spawn(move || {
             let monitor = HMONITOR(screen_id as *mut _);
@@ -138,28 +132,16 @@ pub(super) fn start(monitor: HMONITOR, flags: Flags) -> Result<Duplication, Box<
                 }
             };
             let _ = opened.send(Ok(()));
-            if let Ok(mut flags) = handed.recv() {
-                run(screen, target, &mut flags, &thread_quit);
-            }
-        });
-    let Ok(thread) = spawned else {
-        return Err(Box::new(("no thread could be started", flags)));
-    };
-    let refused = match outcome.recv() {
-        Ok(Ok(())) => match hand_over.send(flags) {
-            Ok(()) => {
-                return Ok(Duplication {
-                    quit,
-                    thread: Some(thread),
-                });
-            }
-            Err(returned) => ("the duplication thread ended", returned.0),
-        },
-        Ok(Err(reason)) => (reason, flags),
-        Err(_) => ("the duplication thread ended", flags),
-    };
-    let _ = thread.join();
-    Err(Box::new(refused))
+            run(screen, target, &mut flags, &thread_quit);
+        })
+        .map_err(|_| "no thread could be started")?;
+    match outcome.recv() {
+        Ok(Ok(())) => Ok(Duplication { quit, thread: Some(thread) }),
+        refused => {
+            let _ = thread.join();
+            Err(refused.map_or("the duplication thread ended", |opened| opened.err().unwrap_or_default()))
+        }
+    }
 }
 
 impl Error {
@@ -174,7 +156,7 @@ impl Error {
 /// Hands on pictures until stopped, opening the screen again whenever Windows takes it away,
 /// as the earlier Discord Obsidian did: soon at first ([`REOPEN_FIRST`]), less often while it
 /// stays away (up to [`REOPEN_MOST`]), the last picture staying meanwhile. Only a failure of
-/// the picture itself ends the share.
+/// the picture itself ends the capture.
 ///
 /// A game in full screen can keep taking the screen away the moment it's opened again, or
 /// leave it without new pictures without Windows saying so. Its window is then captured in
@@ -192,7 +174,7 @@ fn run(screen: Screen, mut target: Target, flags: &mut Flags, quit: &AtomicBool)
     let mut backoff = REOPEN_FIRST;
     let mut retry_at = Instant::now();
     let mut policy = stand_in::StandIn::new(Instant::now());
-    let mut game_window: Option<super::window::Window> = None;
+    let mut game_window: Option<Graphics> = None;
     // The window filling the screen in front (while one stands in: that one, while it still
     // fills a screen in front), and when to look again.
     let mut front = None;
@@ -210,7 +192,7 @@ fn run(screen: Screen, mut target: Target, flags: &mut Flags, quit: &AtomicBool)
         }
         match policy.step(now, front, screen.is_some(), losses) {
             Step::Stay => {}
-            Step::Open(hwnd) => match super::window::Window::open(hwnd) {
+            Step::Open(hwnd) => match Graphics::open(Source::Window(hwnd)) {
                 Ok(window) => {
                     let stays = policy.opened(now, hwnd);
                     if stays {
@@ -268,7 +250,7 @@ fn run(screen: Screen, mut target: Target, flags: &mut Flags, quit: &AtomicBool)
             let looked = if standing_in {
                 current.watch(STAND_IN_GLANCE_MS).map(|()| false)
             } else {
-                current.next(flags, WAIT_MS, false)
+                current.next(flags, WAIT_MS)
             };
             match looked {
                 Ok(sent) => {
@@ -324,7 +306,7 @@ fn run(screen: Screen, mut target: Target, flags: &mut Flags, quit: &AtomicBool)
                     }
                 }
                 Err(error) => {
-                    if let super::window::Error::Failed(reason) = error {
+                    if let WindowError::Failed(reason) = error {
                         log::info!(
                             "Go Live: the game's window can't be captured any more ({reason}); back to the screen"
                         );
@@ -407,12 +389,15 @@ struct Screen {
     desktop: (u32, u32),
     /// The turned picture, reused.
     turned: Vec<u8>,
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
+    device: Arc<Device>,
     duplication: IDXGIOutputDuplication,
     /// The half-float pictures' conversion, once one came (the screen is in HDR).
     hdr: Option<super::hdr::Hdr>,
-    /// Two copies the processor can read, remade when the size changes. A picture is copied
+    /// The latest picture on the graphics card, on its way to the encoder, and whether it
+    /// hasn't been handed on yet.
+    held: Option<Held>,
+    fresh: bool,
+    /// Without that, two copies the processor can read, remade when the size changes. A picture is copied
     /// into one while the other, copied a picture earlier, is read: reading the one just
     /// copied waits for the GPU, behind whatever a game has queued, and held a 285 fps game's
     /// share of a 1440p screen to about 190.
@@ -423,6 +408,8 @@ struct Screen {
     previous: Option<usize>,
     /// A picture the screen presented (more than the pointer moving) came since last asked.
     presented: bool,
+    /// One came since the screen was opened.
+    seen: bool,
     /// Pictures Windows gave and pictures handed on since `counted`, and the time spent
     /// waiting to read them back (total, longest), for a log line every ten seconds.
     acquired: u32,
@@ -460,32 +447,11 @@ impl Screen {
                         u32::try_from(area.bottom - area.top).unwrap_or(0),
                     );
                     // On the adapter that drives the screen: Windows refuses any other.
-                    let mut device = None;
-                    let mut context = None;
-                    D3D11CreateDevice(
-                        &adapter,
-                        D3D_DRIVER_TYPE_UNKNOWN,
-                        HMODULE::default(),
-                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                        None,
-                        D3D11_SDK_VERSION,
-                        Some(&mut device),
-                        None,
-                        Some(&mut context),
-                    )
-                    .map_err(|_| Error::Failed("no Direct3D 11 device"))?;
-                    let (Some(device), Some(context)) = (device, context) else {
-                        return Err(Error::Failed("no Direct3D 11 device"));
-                    };
-                    // A game keeps the GPU busy; the copies of the screen's pictures go first,
-                    // as OBS asks for its own.
-                    if let Ok(dxgi) = device.cast::<IDXGIDevice>() {
-                        let _ = dxgi.SetGPUThreadPriority(super::window::GPU_PRIORITY);
-                    }
+                    let device = Device::on(&adapter).map_err(Error::Failed)?;
                     let output: IDXGIOutput1 = output
                         .cast()
                         .map_err(|_| Error::Failed("Desktop Duplication is unavailable"))?;
-                    let duplication = output.DuplicateOutput(&device).map_err(|error| {
+                    let duplication = output.DuplicateOutput(&device.device).map_err(|error| {
                         // Once per kind of refusal, so the log says what Windows answered.
                         static LAST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
                         if LAST.swap(error.code().0, Ordering::Relaxed) != error.code().0 {
@@ -506,12 +472,14 @@ impl Screen {
                         desktop,
                         turned: Vec::new(),
                         device,
-                        context,
                         duplication,
+                        held: None,
+                        fresh: false,
                         staging: [None, None],
                         newest: None,
                         previous: None,
                         presented: false,
+                        seen: false,
                         acquired: 0,
                         handed: 0,
                         read_wait: Duration::ZERO,
@@ -528,10 +496,9 @@ impl Screen {
     /// Each new picture is copied (on the GPU) as it comes, so one that came just before a
     /// frame was due still goes out then, not only once the screen changes again. `true`
     /// once a frame went out.
-    /// With `pictures_only`, a moved pointer over an unchanged picture doesn't count.
-    fn next(&mut self, flags: &mut Flags, longest: u32, pictures_only: bool) -> Result<bool, Error> {
+    fn next(&mut self, flags: &mut Flags, longest: u32) -> Result<bool, Error> {
         // With a picture waiting, only until it's due.
-        let wait = if self.newest.is_some() {
+        let wait = if self.newest.is_some() || self.fresh {
             let until = flags.next_frame.saturating_duration_since(std::time::Instant::now());
             (until.as_millis() as u32).clamp(2, longest.max(2))
         } else {
@@ -543,11 +510,15 @@ impl Screen {
         match unsafe { self.duplication.AcquireNextFrame(wait, &mut info, &mut resource) } {
             Ok(()) => {
                 self.presented |= info.LastPresentTime != 0;
-                // (No present: only the pointer moved, over the picture the screen had.)
-                let copied = if pictures_only && info.LastPresentTime == 0 {
+                // (No present: only the pointer moved, over the picture the screen had. Before
+                // the first one that picture can be black, so a share that has sent others
+                // keeps its last instead.)
+                self.seen |= info.LastPresentTime != 0;
+                let skip = !self.seen && flags.sent.load(Ordering::Acquire);
+                let copied = if skip {
                     Ok(None)
                 } else {
-                    self.copy(resource).map(Some)
+                    self.copy(resource, flags).map(Some)
                 };
                 // SAFETY: a picture was acquired above; it goes back as soon as it is copied.
                 let released = unsafe { self.duplication.ReleaseFrame() };
@@ -558,9 +529,10 @@ impl Screen {
                     return Err(Error::Lost);
                 }
                 self.acquired += 1;
+                flags.arrived.fetch_add(1, Ordering::Relaxed);
             }
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                if self.newest.is_none() {
+                if self.newest.is_none() && !self.fresh {
                     return Ok(false);
                 }
             }
@@ -572,6 +544,17 @@ impl Screen {
                 }
                 return Err(Error::Lost);
             }
+        }
+        if self.fresh && self.held.is_some() {
+            if !flags.due() {
+                return Ok(false);
+            }
+            self.fresh = false;
+            self.handed += 1;
+            self.count();
+            let held = self.held.as_mut().ok_or(Error::Lost)?;
+            let quarters = quarter_turns(self.rotation, held.size(), self.desktop);
+            return if held.deliver(flags, quarters) { Ok(true) } else { Err(Error::Lost) };
         }
         let Some(newest) = self.newest else { return Ok(false) };
         if !flags.ready() {
@@ -595,7 +578,7 @@ impl Screen {
         };
         if !flags.due() {
             // SAFETY: mapped above.
-            unsafe { self.context.Unmap(&staging, 0) };
+            unsafe { self.device.context.Unmap(&staging, 0) };
             return Ok(false);
         }
         if slot == newest {
@@ -607,18 +590,7 @@ impl Screen {
         self.read_wait += waited;
         self.read_longest = self.read_longest.max(waited);
         self.handed += 1;
-        if self.counted.elapsed() >= Duration::from_secs(10) {
-            let seconds = self.counted.elapsed().as_secs_f64();
-            log::info!(
-                "Go Live: the screen gave {:.0} pictures a second, {:.0} went on; reading each back waited {:.1} ms on average, {:.1} at most",
-                f64::from(self.acquired) / seconds,
-                f64::from(self.handed) / seconds,
-                self.read_wait.as_secs_f64() * 1000.0 / f64::from(self.handed.max(1)),
-                self.read_longest.as_secs_f64() * 1000.0,
-            );
-            (self.acquired, self.handed, self.read_wait, self.read_longest) = (0, 0, Duration::ZERO, Duration::ZERO);
-            self.counted = Instant::now();
-        }
+        self.count();
         let stride = mapped.RowPitch as usize;
         // SAFETY: a mapped texture's memory holds `RowPitch` bytes for each of its rows, and
         // stays mapped until the Unmap below.
@@ -634,8 +606,24 @@ impl Screen {
             flags.deliver(&self.turned, turned_width as usize * 4, turned_width, turned_height)
         };
         // SAFETY: mapped above.
-        unsafe { self.context.Unmap(&staging, 0) };
+        unsafe { self.device.context.Unmap(&staging, 0) };
         delivered.map(|()| true).map_err(Error::Failed)
+    }
+
+    fn count(&mut self) {
+        if self.counted.elapsed() >= Duration::from_secs(10) {
+            let seconds = self.counted.elapsed().as_secs_f64();
+            log::info!(
+                "Go Live: the screen gave {:.0} pictures a second, {:.0} went on; reading each back waited {:.1} ms on average, {:.1} at most{}",
+                f64::from(self.acquired) / seconds,
+                f64::from(self.handed) / seconds,
+                self.read_wait.as_secs_f64() * 1000.0 / f64::from(self.handed.max(1)),
+                self.read_longest.as_secs_f64() * 1000.0,
+                if self.held.is_some() { " (kept on the graphics card)" } else { "" },
+            );
+            (self.acquired, self.handed, self.read_wait, self.read_longest) = (0, 0, Duration::ZERO, Duration::ZERO);
+            self.counted = Instant::now();
+        }
     }
 
     /// Whether the screen presented a new picture (more than the pointer moving) since last
@@ -670,17 +658,15 @@ impl Screen {
     /// memory is free meanwhile, and no picture from before goes out once the screen takes over
     /// again.
     fn forget(&mut self) {
+        (self.held, self.fresh) = (None, false);
         self.staging = [None, None];
         (self.newest, self.previous) = (None, None);
         self.turned = Vec::new();
         self.presented = false;
     }
 
-    /// Copies the acquired picture into the staging texture; its size comes with it.
-    fn copy(
-        &mut self,
-        resource: Option<IDXGIResource>,
-    ) -> Result<(ID3D11Texture2D, u32, u32), Error> {
+    /// Copies the acquired picture into this screen's texture.
+    fn copy(&mut self, resource: Option<IDXGIResource>, flags: &mut Flags) -> Result<(), Error> {
         let mut picture: ID3D11Texture2D = resource
             .and_then(|resource| resource.cast().ok())
             .ok_or(Error::Lost)?;
@@ -691,11 +677,12 @@ impl Screen {
         // first, as Windows draws the others.
         if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
             if self.hdr.is_none() {
-                self.hdr = super::hdr::Hdr::new(&self.device);
+                self.hdr = super::hdr::Hdr::new(&self.device.device);
             }
             let hdr = self.hdr.as_mut().ok_or(Error::Lost)?;
+            let _lock = self.device.lock();
             picture = hdr
-                .convert(&self.device, &self.context, &picture, (desc.Width, desc.Height))
+                .convert(&self.device.device, &self.device.context, &picture, (desc.Width, desc.Height))
                 .ok_or(Error::Lost)?;
             desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         }
@@ -710,6 +697,12 @@ impl Screen {
             return Err(Error::Lost);
         }
         let (width, height) = (desc.Width, desc.Height);
+        if Held::take(&mut self.held, &self.device, flags, &picture, (width, height)) {
+            self.staging = [None, None];
+            (self.newest, self.previous) = (None, None);
+            self.fresh = true;
+            return Ok(());
+        }
         let slot = self.newest.map_or(0, |newest| 1 - newest);
         let staging = match &self.staging[slot] {
             Some((texture, w, h)) if (*w, *h) == (width, height) => texture.clone(),
@@ -733,6 +726,7 @@ impl Screen {
                 // SAFETY: a valid description and a local for the new texture.
                 unsafe {
                     self.device
+                        .device
                         .CreateTexture2D(&staging_desc, None, Some(&mut texture))
                 }
                 // (A device gone with a driver reset fails here too: opened again.)
@@ -743,13 +737,13 @@ impl Screen {
             }
         };
         // SAFETY: two textures of the same size and format on this device.
-        unsafe { self.context.CopyResource(&staging, &picture) };
+        unsafe { self.device.context.CopyResource(&staging, &picture) };
         // A picture of another size in the other copy can't go out any more.
         let other = self.newest.filter(|&other| {
             self.staging[other].as_ref().is_some_and(|(_, w, h)| (*w, *h) == (width, height))
         });
         (self.previous, self.newest) = (other, Some(slot));
-        Ok((staging, width, height))
+        Ok(())
     }
 
     /// Maps copy `slot` for reading: `None` while the GPU hasn't finished copying into it,
@@ -759,7 +753,7 @@ impl Screen {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         let flags = if wait { 0 } else { D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32 };
         // SAFETY: the staging texture is the processor-readable one made for this device.
-        match unsafe { self.context.Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped)) } {
+        match unsafe { self.device.context.Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped)) } {
             Ok(()) => Ok(Some(mapped)),
             Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(None),
             Err(_) => Err(Error::Lost),

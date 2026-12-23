@@ -4932,5 +4932,12 @@
   "You received a timeout in {guildName}.": "Ви тимчасово заблоковані на сервері {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Шпалери робочого столу, розмиті й тоновані: вікна за Discord Obsidian не видно. Windows робить його суцільним, поки ви користуєтеся іншим вікном.",
   "Your theme decides this itself.": "Це визначає сама твоя тема.",
-  "{n}s": "{n} с."
+  "{n}s": "{n} с.",
+  "Devices": "Пристрої",
+  "Select": "Вибрати",
+  "Stream": "Стримити",
+  "Screen {n}": "Екран {n}",
+  "Audio Device": "Аудіопристрій",
+  "Hide stream preview": "Приховати попередній перегляд стриму",
+  "Notify my friends in the server": "Сповістити моїх друзів на сервері"
 }

@@ -4919,5 +4919,12 @@
   "You received a timeout in {guildName}.": "Bạn bị đặt ở trạng thái chờ trong {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Hình nền máy tính của bạn, được làm mờ và phủ màu: không thấy các cửa sổ phía sau Discord Obsidian. Windows làm nó thành màu trơn khi bạn dùng cửa sổ khác.",
   "Your theme decides this itself.": "Chủ đề của bạn tự quyết định điều này.",
-  "{n}s": "{n} giây"
+  "{n}s": "{n} giây",
+  "Devices": "Thiết bị",
+  "Select": "Chọn",
+  "Stream": "Phát trực tiếp",
+  "Screen {n}": "Màn hình {n}",
+  "Audio Device": "Thiết bị âm thanh",
+  "Hide stream preview": "Ẩn bản xem trước luồng phát",
+  "Notify my friends in the server": "Thông báo cho bạn bè của tôi trong máy chủ"
 }

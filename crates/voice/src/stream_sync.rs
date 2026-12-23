@@ -425,6 +425,7 @@ mod tests {
                     Timed {
                         frame: Encoded {
                             user: 7,
+                            codec: crate::video_codec::Codec::H264,
                             data: vec![1],
                             keyframe: n % 120 == 0,
                             rotation: 0,
@@ -586,6 +587,7 @@ mod tests {
                         Timed {
                             frame: Encoded {
                                 user: 7,
+                                codec: crate::video_codec::Codec::H264,
                                 data: vec![1],
                                 keyframe: true,
                                 rotation: 0,
@@ -685,6 +687,7 @@ mod tests {
                         Timed {
                             frame: Encoded {
                                 user: 7,
+                                codec: crate::video_codec::Codec::H264,
                                 data: vec![1],
                                 keyframe: next_video.is_multiple_of(120),
                                 rotation: 0,

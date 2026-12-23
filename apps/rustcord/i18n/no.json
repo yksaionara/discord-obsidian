@@ -4900,5 +4900,12 @@
   "You received a timeout in {guildName}.": "Du har fått timeout i {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Skrivebordsbakgrunnen din, uskarp og tonet: vinduene bak Discord Obsidian synes ikke. Windows gjør den ensfarget mens du bruker et annet vindu.",
   "Your theme decides this itself.": "Temaet ditt bestemmer dette selv.",
-  "{n}s": "{n} s"
+  "{n}s": "{n} s",
+  "Devices": "Enheter",
+  "Select": "Velg",
+  "Stream": "Strøm",
+  "Screen {n}": "Skjerm {n}",
+  "Audio Device": "Lydenhet",
+  "Hide stream preview": "Skjul forhåndsvisning av strømmen",
+  "Notify my friends in the server": "Varsle vennene mine på serveren"
 }

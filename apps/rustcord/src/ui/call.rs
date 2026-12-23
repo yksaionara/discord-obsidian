@@ -904,7 +904,7 @@ impl RustCord {
         }
     }
 
-    /// Discord's control bar: [mic | chevron] · [share screen, soundboard, …] ·
+    /// Discord's control bar: [mic | chevron] · [share screen, camera, soundboard, …] ·
     /// hang up, centred; Invite on the left; stream volume and full screen on
     /// the right while you watch a stream.
     fn call_controls(&mut self, ui: &mut Ui, t: &Theme, bar: Rect, can_invite: bool) {
@@ -954,7 +954,7 @@ impl RustCord {
         }
         x = g1.right() + 12.0;
 
-        // Share screen, soundboard, more.
+        // Share screen, camera, soundboard, more.
         let g2 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group2_w, 50.0));
         group(ui, g2);
         let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap), cy - 20.0), vec2(btn, btn));
@@ -968,7 +968,7 @@ impl RustCord {
         } else {
             (Color32::TRANSPARENT, overlay(0.16), if connected { "Turn On Camera" } else { "Turn On Camera (once you're connected)" })
         };
-        let cr = square_button(ui, slot(0), egui::Id::new("call_camera"), fill, hover, crate::camera::CAMERA, if connected { Color32::WHITE } else { t.text_muted }, tip);
+        let cr = square_button(ui, slot(1), egui::Id::new("call_camera"), fill, hover, crate::camera::CAMERA, if connected { Color32::WHITE } else { t.text_muted }, tip);
         if cr.clicked() && connected {
             self.toggle_camera();
         }
@@ -986,7 +986,7 @@ impl RustCord {
             };
             (Color32::TRANSPARENT, overlay(0.16), tip)
         };
-        let sr = square_button(ui, slot(1), egui::Id::new("call_share"), fill, hover, crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
+        let sr = square_button(ui, slot(0), egui::Id::new("call_share"), fill, hover, crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
         if sr.clicked() {
             if live {
                 self.toggle_voice_menu(VoiceMenuKind::GoLive, sr.rect);

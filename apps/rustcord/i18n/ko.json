@@ -4934,5 +4934,12 @@
   "You received a timeout in {guildName}.": "{guildName}에서 타임아웃이 적용되었어요.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "바탕 화면 배경을 흐리게 하고 색을 입힌 것으로, Discord Obsidian 뒤의 창은 보이지 않아요. 다른 창을 쓰는 동안에는 Windows가 단색으로 바꿔요.",
   "Your theme decides this itself.": "이 설정은 사용 중인 테마가 정해요.",
-  "{n}s": "{n}초"
+  "{n}s": "{n}초",
+  "Devices": "장치",
+  "Select": "선택",
+  "Stream": "방송하기",
+  "Screen {n}": "화면 {n}",
+  "Audio Device": "오디오 장치",
+  "Hide stream preview": "방송 미리 보기 숨기기",
+  "Notify my friends in the server": "서버에 있는 친구에게 알리기"
 }

@@ -13,8 +13,10 @@
 //! quarter-second buffer. Discord's client streams at up to 60 fps; above that the share
 //! keeps H.264's single-pass low-latency P4, so 240 fps still keeps up (`nvenc_av1_speed`).
 //!
-//! Pictures come in as NV12 from the processor, like the Media Foundation encoder's, into one
-//! of two input buffers: one encodes while the next is converted. Asynchronous mode: each
+//! Pictures captured on the same graphics card come in as the textures they are (`submit_picture`):
+//! the encoder's session is on the capture's device. Others come as NV12 from the processor,
+//! like the Media Foundation encoder's, into one of two input buffers: one encodes while the
+//! next is converted. Asynchronous mode: each
 //! output buffer has an event the GPU sets when its picture is done, so an output is read
 //! without waiting when it's ready and left for later when it isn't.
 #![allow(unsafe_code)]
@@ -22,13 +24,17 @@
 #[path = "nvenc_sys.rs"]
 mod sys;
 
-use super::hardware::{Config, Output};
+use super::{
+    capture::gpu::{Device, Picture},
+    hardware::{Config, Output},
+};
 use std::ffi::c_void;
+use std::sync::Arc;
 use windows::Win32::{
     Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Graphics::{
         Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
-        Direct3D11::{D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device},
+        Direct3D11::{D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Texture2D},
         Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1},
     },
     System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
@@ -57,6 +63,8 @@ const LOCK_INPUT_VER: u32 = struct_version(1);
 const CREATE_INPUT_VER: u32 = struct_version(1);
 const CREATE_BITSTREAM_VER: u32 = struct_version(1);
 const EVENT_PARAMS_VER: u32 = struct_version(1);
+const REGISTER_RESOURCE_VER: u32 = struct_version(4);
+const MAP_INPUT_VER: u32 = struct_version(4);
 /// The longest an output is waited for: a picture takes the GPU a few milliseconds.
 const WAIT_MS: u32 = 250;
 
@@ -69,6 +77,16 @@ const PRESET_P4: sys::GUID = guid(0x90a7_b826, 0xdf06, 0x4862, [0xb9, 0xd2, 0xcd
 /// Discord's AV1 preset ("guid: 0x8e75c279-6299-4ab6-8302-0b215a335cf5").
 const PRESET_P6: sys::GUID = guid(0x8e75_c279, 0x6299, 0x4ab6, [0x83, 0x02, 0x0b, 0x21, 0x5a, 0x33, 0x5c, 0xf5]);
 const AV1_PROFILE_MAIN: sys::GUID = guid(0x5f2a_39f5, 0xf14e, 0x4f95, [0x9a, 0x9e, 0xb7, 0x6d, 0x56, 0x8f, 0xcf, 0x97]);
+/// H.265 is only made here to test watching it.
+#[cfg(test)]
+const H265: sys::GUID = guid(0x790c_dc88, 0x4522, 0x4d7b, [0x94, 0x25, 0xbd, 0xa9, 0x97, 0x5f, 0x76, 0x03]);
+#[cfg(test)]
+const H265_PROFILE_MAIN: sys::GUID = guid(0xb514_c39a, 0xb55b, 0x40fa, [0x87, 0x8f, 0xf1, 0x25, 0x3b, 0x4d, 0xfd, 0xec]);
+#[cfg(test)]
+thread_local! {
+    /// Encoders opened on this thread as H.264 make H.265 instead.
+    pub(crate) static MAKE_H265: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// The highest frame rate AV1 gets Discord's two-pass high-quality setup at.
 const AV1_HIGH_QUALITY_FPS: u32 = 60;
 /// Main, as the Media Foundation encoder sends.
@@ -76,6 +94,9 @@ const PROFILE_MAIN: sys::GUID = guid(0x60b5_c1d4, 0x67fe, 0x4790, [0x94, 0xd5, 0
 
 /// Input and output buffers: one picture encodes while the next is converted.
 const RING: usize = 2;
+/// Textures kept registered: every one a capture's pool goes through, and a few of the pool
+/// before it.
+const REGISTERED: usize = 10;
 
 type GetMaxVersion = unsafe extern "C" fn(*mut u32) -> sys::NVENCSTATUS;
 type CreateInstance = unsafe extern "C" fn(*mut sys::NV_ENCODE_API_FUNCTION_LIST) -> sys::NVENCSTATUS;
@@ -122,6 +143,12 @@ pub(crate) struct Encoder {
     taken: usize,
     /// The packed NV12 picture, when the driver's rows are wider than the picture's.
     packed: Vec<u8>,
+    /// The capture's textures the session knows, the longest unused first.
+    registered: Vec<(ID3D11Texture2D, sys::NV_ENC_REGISTERED_PTR)>,
+    /// The picture each slot encodes from, kept from being drawn over, and its mapping.
+    mapped: [Option<(Arc<Picture>, sys::NV_ENC_INPUT_PTR)>; RING],
+    /// The capture's device, when the session is on it.
+    shared: Option<Arc<Device>>,
     _device: ID3D11Device,
     library: HMODULE,
 }
@@ -129,15 +156,16 @@ pub(crate) struct Encoder {
 impl Encoder {
     /// NVIDIA's encoder for `config`, H.264 or `av1`, on the first NVIDIA graphics card.
     /// Unavailable without one, or with a driver older than SDK 12.0's (or for AV1, a card
-    /// before the RTX 40).
-    pub(crate) fn new(config: Config, av1: bool) -> Result<Self, &'static str> {
+    /// before the RTX 40). On `device`, the capture's, when that's an NVIDIA card's.
+    pub(crate) fn new(config: Config, av1: bool, device: Option<&Arc<Device>>) -> Result<Self, &'static str> {
         // SAFETY: the library is NVIDIA's encoder API (from System32 only); its two exports
         // have the types the SDK declares, and every structure handed to it has the version
         // the SDK asks for and lives until the call returns.
         unsafe {
             let library = LoadLibraryExW(w!("nvEncodeAPI64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                 .map_err(|_| UNAVAILABLE)?;
-            let opened = Self::open(library, config, av1);
+            let shared = device.filter(|device| device.vendor == NVIDIA).cloned();
+            let opened = Self::open(library, config, av1, shared);
             if opened.is_err() {
                 let _ = FreeLibrary(library);
             }
@@ -145,7 +173,12 @@ impl Encoder {
         }
     }
 
-    unsafe fn open(library: HMODULE, config: Config, av1: bool) -> Result<Self, &'static str> {
+    unsafe fn open(
+        library: HMODULE,
+        config: Config,
+        av1: bool,
+        shared: Option<Arc<Device>>,
+    ) -> Result<Self, &'static str> {
         // SAFETY: as `new` says.
         unsafe {
             let max_version: GetMaxVersion =
@@ -161,7 +194,10 @@ impl Encoder {
             let mut api: Box<sys::NV_ENCODE_API_FUNCTION_LIST> = Box::new(std::mem::zeroed());
             api.version = FUNCTION_LIST_VER;
             check(create(&mut *api)).map_err(|_| UNAVAILABLE)?;
-            let device = nvidia_device().ok_or(UNAVAILABLE)?;
+            let device = match &shared {
+                Some(shared) => shared.device.clone(),
+                None => nvidia_device().ok_or(UNAVAILABLE)?,
+            };
             let mut open = sys::NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS {
                 version: OPEN_SESSION_VER,
                 deviceType: sys::NV_ENC_DEVICE_TYPE_DIRECTX,
@@ -187,6 +223,9 @@ impl Encoder {
                 submitted: 0,
                 taken: 0,
                 packed: Vec::new(),
+                registered: Vec::new(),
+                mapped: [None, None],
+                shared,
                 _device: device,
                 library,
             };
@@ -199,6 +238,8 @@ impl Encoder {
         // SAFETY: as `new` says; the session is open.
         unsafe {
             let codec = if self.av1 { AV1 } else { H264 };
+            #[cfg(test)]
+            let codec = if MAKE_H265.get() { H265 } else { codec };
             let high_quality = self.av1 && config.fps <= AV1_HIGH_QUALITY_FPS;
             let (preset_guid, tuning) = if high_quality {
                 (PRESET_P6, sys::NV_ENC_TUNING_INFO_HIGH_QUALITY)
@@ -242,6 +283,14 @@ impl Encoder {
                 h264.idrPeriod = config.keyframe_interval.max(1);
                 // Every keyframe carries the stream's parameters, for viewers who join later.
                 h264.set_repeatSPSPPS(1);
+            }
+            #[cfg(test)]
+            if MAKE_H265.get() {
+                encode.profileGUID = H265_PROFILE_MAIN;
+                encode.encodeCodecConfig = preset.presetCfg.encodeCodecConfig;
+                let h265 = &mut encode.encodeCodecConfig.hevcConfig;
+                h265.idrPeriod = config.keyframe_interval.max(1);
+                h265.set_repeatSPSPPS(1);
             }
             *self.init = sys::NV_ENC_INITIALIZE_PARAMS {
                 version: INITIALIZE_VER,
@@ -367,6 +416,80 @@ impl Encoder {
             let unlocked = check(self.api.nvEncUnlockInputBuffer.ok_or(FAILED)?(self.session, self.inputs[slot]));
             filled.map_err(|_| FAILED)?;
             unlocked?;
+            self.encode(self.inputs[slot], pitch as u32, force_keyframe)
+        }
+    }
+
+    /// Whether pictures on `device` can be handed in as they are.
+    pub(crate) fn on(&self, device: &Arc<Device>) -> bool {
+        self.shared.as_ref().is_some_and(|shared| Arc::ptr_eq(shared, device))
+    }
+
+    /// `submit` for a picture on the session's device ([`Encoder::on`]), encoded from where
+    /// it is.
+    pub(crate) fn submit_picture(&mut self, picture: &Arc<Picture>, force_keyframe: bool) -> Result<(), &'static str> {
+        if self.in_flight() >= RING || picture.size() != (self.width, self.height) || !self.on(&picture.device) {
+            return Err(FAILED);
+        }
+        let slot = self.submitted % RING;
+        // SAFETY: an NV12 texture of the session's device, at the size given, kept alive by
+        // `registered` until it's unregistered and undisturbed by `mapped` until its output is
+        // taken.
+        unsafe {
+            let resource = match self.registered.iter().position(|(texture, _)| *texture == picture.texture) {
+                // (To the back: the ones used stay.)
+                Some(at) => {
+                    let kept = self.registered.remove(at);
+                    let resource = kept.1;
+                    self.registered.push(kept);
+                    resource
+                }
+                None => {
+                    if self.registered.len() >= REGISTERED {
+                        let (_, resource) = self.registered.remove(0);
+                        check(self.api.nvEncUnregisterResource.ok_or(FAILED)?(self.session, resource))?;
+                    }
+                    let mut register: sys::NV_ENC_REGISTER_RESOURCE = std::mem::zeroed();
+                    register.version = REGISTER_RESOURCE_VER;
+                    register.resourceType = sys::NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
+                    register.width = self.width;
+                    register.height = self.height;
+                    register.resourceToRegister = picture.texture.as_raw();
+                    register.bufferFormat = sys::NV_ENC_BUFFER_FORMAT_NV12;
+                    register.bufferUsage = sys::NV_ENC_INPUT_IMAGE;
+                    let status = self.api.nvEncRegisterResource.ok_or(FAILED)?(self.session, &mut register);
+                    refused(&self.api, self.session, "a captured picture", status)?;
+                    self.registered.push((picture.texture.clone(), register.registeredResource));
+                    register.registeredResource
+                }
+            };
+            let mut map: sys::NV_ENC_MAP_INPUT_RESOURCE = std::mem::zeroed();
+            map.version = MAP_INPUT_VER;
+            map.registeredResource = resource;
+            check(self.api.nvEncMapInputResource.ok_or(FAILED)?(self.session, &mut map))?;
+            self.mapped[slot] = Some((picture.clone(), map.mappedResource));
+            self.encode(map.mappedResource, self.width, force_keyframe)
+        }
+    }
+
+    /// Lets the picture slot `slot` encoded from go.
+    fn unmap(&mut self, slot: usize) {
+        if let Some((_, mapping)) = self.mapped[slot].take()
+            && let Some(unmap) = self.api.nvEncUnmapInputResource
+        {
+            // SAFETY: mapped by `submit_picture`, unmapped once.
+            unsafe { unmap(self.session, mapping) };
+        }
+    }
+
+    /// Encodes `input` into the next slot's output buffer.
+    ///
+    /// # Safety
+    /// `input` is a filled NV12 input of this session's, of its size.
+    unsafe fn encode(&mut self, input: sys::NV_ENC_INPUT_PTR, pitch: u32, force_keyframe: bool) -> Result<(), &'static str> {
+        let slot = self.submitted % RING;
+        // SAFETY: as above; the output buffer and event are this session's.
+        unsafe {
             let flags = if force_keyframe {
                 (sys::NV_ENC_PIC_FLAG_FORCEIDR | sys::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS) as u32
             } else {
@@ -376,10 +499,10 @@ impl Encoder {
                 version: PIC_PARAMS_VER,
                 inputWidth: self.width,
                 inputHeight: self.height,
-                inputPitch: pitch as u32,
+                inputPitch: pitch,
                 encodePicFlags: flags,
                 inputTimeStamp: self.submitted as u64,
-                inputBuffer: self.inputs[slot],
+                inputBuffer: input,
                 outputBitstream: self.outputs[slot],
                 completionEvent: self.done[slot].0,
                 bufferFmt: sys::NV_ENC_BUFFER_FORMAT_NV12,
@@ -422,6 +545,7 @@ impl Encoder {
             check(self.api.nvEncUnlockBitstream.ok_or(FAILED)?(self.session, output))?;
             picture
         };
+        self.unmap(slot);
         self.taken += 1;
         if let Output::Picture(data, _) = &taken {
             if self.av1 {
@@ -441,9 +565,17 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        for slot in 0..RING {
+            self.unmap(slot);
+        }
         // SAFETY: buffers and session are this encoder's, released once; the library stays
         // loaded until they are.
         unsafe {
+            if let Some(unregister) = self.api.nvEncUnregisterResource {
+                for (_, resource) in &self.registered {
+                    unregister(self.session, *resource);
+                }
+            }
             if let Some(destroy) = self.api.nvEncDestroyInputBuffer {
                 for &input in &self.inputs {
                     destroy(self.session, input);
@@ -488,7 +620,7 @@ pub(crate) fn av1_available() -> bool {
             buffer_bits: 500_000,
             tuned: true,
         };
-        let available = Encoder::new(config, true).is_ok();
+        let available = Encoder::new(config, true, None).is_ok();
         log::info!("Go Live: NVIDIA's encoder {} AV1", if available { "takes" } else { "doesn't take" });
         available
     })
@@ -548,7 +680,7 @@ mod tests {
                 buffer_bits: bit_rate / 4,
                 tuned: true,
             };
-            let mut encoder = Encoder::new(config, true).unwrap();
+            let mut encoder = Encoder::new(config, true, None).unwrap();
             let length = (width * height * 3 / 2) as usize;
             let frames = fps * 3;
             let mut keyframes = 0;
@@ -611,7 +743,7 @@ mod tests {
                     buffer_bits,
                     tuned: true,
                 };
-                let mut encoder = Encoder::new(config, false).unwrap();
+                let mut encoder = Encoder::new(config, false, None).unwrap();
                 let length = (width * height * 3 / 2) as usize;
                 let frames = fps * 6;
                 let mut sizes = Vec::with_capacity(frames as usize);

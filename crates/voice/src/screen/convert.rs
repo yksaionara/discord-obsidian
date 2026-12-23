@@ -346,6 +346,7 @@ mod tests {
             height,
             stride,
             data,
+            gpu: None,
         }
     }
 

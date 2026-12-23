@@ -1,4 +1,4 @@
-//! AV1 for a Go Live share: a DAVE-encrypted frame packetized as AOM's AV1 RTP payload
+//! AV1 for Go Live, sent and watched: a DAVE-encrypted frame packetized as AOM's AV1 RTP payload
 //! format (v1.0.0, one spatial layer), the way libwebrtc's packetizer does in Discord's
 //! client (its log: "payload_name: AV1", NVIDIA's encoder at preset P6).
 //!
@@ -10,8 +10,9 @@
 //! packet's), Y (the last one continues in the next), W = 0 (every element has a length
 //! prefix) and N (a keyframe's first packet: a new coded video sequence). The picture's last
 //! packet has the marker bit. A viewer rebuilds every OBU with its size and the last one
-//! without, which is what DAVE authenticated (Serein's receiver, checked against Discord's
-//! traffic, does exactly that; the tests run it against this).
+//! without, which is what DAVE authenticated: `Fragments` does that for a watched stream
+//! (it follows Serein's receiver, which was checked against Discord's traffic), and
+//! `for_decoder` turns the decrypted picture into the stream a decoder takes.
 use crate::video::Packet;
 
 /// The payload types offered for AV1 and its retransmissions (Serein's numbering).
@@ -196,138 +197,115 @@ fn finish(
     Ok(())
 }
 
+const OBU_FRAME_HEADER: u8 = 3;
+const OBU_FRAME: u8 = 6;
+
+/// Whether a picture starts a new coded video sequence: a sequence header and a key frame.
+pub(crate) fn is_keyframe(frame: &[u8]) -> bool {
+    let Some(obus) = obus(frame) else { return false };
+    obus.iter().any(|obu| obu.kind == OBU_SEQUENCE_HEADER)
+        // show_existing_frame (1 bit) unset, frame_type (2 bits) KEY_FRAME.
+        && obus.iter().any(|obu| matches!(obu.kind, OBU_FRAME_HEADER | OBU_FRAME) && obu.payload.first().is_some_and(|byte| byte >> 5 == 0))
+}
+
+/// A decrypted picture as decoders take it: a temporal delimiter, then every OBU with its
+/// size. `None` if it's malformed.
+pub(crate) fn for_decoder(frame: &[u8]) -> Option<Vec<u8>> {
+    let obus = obus(frame)?;
+    let mut out = Vec::with_capacity(frame.len() + 16);
+    out.extend_from_slice(&[OBU_TEMPORAL_DELIMITER << 3 | 2, 0]);
+    for obu in obus.iter().filter(|obu| obu.kind != OBU_TEMPORAL_DELIMITER) {
+        out.push(obu.header[0] | 2);
+        out.extend_from_slice(&obu.header[1..]);
+        write_leb(obu.payload.len(), &mut out);
+        out.extend_from_slice(obu.payload);
+    }
+    Some(out)
+}
+
+/// Rebuilds a picture's OBUs from its packets, in order. Adapted from Serein's
+/// `crates/discord-voice/src/video_av1.rs` at fb2faa4 (MIT OR Apache-2.0).
+#[derive(Default)]
+pub(crate) struct Fragments {
+    /// The element that continues in the next packet.
+    partial: Vec<u8>,
+}
+impl Fragments {
+    pub fn clear(&mut self) {
+        self.partial.clear();
+    }
+    /// Append one packet's OBUs to `frame`; `marker` is the picture's last packet.
+    pub fn append(&mut self, data: &[u8], marker: bool, frame: &mut Vec<u8>) -> Result<(), ()> {
+        let &aggregation = data.first().ok_or(())?;
+        let continues = aggregation & 128 != 0;
+        let fragmented = aggregation & 64 != 0;
+        let elements = usize::from(aggregation >> 4 & 3);
+        if aggregation & 7 != 0 || (marker && fragmented) || continues == self.partial.is_empty() {
+            return Err(());
+        }
+        let mut at = 1;
+        let mut count = 0;
+        while at < data.len() {
+            count += 1;
+            // Every element has a length, but the last of a packet that says how many it has.
+            let length = if elements == 0 || count < elements {
+                let (length, bytes) = leb(&data[at..]).ok_or(())?;
+                at += bytes;
+                length
+            } else {
+                data.len() - at
+            };
+            let element = data.get(at..at.checked_add(length).ok_or(())?).filter(|bytes| !bytes.is_empty()).ok_or(())?;
+            at += length;
+            let last = at == data.len();
+            if count == 1 && continues || last && fragmented {
+                if self.partial.len() + element.len() > MAX_FRAME {
+                    return Err(());
+                }
+                self.partial.extend_from_slice(element);
+                if !(last && fragmented) {
+                    write_element(&self.partial, marker && last, frame).ok_or(())?;
+                    self.partial.clear();
+                }
+            } else {
+                write_element(element, marker && last, frame).ok_or(())?;
+            }
+        }
+        (count > 0 && (elements == 0 || elements == count)).then_some(()).ok_or(())
+    }
+}
+
+/// One whole element as an OBU, with its size unless it's the picture's last.
+fn write_element(element: &[u8], last: bool, out: &mut Vec<u8>) -> Option<()> {
+    let first = *element.first()?;
+    let header = if first & 4 != 0 { 2 } else { 1 };
+    let mut payload = element.get(header..)?;
+    if first & 2 != 0 {
+        let (size, bytes) = leb(payload)?;
+        payload = payload.get(bytes..).filter(|rest| rest.len() == size)?;
+    }
+    if first & 0x80 != 0 || out.len() + element.len() + 8 > MAX_FRAME {
+        return None;
+    }
+    out.push(if last { first & !2 } else { first | 2 });
+    out.extend_from_slice(&element[1..header]);
+    if !last {
+        write_leb(payload.len(), out);
+    }
+    out.extend_from_slice(payload);
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Serein's AV1 depacketizer (crates/discord-voice/src/video_av1.rs at fb2faa4,
-    /// MIT OR Apache-2.0), cut to what rebuilds a frame: the receiver Discord's traffic
-    /// was checked against.
-    mod serein {
-        const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
-        fn leb(data: &[u8]) -> Option<(usize, usize)> {
-            let mut value = 0u32;
-            for (i, &byte) in data.iter().take(8).enumerate() {
-                let low = u32::from(byte & 127);
-                if i >= 4 && low != 0 {
-                    return None;
-                }
-                if i < 4 {
-                    value |= low << (i * 7);
-                }
-                if byte & 128 == 0 {
-                    return Some((value as usize, i + 1));
-                }
-            }
-            None
-        }
-        fn size(mut value: usize, out: &mut Vec<u8>) {
-            while value >= 128 {
-                out.push((value as u8 & 127) | 128);
-                value >>= 7;
-            }
-            out.push(value as u8);
-        }
-        fn header(obu: &[u8]) -> Option<usize> {
-            let &h = obu.first()?;
-            if h & 0x81 != 0 || matches!((h >> 3) & 15, 0 | 8) {
-                return None;
-            }
-            if h & 4 != 0 {
-                if obu.get(1)? & 31 != 0 {
-                    return None;
-                }
-                Some(2)
-            } else {
-                Some(1)
-            }
-        }
-        fn body(obu: &[u8]) -> Option<(usize, &[u8])> {
-            let h = header(obu)?;
-            if obu[0] & 2 == 0 {
-                return Some((h, &obu[h..]));
-            }
-            let (len, count) = leb(&obu[h..])?;
-            if h + count + len != obu.len() {
-                return None;
-            }
-            Some((h, &obu[h + count..]))
-        }
-        fn write_obu(obu: &[u8], omit_size: bool, out: &mut Vec<u8>) -> Option<()> {
-            let (h, payload) = body(obu)?;
-            if out.len().checked_add(h + 8 + payload.len())? > MAX_FRAME_BYTES {
-                return None;
-            }
-            out.push(if omit_size { obu[0] & !2 } else { obu[0] | 2 });
-            out.extend_from_slice(&obu[1..h]);
-            if !omit_size {
-                size(payload.len(), out);
-            }
-            out.extend_from_slice(payload);
-            Some(())
-        }
-        #[derive(Default)]
-        pub struct Fragments {
-            partial: Vec<u8>,
-            units: usize,
-        }
-        impl Fragments {
-            fn pending(&self) -> bool {
-                !self.partial.is_empty()
-            }
-            pub fn append(&mut self, data: &[u8], marker: bool, frame: &mut Vec<u8>) -> Result<(), ()> {
-                let &h = data.first().ok_or(())?;
-                let z = h & 128 != 0;
-                let y = h & 64 != 0;
-                let w = usize::from((h >> 4) & 3);
-                if h & 7 != 0 || (h & 8 != 0 && z) || (marker && y) || z != self.pending() {
-                    return Err(());
-                }
-                let mut at = 1;
-                let mut count = 0;
-                while at < data.len() {
-                    count += 1;
-                    if count > 64 {
-                        return Err(());
-                    }
-                    let len = if w == 0 || count != w {
-                        let (len, n) = leb(&data[at..]).ok_or(())?;
-                        at += n;
-                        len
-                    } else {
-                        data.len() - at
-                    };
-                    let element = data.get(at..at.checked_add(len).ok_or(())?).filter(|s| !s.is_empty()).ok_or(())?;
-                    at += len;
-                    let continues = count == 1 && z;
-                    if !continues && self.pending() {
-                        return Err(());
-                    }
-                    self.partial.extend_from_slice(element);
-                    if at == data.len() && y {
-                        continue;
-                    }
-                    self.units += 1;
-                    if self.units > 256 {
-                        return Err(());
-                    }
-                    write_obu(&self.partial, marker && at == data.len(), frame).ok_or(())?;
-                    self.partial.clear();
-                }
-                if count == 0 || (w != 0 && w != count) {
-                    return Err(());
-                }
-                Ok(())
-            }
-        }
-    }
-
     fn rebuild(packets: &[Packet]) -> Vec<u8> {
-        let mut fragments = serein::Fragments::default();
+        let mut fragments = Fragments::default();
         let mut frame = Vec::new();
         for packet in packets {
             let marker = packet.header[1] & 0x80 != 0;
-            fragments.append(&packet.payload, marker, &mut frame).expect("Serein's receiver takes the packet");
+            fragments.append(&packet.payload, marker, &mut frame).expect("the receiver takes the packet");
         }
         frame
     }
@@ -352,7 +330,7 @@ mod tests {
     /// back byte for byte from Serein's receiver: every OBU but the last with its size, the
     /// last without, the DAVE trailer after it.
     #[test]
-    fn dave_av1_frames_round_trip_through_sereins_receiver() {
+    fn dave_av1_frames_round_trip() {
         let server = crate::test_mls::Delivery::new();
         let mut alice = crate::crypto::Dave::new(1, Some(2), 3).unwrap();
         let mut bob = crate::crypto::Dave::new(2, Some(1), 3).unwrap();
@@ -401,11 +379,14 @@ mod tests {
             expected[last_size] &= !2;
             expected.drain(last_size + 1..last_size + 1 + size_len);
             assert_eq!(decrypted, expected, "{bytes} bytes");
+            // A decoder gets what NVIDIA's encoder made.
+            assert_eq!(for_decoder(&decrypted).as_ref(), Some(&original), "{bytes} bytes");
+            assert_eq!(is_keyframe(&decrypted), key);
         }
     }
 
     /// Elements that end at a packet's end, OBUs with an extension byte, and a frame that
-    /// needs the length prefix to grow: Serein's receiver takes every packet.
+    /// needs the length prefix to grow: the receiver takes every packet.
     #[test]
     fn packet_boundaries_hold_for_every_split() {
         for max_payload in [3usize, 4, 5, 8, 13, 64, 130, 200] {
@@ -425,7 +406,7 @@ mod tests {
                 let packets = packetize(&frame, &mut sequence, 0, 1, max_payload).unwrap();
                 assert!(packets.iter().all(|p| p.payload.len() <= max_payload), "{max_payload} {sizes:?}");
                 let rebuilt = rebuild(&packets);
-                // Serein writes the last OBU without its size.
+                // The last OBU is written without its size.
                 let mut expected = frame.clone();
                 let mut at = 0;
                 let mut last_at = (0, 0, 0);
@@ -439,6 +420,22 @@ mod tests {
                 expected.drain(last_at.0 + last_at.1..last_at.0 + last_at.1 + last_at.2);
                 assert_eq!(rebuilt, expected, "{max_payload} {sizes:?}");
             }
+        }
+    }
+
+    /// Lost, repeated or cut packets never make a picture.
+    #[test]
+    fn broken_packets_are_refused() {
+        let mut sequence = 0;
+        let packets = packetize(&keyframe(3000), &mut sequence, 0, 1, 1100).unwrap();
+        assert!(packets.len() > 2);
+        let mut frame = Vec::new();
+        let mut fragments = Fragments::default();
+        assert!(fragments.append(&packets[1].payload, false, &mut frame).is_err(), "no start");
+        fragments.append(&packets[0].payload, false, &mut frame).unwrap();
+        assert!(fragments.append(&packets[0].payload, false, &mut frame).is_err(), "a start inside an element");
+        for bad in [&[][..], &[0], &[0, 5, 1], &[0x20, 9, 1], &[1, 1, 0x30]] {
+            assert!(Fragments::default().append(bad, true, &mut Vec::new()).is_err(), "{bad:?}");
         }
     }
 

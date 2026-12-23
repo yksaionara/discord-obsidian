@@ -4923,5 +4923,12 @@
   "You received a timeout in {guildName}.": "Sinut on asetettu jäähylle palvelimella {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Työpöydän taustakuva sumennettuna ja sävytettynä: Discord Obsidianin takana olevat ikkunat eivät näy. Windows tekee siitä yksivärisen, kun käytät toista ikkunaa.",
   "Your theme decides this itself.": "Teemasi päättää tästä itse.",
-  "{n}s": "{n} s"
+  "{n}s": "{n} s",
+  "Devices": "Laitteet",
+  "Select": "Valitse",
+  "Stream": "Striimaa",
+  "Screen {n}": "Näyttö {n}",
+  "Audio Device": "Äänilaite",
+  "Hide stream preview": "Piilota striimin esikatselu",
+  "Notify my friends in the server": "Ilmoita kavereilleni palvelimella"
 }

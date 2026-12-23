@@ -399,7 +399,7 @@ impl Camera {
                         pending.store(false, Ordering::Release);
                         continue;
                     }
-                    let frame = RawFrame { width, height, stride: width as usize * 4, data };
+                    let frame = RawFrame { width, height, stride: width as usize * 4, data, gpu: None };
                     match frames.try_send(frame) {
                         Ok(()) => {}
                         Err(std::sync::mpsc::TrySendError::Full(_)) => pending.store(false, Ordering::Release),

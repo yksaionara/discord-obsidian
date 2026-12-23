@@ -4924,5 +4924,12 @@
   "You received a timeout in {guildName}.": "Kanale {guildName} gavai laikiną nutildymą.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Tavo darbalaukio fonas, suliejamas ir atspalvinamas: langai už Discord Obsidian nesimato. Windows padaro jį vientisą, kol naudoji kitą langą.",
   "Your theme decides this itself.": "Tai nustato pati tavo tema.",
-  "{n}s": "{n} sek."
+  "{n}s": "{n} sek.",
+  "Devices": "Įrenginiai",
+  "Select": "Pasirinkti",
+  "Stream": "Transliuoti",
+  "Screen {n}": "Ekranas {n}",
+  "Audio Device": "Garso įrenginys",
+  "Hide stream preview": "Slėpti transliacijos peržiūrą",
+  "Notify my friends in the server": "Pranešti mano draugams serveryje"
 }

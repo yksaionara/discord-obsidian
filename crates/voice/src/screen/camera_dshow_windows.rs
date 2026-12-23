@@ -536,6 +536,7 @@ impl ISampleGrabberCB_Impl for Grabber_Impl {
             height: sink.height as u32,
             stride: sink.width * 4,
             data,
+            gpu: None,
         };
         if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
             sink.frames.try_send(frame)

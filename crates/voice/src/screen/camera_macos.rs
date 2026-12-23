@@ -259,6 +259,7 @@ impl Delivery {
             height,
             stride: width as usize * 4,
             data,
+            gpu: None,
         };
         match self.frames.try_send(frame) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => {}

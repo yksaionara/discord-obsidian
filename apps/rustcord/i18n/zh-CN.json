@@ -4929,5 +4929,12 @@
   "You received a timeout in {guildName}.": "您在 {guildName} 中被暂时禁言 。",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "模糊并着色的桌面壁纸：看不到 Discord Obsidian 后面的窗口。使用其他窗口时，Windows 会将其变为纯色。",
   "Your theme decides this itself.": "这由你的主题自行决定。",
-  "{n}s": "{n} 秒"
+  "{n}s": "{n} 秒",
+  "Devices": "设备",
+  "Select": "选择",
+  "Stream": "直播",
+  "Screen {n}": "屏幕 {n}",
+  "Audio Device": "音频设备",
+  "Hide stream preview": "隐藏直播预览",
+  "Notify my friends in the server": "通知服务器中的好友"
 }

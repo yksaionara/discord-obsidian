@@ -4926,5 +4926,12 @@
   "You received a timeout in {guildName}.": "คุณได้รับการหมดเวลาใน {guildName}",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "วอลเปเปอร์เดสก์ท็อปของคุณแบบเบลอและย้อมสี: จะไม่เห็นหน้าต่างที่อยู่ด้านหลัง Discord Obsidian และ Windows จะทำให้เป็นสีทึบขณะที่คุณใช้หน้าต่างอื่น",
   "Your theme decides this itself.": "ธีมของคุณเป็นตัวกำหนดเรื่องนี้เอง",
-  "{n}s": "{n}วินาที"
+  "{n}s": "{n}วินาที",
+  "Devices": "อุปกรณ์",
+  "Select": "เลือก",
+  "Stream": "สตรีม",
+  "Screen {n}": "หน้าจอ {n}",
+  "Audio Device": "อุปกรณ์เสียง",
+  "Hide stream preview": "ซ่อนตัวอย่างสตรีม",
+  "Notify my friends in the server": "แจ้งเตือนเพื่อนของฉันในเซิร์ฟเวอร์"
 }

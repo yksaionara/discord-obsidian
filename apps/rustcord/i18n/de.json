@@ -4906,5 +4906,12 @@
   "You received a timeout in {guildName}.": "Auf {guildName} befindest du dich im Timeout.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Dein Desktop-Hintergrundbild, verschwommen und getönt: Die Fenster hinter Discord Obsidian sind nicht zu sehen. Windows macht es einfarbig, solange du ein anderes Fenster benutzt.",
   "Your theme decides this itself.": "Dein Design bestimmt das selbst.",
-  "{n}s": "{n} Sek."
+  "{n}s": "{n} Sek.",
+  "Devices": "Geräte",
+  "Select": "Auswählen",
+  "Stream": "Streamen",
+  "Screen {n}": "Bildschirm {n}",
+  "Audio Device": "Audiogerät",
+  "Hide stream preview": "Stream-Vorschau ausblenden",
+  "Notify my friends in the server": "Meine Freunde auf dem Server benachrichtigen"
 }

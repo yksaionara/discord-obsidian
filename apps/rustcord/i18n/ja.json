@@ -4931,5 +4931,12 @@
   "You received a timeout in {guildName}.": "{guildName} でタイムアウトとなりました。",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "デスクトップの壁紙をぼかして色付けしたもの。Discord Obsidianの後ろにあるウィンドウは見えません。ほかのウィンドウを使っている間、Windowsは単色にします。",
   "Your theme decides this itself.": "これはお使いのテーマが決めています。",
-  "{n}s": "{n}秒"
+  "{n}s": "{n}秒",
+  "Devices": "デバイス",
+  "Select": "選択",
+  "Stream": "配信",
+  "Screen {n}": "画面 {n}",
+  "Audio Device": "オーディオデバイス",
+  "Hide stream preview": "配信プレビューを非表示",
+  "Notify my friends in the server": "サーバー内のフレンドに通知"
 }

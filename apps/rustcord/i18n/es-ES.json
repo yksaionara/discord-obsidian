@@ -4912,5 +4912,12 @@
   "You received a timeout in {guildName}.": "Has recibido un aislamiento temporal en {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "El fondo de pantalla de tu escritorio, difuminado y teñido: las ventanas detrás de Discord Obsidian no se ven. Windows lo vuelve sólido mientras usas otra ventana.",
   "Your theme decides this itself.": "Tu tema lo decide por sí mismo.",
-  "{n}s": "{n} s"
+  "{n}s": "{n} s",
+  "Devices": "Dispositivos",
+  "Select": "Seleccionar",
+  "Stream": "Transmitir",
+  "Screen {n}": "Pantalla {n}",
+  "Audio Device": "Dispositivo de audio",
+  "Hide stream preview": "Ocultar vista previa de la transmisión",
+  "Notify my friends in the server": "Notificar a mis amigos del servidor"
 }

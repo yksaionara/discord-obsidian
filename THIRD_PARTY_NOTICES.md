@@ -205,7 +205,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 The copyright licence does not cover H.264 patents. Cisco pays the MPEG LA royalties only
 for its own prebuilt OpenH264 binaries; a build from source, as here, carries no such
-licence. Screen capture uses [windows-capture](https://github.com/NiiightmareXD/windows-capture)
+licence. The list of screens and windows to share uses [windows-capture](https://github.com/NiiightmareXD/windows-capture)
 2.0.1 (MIT); the hardware encoder is NVIDIA's (through its driver) or Windows' own Media
 Foundation.
 

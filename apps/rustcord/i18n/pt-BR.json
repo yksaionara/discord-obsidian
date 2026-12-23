@@ -4911,5 +4911,12 @@
   "You received a timeout in {guildName}.": "Você recebeu um castigo em {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "O papel de parede da sua área de trabalho, desfocado e tingido: as janelas atrás do Discord Obsidian não aparecem. O Windows o deixa sólido enquanto você usa outra janela.",
   "Your theme decides this itself.": "O seu tema decide isso sozinho.",
-  "{n}s": "{n} s"
+  "{n}s": "{n} s",
+  "Devices": "Dispositivos",
+  "Select": "Selecionar",
+  "Stream": "Transmitir",
+  "Screen {n}": "Tela {n}",
+  "Audio Device": "Dispositivo de áudio",
+  "Hide stream preview": "Ocultar prévia da transmissão",
+  "Notify my friends in the server": "Notificar meus amigos no servidor"
 }

@@ -1,9 +1,10 @@
 // RustCord's own (MIT OR Apache-2.0, like the rest of this crate). The transform handling
 // follows Serein's `crates/platform/src/video/live_windows.rs` and `media_foundation.rs`
 // (`dxgi_manager`) at a0e72cc, MIT OR Apache-2.0. See crates/voice/NOTICE.md.
-//! Media Foundation H.264 decoding for watched Go Live streams.
+//! Media Foundation decoding for watched Go Live streams.
 //!
-//! Microsoft's H.264 decoder transform (`CLSID_MSH264DecoderMFT`) runs in low-latency mode,
+//! Microsoft's decoder transforms (H.264's comes with Windows, AV1's and H.265's with its
+//! video extensions, offered only where the graphics card decodes them too) run in low-latency mode,
 //! so every access unit of a B-frame-free WebRTC stream comes back as a picture at once,
 //! with its own worker threads. When the GPU offers DXVA, a Direct3D 11 device makes it
 //! decode in hardware; pictures are then copied into one reused staging texture and read
@@ -14,8 +15,8 @@
 // crate's unsafe bindings. Each block states the invariant it relies on.
 #![allow(unsafe_code)]
 
-use crate::video_rgba::{Chroma, Planes};
-use std::{marker::PhantomData, mem::ManuallyDrop, rc::Rc};
+use crate::{video_codec::Codec, video_rgba::{Chroma, Planes}};
+use std::{marker::PhantomData, mem::ManuallyDrop, rc::Rc, sync::{OnceLock, atomic::{AtomicU8, Ordering}}};
 use windows::{
     Win32::{
         Foundation::HMODULE,
@@ -24,8 +25,9 @@ use windows::{
             Direct3D11::{
                 D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ,
                 D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+                D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
                 D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
-                ID3D11Multithread, ID3D11Texture2D,
+                ID3D11Multithread, ID3D11Texture2D, ID3D11VideoDevice,
             },
             Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC},
         },
@@ -33,7 +35,7 @@ use windows::{
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize,
+                CoTaskMemFree, CoUninitialize,
             },
             Variant::VARIANT,
         },
@@ -41,14 +43,104 @@ use windows::{
     core::Interface,
 };
 
-const UNAVAILABLE: &str = "Media Foundation H.264 decoding is unavailable";
-const FAILED: &str = "Media Foundation H.264 decoding failed";
+const UNAVAILABLE: &str = "Media Foundation decoding is unavailable";
+const FAILED: &str = "Media Foundation decoding failed";
 /// Largest NV12 surface accepted from the transform: 4096x2304 with generous alignment.
 const MAX_SURFACE_BYTES: usize = 4160 * 2368 * 3 / 2;
 /// 100 ns units per picture at a nominal 60 fps; only monotonic timestamps matter.
 const TICKS_PER_PICTURE: i64 = 166_667;
 /// One access unit yields one picture in low-latency mode; a few more are tolerated.
 const MAX_OUTPUTS_PER_INPUT: usize = 8;
+
+/// Codecs whose decoders all failed (a bit each), not offered again while the app runs.
+static FAILED_CODECS: AtomicU8 = AtomicU8::new(0);
+
+/// No decoder here could take a stream in `codec`.
+pub(crate) fn failed(codec: Codec) {
+    if codec != Codec::H264 && FAILED_CODECS.fetch_or(1 << codec as u8, Ordering::Relaxed) & 1 << codec as u8 == 0 {
+        log::warn!("Go Live: {} can't be decoded here after all; not offered any more", codec.name());
+    }
+}
+
+/// Whether a watched stream may come in `codec`: H.264 always, the others when Windows has a
+/// decoder for them that runs on this graphics card.
+pub(crate) fn available(codec: Codec) -> bool {
+    static FOUND: OnceLock<u8> = OnceLock::new();
+    if codec == Codec::H264 {
+        return true;
+    }
+    let found = *FOUND.get_or_init(|| {
+        // Media Foundation wants a COM apartment; the calling thread may have its own kind.
+        let found = std::thread::spawn(|| {
+            [Codec::H265, Codec::Av1]
+                .into_iter()
+                .filter(|codec| on_the_card(*codec) && Decoder::new(*codec, true).is_ok_and(|decoder| decoder.gpu.is_some()))
+                .fold(0, |found, codec| found | 1 << codec as u8)
+        })
+        .join()
+        .unwrap_or(0);
+        log::info!("Go Live: watching in AV1 {}, H.265 {}", found & 1 << Codec::Av1 as u8 != 0, found & 1 << Codec::H265 as u8 != 0);
+        found
+    });
+    crate::settings::video_hardware_acceleration() && found & !FAILED_CODECS.load(Ordering::Relaxed) & 1 << codec as u8 != 0
+}
+
+/// Whether the default graphics card decodes `codec` (8-bit 4:2:0) in hardware.
+fn on_the_card(codec: Codec) -> bool {
+    let profile = match codec {
+        Codec::H264 => return true,
+        Codec::H265 => D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
+        Codec::Av1 => D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
+    };
+    // SAFETY: Direct3D calls on a device made here; out-pointers are initialized locals.
+    unsafe {
+        let mut device: Option<ID3D11Device> = None;
+        let flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        if D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, None).is_err() {
+            return false;
+        }
+        device
+            .and_then(|device| device.cast::<ID3D11VideoDevice>().ok())
+            .and_then(|device| device.CheckVideoDecoderFormat(&profile, DXGI_FORMAT_NV12).ok())
+            .is_some_and(|supported| supported.as_bool())
+    }
+}
+
+fn subtype(codec: Codec) -> windows::core::GUID {
+    match codec {
+        Codec::H264 => MFVideoFormat_H264,
+        Codec::H265 => MFVideoFormat_HEVC,
+        Codec::Av1 => MFVideoFormat_AV1,
+    }
+}
+
+/// Microsoft's decoder transform for `codec`. The caller has Media Foundation running.
+unsafe fn transform(codec: Codec) -> Option<IMFTransform> {
+    // SAFETY (whole function): the list MFTEnumEx returns holds `count` objects, each taken
+    // out (and so released) once before the list itself is freed.
+    unsafe {
+        if codec == Codec::H264 {
+            return CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER).ok();
+        }
+        let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype(codec) };
+        let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+        let mut count = 0;
+        // Synchronous ones only: card makers' own are asynchronous.
+        MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, Some(&input), None, &mut list, &mut count).ok()?;
+        if list.is_null() {
+            return None;
+        }
+        let mut found = None;
+        for index in 0..count as usize {
+            let activate = (*list.add(index)).take();
+            if found.is_none() {
+                found = activate.and_then(|activate| activate.ActivateObject::<IMFTransform>().ok());
+            }
+        }
+        CoTaskMemFree(Some(list.cast_const().cast()));
+        found
+    }
+}
 
 /// COM and Media Foundation for the decoding thread, balanced in Drop on the same thread.
 struct Runtime(PhantomData<Rc<()>>);
@@ -118,14 +210,12 @@ pub(crate) struct Decoder {
 impl Decoder {
     /// A decoder on this thread. `hardware` tries DXVA first; without it (or when the GPU
     /// path cannot be set up) the transform decodes in software.
-    pub fn new(hardware: bool) -> Result<Self, &'static str> {
+    pub fn new(codec: Codec, hardware: bool) -> Result<Self, &'static str> {
         let runtime = Runtime::open()?;
         // SAFETY: Plain COM calls on the thread that initialized the runtime; every
         // out-pointer refers to an initialized local.
         unsafe {
-            let transform: IMFTransform =
-                CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|_| UNAVAILABLE)?;
+            let transform = transform(codec).ok_or(UNAVAILABLE)?;
             let attributes = transform.GetAttributes().map_err(|_| UNAVAILABLE)?;
             // One picture out per access unit, no reordering delay (MF_LOW_LATENCY is the
             // same GUID as CODECAPI_AVLowLatencyMode).
@@ -147,8 +237,14 @@ impl Decoder {
                 .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
                 .map_err(|_| UNAVAILABLE)?;
             input
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+                .SetGUID(&MF_MT_SUBTYPE, &subtype(codec))
                 .map_err(|_| UNAVAILABLE)?;
+            if codec != Codec::H264 {
+                // These want a size to start with; the stream's own replaces it.
+                input
+                    .SetUINT64(&MF_MT_FRAME_SIZE, 1920 << 32 | 1080)
+                    .map_err(|_| UNAVAILABLE)?;
+            }
             input
                 .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
                 .map_err(|_| UNAVAILABLE)?;
@@ -198,7 +294,7 @@ impl Decoder {
         self.staging.is_some()
     }
 
-    /// Decode one Annex-B access unit (SPS/PPS inline) and hand every released picture to
+    /// Decode one picture (`video_receive::Encoded`; parameter sets inline) and hand every released picture to
     /// `deliver`. An error from `deliver` stops decoding and is returned.
     pub fn decode(
         &mut self,
@@ -744,7 +840,7 @@ mod tests {
             formats::{RgbSliceU8, YUVBuffer},
         };
         for hardware in [false, true] {
-            let mut decoder = match Decoder::new(hardware) {
+            let mut decoder = match Decoder::new(Codec::H264, hardware) {
                 Ok(decoder) => decoder,
                 Err(error) => {
                     eprintln!("Media Foundation H.264 decoder unavailable: {error}");

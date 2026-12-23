@@ -4916,5 +4916,12 @@
   "You received a timeout in {guildName}.": "Na serveru {guildName} máš dočasnou blokaci.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Tapeta plochy, rozmazaná a tónovaná: okna za Discord Obsidianem nejsou vidět. Windows ji zobrazí jednolitě, když používáš jiné okno.",
   "Your theme decides this itself.": "O tom rozhoduje sám tvůj motiv.",
-  "{n}s": "{n} s"
+  "{n}s": "{n} s",
+  "Devices": "Zařízení",
+  "Select": "Vybrat",
+  "Stream": "Streamovat",
+  "Screen {n}": "Obrazovka {n}",
+  "Audio Device": "Zvukové zařízení",
+  "Hide stream preview": "Skrýt náhled streamu",
+  "Notify my friends in the server": "Upozornit mé přátele na serveru"
 }

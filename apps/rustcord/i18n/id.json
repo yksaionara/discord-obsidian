@@ -4727,5 +4727,12 @@
   "You received a timeout in {guildName}.": "Kamu di-timeout di {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Wallpaper desktop kamu, diburamkan dan diwarnai: jendela di belakang Discord Obsidian tidak terlihat. Windows membuatnya polos saat kamu memakai jendela lain.",
   "Your theme decides this itself.": "Temamu yang menentukannya sendiri.",
-  "{n}s": "{n}dtk"
+  "{n}s": "{n}dtk",
+  "Devices": "Perangkat",
+  "Select": "Pilih",
+  "Stream": "Stream",
+  "Screen {n}": "Layar {n}",
+  "Audio Device": "Perangkat Audio",
+  "Hide stream preview": "Sembunyikan pratinjau stream",
+  "Notify my friends in the server": "Beri tahu temanku di server"
 }

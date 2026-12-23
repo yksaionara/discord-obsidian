@@ -74,6 +74,7 @@ pub(crate) struct Counters {
     width: AtomicU32,
     height: AtomicU32,
     engine: AtomicU8,
+    codec: AtomicU8,
     frames: AtomicU64,
     bytes: AtomicU64,
     dropped: AtomicU64,
@@ -92,6 +93,10 @@ impl Counters {
     }
     pub fn set_engine(&self, engine: Engine) {
         self.engine.store(engine as u8, Ordering::Relaxed);
+    }
+    /// What the pictures are in (H.264 until set).
+    pub fn set_codec(&self, codec: crate::video_codec::Codec) {
+        self.codec.store(codec as u8, Ordering::Relaxed);
     }
     pub fn engine(&self) -> Engine {
         Engine::from_u8(self.engine.load(Ordering::Relaxed))
@@ -137,7 +142,7 @@ impl Counters {
             (rates.fps, rates.kbps)
         };
         crate::StreamStats {
-            codec: "H264",
+            codec: crate::video_codec::Codec::from_u8(self.codec.load(Ordering::Relaxed)).name(),
             width: self.width.load(Ordering::Relaxed),
             height: self.height.load(Ordering::Relaxed),
             fps,

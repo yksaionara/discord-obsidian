@@ -5,8 +5,7 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: H.264, and AV1 when sending on NVIDIA's encoder (no H.265, and AV1 isn't
-// watched); send-side bandwidth estimation (bwe.rs); diagnostics removed; heartbeat
+// RustCord changes: sending is H.264, or AV1 on NVIDIA's encoder; send-side bandwidth estimation (bwe.rs); diagnostics removed; heartbeat
 // round trips reported; capture failures end the stream with their reason; RustCord's TLS
 // connector and DAVE group helper; larger UDP socket buffers; statistics for the app.
 // Signaling order, pacing, RTX/NACK, PLI, receiver and transport-wide feedback, sink wants
@@ -15,12 +14,13 @@
 //! gateway, sharing the call's DAVE identity. Discord's stream signaling is unofficial.
 use crate::{
     PlaybackFrame,
-    crypto::{Dave, Encryption, H264_PAYLOAD_TYPE, Identity, MAX_PACKET, MODE, RTX_PAYLOAD_TYPE},
+    crypto::{Dave, Encryption, Identity, MAX_PACKET, MODE, RTX_PAYLOAD_TYPE},
     transport::{
         PEER_GRACE, UdpFailures, acknowledges, connect, discovery, discovery_request, id,
         json_send, negotiation_timeout, number, public_ip, resumable_close, send, tls_connector,
         transient_receive, transition, udp_keepalive,
     },
+    video_codec::Codec,
     video_receive::{
         DecoderQueue, Encoded, Receivers, VideoSink, pli, remove as remove_decoder, retain_sources,
         spawn_decoder,
@@ -80,6 +80,9 @@ pub(crate) fn dave_group(rtc_server: u64) -> Result<u64, &'static str> {
 /// Video stops that no loss explains still need a keyframe request, so recovery cannot depend
 /// on the depacketizer noticing a gap. Ask again after this long without a decoded picture.
 const VIDEO_STALL: Duration = Duration::from_secs(1);
+/// Packets without pictures for this long end the connection, for the application to ask
+/// for the stream again.
+const VIDEO_LOST: Duration = Duration::from_secs(8);
 /// Discord stops forwarding video when a viewer's sink wants lapse, so refresh them while
 /// watching, and sooner while video is stalled.
 const SINK_WANTS_INTERVAL: Duration = Duration::from_secs(5);
@@ -228,26 +231,41 @@ fn soundshare_announcement(audio: &mut Option<StreamAudio>, ssrc: u32) -> Option
 /// Unofficial Go Live codec signaling; payload assignments are chosen by this client. A
 /// share NVIDIA's encoder can send as AV1 offers it first, as Discord's client does (its
 /// list: AV1, H265, H264, VP8; lower priority first); the server picks AV1 while every
-/// viewer can decode it, H.264 otherwise. Watching is H.264 only.
-fn stream_codecs(sending: bool, receiving: bool, av1: bool) -> Vec<Value> {
+/// viewer can decode it, H.264 otherwise. Watching offers what this PC decodes (`watchable`).
+fn stream_codecs(sending: bool, watched: &[Codec], av1: bool) -> Vec<Value> {
+    if !sending {
+        return std::iter::once(json!({"name":"opus","type":"audio","priority":1000,"payload_type":120}))
+            .chain(watched.iter().enumerate().map(|(i, codec)| {
+                let (video, rtx) = codec.payload_types();
+                json!({"name":codec.name(),"type":"video","priority":1000 * (i + 1),"payload_type":video,"rtx_payload_type":rtx,"encode":false,"decode":true})
+            }))
+            .collect();
+    }
     let mut codecs = vec![json!({"name":"opus","type":"audio","priority":1000,"payload_type":120})];
-    let av1 = av1 && sending;
     if av1 {
         codecs.push(json!({"name":"AV1","type":"video","priority":1000,"payload_type":crate::video_av1::AV1_PAYLOAD_TYPE,"rtx_payload_type":crate::video_av1::AV1_RTX_PAYLOAD_TYPE,"encode":true,"decode":false}));
     }
-    codecs.push(json!({"name":"H264","type":"video","priority":if av1 { 2000 } else { 1000 },"payload_type":101,"rtx_payload_type":102,"encode":sending,"decode":receiving}));
+    codecs.push(json!({"name":"H264","type":"video","priority":if av1 { 2000 } else { 1000 },"payload_type":101,"rtx_payload_type":102,"encode":true,"decode":false}));
     codecs
 }
-fn h264_selected(data: &Value) -> bool {
-    data["video_codec"]
-        .as_str()
-        .is_some_and(|codec| codec.eq_ignore_ascii_case("H264"))
+/// The codec Discord's server picked, if it's one there is a name for here.
+fn selected_codec(data: &Value) -> Option<Codec> {
+    data["video_codec"].as_str().and_then(Codec::named)
 }
-/// The server picked AV1 (Discord's client calls it AV1X inside).
-fn av1_selected(data: &Value) -> bool {
-    data["video_codec"]
-        .as_str()
-        .is_some_and(|codec| codec.eq_ignore_ascii_case("AV1") || codec.eq_ignore_ascii_case("AV1X"))
+/// Checks the server's pick against what was offered: H.264 always, else one of `offered`.
+fn picked_codec(data: &Value, offered: &[Codec]) -> Result<Codec, &'static str> {
+    selected_codec(data).filter(|codec| *codec == Codec::H264 || offered.contains(codec)).ok_or_else(|| {
+        log::warn!("Go Live: Discord picked {}, which wasn't offered", data["video_codec"]);
+        "Discord selected an unavailable stream codec"
+    })
+}
+/// The codecs a watched stream may come in here, best first.
+fn watchable() -> Vec<Codec> {
+    #[cfg(target_os = "windows")]
+    let available = crate::video_decode_windows::available;
+    #[cfg(not(target_os = "windows"))]
+    let available = |codec| codec == Codec::H264;
+    Codec::PREFERRED.into_iter().filter(|codec| available(*codec)).collect()
 }
 
 /// Route authenticated video by RustCord's advertised receive payload assignments; RTX restores
@@ -256,15 +274,15 @@ pub(crate) fn stream_video_packet(
     receivers: &mut Receivers,
     mut rtp: crate::crypto::Rtp,
 ) -> Option<crate::crypto::Rtp> {
-    match rtp.payload_type {
-        H264_PAYLOAD_TYPE => {}
-        RTX_PAYLOAD_TYPE => {
-            let (media, sequence) = receivers.restore_rtx(rtp.ssrc, &mut rtp.payload)?;
-            rtp.ssrc = media;
-            rtp.sequence = sequence;
-            rtp.payload_type = H264_PAYLOAD_TYPE;
-        }
-        _ => return None,
+    let (codec, repair) = Codec::of_payload(rtp.payload_type)?;
+    if repair {
+        let (media, sequence) = receivers.restore_rtx(rtp.ssrc, &mut rtp.payload)?;
+        rtp.ssrc = media;
+        rtp.sequence = sequence;
+        rtp.payload_type = codec.payload_types().0;
+    }
+    if !rtp.payload.is_empty() && !receivers.in_codec(rtp.ssrc, rtp.sequence, codec) {
+        return None;
     }
     Some(rtp)
 }
@@ -323,6 +341,60 @@ fn announce_video(
     Ok(())
 }
 
+/// Announcements of who sends which media (opcodes 5 and 12) that came before their sender
+/// was known as a participant (opcode 11). Discord sends each only once, so one that was
+/// left out would leave the viewer waiting for its first picture until the share restarts.
+#[derive(Default)]
+struct Early(Vec<(u64, u64, Value)>);
+impl Early {
+    /// Keep the sender's latest of each kind, for a few senders.
+    fn keep(&mut self, op: u64, user: u64, data: Value) {
+        self.0.retain(|(known, sender, _)| (*known, *sender) != (op, user));
+        if self.0.len() < 2 * crate::video_receive::MAX_SOURCES {
+            log::info!("stream: media announced before its sender joined (opcode {op}); kept");
+            self.0.push((op, user, data));
+        }
+    }
+    fn forget(&mut self, user: u64) {
+        self.0.retain(|(_, sender, _)| *sender != user);
+    }
+    /// Those whose senders have joined since.
+    fn joined(&mut self, dave: &Dave) -> Vec<(u64, u64, Value)> {
+        self.0.extract_if(.., |(_, user, _)| dave.contains(*user)).collect()
+    }
+}
+
+/// Take in one announcement (opcode 5 or 12) of a participant's media. True when the video
+/// sources changed, so they have to be asked for.
+fn announce_media(
+    op: u64,
+    user: u64,
+    data: &Value,
+    receivers: &mut Receivers,
+    decoder: Option<&DecoderQueue>,
+    mixer: Option<&mut crate::stream_audio_receive::Audio>,
+) -> Result<bool, &'static str> {
+    if op == 5 {
+        if let Some(mixer) = mixer {
+            mixer.announce(user, u32::try_from(number(data, "ssrc")?).map_err(|_| "Invalid stream SSRC")?)?;
+        }
+        return Ok(false);
+    }
+    let mut changed = false;
+    if let Some(decoder) = decoder {
+        let previous: Vec<_> = receivers.media_sources().collect();
+        announce_video(receivers, decoder, user, data)?;
+        // A sender can appear after the initial wildcard subscription.
+        changed = receivers.media_sources().ne(previous);
+    }
+    if let Some(mixer) = mixer
+        && let Some(value) = data["audio_ssrc"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0)
+    {
+        mixer.announce(user, value)?;
+    }
+    Ok(changed)
+}
+
 /// Authenticate a complete picture and enforce keyframe recovery before queuing it.
 /// An existing camera decoder may try predictions while the receiver still requests an IDR.
 pub(crate) fn decrypt_video(
@@ -339,12 +411,22 @@ pub(crate) fn decrypt_video(
         receivers.require_keyframe(user);
         return None;
     };
-    let keyframe = crate::video_codec::is_keyframe(&data);
+    let keyframe = received.codec.is_keyframe(&data);
     if !receivers.accept(user, keyframe) && !allow_prediction_during_recovery {
         return None;
     }
+    let data = if received.codec == Codec::Av1 {
+        let Some(data) = crate::video_av1::for_decoder(&data) else {
+            receivers.require_keyframe(user);
+            return None;
+        };
+        data
+    } else {
+        data
+    };
     Some(Encoded {
         user,
+        codec: received.codec,
         data,
         keyframe,
         rotation: received.rotation,
@@ -395,16 +477,32 @@ fn receive_stream_video(
 struct VideoWatch {
     last_picture_at: Instant,
     pictures: u64,
+    /// Video packets since the last picture, and when the first and last of them came.
+    unseen: Option<(u64, Instant, Instant)>,
 }
 impl VideoWatch {
     fn new() -> Self {
         Self {
             last_picture_at: Instant::now(),
             pictures: 0,
+            unseen: None,
         }
     }
-    /// Returns true while video is stalled: a source is announced but no picture arrived
-    /// recently. Every announced sender is asked for a keyframe (at most one a second) for
+    fn packet(&mut self, now: Instant) {
+        let (count, first, _) = self.unseen.unwrap_or((0, now, now));
+        self.unseen = Some((count + 1, first, now));
+    }
+    /// Video that played keeps arriving but hasn't made a picture for `VIDEO_LOST`, whatever
+    /// was asked for: a new connection starts over. (Before the first picture the application
+    /// decides, and a paused stream sends nothing.)
+    fn lost(&self, now: Instant) -> bool {
+        self.pictures > 0
+            && self.unseen.is_some_and(|(count, first, last)| {
+                count >= 30 && now.saturating_duration_since(first) >= VIDEO_LOST && now.saturating_duration_since(last) < VIDEO_STALL
+            })
+    }
+    /// Returns true while video is stalled: no picture arrived recently, or none was ever
+    /// announced. Every announced sender is asked for a keyframe (at most one a second) for
     /// as long as that holds; pictures that do arrive meanwhile are still decoded.
     fn tick(
         &mut self,
@@ -417,10 +515,10 @@ impl VideoWatch {
         if pictures != self.pictures {
             self.pictures = pictures;
             self.last_picture_at = now;
+            self.unseen = None;
         }
         // A clean stop leaves nothing marked lost, so only elapsed time can reveal it.
-        let stalled = receivers.has_sources()
-            && now.saturating_duration_since(self.last_picture_at) >= VIDEO_STALL;
+        let stalled = now.saturating_duration_since(self.last_picture_at) >= VIDEO_STALL;
         if stalled {
             receivers.request_refresh_all();
         }
@@ -553,6 +651,14 @@ pub(crate) async fn run_stream(
     // A share NVIDIA's encoder can send as AV1 offers it; whether the server picked it.
     let av1_offered = video.is_some() && tokio::task::spawn_blocking(crate::screen::av1_encoding_available).await.unwrap_or(false);
     let mut av1 = false;
+    // What a watched stream may come in.
+    let watched = if decoder.is_some() {
+        tokio::task::spawn_blocking(watchable).await.unwrap_or_else(|_| vec![Codec::H264])
+    } else {
+        Vec::new()
+    };
+    let offered = if av1_offered { vec![Codec::Av1] } else { watched.clone() };
+    let mut early = Early::default();
     let mut wrong_codec = 0u32;
     let mut heartbeat_ms = None;
     let mut heartbeat_at = Instant::now();
@@ -862,6 +968,9 @@ pub(crate) async fn run_stream(
                     }
                 }
                 let stalled = watch.tick(&mut receivers, decoder.as_ref(), now);
+                if secure && watch.lost(now) {
+                    return Err("The stream's video stopped arriving whole");
+                }
                 if decoder.is_some() && now >= next_receive_stats {
                     let outcomes = receivers.take_stats();
                     let late = playout.take_late();
@@ -872,7 +981,8 @@ pub(crate) async fn run_stream(
                             outcomes.complete, outcomes.incomplete, outcomes.repaired, outcomes.lost_packets, outcomes.late_repairs, outcomes.refused);
                     }
                     if secure && stalled {
-                        log::warn!("Go Live video stalled in the last 10 s: {rejected_video} rejected H264/RTX packets, {routed_video} routed packets ({} unknown SSRC), {} incomplete pictures, {} complete before DAVE",
+                        log::warn!("Go Live video stalled in the last 10 s: {} video source(s) announced, {rejected_video} rejected video packets, {routed_video} routed packets ({} unknown SSRC), {} incomplete pictures, {} complete before DAVE",
+                            receivers.media_sources().count(),
                             outcomes.unknown_ssrc, outcomes.incomplete, outcomes.complete);
                     }
                     rejected_video = 0;
@@ -992,6 +1102,7 @@ pub(crate) async fn run_stream(
                 video_timestamp = frame.timestamp;
                 outgoing.queue(packets, Instant::now());
                 outgoing_keyframe = frame.keyframe;
+                stats.set_codec(if frame.av1 { Codec::Av1 } else { Codec::H264 });
                 stats.frame();
                 if frame.keyframe {
                     history.keyframe(first, Instant::now());
@@ -1015,7 +1126,7 @@ pub(crate) async fn run_stream(
                     let Ok((address, port)) = discovery(&packet[..length], audio_ssrc) else {
                         continue;
                     };
-                    json_send(&mut ws, json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":stream_codecs(video.is_some(),decoder.is_some(),av1_offered)}})).await?;
+                    json_send(&mut ws, json!({"op":1,"d":{"protocol":"udp","data":{"address":address.to_string(),"port":port,"mode":MODE},"codecs":stream_codecs(video.is_some(),&watched,av1_offered)}})).await?;
                     discovering = false;
                     continue;
                 }
@@ -1057,7 +1168,7 @@ pub(crate) async fn run_stream(
                     continue;
                 }
                 let Some(rtp) = crypto.open(&packet[..length]) else {
-                    if decoder.is_some() && length >= 12 && matches!(packet[1] & 0x7f, H264_PAYLOAD_TYPE | RTX_PAYLOAD_TYPE) {
+                    if decoder.is_some() && length >= 12 && Codec::of_payload(packet[1] & 0x7f).is_some() {
                         rejected_video += 1;
                     }
                     continue;
@@ -1095,6 +1206,9 @@ pub(crate) async fn run_stream(
                 }
                 let Some(rtp) = stream_video_packet(&mut receivers, rtp) else { continue };
                 routed_video += 1;
+                if !rtp.payload.is_empty() {
+                    watch.packet(Instant::now());
+                }
                 if video.is_none() && receivers.has_source(rtp.ssrc) {
                     stats.bytes(length);
                     receive_reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, received_at);
@@ -1205,10 +1319,7 @@ pub(crate) async fn run_stream(
                                 if encryption.is_some() || udp.is_none() || discovering {
                                     return Err("Unexpected stream session description");
                                 }
-                                av1 = av1_offered && av1_selected(data);
-                                if !h264_selected(data) && !av1 {
-                                    return Err("Discord selected an unavailable stream codec");
-                                }
+                                av1 = picked_codec(data, &offered)? == Codec::Av1;
                                 if let Some(video) = &video {
                                     video.av1.store(av1, Ordering::Release);
                                 }
@@ -1234,10 +1345,8 @@ pub(crate) async fn run_stream(
                                     return Err("Stream codec update preceded session description");
                                 }
                                 if data.get("video_codec").is_some() {
-                                    let picked = av1_offered && av1_selected(data);
-                                    if !h264_selected(data) && !picked {
-                                        return Err("Discord selected an unavailable stream codec");
-                                    }
+                                    // (A watched stream's packets say themselves what they are.)
+                                    let picked = picked_codec(data, &offered)? == Codec::Av1;
                                     if picked != av1 {
                                         // The encoder opens again in the new codec; its first
                                         // picture is a keyframe.
@@ -1266,32 +1375,28 @@ pub(crate) async fn run_stream(
                                         invalidate_stream(&mut video, &mut share_audio);
                                     }
                                 }
-                            }
-                            5 => {
-                                let user = id(data, "user_id")?;
-                                if user != credentials.user && audio.is_some() && dave.contains(user) {
-                                    let value = u32::try_from(number(data, "ssrc")?).map_err(|_| "Invalid stream SSRC")?;
-                                    mixer.announce(user, value)?;
+                                for (op, user, data) in early.joined(&dave) {
+                                    if announce_media(op, user, &data, &mut receivers, decoder.as_ref(), audio.is_some().then_some(&mut mixer))? {
+                                        next_sink_wants = Instant::now();
+                                    }
                                 }
                             }
-                            12 => {
+                            5 | 12 => {
                                 let user = id(data, "user_id")?;
-                                if user != credentials.user && dave.contains(user) {
-                                    if let Some(decoder) = decoder.as_ref() {
-                                        let previous: Vec<_> = receivers.media_sources().collect();
-                                        announce_video(&mut receivers, decoder, user, data)?;
-                                        // A sender can appear after the initial wildcard subscription.
-                                        if receivers.media_sources().ne(previous) {
-                                            next_sink_wants = Instant::now();
-                                        }
+                                if user == credentials.user {
+                                    continue;
+                                }
+                                if !dave.contains(user) {
+                                    if decoder.is_some() {
+                                        early.keep(op, user, data.take());
                                     }
-                                    if audio.is_some() && let Some(value) = data["audio_ssrc"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0) {
-                                        mixer.announce(user, value)?;
-                                    }
+                                } else if announce_media(op, user, data, &mut receivers, decoder.as_ref(), audio.is_some().then_some(&mut mixer))? {
+                                    next_sink_wants = Instant::now();
                                 }
                             }
                             13 => {
                                 let user = id(data, "user_id")?;
+                                early.forget(user);
                                 receivers.remove(user);
                                 if let Some(decoder) = decoder.as_ref() {
                                     remove_decoder(decoder, user);

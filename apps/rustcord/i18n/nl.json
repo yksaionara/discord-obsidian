@@ -4869,5 +4869,12 @@
   "You don’t have permission to join this Voice Channel.": "Je bent niet gemachtigd om deel te nemen aan dit spraakkanaal.",
   "You received a timeout in {guildName}.": "Je hebt een time-out gekregen in {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Je bureaubladachtergrond, vervaagd en getint: de vensters achter Discord Obsidian zijn niet te zien. Windows maakt het effen terwijl je een ander venster gebruikt.",
-  "Your theme decides this itself.": "Je thema bepaalt dit zelf."
+  "Your theme decides this itself.": "Je thema bepaalt dit zelf.",
+  "Devices": "Apparaten",
+  "Select": "Selecteren",
+  "Stream": "Streamen",
+  "Screen {n}": "Scherm {n}",
+  "Audio Device": "Audioapparaat",
+  "Hide stream preview": "Streamvoorbeeld verbergen",
+  "Notify my friends in the server": "Mijn vrienden in de server een melding sturen"
 }

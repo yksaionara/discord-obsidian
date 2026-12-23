@@ -4917,5 +4917,12 @@
   "You received a timeout in {guildName}.": "Έλαβες διάλειμμα στον διακομιστή {guildName}.",
   "Your desktop wallpaper, blurred and tinted: the windows behind Discord Obsidian don't show. Windows turns it plain while another window is in use.": "Η ταπετσαρία της επιφάνειας εργασίας σου, θολωμένη και χρωματισμένη: τα παράθυρα πίσω από το Discord Obsidian δεν φαίνονται. Τα Windows την κάνουν συμπαγή όσο χρησιμοποιείς άλλο παράθυρο.",
   "Your theme decides this itself.": "Αυτό το ορίζει το ίδιο σου το θέμα.",
-  "{n}s": "{n}δ"
+  "{n}s": "{n}δ",
+  "Devices": "Συσκευές",
+  "Select": "Επιλογή",
+  "Stream": "Μετάδοση",
+  "Screen {n}": "Οθόνη {n}",
+  "Audio Device": "Συσκευή ήχου",
+  "Hide stream preview": "Απόκρυψη προεπισκόπησης μετάδοσης",
+  "Notify my friends in the server": "Ειδοποίηση των φίλων μου στον διακομιστή"
 }

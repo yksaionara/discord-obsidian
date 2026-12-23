@@ -418,11 +418,16 @@ pub struct VoicePrefs {
     pub always_preview_video: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
-    /// The Screen Share picker's resolution (a height, 0: Source), frame rate
-    /// and Share Audio as last gone live with, like Discord keeps them.
+    /// The share window's Stream Mode, Custom's resolution (a height, 0:
+    /// Source) and frame rate, and whether the stream has sound, as last gone
+    /// live with, like Discord keeps them.
+    pub stream_mode: crate::share_picker::StreamMode,
     pub stream_height: u32,
     pub stream_fps: u32,
     pub stream_audio: bool,
+    /// Hide stream preview: no picture of your stream for those who haven't
+    /// opened it. On until turned off: the picture shows your screen.
+    pub hide_stream_preview: bool,
     /// Game Overlay (`overlay/`): Discord's in-game overlay, shown over
     /// games. On for new Windows installs, as in Discord's desktop app (off
     /// elsewhere, where it's new: Discord has none there); the switch of the
@@ -504,9 +509,11 @@ impl Default for VoicePrefs {
             video_hardware_acceleration: true,
             // Discord's default with Nitro, for everyone (every quality is
             // offered with or without Nitro).
+            stream_mode: Default::default(),
             stream_height: 1080,
             stream_fps: 60,
             stream_audio: true,
+            hide_stream_preview: true,
             game_overlay: cfg!(windows),
             overlay_only_in_games: true,
             overlay_only_speaking: false,
@@ -1082,6 +1089,10 @@ impl RustCord {
                 gateway_session: None,
                 bitrate_sent: None,
             });
+            #[cfg(debug_assertions)]
+            if let Ok(what) = crate::diagnostics::dev_var("RUSTCORD_DEV_SHARE") {
+                self.dev_share_picker(&what);
+            }
             // Combine with RUSTCORD_DEV_VIEW=guild:Rust Lounge/Hangout in the demo.
             #[cfg(debug_assertions)]
             if self.showing_call_view() && crate::diagnostics::dev_var("RUSTCORD_DEV_POPOUT").as_deref() == Ok("1") {
