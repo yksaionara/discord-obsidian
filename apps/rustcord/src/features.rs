@@ -351,6 +351,9 @@ pub struct CommandOption {
     pub name: String,
     /// What's typed in the pill.
     pub text: String,
+    /// The people, roles and channels picked into the text: "@" or "#", the
+    /// name that stands there and the mention it goes out as.
+    pub named: Vec<(char, String, String)>,
     /// What a pick from the suggestions stands for. Typed text goes with it.
     pub pick: Option<OptionPick>,
     /// Why the option's value can't be sent (checked when the caret leaves it).
@@ -737,6 +740,8 @@ pub struct LocalPrefs {
     pub show_members: bool,
     pub show_group_members: bool,
     pub show_dm_profile: bool,
+    /// Which side of the chat the member list is on (see `ui::layout`).
+    pub member_list_side: crate::ui::layout::Side,
     /// Tell the RustCord registry you use RustCord (the RustCord badge on
     /// your profile, as other RustCord users see it, and theirs on theirs).
     /// On out of the box. (Saved as `share_obsidian`: Discord Obsidian 0.6.18
@@ -747,6 +752,8 @@ pub struct LocalPrefs {
     /// The one-time notice offering the RustCord badge (`share_rustcord`)
     /// was answered: turned on, or dismissed.
     pub badge_offered: bool,
+    /// The Christmas 2026 greeting was closed (`ui::christmas`).
+    pub christmas_2026_seen: bool,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
     /// Closing the window keeps RustCord running in the notification area:
@@ -767,9 +774,12 @@ pub struct LocalPrefs {
     /// window in place. A change to either triggers a new check.
     pub frame_checked: String,
     /// Discord's "Start Minimized": started at sign-in, RustCord goes
-    /// straight to the tray (Windows, see autostart.rs). Kept while opening
+    /// straight to the tray (Windows and Linux, see autostart.rs). Kept while opening
     /// at sign-in is off, for when it's on again.
     pub start_minimized: bool,
+    /// Linux: text in the font picked in the desktop's settings instead of
+    /// Discord's.
+    pub desktop_font: bool,
     // ---- Notifications ----
     /// Desktop notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
@@ -820,7 +830,16 @@ pub struct LocalPrefs {
     pub sync_theme: bool,
     /// A send button in the message box.
     pub send_button: bool,
+    /// Ctrl + Enter (Cmd + Enter on a Mac) sends and Enter is a new line, so
+    /// the Enter that confirms an IME candidate can never send by mistake.
+    pub ctrl_enter_send: bool,
     pub streamer_mode: bool,
+    /// Streamer Mode while you share your screen (Rencord's
+    /// StreamerModeOnStream); your own setting above stays as it is.
+    #[serde(skip)]
+    pub streamer_mode_for_stream: bool,
+    /// The statuses Rencord's AutoDNDWhilePlaying puts back after a game, by account.
+    pub auto_status: Vec<(Id, rencord::plugins::auto_dnd_while_playing::Changed)>,
     /// Discord's "Automatically enable Streamer Mode if OBS or XSplit are
     /// running" (its `autoToggle`, on by default): only while Detect
     /// Running Games is on, the one time RustCord looks at the programs.
@@ -952,9 +971,14 @@ impl LocalPrefs {
         }
     }
 
+    /// Streamer Mode is on.
+    pub fn streaming(&self) -> bool {
+        self.streamer_mode || self.streamer_mode_for_stream
+    }
+
     /// Streamer Mode is on and hiding this.
     pub fn streaming_hides(&self, what: fn(&LocalPrefs) -> bool) -> bool {
-        self.streamer_mode && what(self)
+        self.streaming() && what(self)
     }
 
     /// May a sound play at all (notification sounds and call chimes)?
@@ -977,15 +1001,18 @@ impl Default for LocalPrefs {
             show_members: true,
             show_group_members: true,
             show_dm_profile: true,
+            member_list_side: Default::default(),
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: true,
             badge_offered: false,
+            christmas_2026_seen: false,
             skin_tone: 0,
             minimize_to_tray: true,
             windows_title_bar: None,
             window_buttons: None,
             frame_checked: String::new(),
             start_minimized: false,
+            desktop_font: false,
             desktop_notifications: true,
             unread_badge: true,
             taskbar_flashing: true,
@@ -1007,7 +1034,10 @@ impl Default for LocalPrefs {
             window_blur: true,
             sync_theme: true,
             send_button: false,
+            ctrl_enter_send: false,
             streamer_mode: false,
+            streamer_mode_for_stream: false,
+            auto_status: Vec::new(),
             streamer_auto: true,
             streamer_hide_personal: true,
             streamer_hide_invites: true,

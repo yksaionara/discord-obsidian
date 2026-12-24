@@ -392,11 +392,42 @@ pub(crate) fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>
     // Opaque RGBA bytes are already Color32's layout: one memcpy, not a
     // per-pixel conversion (a 1440p frame is 14.7 MB, many times a second).
     let pixels: Vec<Color32> = bytemuck::cast_slice::<u8, Color32>(&f.rgba[..w * h * 4]).to_vec();
-    let img = egui::ColorImage { size: [w, h], pixels };
+    show(ctx, slot, name, egui::ColorImage { size: [w, h], pixels });
+}
+
+/// [`upload`], flipped left to right: your own camera as a mirror shows you.
+pub(crate) fn upload_mirrored(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, f: &voice::VideoFrame) {
+    if let Some(img) = mirrored(f) {
+        show(ctx, slot, name, img);
+    }
+}
+
+fn mirrored(f: &voice::VideoFrame) -> Option<egui::ColorImage> {
+    let (w, h) = (f.width as usize, f.height as usize);
+    if w == 0 || h == 0 || f.rgba.len() < w * h * 4 {
+        return None;
+    }
+    let pixels = bytemuck::cast_slice::<u8, Color32>(&f.rgba[..w * h * 4]);
+    let pixels = pixels.chunks_exact(w).flat_map(|row| row.iter().rev().copied()).collect();
+    Some(egui::ColorImage { size: [w, h], pixels })
+}
+
+fn show(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, img: egui::ColorImage) {
     match slot {
         Some(t) => t.set(img, egui::TextureOptions::LINEAR),
         None => *slot = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR)),
     }
+}
+
+#[test]
+fn a_mirrored_picture_flips_each_row_only() {
+    let rgba: Vec<u8> = (1..=6u8).flat_map(|p| [p, 0, 0, 255]).collect();
+    let frame = voice::VideoFrame { width: 3, height: 2, rgba: rgba.into(), seq: 1 };
+    let img = mirrored(&frame).unwrap();
+    assert_eq!(img.size, [3, 2]);
+    assert_eq!(img.pixels.iter().map(|p| p.r()).collect::<Vec<_>>(), [3, 2, 1, 6, 5, 4]);
+    // A picture that stops short is left alone.
+    assert!(mirrored(&voice::VideoFrame { height: 3, ..frame }).is_none());
 }
 
 /// `inner` fitted into `outer` keeping its aspect ratio, centred.
@@ -802,6 +833,25 @@ impl RustCord {
             still_due: Instant::now() + STILL_FIRST,
             still_asked: false,
         });
+    }
+
+    /// Rencord's StreamerModeOnStream: Streamer Mode comes on as you start
+    /// sharing your screen and goes with it. (Only then: switched off in the
+    /// middle of a stream, it stays off.)
+    pub fn streamer_mode_on_stream_tick(&mut self) {
+        let on = self.go_live.is_some() && self.rencord.enabled(rencord::plugins::streamer_mode_on_stream::ID).is_some();
+        if on != self.streamer_mode_streaming {
+            self.streamer_mode_streaming = on;
+            self.prefs.streamer_mode_for_stream = on;
+            crate::features::apply_prefs(&self.prefs);
+        }
+    }
+
+    /// Streamer Mode switched by hand, for the stream that's running too.
+    pub fn set_streamer_mode(&mut self, on: bool) {
+        self.prefs.streamer_mode = on;
+        self.prefs.streamer_mode_for_stream &= on;
+        self.save_prefs();
     }
 
     /// Custom Keybinds' Toggle Screen Share (Discord's TOGGLE_GO_LIVE_STREAMING):

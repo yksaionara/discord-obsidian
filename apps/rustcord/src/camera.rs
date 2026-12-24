@@ -147,7 +147,8 @@ impl RustCord {
         let camera = self.camera.on.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.seq) {
             self.camera.seq = f.seq;
-            crate::golive::upload(ctx, &mut self.camera.texture, "camera-self", &f);
+            let upload = if self.voice_ui.prefs.mirror_camera { crate::golive::upload_mirrored } else { crate::golive::upload };
+            upload(ctx, &mut self.camera.texture, "camera-self", &f);
         }
         self.camera.texture.clone()
     }
@@ -225,7 +226,10 @@ impl RustCord {
         let camera = self.camera.test.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.test_seq) {
             self.camera.test_seq = f.seq;
-            crate::golive::upload(ctx, &mut self.camera.test_texture, "camera-test", &f);
+            // The preview dialog shows what others will see, so never mirrored.
+            let mirror = self.voice_ui.prefs.mirror_camera && !self.camera.confirm;
+            let upload = if mirror { crate::golive::upload_mirrored } else { crate::golive::upload };
+            upload(ctx, &mut self.camera.test_texture, "camera-test", &f);
         }
         self.camera.test_texture.clone()
     }

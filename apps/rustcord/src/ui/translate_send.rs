@@ -74,7 +74,7 @@ fn enter_held(ctx: &egui::Context) -> bool {
 }
 
 /// The message box's id, as `composer` makes it.
-fn composer_id(ch: Id) -> egui::Id {
+pub(super) fn composer_id(ch: Id) -> egui::Id {
     egui::Id::new(("composer", ch.0))
 }
 
@@ -135,6 +135,13 @@ impl RustCord {
     fn auto_translate(&self) -> bool {
         self.translate_plugin()
             .is_some_and(|(_, s)| s.bool(plugin::AUTO_TRANSLATE))
+    }
+
+    /// Each frame: translating online stops with the plugin or its setting,
+    /// and with the account.
+    pub(crate) fn translate_online_tick(&mut self) {
+        let account = self.rencord.enabled(plugin::ID).filter(|p| plugin::online(&p.settings)).and_then(|_| self.store.me_id());
+        self.translator.online_for(account);
     }
 
     /// Whether the message box has the translate button.
@@ -217,13 +224,14 @@ impl RustCord {
             return false;
         };
         let (from, to) = plugin::send_languages(settings);
+        let online = plugin::online(settings);
         let kept = self.mention_spans(text, ch);
         match on_send(self.translator.outgoing(ch), text, &kept) {
             OnSend::Send => self.translator.outgoing(ch).is_some_and(|o| o.holds(text)) && enter_held(&self.ctx),
             OnSend::Wait => true,
             OnSend::Translate => {
                 self.translator
-                    .translate_outgoing(&self.ctx, ch, text, kept, from.as_deref(), &to);
+                    .translate_outgoing(&self.ctx, ch, text, kept, from.as_deref(), &to, online);
                 true
             }
         }

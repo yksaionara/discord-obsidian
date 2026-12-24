@@ -13,7 +13,16 @@ pub struct Face {
     pub path: PathBuf,
     pub index: u32,
     pub weight: u16,
+    /// A variable font's lightest and heaviest weight: it draws any between.
+    pub weights: Option<(u16, u16)>,
     pub italic: bool,
+}
+
+impl Face {
+    /// The weight this face draws when `want` is asked for.
+    pub fn drawn_weight(&self, want: u16) -> u16 {
+        self.weights.map_or(self.weight, |(min, max)| want.clamp(min, max))
+    }
 }
 
 /// The installed faces of one family.
@@ -30,7 +39,7 @@ impl Family {
     /// CSS prefers. The family has at least one face.
     pub fn nearest(&self, weight: u16, italic: bool) -> &Face {
         let same_style = self.faces.iter().any(|f| f.italic == italic);
-        self.faces.iter().filter(|f| !same_style || f.italic == italic).min_by_key(|f| weight_rank(weight, f.weight)).expect("a family has a face")
+        self.faces.iter().filter(|f| !same_style || f.italic == italic).min_by_key(|f| weight_rank(weight, f.drawn_weight(weight))).expect("a family has a face")
     }
 }
 
@@ -63,6 +72,15 @@ pub enum Use {
     Text,
     /// Code: gg mono, a monospace.
     Code,
+}
+
+/// The generic family that means the desktop's own font.
+pub const DESKTOP: &str = "system-ui";
+
+/// Linux: `system-ui` is the font picked in the desktop's settings
+/// (elsewhere, RustCord's own).
+fn is_desktop(name: &str, role: Use) -> bool {
+    cfg!(target_os = "linux") && role == Use::Text && name.eq_ignore_ascii_case(DESKTOP)
 }
 
 /// Names that mean RustCord's own font.
@@ -105,6 +123,8 @@ pub enum Found {
 pub struct Lookup {
     dirs: Vec<PathBuf>,
     installed: Option<Vec<Installed>>,
+    /// Asks the desktop for its font: the names to try, best first.
+    desktop: fn() -> Vec<String>,
 }
 
 impl Lookup {
@@ -113,7 +133,7 @@ impl Lookup {
     }
 
     fn in_dirs(dirs: Vec<PathBuf>) -> Self {
-        Self { dirs, installed: None }
+        Self { dirs, installed: None, desktop: desktop_font }
     }
 
     /// The theme's font list, in its order, as a browser reads it.
@@ -122,7 +142,11 @@ impl Lookup {
             return Found::Default;
         }
         for name in names {
-            if is_default(name, role) {
+            let desktop = if is_desktop(name, role) { (self.desktop)() } else { Vec::new() };
+            if let Some(family) = desktop.iter().find_map(|n| pick(&fontconfig_faces(n), n)) {
+                return Found::Family(family);
+            }
+            if desktop.is_empty() && is_default(name, role) {
                 return Found::Default;
             }
             let installed = self.installed.get_or_insert_with(|| scan(&self.dirs));
@@ -130,10 +154,10 @@ impl Lookup {
                 Some(list) => list.to_vec(),
                 None => vec![name.as_str()],
             };
+            let candidates = if desktop.is_empty() { candidates } else { desktop.iter().map(String::as_str).collect() };
             for candidate in candidates {
-                let faces: Vec<Face> = installed.iter().filter(|f| f.families.iter().any(|n| n.eq_ignore_ascii_case(candidate))).map(|f| f.face.clone()).collect();
-                if !faces.is_empty() {
-                    return Found::Family(Family { name: candidate.to_string(), faces });
+                if let Some(family) = pick(installed, candidate) {
+                    return Found::Family(family);
                 }
             }
         }
@@ -141,10 +165,132 @@ impl Lookup {
     }
 }
 
+/// The family called `name` among `installed`. Its normal width goes first:
+/// condensed faces can share the name ("DejaVu Serif").
+fn pick(installed: &[Installed], name: &str) -> Option<Family> {
+    let mut faces: Vec<&Installed> = installed.iter().filter(|f| f.families.iter().any(|n| n.eq_ignore_ascii_case(name))).collect();
+    faces.sort_by_key(|f| f.width.abs_diff(ttf_parser::Width::Normal.to_number()));
+    (!faces.is_empty()).then(|| Family { name: name.to_string(), faces: faces.into_iter().map(|f| f.face.clone()).collect() })
+}
+
 /// A face and the family names it goes by.
 struct Installed {
     face: Face,
+    /// 5 is normal, less is condensed.
+    width: u16,
     families: Vec<String>,
+}
+
+/// The font picked in the desktop's settings, as family names to try in
+/// order: KDE's General font, or the interface font GNOME, Cinnamon, Xfce and
+/// the others give through the desktop portal; then the installed font
+/// fontconfig stands in for it, which is what the desktop's own programs
+/// draw. Asks other programs, so not for the UI thread.
+#[cfg(target_os = "linux")]
+fn desktop_font() -> Vec<String> {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let mut names = if desktop.split(':').any(|d| d.eq_ignore_ascii_case("KDE")) {
+        kde_config_files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).find_map(|s| kde_font(&s)).map_or_else(|| vec!["Noto Sans".into()], |f| vec![f])
+    } else {
+        portal_font().map(|f| pango_families(&f)).unwrap_or_default()
+    };
+    let asked = names.first().cloned().unwrap_or_else(|| DESKTOP.into());
+    let matched = std::process::Command::new("fc-match").args(["--format", "%{family[0]}", "--"]).arg(fontconfig_name(&asked)).output();
+    match matched {
+        Ok(out) if out.status.success() => {
+            let family = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !family.is_empty() && !names.contains(&family) {
+                names.push(family);
+            }
+        }
+        Ok(out) => log::warn!("fonts: fc-match failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
+        Err(e) => log::info!("fonts: fc-match: {e}"),
+    }
+    log::info!("fonts: the desktop's font: {}", names.join(", "));
+    names
+}
+
+#[cfg(not(target_os = "linux"))]
+fn desktop_font() -> Vec<String> {
+    Vec::new()
+}
+
+/// The faces of one family from fontconfig's index, which spares reading
+/// every font file on the PC at each start. Empty without fontconfig.
+#[cfg(target_os = "linux")]
+fn fontconfig_faces(name: &str) -> Vec<Installed> {
+    let listed = std::process::Command::new("fc-list").args(["--format", "%{file}\n"]).arg(format!(":family={}", fontconfig_name(name))).output();
+    let Ok(listed) = listed else { return Vec::new() };
+    let files: std::collections::BTreeSet<&str> = std::str::from_utf8(&listed.stdout).unwrap_or_default().lines().collect();
+    let mut faces = Vec::new();
+    files.into_iter().map(Path::new).filter(|f| is_font_file(f)).for_each(|f| read_faces(f, &mut faces));
+    faces
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fontconfig_faces(_: &str) -> Vec<Installed> {
+    Vec::new()
+}
+
+/// A family name in a fontconfig pattern, where some characters mean more.
+#[cfg(any(target_os = "linux", test))]
+fn fontconfig_name(name: &str) -> String {
+    name.chars().flat_map(|c| matches!(c, '\\' | '-' | ':' | ',' | '=').then_some('\\').into_iter().chain([c])).collect()
+}
+
+/// KDE's settings files, the user's own first, then the distribution's.
+#[cfg(target_os = "linux")]
+fn kde_config_files() -> Vec<PathBuf> {
+    let user = directories::BaseDirs::new().map(|b| b.config_dir().to_path_buf());
+    let system = std::env::var("XDG_CONFIG_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/etc/xdg".into());
+    user.into_iter().chain(system.split(':').map(PathBuf::from)).map(|d| d.join("kdeglobals")).collect()
+}
+
+/// The General font in a `kdeglobals`: `font=` under `[General]`, a family
+/// name followed by Qt's size, weight and the rest.
+#[cfg(any(target_os = "linux", test))]
+fn kde_font(config: &str) -> Option<String> {
+    let mut general = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            general = line == "[General]";
+        } else if let Some(("font", value)) = line.split_once('=').filter(|_| general).map(|(k, v)| (k.trim(), v)) {
+            let family = value.split(',').next().unwrap_or_default().trim().trim_matches('"');
+            return (!family.is_empty()).then(|| family.to_string());
+        }
+    }
+    None
+}
+
+/// GNOME's interface font ("Ubuntu Sans 11") from the desktop portal.
+#[cfg(target_os = "linux")]
+fn portal_font() -> Option<String> {
+    const INTERFACE: &str = "org.gnome.desktop.interface";
+    type Settings = std::collections::HashMap<String, std::collections::HashMap<String, zbus::zvariant::OwnedValue>>;
+    let read = || -> zbus::Result<Settings> {
+        let bus = zbus::blocking::connection::Builder::session()?.method_timeout(std::time::Duration::from_secs(3)).build()?;
+        let portal = zbus::blocking::Proxy::new(&bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings")?;
+        portal.call("ReadAll", &(&[INTERFACE][..],))
+    };
+    match read() {
+        Ok(mut settings) => String::try_from(settings.get_mut(INTERFACE)?.remove("font-name")?).ok(),
+        Err(e) => {
+            log::info!("fonts: the desktop portal gave no font: {e}");
+            None
+        }
+    }
+}
+
+/// The families a Pango font description ("Noto Sans Medium 11") may mean:
+/// all of it without the size, then without its last words, as those may be
+/// the style.
+#[cfg(any(target_os = "linux", test))]
+fn pango_families(description: &str) -> Vec<String> {
+    let mut words: Vec<&str> = description.split_whitespace().collect();
+    if words.len() > 1 && words.last().is_some_and(|w| w.trim_end_matches("px").parse::<f32>().is_ok()) {
+        words.pop();
+    }
+    (1..=words.len()).rev().map(|n| words[..n].join(" ").trim_end_matches(',').to_string()).filter(|n| !n.is_empty()).collect()
 }
 
 /// Where fonts are installed: for everyone, for this user, and RustCord's
@@ -186,13 +332,18 @@ fn scan(dirs: &[PathBuf]) -> Vec<Installed> {
                 }
                 continue;
             }
-            let ext = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
-            if matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc")) {
+            if is_font_file(&path) {
                 read_faces(&path, &mut out);
             }
         }
     }
     out
+}
+
+/// A kind of font file egui can draw.
+fn is_font_file(path: &Path) -> bool {
+    let ext = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+    matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc"))
 }
 
 /// The faces in one font file.
@@ -217,8 +368,10 @@ fn read_faces(path: &Path, out: &mut Vec<Installed>) {
         if families.is_empty() {
             continue;
         }
-        let face = Face { path: path.to_path_buf(), index, weight: face.weight().to_number(), italic: face.is_italic() };
-        out.push(Installed { face, families });
+        let weights = face.variation_axes().into_iter().find(|a| a.tag == ttf_parser::Tag::from_bytes(b"wght")).map(|a| (a.min_value as u16, a.max_value as u16)).filter(|(min, max)| min <= max);
+        let width = face.width().to_number();
+        let face = Face { path: path.to_path_buf(), index, weight: face.weight().to_number(), weights, italic: face.is_italic() };
+        out.push(Installed { face, width, families });
     }
 }
 
@@ -227,7 +380,7 @@ mod tests {
     use super::*;
 
     fn family(faces: &[(u16, bool)]) -> Family {
-        Family { name: "x".into(), faces: faces.iter().map(|&(weight, italic)| Face { path: PathBuf::new(), index: 0, weight, italic }).collect() }
+        Family { name: "x".into(), faces: faces.iter().map(|&(weight, italic)| Face { path: PathBuf::new(), index: 0, weight, weights: None, italic }).collect() }
     }
 
     #[test]
@@ -242,6 +395,53 @@ mod tests {
         // Italic wins over weight; without an italic, the upright face.
         assert!(f.nearest(700, true).italic);
         assert!(!family(&[(400, false)]).nearest(400, true).italic);
+    }
+
+    /// Fedora's, GNOME's and Ubuntu's fonts are one file with every weight.
+    #[test]
+    fn a_variable_font_draws_the_weight_asked_for() {
+        let mut f = family(&[(400, false), (400, true)]);
+        for face in &mut f.faces {
+            face.weights = Some((100, 800));
+        }
+        for (want, drawn) in [(400, 400), (600, 600), (700, 700), (900, 800)] {
+            assert_eq!(f.nearest(want, false).drawn_weight(want), drawn);
+            assert!(!f.nearest(want, false).italic);
+        }
+        assert!(f.nearest(700, true).italic);
+        // Without the axis, a face draws its own weight.
+        assert_eq!(family(&[(400, false)]).nearest(700, false).drawn_weight(700), 400);
+    }
+
+    #[test]
+    fn normal_width_goes_first() {
+        let face = |width, path: &str| Installed { face: Face { path: path.into(), index: 0, weight: 400, weights: None, italic: false }, width, families: vec!["DejaVu Serif".into()] };
+        let f = pick(&[face(3, "condensed"), face(5, "normal")], "dejavu serif").unwrap();
+        assert_eq!(f.nearest(400, false).path, Path::new("normal"));
+        assert!(pick(&[face(5, "normal")], "Other").is_none());
+    }
+
+    #[test]
+    fn fontconfig_names_are_escaped() {
+        assert_eq!(fontconfig_name("Noto Sans"), "Noto Sans");
+        assert_eq!(fontconfig_name("A-B:C"), "A\\-B\\:C");
+    }
+
+    #[test]
+    fn kdes_general_font() {
+        let config = "[KDE]\nfont=No\n\n[General]\nColorScheme=BreezeDark\nfixed=Hack,10\nfont=Iranian Sans,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1\n[WM]\nfont=No\n";
+        assert_eq!(kde_font(config).as_deref(), Some("Iranian Sans"));
+        assert_eq!(kde_font("[General]\nColorScheme=BreezeDark\n[WM]\nfont=No\n"), None);
+        assert_eq!(kde_font("[General]\nfont=\n"), None);
+    }
+
+    #[test]
+    fn gnomes_interface_font() {
+        assert_eq!(pango_families("Ubuntu Sans 11"), ["Ubuntu Sans", "Ubuntu"]);
+        assert_eq!(pango_families("Noto Sans Medium 10.5")[..2], ["Noto Sans Medium", "Noto Sans"]);
+        assert_eq!(pango_families("Cantarell, 11"), ["Cantarell"]);
+        assert_eq!(pango_families("Inter"), ["Inter"]);
+        assert!(pango_families("").is_empty());
     }
 
     #[test]

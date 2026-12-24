@@ -818,13 +818,8 @@ mod tests {
         assert_eq!(square.pixels[0].a(), 255);
     }
 
-    /// The overlay's frames as pictures: RUSTCORD_OVERLAY_SHOTS=<folder>
-    /// cargo test overlay_pictures -- --ignored writes PNGs of each state.
-    #[test]
-    #[ignore]
-    fn overlay_pictures() {
-        let Ok(dir) = std::env::var("RUSTCORD_OVERLAY_SHOTS") else { return };
-        let dir = std::path::PathBuf::from(dir);
+    /// A call, a chat and two notifications: every widget has something in it.
+    fn full_model(now: Instant) -> Model {
         let member =
             |id: u64, name: &str, speaking: bool, muted: bool, streaming: bool, me: bool| Member { id: Id(id << 22), name: name.into(), avatar: None, speaking, muted, deafened: false, streaming, me };
         let voice = Voice {
@@ -851,7 +846,6 @@ mod tests {
             messages: vec![line(1, "Kovanth", "anyone up for a round?", false), line(2, "Kovanth", "lobby's open", true), line(3, "Scynder", "give me five minutes, finishing a match", false)],
             recent: vec![],
         };
-        let now = Instant::now();
         let notices = vec![
             Notice { id: 1, kind: NoticeKind::Welcome, title: "Game Overlay".into(), body: String::new(), avatar: None, at: now },
             Notice {
@@ -863,7 +857,7 @@ mod tests {
                 at: now,
             },
         ];
-        let model = Model {
+        Model {
             keybind: shortcut_keys(0xc0, MOD_SHIFT),
             layout: OverlayLayout::default(),
             names: crate::voice_call::OverlayNames::Always,
@@ -874,7 +868,75 @@ mod tests {
             voice: Some(voice),
             chat: Some(chat),
             notices,
-        };
+        }
+    }
+
+    /// Unlocked, a widget is dragged from anywhere on it that isn't a text box.
+    #[test]
+    fn widgets_are_dragged_from_anywhere_on_them() {
+        use crate::voice_call::OverlayWidget;
+        use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Rect};
+        let now = Instant::now();
+        let model = full_model(now);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let mut stuck = Vec::new();
+        for kind in crate::voice_call::OverlayWidgetKind::ALL {
+            let place = |l: &OverlayLayout| -> OverlayWidget { *l.get(kind) };
+            let mut spots = 0;
+            // (One screen per spot: a drag moves the widget away.)
+            let spot = |at: Option<Pos2>| -> (Option<Rect>, bool) {
+                let ctx = egui::Context::default();
+                crate::style::install_fonts(&ctx);
+                ctx.style_mut(|s| s.interaction.selectable_labels = false);
+                let mut state = ui::State::default();
+                let mut moved = false;
+                let run = |events: Vec<Event>, state: &mut ui::State| {
+                    let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                    let image = |_: ImageKey| None;
+                    let input = ui::Input { model: &model, unlocked: true, image: &image, now, refused: false, fullscreen: false };
+                    let mut out = ui::Output::default();
+                    let _ = ctx.run(raw, |ctx| out = ui::show(ctx, state, &input));
+                    out.actions.iter().any(|a| matches!(a, Action::Layout(l) if place(l) != place(&model.layout)))
+                };
+                for _ in 0..4 {
+                    run(vec![], &mut state);
+                }
+                let rect = ctx.memory(|m| m.area_rect(egui::Id::new(("overlay_widget", kind as u8))));
+                if let Some(p) = at {
+                    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                    let to = p + vec2(if p.x > 640.0 { -90.0 } else { 90.0 }, 40.0);
+                    run(vec![Event::PointerMoved(p)], &mut state);
+                    run(vec![button(p, true)], &mut state);
+                    run(vec![Event::PointerMoved(p + (to - p) * 0.5)], &mut state);
+                    run(vec![Event::PointerMoved(to)], &mut state);
+                    moved = run(vec![button(to, false)], &mut state);
+                }
+                (rect, moved)
+            };
+            let Some(rect) = spot(None).0 else { panic!("{kind:?} isn't on screen") };
+            for y in 1..8 {
+                for x in 1..8 {
+                    let p = pos2(rect.left() + rect.width() * x as f32 / 8.0, rect.top() + rect.height() * y as f32 / 8.0);
+                    spots += 1;
+                    if !spot(Some(p)).1 {
+                        stuck.push(format!("{kind:?} {x}/8 {y}/8"));
+                    }
+                }
+            }
+            println!("{kind:?} {rect:?}: {spots} spots, {} don't drag", stuck.iter().filter(|s| s.starts_with(&format!("{kind:?}"))).count());
+        }
+        assert!(stuck.is_empty(), "{stuck:?}");
+    }
+
+    /// The overlay's frames as pictures: RUSTCORD_OVERLAY_SHOTS=<folder>
+    /// cargo test overlay_pictures -- --ignored writes PNGs of each state.
+    #[test]
+    #[ignore]
+    fn overlay_pictures() {
+        let Ok(dir) = std::env::var("RUSTCORD_OVERLAY_SHOTS") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let now = Instant::now();
+        let model = full_model(now);
         let (w, h) = (1280usize, 720usize);
         // ("right": the voice widget dragged to the right edge, its rows lined up there.)
         for (name, unlocked, panel) in [("locked", false, false), ("unlocked", true, false), ("panel", true, true), ("typing", true, false), ("right", true, false)] {

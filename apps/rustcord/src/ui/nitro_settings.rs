@@ -315,7 +315,7 @@ impl RustCord {
     pub(super) fn streamer_covers(&self, tab: SettingsTab) -> bool {
         match tab {
             SettingsTab::Account | SettingsTab::Profiles | SettingsTab::Billing | SettingsTab::Connections => self.prefs.streaming_hides(|p| p.streamer_hide_personal),
-            SettingsTab::Subscriptions => self.prefs.streamer_mode,
+            SettingsTab::Subscriptions => self.prefs.streaming(),
             _ => false,
         }
     }

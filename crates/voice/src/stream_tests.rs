@@ -452,18 +452,19 @@ async fn exchange(early: bool) {
     let mut audio_packets = 0;
     let mut video_packets = 0;
     let mut previous_audio: Option<(u16, u32)> = None;
+    let mut clock_reports = Vec::new();
     loop {
         tokio::select! {
             _ = tick.tick() => {
                 assert!(ready.load(Ordering::Acquire));
                 let samples = (0..STREAM_AUDIO_FRAME).map(|i| ((i / 2) as f32 * if i % 2 == 0 { 0.06 } else { 0.1 }).sin() * 0.3).collect();
                 let _ = audio_tx.try_send(AudioChunk { samples, epoch: epoch.load(Ordering::Acquire) });
-                let _ = frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp, keyframe: true, av1: false });
+                let _ = frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp, captured: std::time::Instant::now(), keyframe: true, av1: false });
                 timestamp += 1800;
                 while let Ok(frame) = playback_rx.try_recv() {
-                    heard |= frame.samples.iter().any(|sample| sample.abs() > 0.01);
+                    heard |= frame.samples.as_flattened().iter().any(|sample| sample.abs() > 0.01);
                 }
-                if heard && sink.latest().is_some() && audio_packets >= 3 {
+                if heard && sink.latest().is_some() && audio_packets >= 3 && [41, 51].iter().all(|ssrc| clock_reports.contains(ssrc)) {
                     break;
                 }
             }
@@ -472,6 +473,14 @@ async fn exchange(early: bool) {
                 assert_eq!(address, send_addr);
                 if length == 8 {
                     assert_eq!(&packet[..4], &[0x13, 0x37, 0xca, 0xfe]);
+                    continue;
+                }
+                if packet[1] == 200 {
+                    // What time it was at one point of the sound, or of the picture.
+                    let report = transport.open_rtcp(&packet[..length]).expect("Authenticated clock report");
+                    assert_eq!((report.len(), &report[..4]), (28, &[0x80, 200, 0, 6][..]));
+                    clock_reports.push(u32::from_be_bytes(report[4..8].try_into().unwrap()));
+                    view_udp.send_to(&packet[..length], view_addr).await.unwrap();
                     continue;
                 }
                 let rtp = transport.open(&packet[..length]).expect("Authenticated RTP");
@@ -597,6 +606,64 @@ async fn exchange(early: bool) {
         assert_eq!(seen[0], StreamStatus::Connecting);
         assert!(seen.contains(&StreamStatus::Ready), "{seen:?}");
     }
+}
+
+/// Sound left waiting by a hiccup catches up instead of staying late until the share ends;
+/// sound that is on time goes out sample for sample.
+#[test]
+fn shared_sound_that_fell_behind_catches_up() {
+    let play = |left: usize| {
+        let mut audio = share_encoder(true).unwrap().unwrap();
+        let mut at = 0u32;
+        let mut more = |audio: &mut StreamAudio, samples: usize| {
+            for _ in 0..samples / 2 {
+                let value = (at as f32 * 0.02).sin() * 0.5;
+                audio.pending.extend([value, -value]);
+                at += 1;
+            }
+        };
+        more(&mut audio, left);
+        let mut out = Vec::new();
+        let mut ages = Vec::new();
+        for _ in 0..50 * 20 {
+            more(&mut audio, STREAM_AUDIO_FRAME);
+            out.extend(audio.frame().expect("a whole frame waits"));
+            ages.push(audio.age);
+        }
+        (out, ages)
+    };
+    let (on_time, ages) = play(0);
+    for (i, pair) in on_time.as_chunks::<2>().0.iter().enumerate() {
+        let value = (i as f32 * 0.02).sin() * 0.5;
+        assert_eq!(*pair, [value, -value]);
+    }
+    assert!(ages.iter().all(|age| *age == Duration::from_millis(20)));
+    // 60 ms behind: a second of watching, then 5 ms closer every second.
+    let (late, ages) = play(STREAM_AUDIO_FRAME * 3);
+    assert_eq!(ages[0], Duration::from_millis(80));
+    assert_eq!(ages[49], Duration::from_millis(80), "not before it was watched for a second");
+    assert!(*ages.last().unwrap() <= Duration::from_millis(31), "{:?}", ages.last());
+    // No sample is dropped or repeated on the way: the wave never jumps.
+    let worst = late.as_chunks::<2>().0.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
+    assert!(worst < 0.0125, "{worst}");
+}
+
+/// Another application shared: what still waits from the one before isn't heard any more.
+#[test]
+fn sound_of_the_last_source_is_left_behind() {
+    let (send, mut source) = tokio::sync::mpsc::channel(8);
+    let mut audio = share_encoder(true).unwrap().unwrap();
+    let chunk = |epoch: u64, level: f32| crate::screen::AudioChunk { epoch, samples: vec![level; STREAM_AUDIO_FRAME].into() };
+    for _ in 0..3 {
+        send.try_send(chunk(0, 0.25)).unwrap();
+    }
+    assert_eq!(audio.next(&mut source, 0, true, Instant::now()), Some([0.25; STREAM_AUDIO_FRAME]));
+    audio.catching_up = true;
+    send.try_send(chunk(0, 0.25)).unwrap();
+    assert_eq!(audio.next(&mut source, 1, true, Instant::now()), None, "all of it from the last one");
+    assert!(!audio.catching_up);
+    send.try_send(chunk(1, 0.5)).unwrap();
+    assert_eq!(audio.next(&mut source, 1, true, Instant::now()), Some([0.5; STREAM_AUDIO_FRAME]));
 }
 
 #[tokio::test]

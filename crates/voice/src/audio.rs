@@ -12,7 +12,7 @@
 //!
 //! Devices open only once the call is secured. CPAL callbacks use preallocated
 //! lock-free rings; the gate, processing, codecs and channels stay on the worker thread.
-use crate::Frame;
+use crate::{Frame, Stereo, both};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{
     Arc,
@@ -48,9 +48,8 @@ pub fn call_input_level_db() -> f32 {
     f32::from_bits(CALL_INPUT_LEVEL.load(Ordering::Relaxed))
 }
 
-/// Six seconds of reopen attempts before an initial device failure is reported (the call
-/// goes on without audio, retrying every `RECOVERY_PATIENCE`).
-/// Once a call is live, a missing device never ends it: a headset can sleep or switch
+/// Six seconds of reopen attempts before the person is told that a call has no sound (the
+/// mic test ends there). A missing device never ends a call: a headset can sleep or switch
 /// Bluetooth profiles for minutes, and the person stays in the channel.
 const MAX_RECOVERY_ATTEMPTS: u8 = 24;
 const RECOVERY_DELAY: Duration = Duration::from_millis(250);
@@ -63,6 +62,9 @@ pub(crate) struct Gate {
     deafened: AtomicBool,
     stopped: AtomicBool,
     failed_revision: AtomicU64,
+    /// The last revision whose speaker stream asked for sound: one can open and still
+    /// fail to start.
+    played_revision: AtomicU64,
     input_failed_revision: AtomicU64,
     input_callbacks: AtomicU64,
     revision: AtomicU64,
@@ -85,6 +87,7 @@ impl Default for Gate {
             deafened: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             failed_revision: AtomicU64::new(0),
+            played_revision: AtomicU64::new(0),
             input_failed_revision: AtomicU64::new(0),
             input_callbacks: AtomicU64::new(0),
             revision: AtomicU64::new(1),
@@ -139,11 +142,10 @@ pub(crate) struct Audio {
 }
 impl Audio {
     /// Start the device worker. Devices stay closed until `set_ready(true)`.
-    /// `fail` is called once if audio cannot be opened for this call; the call goes on
-    /// without it and the devices are retried until they open.
+    /// `fail` is called once if the devices don't open; they are tried again until they do.
     pub fn start(
         capture: mpsc::SyncSender<Frame>,
-        playback: mpsc::Receiver<Frame>,
+        playback: mpsc::Receiver<Stereo>,
         fail: impl Fn(&'static str) + Send + 'static,
     ) -> Result<Self, &'static str> {
         Self::spawn(capture, playback, false, fail)
@@ -171,7 +173,7 @@ impl Audio {
     }
     fn spawn(
         capture: mpsc::SyncSender<Frame>,
-        playback: mpsc::Receiver<Frame>,
+        playback: mpsc::Receiver<Stereo>,
         loopback: bool,
         fail: impl Fn(&'static str) + Send + 'static,
     ) -> Result<Self, &'static str> {
@@ -252,7 +254,7 @@ impl Drop for Audio {
 fn worker(
     gate: &Arc<Gate>,
     capture: &mpsc::SyncSender<Frame>,
-    playback: &mpsc::Receiver<Frame>,
+    playback: &mpsc::Receiver<Stereo>,
     loopback: bool,
     mut sounds: crate::mic_sound::Player,
     fail: impl Fn(&'static str),
@@ -265,9 +267,13 @@ fn worker(
     // Mic test only: stop once nobody reads the level any more.
     let (mut reads, mut read_at) = (0u64, Instant::now());
     let mut opened_at: Option<Instant> = None;
-    let mut opened_once = false;
+    // The speakers have played in this call, or the person was told that they don't.
+    let mut settled = false;
+    // The speakers' formats that opened but failed before they played anything: the others
+    // are tried first.
+    let mut skip = 0usize;
     // Unplugged headphones or a changed system default reopen devices instead of
-    // ending the call; only a persistent initial failure is reported.
+    // ending the call; only a persistent initial failure is reported, once.
     let mut recovery_attempts = 0u8;
     let mut next_default_check = Instant::now();
     let mut next_input_retry = Instant::now() + Duration::from_secs(2);
@@ -288,6 +294,7 @@ fn worker(
         let chosen = crate::settings::device_revision();
         if chosen != devices {
             devices = chosen;
+            skip = 0;
             let (input, output) = crate::settings::wanted_devices();
             if let Some((_, active)) = &mut streams {
                 if active.output_wanted != output {
@@ -318,6 +325,7 @@ fn worker(
             next_default_check = Instant::now() + Duration::from_secs(1);
             if active.device_changed() {
                 log::info!("voice audio: the device to use changed; reopening audio devices");
+                skip = 0;
                 gate.revision.fetch_add(1, Ordering::AcqRel);
                 streams = None;
                 continue;
@@ -340,11 +348,21 @@ fn worker(
             // A live call keeps its place in the channel: the device is reopened as soon
             // as the system offers it again.
             recovery_attempts += 1;
+            if gate.played_revision.load(Ordering::Acquire) != revision {
+                skip += 1;
+            }
             log::warn!("voice audio: speaker stream failed; reopening (attempt {recovery_attempts})");
             gate.revision.fetch_add(1, Ordering::AcqRel);
             streams = None;
             if recovery_attempts >= MAX_RECOVERY_ATTEMPTS {
                 recovery_attempts = 0;
+                if !settled {
+                    fail("Could not start speaker playback");
+                    if loopback {
+                        break;
+                    }
+                    settled = true;
+                }
                 std::thread::park_timeout(RECOVERY_PATIENCE);
             } else {
                 std::thread::park_timeout(RECOVERY_DELAY);
@@ -352,10 +370,16 @@ fn worker(
             continue;
         }
         if streams.is_none() {
-            match Streams::open(gate, revision) {
+            match Streams::open(gate, revision, skip) {
                 Ok(value) => {
                     if !gate.acknowledge(revision) {
                         continue;
+                    }
+                    // What was said while no speaker was open is over.
+                    for _ in 0..QUEUE {
+                        if playback.try_recv().is_err() {
+                            break;
+                        }
                     }
                     streams = Some((revision, value));
                     processing.reset_echo();
@@ -364,7 +388,6 @@ fn worker(
                     }
                     gate.flush.store(true, Ordering::Release);
                     opened_at = Some(Instant::now());
-                    opened_once = true;
                 }
                 Err(error) => {
                     if gate.revision.load(Ordering::Acquire) != revision
@@ -374,11 +397,11 @@ fn worker(
                     }
                     if open_error != Some(error) {
                         open_error = Some(error);
-                        log::warn!("voice audio: could not open audio devices: {error}; retrying");
+                        log::warn!("voice audio: could not open audio devices: {error} ({}); retrying", speaker_format());
                     }
-                    // A call that never opened audio reports the failure. A live call
-                    // waits for the device instead of losing the channel.
-                    if opened_once {
+                    // A call that never played reports the failure. Either way it waits
+                    // for the device instead of losing the channel.
+                    if settled {
                         recovery_attempts = 0;
                         std::thread::park_timeout(RECOVERY_PATIENCE);
                         continue;
@@ -392,18 +415,14 @@ fn worker(
                     if loopback {
                         break;
                     }
-                    // A call keeps its place in the channel without devices, as in
-                    // Discord: told once, it then waits for the device like a live call.
-                    opened_once = true;
-                    recovery_attempts = 0;
-                    std::thread::park_timeout(RECOVERY_PATIENCE);
-                    continue;
+                    settled = true;
                 }
             }
         }
         let Some((_, active)) = &mut streams else {
             continue;
         };
+        settled |= gate.played_revision.load(Ordering::Acquire) == revision;
         // Five seconds without microphone callbacks: reopen the microphone only.
         let callbacks = gate.input_callbacks.load(Ordering::Acquire);
         if callbacks != active.input_callbacks {
@@ -513,7 +532,7 @@ fn worker(
                 for mut frame in lead.iter().copied().chain([frame]) {
                     if loopback {
                         crate::settings::scale(&mut frame, speaker);
-                        let _ = active.output.push(frame);
+                        let _ = active.output.push(both(&frame));
                     } else if capture.try_send(frame).is_err() {
                         // A full queue means the media loop is 320 ms behind; drop rather than block.
                         crate::health::count(&crate::health::CAPTURE_DROPPED);
@@ -528,7 +547,7 @@ fn worker(
                 break;
             };
             if gate.playback() {
-                crate::settings::scale(&mut frame, speaker);
+                crate::settings::scale(frame.as_flattened_mut(), speaker);
                 if active.output.push(frame).is_err() {
                     crate::health::count(&crate::health::PLAYBACK_DROPPED);
                 }
@@ -549,7 +568,7 @@ struct Streams {
     input_stream: Option<cpal::Stream>,
     _output_stream: cpal::Stream,
     input: rtrb::Consumer<Frame>,
-    output: rtrb::Producer<Frame>,
+    output: rtrb::Producer<Stereo>,
     /// Your own microphone for "Listen to Microphone", mixed into the speakers.
     monitor: rtrb::Producer<Frame>,
     /// What the speakers played, for the echo canceller.
@@ -564,7 +583,8 @@ struct Streams {
     input_error: Option<&'static str>,
 }
 impl Streams {
-    fn open(gate: &Arc<Gate>, revision: u64) -> Result<Self, &'static str> {
+    /// `skip`: how many of the speakers' formats to try last (see `build_output`).
+    fn open(gate: &Arc<Gate>, revision: u64, skip: usize) -> Result<Self, &'static str> {
         if gate.stopped.load(Ordering::Acquire)
             || !gate.ready.load(Ordering::Acquire)
             || gate.revision.load(Ordering::Acquire) != revision
@@ -584,10 +604,10 @@ impl Streams {
             .as_deref()
             .and_then(|id| chosen_device(&host, id, false));
         let (speakers, output_wanted) =
-            match chosen.map(|device| build_output(&device, gate, revision)) {
+            match chosen.map(|device| build_output(&device, gate, revision, skip)) {
                 Some(Ok(output)) => (output, output_wanted),
-                Some(Err(_)) => (build_output(&default()?, gate, revision)?, None),
-                None => (build_output(&default()?, gate, revision)?, output_wanted),
+                Some(Err(_)) => (build_output(&default()?, gate, revision, skip)?, None),
+                None => (build_output(&default()?, gate, revision, skip)?, output_wanted),
             };
         // A missing or failing microphone keeps the call listen-only and is retried.
         let (input_stream, input_read, input_id, input_error) =
@@ -708,21 +728,41 @@ fn default_device_changed(opened: Option<&str>, lookup: impl FnOnce() -> Option<
 struct Speakers {
     stream: cpal::Stream,
     /// The call's mix to play.
-    output: rtrb::Producer<Frame>,
+    output: rtrb::Producer<Stereo>,
     /// "Listen to Microphone": your own voice to play.
     monitor: rtrb::Producer<Frame>,
     /// What was played, for the echo canceller.
     played: rtrb::Consumer<Frame>,
     id: Option<String>,
 }
-/// Build (not start) a speaker stream fed from fresh rings.
+/// Build (not start) a speaker stream fed from fresh rings, in the first of the device's
+/// `output_configs` that opens. The first `skip` of them, which opened and then didn't
+/// play, are tried after the others (over and over: a device can also be busy for a while).
 fn build_output(
     output: &cpal::Device,
     gate: &Arc<Gate>,
     revision: u64,
+    skip: usize,
+) -> Result<Speakers, &'static str> {
+    let mut failed = None;
+    let mut configs = output_configs(output)?;
+    let first = skip % configs.len().max(1);
+    configs.rotate_left(first);
+    for config in configs {
+        match build_output_as(output, config, gate, revision) {
+            Ok(speakers) => return Ok(speakers),
+            Err(error) => failed = failed.or(Some(error)),
+        }
+    }
+    Err(failed.unwrap_or(UNSUPPORTED))
+}
+fn build_output_as(
+    output: &cpal::Device,
+    output_config: cpal::SupportedStreamConfig,
+    gate: &Arc<Gate>,
+    revision: u64,
 ) -> Result<Speakers, &'static str> {
     let output_id = output.id().ok().map(|id| id.to_string());
-    let output_config = output_config(output)?;
     let stream_config = output_config.config();
     let (output_write, output_read) = rtrb::RingBuffer::new(QUEUE);
     // Three frames: at most 60 ms of your own voice waits to be played.
@@ -759,6 +799,27 @@ fn build_output(
         played: played_read,
         id: output_id,
     })
+}
+/// The speakers a call would use and the format the system reports for them, for the log.
+fn speaker_format() -> String {
+    let host = cpal::default_host();
+    let (_, wanted) = crate::settings::wanted_devices();
+    let Some(device) = wanted
+        .and_then(|id| chosen_device(&host, &id, false))
+        .or_else(|| host.default_output_device())
+    else {
+        return "no speakers".into();
+    };
+    match device.default_output_config() {
+        Ok(config) => format!(
+            "{}: {} Hz, {} ch, {}",
+            label(&device),
+            config.sample_rate(),
+            config.channels(),
+            config.sample_format()
+        ),
+        Err(error) => format!("{}: {error}", label(&device)),
+    }
 }
 /// A device's name for the log.
 pub(crate) fn label(device: &cpal::Device) -> String {
@@ -844,6 +905,10 @@ pub(crate) fn input_config(device: &cpal::Device) -> Result<cpal::SupportedStrea
     let config = device
         .default_input_config()
         .map_err(|_| "Default audio format is unavailable")?;
+    // (The microphone is looked for on the first eight channels only: `mic::Downmix`.)
+    if config.channels() > 8 || config.sample_rate() > 192_000 {
+        return Err(UNSUPPORTED);
+    }
     checked(config)
 }
 /// How the microphone is opened in its `input_config`. On Windows with room for 100 ms of sound
@@ -858,11 +923,9 @@ pub(crate) fn input_stream_config(config: &cpal::SupportedStreamConfig) -> cpal:
     }
     stream
 }
-/// Windows keeps the native shared-mode mix format, avoiding converted WASAPI formats that
-/// some drivers advertise but reject when opening a stream. Elsewhere prefer 48 kHz with
-/// the fewest channels and fall back to the default.
-fn output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, &'static str> {
-    select_output_config(
+/// The formats to open the speakers in, best first. See `select_output_configs`.
+fn output_configs(device: &cpal::Device) -> Result<Vec<cpal::SupportedStreamConfig>, &'static str> {
+    select_output_configs(
         cfg!(target_os = "windows"),
         || {
             device
@@ -876,40 +939,49 @@ fn output_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, &
         },
     )
 }
-fn select_output_config<I: Iterator<Item = cpal::SupportedStreamConfigRange>>(
+/// Windows keeps the native shared-mode mix format, avoiding converted WASAPI formats that
+/// some drivers advertise but reject when opening a stream. When RustCord can't play that
+/// one, or it doesn't open, plain stereo is next: Windows converts it to whatever the
+/// device runs at (CPAL opens speakers with AUTOCONVERTPCM). Elsewhere prefer 48 kHz in
+/// stereo, or else with the fewest channels, and fall back to the default.
+fn select_output_configs<I: Iterator<Item = cpal::SupportedStreamConfigRange>>(
     native_mix: bool,
     default: impl FnOnce() -> Result<cpal::SupportedStreamConfig, &'static str>,
     supported: impl FnOnce() -> Result<I, &'static str>,
-) -> Result<cpal::SupportedStreamConfig, &'static str> {
-    // A mix format the call can't use (24-bit packed samples, more than eight channels)
-    // isn't the end: the device's other formats are tried, as elsewhere.
-    let native = default().and_then(checked);
-    if native_mix && native.is_ok() {
-        return native;
+) -> Result<Vec<cpal::SupportedStreamConfig>, &'static str> {
+    if native_mix {
+        let stereo = cpal::SupportedStreamConfig::new(
+            2,
+            48_000,
+            cpal::SupportedBufferSize::Unknown,
+            cpal::SampleFormat::F32,
+        );
+        return Ok(default().and_then(checked).into_iter().chain([stereo]).collect());
     }
-    if native_mix && let Err(error) = &native {
-        log::info!("voice audio: the speaker's mix format can't be used ({error}); trying its other formats");
-    }
-    let Ok(supported) = supported() else { return native };
-    supported
+    supported()?
         .take(64)
         .filter(|config| {
             (1..=8).contains(&config.channels()) && supported_format(config.sample_format())
         })
         .filter_map(|config| config.try_with_sample_rate(48_000))
-        .min_by_key(|config| config.channels())
-        .map_or(native, Ok)
+        .min_by_key(|config| (config.channels() != 2, config.channels()))
+        .map(Ok)
+        .unwrap_or_else(|| checked(default()?))
+        .map(|config| vec![config])
 }
+const UNSUPPORTED: &str = "Audio device format is unsupported; choose another device";
+/// Virtual mixers and audio interfaces have more channels than eight, and some DACs run at
+/// 384 or 768 kHz.
 fn checked(
     config: cpal::SupportedStreamConfig,
 ) -> Result<cpal::SupportedStreamConfig, &'static str> {
-    if (1..=8).contains(&config.channels())
-        && (8_000..=192_000).contains(&config.sample_rate())
+    if (1..=64).contains(&config.channels())
+        && (8_000..=768_000).contains(&config.sample_rate())
         && supported_format(config.sample_format())
     {
         Ok(config)
     } else {
-        Err("Audio device format is unsupported; choose another device")
+        Err(UNSUPPORTED)
     }
 }
 fn supported_format(format: cpal::SampleFormat) -> bool {
@@ -985,6 +1057,7 @@ where
             config,
             move |data: &mut [T], _| {
                 crate::timer::Realtime::for_this_thread("speaker");
+                gate.played_revision.store(revision, Ordering::Release);
                 output.asked(data.len() / channels, Instant::now());
                 output.render(data, channels, &gate);
             },
@@ -1103,23 +1176,46 @@ impl Framer {
         }
     }
 }
-/// Mixed 20 ms mono 48 kHz frames to the device rate, copied to every output channel.
+/// Which of a stereo frame's sides an output channel plays. Voices are the same on both.
+#[derive(Clone, Copy)]
+enum Place {
+    Left,
+    Right,
+    Middle,
+    Silent,
+}
+impl Place {
+    fn of(channel: usize, channels: usize) -> Self {
+        match (channels, channel) {
+            (1, _) => Self::Middle,
+            (_, 0) | (4, 2) => Self::Left,
+            (_, 1) | (4, 3) => Self::Right,
+            // Past 7.1 the channels belong to mixers and audio interfaces, where only the
+            // first two are the speakers.
+            (9.., _) => Self::Silent,
+            // Systems disagree on where the centre and the rear pair are, so the rest of a
+            // surround set plays both sides.
+            _ => Self::Middle,
+        }
+    }
+}
+/// Mixed 20 ms stereo 48 kHz frames to the device rate and its channels.
 struct Playback {
     media_generation: u64,
-    input: rtrb::Consumer<Frame>,
-    frame: Frame,
+    input: rtrb::Consumer<Stereo>,
+    frame: Stereo,
     index: usize,
     /// "Listen to Microphone": your own voice, added to the mix sample by sample.
     monitor: rtrb::Consumer<Frame>,
     monitor_frame: Frame,
     monitor_index: usize,
-    /// What was played (at 48 kHz, before the device's rate), handed to the worker's echo
-    /// canceller 20 ms at a time.
+    /// What was played (mono at 48 kHz, before the device's rate), handed to the worker's
+    /// echo canceller 20 ms at a time.
     played: rtrb::Producer<Frame>,
     played_frame: Frame,
     played_index: usize,
-    previous: f32,
-    next: f32,
+    previous: [f32; 2],
+    next: [f32; 2],
     phase: f64,
     step: f64,
     /// Speech is playing (the queue has not run dry since it started).
@@ -1168,8 +1264,15 @@ impl Playback {
                 self.largest = [0, self.largest[0]];
             }
             for frame in data.chunks_mut(channels) {
-                let sample = sanitize(self.sample());
-                frame.fill(T::from_sample(sample));
+                let [left, right] = self.sample().map(sanitize);
+                for (channel, out) in frame.iter_mut().enumerate() {
+                    *out = T::from_sample(match Place::of(channel, channels) {
+                        Place::Left => left,
+                        Place::Right => right,
+                        Place::Middle => (left + right) / 2.0,
+                        Place::Silent => 0.0,
+                    });
+                }
             }
         }
     }
@@ -1181,11 +1284,11 @@ impl Playback {
         self.earlier = if again { self.at_once } else { 0 };
         self.asked_at = Some(now);
     }
-    fn new(rate: u32, input: rtrb::Consumer<Frame>) -> Self {
+    fn new(rate: u32, input: rtrb::Consumer<Stereo>) -> Self {
         Self {
             media_generation: 0,
             input,
-            frame: [0.0; 960],
+            frame: [[0.0; 2]; 960],
             index: 960,
             // Nothing to listen to, and nobody told what played, until `build_output`
             // connects the worker's rings.
@@ -1195,8 +1298,8 @@ impl Playback {
             played: rtrb::RingBuffer::new(1).0,
             played_frame: [0.0; 960],
             played_index: 0,
-            previous: 0.0,
-            next: 0.0,
+            previous: [0.0; 2],
+            next: [0.0; 2],
             phase: 1.0,
             step: 48_000.0 / f64::from(rate),
             playing: false,
@@ -1223,22 +1326,22 @@ impl Playback {
         self.monitor_frame.fill(0.0);
         self.monitor_index = 960;
         self.played_index = 0;
-        self.frame.fill(0.0);
+        self.frame.fill([0.0; 2]);
         self.index = 960;
-        self.previous = 0.0;
-        self.next = 0.0;
+        self.previous = [0.0; 2];
+        self.next = [0.0; 2];
         self.phase = 1.0;
     }
     /// The next 20 ms to play. An empty queue plays silence; speech then (re)starts with
     /// a cushion of at least two frames, and a queue left long by a catch-up is shortened
     /// in the pauses between words rather than by cutting speech.
-    fn next_frame(&mut self) -> Frame {
+    fn next_frame(&mut self) -> Stereo {
         let queued = self.input.slots();
         if queued == 0 {
             self.playing = false;
             self.waited = 0;
             self.silent = self.silent.saturating_add(1);
-            return [0.0; 960];
+            return [[0.0; 2]; 960];
         }
         if !self.playing {
             // All frames of one request are taken at the same moment, so the wait has to
@@ -1246,7 +1349,7 @@ impl Playback {
             if queued < self.cushion && self.waited + 1 < self.cushion {
                 self.waited += 1;
                 self.silent = self.silent.saturating_add(1);
-                return [0.0; 960];
+                return [[0.0; 2]; 960];
             }
             // Speech that stopped for at most 100 ms (and the longer wait for a larger
             // cushion) and came back was interrupted.
@@ -1256,10 +1359,10 @@ impl Playback {
             self.playing = true;
         }
         self.silent = 0;
-        let mut frame = self.input.pop().unwrap_or([0.0; 960]);
+        let mut frame = self.input.pop().unwrap_or([[0.0; 2]; 960]);
         loop {
             let waiting = self.input.slots();
-            let quiet = frame.iter().all(|sample| sample.abs() < 0.004);
+            let quiet = frame.as_flattened().iter().all(|sample| sample.abs() < 0.004);
             if waiting < TRIM_QUIET + self.cushion - CUSHION || (waiting < TRIM_ALWAYS && !quiet) {
                 break;
             }
@@ -1269,7 +1372,7 @@ impl Playback {
         }
         frame
     }
-    fn pull(&mut self) -> f32 {
+    fn pull(&mut self) -> [f32; 2] {
         if self.index == 960 {
             self.frame = self.next_frame();
             self.index = 0;
@@ -1278,10 +1381,11 @@ impl Playback {
             self.monitor_frame = self.monitor.pop().unwrap_or([0.0; 960]);
             self.monitor_index = 0;
         }
-        let value = sanitize(self.frame[self.index] + self.monitor_frame[self.monitor_index]);
+        let own = self.monitor_frame[self.monitor_index];
+        let value = self.frame[self.index].map(|sample| sanitize(sample + own));
         self.index += 1;
         self.monitor_index += 1;
-        self.played_frame[self.played_index] = value;
+        self.played_frame[self.played_index] = (value[0] + value[1]) / 2.0;
         self.played_index += 1;
         if self.played_index == 960 {
             self.played_index = 0;
@@ -1290,13 +1394,14 @@ impl Playback {
         }
         value
     }
-    fn sample(&mut self) -> f32 {
+    fn sample(&mut self) -> [f32; 2] {
         while self.phase >= 1.0 {
             self.previous = self.next;
             self.next = self.pull();
             self.phase -= 1.0;
         }
-        let value = self.previous + (self.next - self.previous) * self.phase as f32;
+        let phase = self.phase as f32;
+        let value = std::array::from_fn(|side| self.previous[side] + (self.next[side] - self.previous[side]) * phase);
         self.phase += self.step;
         value
     }
@@ -1326,8 +1431,8 @@ mod tests {
         let (mut own, monitor) = rtrb::RingBuffer::new(3);
         let mut playback = Playback::new(48_000, receive);
         playback.monitor = monitor;
-        send.push([0.25; 960]).unwrap();
-        send.push([0.0; 960]).unwrap();
+        send.push(both(&[0.25; 960])).unwrap();
+        send.push(both(&[0.0; 960])).unwrap();
         own.push([0.5; 960]).unwrap();
         let mut rendered = [0.0_f32; 960];
         playback.render(&mut rendered, 1, &gate);
@@ -1355,9 +1460,9 @@ mod tests {
         playback.monitor = monitor;
         playback.played = played;
         // It asks for more than 20 ms at once, so speech starts with three frames.
-        send.push([0.25; 960]).unwrap();
-        send.push([0.125; 960]).unwrap();
-        send.push([0.125; 960]).unwrap();
+        send.push(both(&[0.25; 960])).unwrap();
+        send.push(both(&[0.125; 960])).unwrap();
+        send.push(both(&[0.125; 960])).unwrap();
         own.push([0.5; 960]).unwrap();
         let mut rendered = [0.0_f32; 1_000];
         playback.render(&mut rendered, 1, &gate);
@@ -1368,7 +1473,7 @@ mod tests {
         playback.render(&mut rendered, 1, &gate);
         gate.deafened.store(false, Ordering::Release);
         for _ in 0..3 {
-            send.push([0.25; 960]).unwrap();
+            send.push(both(&[0.25; 960])).unwrap();
         }
         playback.render(&mut rendered, 1, &gate);
         assert_eq!(reference.pop().unwrap(), [0.25; 960]);
@@ -1465,7 +1570,7 @@ mod tests {
         let mut playback = Playback::new(48_000, playback_receive);
         let mut rendered = [1.0_f32; 2];
         // Not secured yet: nothing is captured, playback is silent.
-        playback_send.push([0.25; 960]).unwrap();
+        playback_send.push(both(&[0.25; 960])).unwrap();
         capture.process(&[0.25_f32; 961], 1, &audio.gate);
         playback.render(&mut rendered, 1, &audio.gate);
         assert!(captured.pop().is_err());
@@ -1477,8 +1582,8 @@ mod tests {
                 .acknowledge(audio.gate.revision.load(Ordering::Acquire))
         );
         playback.reset();
-        playback_send.push([0.25; 960]).unwrap();
-        playback_send.push([0.25; 960]).unwrap();
+        playback_send.push(both(&[0.25; 960])).unwrap();
+        playback_send.push(both(&[0.25; 960])).unwrap();
         playback.render(&mut rendered, 1, &audio.gate);
         assert_eq!(rendered, [0.0, 0.25]);
         capture.process(&[0.25_f32; 961], 1, &audio.gate);
@@ -1491,7 +1596,7 @@ mod tests {
         // Muting the microphone never drops what you are hearing.
         assert_eq!(rendered, [0.25; 2]);
         audio.set_controls(false, true);
-        playback_send.push([0.75; 960]).unwrap();
+        playback_send.push(both(&[0.75; 960])).unwrap();
         capture.process(&[0.75_f32; 961], 1, &audio.gate);
         playback.render(&mut rendered, 1, &audio.gate);
         assert!(captured.pop().is_err(), "deafen implies mute");
@@ -1501,7 +1606,7 @@ mod tests {
         assert_eq!(captured.pop().unwrap(), [0.25; 960]);
         audio.gate.stopped.store(true, Ordering::Release);
         capture.process(&[0.75_f32; 961], 1, &audio.gate);
-        playback_send.push([0.75; 960]).unwrap();
+        playback_send.push(both(&[0.75; 960])).unwrap();
         playback.render(&mut rendered, 1, &audio.gate);
         assert!(captured.pop().is_err());
         assert_eq!(rendered, [0.0; 2]);
@@ -1516,8 +1621,8 @@ mod tests {
             capture.process(&[invalid; 961], 1, &gate);
             assert_eq!(receive.pop().unwrap(), [0.0; 960]);
             let (mut send, receive) = rtrb::RingBuffer::new(8);
-            send.push([invalid; 960]).unwrap();
-            send.push([invalid; 960]).unwrap();
+            send.push(both(&[invalid; 960])).unwrap();
+            send.push(both(&[invalid; 960])).unwrap();
             let mut playback = Playback::new(48_000, receive);
             let mut rendered = [1.0_f32; 960];
             playback.render(&mut rendered, 1, &gate);
@@ -1540,8 +1645,8 @@ mod tests {
         );
         // Playback fills every output channel with the same sample.
         let (mut send, receive) = rtrb::RingBuffer::new(8);
-        send.push([0.5; 960]).unwrap();
-        send.push([0.5; 960]).unwrap();
+        send.push(both(&[0.5; 960])).unwrap();
+        send.push(both(&[0.5; 960])).unwrap();
         let mut playback = Playback::new(48_000, receive);
         let mut rendered = [0i16; 12];
         playback.render(&mut rendered, 6, &gate);
@@ -1628,15 +1733,63 @@ mod tests {
         }
         let (mut send, receive) = rtrb::RingBuffer::new(8);
         for _ in 0..8 {
-            send.push([0.5; 960]).unwrap();
+            send.push(both(&[0.5; 960])).unwrap();
         }
-        assert!(send.push([0.5; 960]).is_err());
+        assert!(send.push(both(&[0.5; 960])).is_err());
         let mut playback = Playback::new(44_100, receive);
         for _ in 0..7000 {
-            assert!(playback.sample().is_finite());
+            assert!(playback.sample().iter().all(|side| side.is_finite()));
         }
         playback.reset();
-        assert_eq!(playback.sample(), 0.0);
+        assert_eq!(playback.sample(), [0.0; 2]);
+    }
+
+    #[test]
+    fn a_streams_left_and_right_reach_their_speakers() {
+        let gate = ready_gate();
+        let (l, r, m) = (0.5, -0.25, 0.125);
+        for (channels, expected) in [
+            (1, vec![m]),
+            (2, vec![l, r]),
+            (4, vec![l, r, l, r]),
+            (5, vec![l, r, m, m, m]),
+            (6, vec![l, r, m, m, m, m]),
+            (8, vec![l, r, m, m, m, m, m, m]),
+            (10, vec![l, r, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ] {
+            let (mut send, receive) = rtrb::RingBuffer::new(8);
+            let (played, mut reference) = rtrb::RingBuffer::new(QUEUE);
+            let mut playback = Playback::new(48_000, receive);
+            playback.played = played;
+            for _ in 0..3 {
+                send.push([[l, r]; 960]).unwrap();
+            }
+            let mut data = vec![1.0f32; channels * 960];
+            playback.render(&mut data, channels, &gate);
+            playback.render(&mut data, channels, &gate);
+            assert_eq!(data[data.len() - channels..], expected, "{channels} channels");
+            assert_eq!(reference.pop().unwrap()[500], m, "the echo canceller hears the middle");
+        }
+    }
+
+    #[test]
+    fn a_mixer_with_many_channels_gets_the_call_on_the_first_two() {
+        let gate = Gate::default();
+        gate.ready.store(true, Ordering::Release);
+        assert!(gate.acknowledge(gate.revision.load(Ordering::Acquire)));
+        for (channels, speakers) in [(1, 1), (2, 2), (8, 8), (16, 2)] {
+            let (mut send, receive) = rtrb::RingBuffer::new(QUEUE);
+            for _ in 0..QUEUE {
+                send.push(both(&[0.5; 960])).unwrap();
+            }
+            let mut playback = Playback::new(384_000, receive);
+            let mut data = vec![1.0f32; channels * 7680];
+            playback.render(&mut data, channels, &gate);
+            playback.render(&mut data, channels, &gate);
+            let last = data.chunks_exact(channels).next_back().unwrap();
+            assert_eq!(last.iter().filter(|&&sample| sample == 0.5).count(), speakers, "{channels} channels");
+            assert!(last[speakers..].iter().all(|&sample| sample == 0.0));
+        }
     }
 
     #[test]
@@ -1656,7 +1809,7 @@ mod tests {
         let default = |channels, rate, format| {
             SupportedStreamConfig::new(channels, rate, SupportedBufferSize::Unknown, format)
         };
-        let native = select_output_config(
+        let native = select_output_configs(
             true,
             || Ok(default(6, 44_100, SampleFormat::F32)),
             || -> Result<std::iter::Empty<SupportedStreamConfigRange>, &'static str> {
@@ -1664,24 +1817,21 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!((native.channels(), native.sample_rate()), (6, 44_100));
-        assert!(
-            select_output_config(
-                true,
-                || Ok(default(2, 48_000, SampleFormat::I24)),
-                || Ok(std::iter::empty())
-            )
-            .is_err()
-        );
-        // A mix format the call can't use falls back to one the device also offers.
-        let fallback = select_output_config(
-            true,
-            || Ok(default(2, 48_000, SampleFormat::I24)),
-            || Ok([range(2, 44_100, 48_000, SampleFormat::F32)].into_iter()),
-        )
-        .unwrap();
-        assert_eq!((fallback.channels(), fallback.sample_rate(), fallback.sample_format()), (2, 48_000, SampleFormat::F32));
-        let voice = select_output_config(
+        let stereo = default(2, 48_000, SampleFormat::F32);
+        assert_eq!(native, [default(6, 44_100, SampleFormat::F32), stereo]);
+        // Formats RustCord can't play, and no format at all: Windows converts plain stereo.
+        for unplayable in [Ok(default(2, 48_000, SampleFormat::I24)), Err("Default audio format is unavailable")] {
+            let configs = select_output_configs(true, || unplayable, || Ok(std::iter::empty())).unwrap();
+            assert_eq!(configs, [stereo]);
+        }
+        // A 16-channel mixer and a 384 kHz DAC, elsewhere than on Windows too.
+        for wide in [default(16, 48_000, SampleFormat::F32), default(2, 384_000, SampleFormat::F32)] {
+            for native_mix in [true, false] {
+                let configs = select_output_configs(native_mix, || Ok(wide), || Ok(std::iter::empty())).unwrap();
+                assert_eq!(configs[0], wide);
+            }
+        }
+        let voice = select_output_configs(
             false,
             || Ok(default(2, 44_100, SampleFormat::I24)),
             || {
@@ -1694,7 +1844,11 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!((voice.channels(), voice.sample_rate()), (1, 48_000));
+        assert_eq!(voice, [default(1, 48_000, SampleFormat::F32)]);
+        // Stereo wherever there is a choice: streams have two sides.
+        let any = [1, 2, 6].map(|channels| range(channels, 44_100, 48_000, SampleFormat::F32));
+        let stereo_first = select_output_configs(false, || Err("not asked"), || Ok(any.into_iter())).unwrap();
+        assert_eq!(stereo_first, [stereo]);
         for kind in [
             cpal::ErrorKind::Xrun,
             cpal::ErrorKind::RealtimeDenied,
@@ -1717,33 +1871,52 @@ mod tests {
 mod cushion_tests {
     use super::*;
 
+    /// A call's worker on this PC's speakers, silent and with its microphone muted.
+    #[test]
+    #[ignore = "opens the real speakers (silent)"]
+    fn a_call_starts_the_real_speakers() {
+        let (capture, _captured) = mpsc::sync_channel(QUEUE);
+        let (playback, receive) = mpsc::sync_channel(QUEUE);
+        let (failed, failure) = mpsc::channel();
+        let audio = Audio::start(capture, receive, move |why| _ = failed.send(why)).unwrap();
+        audio.set_controls(true, false);
+        audio.set_ready(true);
+        for _ in 0..100 {
+            let _ = playback.try_send(both(&[0.0; 960]));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(failure.try_recv().ok(), None);
+        assert!(audio.gate.is_ready());
+        assert_eq!(audio.gate.played_revision.load(Ordering::Acquire), audio.gate.revision.load(Ordering::Acquire));
+    }
+
     #[test]
     fn speech_waits_for_a_cushion_and_a_long_queue_is_trimmed_in_pauses() {
         let (mut send, receive) = rtrb::RingBuffer::new(QUEUE);
         let mut playback = Playback::new(48_000, receive);
         // One frame alone waits one frame time, then plays (the tail of speech is kept).
-        send.push([0.5; 960]).unwrap();
-        assert_eq!(playback.next_frame(), [0.0; 960]);
-        assert_eq!(playback.next_frame(), [0.5; 960]);
-        assert_eq!(playback.next_frame(), [0.0; 960]);
+        send.push(both(&[0.5; 960])).unwrap();
+        assert_eq!(playback.next_frame(), both(&[0.0; 960]));
+        assert_eq!(playback.next_frame(), both(&[0.5; 960]));
+        assert_eq!(playback.next_frame(), both(&[0.0; 960]));
         // Two frames start at once.
-        send.push([0.25; 960]).unwrap();
-        send.push([0.25; 960]).unwrap();
-        assert_eq!(playback.next_frame(), [0.25; 960]);
-        assert_eq!(playback.next_frame(), [0.25; 960]);
+        send.push(both(&[0.25; 960])).unwrap();
+        send.push(both(&[0.25; 960])).unwrap();
+        assert_eq!(playback.next_frame(), both(&[0.25; 960]));
+        assert_eq!(playback.next_frame(), both(&[0.25; 960]));
         // A catch-up burst: loud frames all play; quiet ones are skipped while the queue
         // is long, so the delay goes away between words.
         for value in [0.5, 0.5, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5] {
-            send.push([value; 960]).unwrap();
+            send.push(both(&[value; 960])).unwrap();
         }
         let mut played = Vec::new();
         while playback.input.slots() > 0 {
-            played.push(playback.next_frame()[0]);
+            played.push(playback.next_frame()[0][0]);
         }
         assert_eq!(played, [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
         // Far too long a queue is shortened even without a pause.
         for _ in 0..QUEUE {
-            send.push([0.5; 960]).unwrap();
+            send.push(both(&[0.5; 960])).unwrap();
         }
         playback.next_frame();
         assert!(playback.input.slots() < TRIM_ALWAYS);
@@ -1769,7 +1942,7 @@ mod cushion_tests {
         while wakes * block < warm_up + (FRAMES + 20) * frame {
             let now = wakes * block + offset;
             while sent < FRAMES && warm_up + sent * frame <= now {
-                send.push([0.5; 960]).unwrap();
+                send.push(both(&[0.5; 960])).unwrap();
                 sent += 1;
             }
             room += block;
@@ -1819,7 +1992,7 @@ mod cushion_tests {
         let revision = gate.revision.load(Ordering::Acquire);
         assert!(gate.acknowledge(revision));
         let device = cpal::default_host().default_output_device().expect("a speaker");
-        let mut speakers = build_output(&device, &gate, revision).unwrap();
+        let mut speakers = build_output(&device, &gate, revision, 0).unwrap();
         speakers.stream.play().unwrap();
         std::thread::sleep(Duration::from_millis(500));
         let tone: Frame = std::array::from_fn(|i| (i as f32 * std::f32::consts::TAU / 96.0).sin() * 0.05);
@@ -1827,7 +2000,7 @@ mod cushion_tests {
         let mut due = Instant::now();
         for burst in 0..30 {
             for _ in 0..40 {
-                let _ = speakers.output.push(tone);
+                let _ = speakers.output.push(both(&tone));
                 due += Duration::from_millis(20);
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
             }

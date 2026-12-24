@@ -76,6 +76,8 @@ impl RustCord {
             FavTarget::Sticker(id) => frecency.map(|f| f.favorite_stickers.contains(id)),
         };
         let dev = self.developer_mode();
+        let copy_markdown = self.rencord.enabled(rencord::plugins::copy_emoji_markdown::ID).map(|p| p.settings.bool("copyUnicode"));
+        let has_markdown = copy_markdown.is_some() && matches!(&menu.target, FavTarget::Emoji { custom: Some(_), .. } | FavTarget::Emoji { unicode: Some(_), .. });
         let (mut toggle, mut copy) = (false, None);
         let area = egui::Area::new(egui::Id::new(MENU)).order(Order::Tooltip).fixed_pos(menu.at).constrain(true).show(ctx, |ui| {
             super::ctx_menu_frame(&t).show(ui, |ui| {
@@ -91,6 +93,16 @@ impl RustCord {
                         (true, true) => "Unfavorite Sticker",
                     };
                     toggle = super::ctx_row(ui, &t, Some(icon::STAR), label, None, false, !self.api_busy("expr:fav")).clicked();
+                }
+                if let Some(unicode) = copy_markdown {
+                    if has_markdown && super::ctx_row(ui, &t, None, "Copy Emoji Markdown", None, false, true).clicked() {
+                        use rencord::plugins::copy_emoji_markdown as markup;
+                        copy = match &menu.target {
+                            FavTarget::Emoji { custom: Some((id, name, animated)), .. } => Some(markup::custom(name, *id, *animated)),
+                            FavTarget::Emoji { key, unicode: Some(emoji), .. } => Some(markup::standard(key, emoji, unicode)),
+                            _ => None,
+                        };
+                    }
                 }
                 if dev {
                     let shift = ui.input(|i| i.modifiers.shift);
@@ -119,7 +131,7 @@ impl RustCord {
         let frame = ctx.cumulative_pass_nr();
         let away = frame > menu.opened + 1 && (area.response.clicked_elsewhere() || ctx.input(|i| i.pointer.secondary_clicked() && !area.response.rect.contains(i.pointer.interact_pos().unwrap_or_default())));
         // (Discord: an empty menu doesn't open.)
-        let empty = favourite.is_none() && !dev;
+        let empty = favourite.is_none() && !dev && !has_markdown;
         let copied = copy.is_some();
         if let Some(text) = copy {
             ctx.copy_text(text);

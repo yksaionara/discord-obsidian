@@ -22,7 +22,7 @@ impl RustCord {
     /// voice, preview and view-as-role ones come first). Returns whether it
     /// showed.
     pub fn streamer_notice_ui(&mut self, ctx: &egui::Context, other_notice: bool) -> bool {
-        if !self.prefs.streamer_mode {
+        if !self.prefs.streaming() {
             DISMISSED.store(false, Relaxed);
             return false;
         }
@@ -32,8 +32,7 @@ impl RustCord {
         let t = self.theme.clone();
         let answer = super::voice_notice::nagbar(ctx, &t, "streamer_notice", (TWITCH, Color32::WHITE), Color32::from_white_alpha(30), crate::i18n::tr(MESSAGE), crate::i18n::tr("Disable"));
         if answer.action {
-            self.prefs.streamer_mode = false;
-            self.save_prefs();
+            self.set_streamer_mode(false);
         } else if answer.dismiss {
             DISMISSED.store(true, Relaxed);
         }

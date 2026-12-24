@@ -1803,7 +1803,9 @@ fn add_theme_fonts(fonts: &mut FontDefinitions, theme: &ThemeFont) {
         let Some(family) = family else { continue };
         for (egui_family, weight, italic) in uses {
             let face = family.nearest(*weight, *italic);
-            let key = format!("theme:{}#{}", face.path.display(), face.index);
+            // (A variable font is there once for each weight.)
+            let drawn = face.weights.map(|_| face.drawn_weight(*weight));
+            let key = format!("theme:{}#{}@{}", face.path.display(), face.index, drawn.unwrap_or_default());
             if !fonts.font_data.contains_key(&key) {
                 let Some(mut data) = font_file(&face.path) else { continue };
                 // (egui can't draw a face it can't read: it would panic.)
@@ -1811,6 +1813,7 @@ fn add_theme_fonts(fonts: &mut FontDefinitions, theme: &ThemeFont) {
                     continue;
                 }
                 data.index = face.index;
+                data.weight = drawn;
                 fonts.font_data.insert(key.clone(), data);
             }
             fonts.families.entry(egui_family.clone()).or_default().insert(0, key);
@@ -2205,11 +2208,28 @@ mod tests {
     }
 
     /// Hinting makes letters a whole number of pixels tall, as Chrome draws
+    /// A variable font (every weight in one file) is drawn in the weight
+    /// asked for, hinted too: bold came out regular.
+    #[test]
+    #[cfg(windows)]
+    fn a_variable_font_is_hinted_in_its_weight() {
+        use eframe::egui::epaint::text::hinted::Hinted;
+        // (Windows 10 and 11 come with it.)
+        let Ok(file) = std::fs::read(r"C:\Windows\Fonts\bahnschrift.ttf") else { return };
+        let file: &'static [u8] = file.leak();
+        let ink = |weight| {
+            let hinted = Hinted::new(file, 0, 16.0, Some(weight)).expect("Bahnschrift carries hinting");
+            hinted.raster(hinted.glyph_id('n').unwrap(), 1.0).unwrap().coverage.iter().sum::<f32>()
+        };
+        let (regular, bold) = (ink(400), ink(700));
+        assert!(bold > regular * 1.2, "{regular} regular, {bold} bold");
+    }
+
     /// Discord's text: Journal's x-height at 16 px is 9 px (8.66 px unhinted).
     #[test]
     fn hinted_letters_fill_whole_pixels() {
         use eframe::egui::epaint::text::hinted::Hinted;
-        let hinted = Hinted::new(include_bytes!("../fonts/dns/dns16-Journal.ttf"), 0, 16.0).expect("Journal carries hinting");
+        let hinted = Hinted::new(include_bytes!("../fonts/dns/dns16-Journal.ttf"), 0, 16.0, None).expect("Journal carries hinting");
         let x = hinted.raster(hinted.glyph_id('x').unwrap(), 1.0).unwrap();
         assert_eq!((x.min_y, x.height), (-9, 9));
     }

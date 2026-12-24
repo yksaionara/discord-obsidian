@@ -43,6 +43,7 @@ pub enum ChannelAct {
     Create(u8),
     Delete,
     CopyId,
+    CopyRaw,
     /// Category: fold it in the channel list, or unfold it.
     Collapse,
     /// Category: fold every category of the server.
@@ -86,6 +87,13 @@ fn title_menu_id() -> egui::Id {
 }
 
 impl RustCord {
+    /// A voice channel's chat, without joining its call.
+    pub(super) fn open_voice_chat(&mut self, channel: Id) {
+        self.guild_pages.open = None;
+        self.select_channel(Some(channel));
+        self.golive_ui.chat_open = true;
+    }
+
     /// Right-click on a channel in the server's channel list.
     pub fn open_channel_menu(&mut self, channel: Id, at: Pos2) {
         self.server_menu = None;
@@ -204,7 +212,10 @@ impl RustCord {
         }
 
         let unfavorite = if favorite { vec![Row::Item { glyph: None, label: crate::i18n::tr("Remove from Favourites").into(), sub: None, act: ChannelAct::Unfavorite, danger: true, enabled: true }] } else { Vec::new() };
-        let copy = vec![item(Some(icon::ID), "Copy Channel ID", ChannelAct::CopyId)];
+        let mut copy = vec![item(Some(icon::ID), "Copy Channel ID", ChannelAct::CopyId)];
+        if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+            copy.push(item(None, crate::i18n::tr("Copy Channel JSON"), ChannelAct::CopyRaw));
+        }
 
         // Opened in the Favorites server: Discord's Favorites rows instead of
         // the server's (Go to Server, Move to… within Favorites, a nickname).
@@ -227,6 +238,8 @@ impl RustCord {
             let kind = if voice { 2 } else { 0 };
             admin.push(item(None, crate::i18n::tr(if voice { "Create Voice Channel" } else { "Create Text Channel" }), ChannelAct::Create(kind)));
             admin.push(Row::Item { glyph: None, label: "Delete Channel".into(), sub: None, act: ChannelAct::Delete, danger: true, enabled: true });
+        } else if self.channel_has_integrations(c) {
+            admin.push(item(None, "Edit Channel", ChannelAct::Edit));
         }
 
         Some(join_groups([read, favorites, actions, voice_rows, notify, move_to, admin, unfavorite, copy]))
@@ -333,7 +346,10 @@ impl RustCord {
             admin.push(Row::Item { glyph: None, label: crate::i18n::tr("Delete Category").into(), sub: None, act: ChannelAct::Delete, danger: true, enabled: true });
         }
 
-        let copy = vec![item(Some(icon::ID), crate::i18n::tr("Copy Category ID"), ChannelAct::CopyId)];
+        let mut copy = vec![item(Some(icon::ID), crate::i18n::tr("Copy Category ID"), ChannelAct::CopyId)];
+        if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+            copy.push(item(None, crate::i18n::tr("Copy Category JSON"), ChannelAct::CopyRaw));
+        }
 
         join_groups([read, list, notify, move_to, admin, copy])
     }
@@ -421,11 +437,7 @@ impl RustCord {
                 // (Copied without a toast, as on Discord; the same for IDs.)
                 self.ctx.copy_text(format!("https://discord.com/channels/{g}/{ch}"));
             }
-            ChannelAct::OpenChat => {
-                self.guild_pages.open = None;
-                self.select_channel(Some(ch));
-                self.golive_ui.chat_open = true;
-            }
+            ChannelAct::OpenChat => self.open_voice_chat(ch),
             ChannelAct::Mute(secs) => {
                 // Discord folds a category as it mutes it.
                 if category {
@@ -443,6 +455,11 @@ impl RustCord {
             }
             ChannelAct::Delete => self.server_dialog = Some(crate::features::ServerDialog::DeleteChannel { channel: ch, category }),
             ChannelAct::CopyId => self.ctx.copy_text(ch.to_string()),
+            ChannelAct::CopyRaw => {
+                if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+                    if let Ok(json) = serde_json::to_string_pretty(c) { self.ctx.copy_text(json); }
+                }
+            }
             ChannelAct::Collapse => self.set_category_collapsed(ch, !self.collapsed.contains(&ch)),
             ChannelAct::CollapseAll => {
                 if let Some(guild) = guild {

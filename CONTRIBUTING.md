@@ -39,7 +39,7 @@ embeds to try things on. Debug builds also turn on the developer switches (`RUST
 
 Build failing? The README lists the [usual causes and their fixes](README.md#build-problems).
 
-Every pull request is built and tested on Windows, Linux and macOS by GitHub Actions
+Every pull request that changes RustCord's code is built and tested on Windows, Linux and macOS by GitHub Actions
 ([windows.yml](.github/workflows/windows.yml), [linux.yml](.github/workflows/linux.yml),
 [macos.yml](.github/workflows/macos.yml)). A first pull request from a new contributor waits
 until the maintainer approves its run.

@@ -123,7 +123,7 @@ impl RustCord {
         let me = self.store.me_id();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for id in self.store.dm_list() {
+        for id in self.store.dm_list().iter().copied() {
             let Some(c) = self.store.channels.get(&id).filter(|c| c.kind == channel_kind::DM) else { continue };
             let Some(u) = c.recipients.first() else { continue };
             if u.bot || u.system || Some(u.id) == me || !seen.insert(u.id) {

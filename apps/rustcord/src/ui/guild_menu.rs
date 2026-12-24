@@ -77,6 +77,7 @@ pub enum GuildAct {
     Move(GuildMove),
     Leave,
     CopyId,
+    CopyRaw,
     CopyIconLink,
     CopyBannerLink,
 }
@@ -426,10 +427,12 @@ impl RustCord {
     /// Discord's "Copy Server Info" (Developer Mode only): the ID, and the
     /// icon and banner image links when the server has them.
     fn copy_server_info(&self, guild: &discord::model::Guild) -> Vec<Row> {
+        let raw = self.rencord.enabled(rencord::plugins::view_raw::ID).is_some();
         if !self.developer_mode() {
-            return Vec::new();
+            return if raw { vec![Row::Sep, item(None, "Copy Server JSON", GuildAct::CopyRaw)] } else { Vec::new() };
         }
         let mut copy = vec![item(Some(icon::ID), "Copy Server ID", GuildAct::CopyId)];
+        if raw { copy.push(item(None, "Copy Server JSON", GuildAct::CopyRaw)); }
         if guild.icon.is_some() {
             copy.push(item(Some(icon::LINK), "Copy Server Icon Image Link", GuildAct::CopyIconLink));
         }
@@ -557,6 +560,13 @@ impl RustCord {
             GuildAct::Leave => self.server_dialog = Some(crate::features::ServerDialog::LeaveServer { guild: g }),
             // (Copied without a toast, as on Discord; the same for the links.)
             GuildAct::CopyId => self.ctx.copy_text(g.to_string()),
+            GuildAct::CopyRaw => {
+                if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+                    if let Some(gs) = self.store.guilds.get(&g) {
+                        if let Ok(json) = serde_json::to_string_pretty(&gs.guild) { self.ctx.copy_text(json); }
+                    }
+                }
+            }
             GuildAct::CopyIconLink | GuildAct::CopyBannerLink => {
                 let Some(guild) = self.store.guilds.get(&g).map(|gs| &gs.guild) else { return };
                 // Discord web's links: WebP, animated ones flagged, 1024 px

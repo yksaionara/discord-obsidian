@@ -10,6 +10,12 @@ impl RustCord {
     /// colour: their role's, else one per tag. `roles` are theirs, looked up
     /// when empty.
     pub(super) fn staff_tag(&self, guild: Option<Id>, channel: Option<Id>, user: Id, roles: &[Id]) -> Option<(&'static str, Color32)> {
+        if self.rencord.enabled(rencord::plugins::force_owner_crown::ID).is_some() {
+            let owner = guild.and_then(|gid| self.store.guilds.get(&gid)).and_then(|g| g.guild.owner_id);
+            if rencord::plugins::force_owner_crown::is_owner(owner, user) {
+                return Some((crate::i18n::tr(Staff::ServerOwner.label()), super::group_dm::CROWN));
+            }
+        }
         self.rencord.enabled(ID)?;
         let owned = channel.and_then(|id| self.store.channels.get(&id)).filter(|c| c.guild_id == guild && c.owner_id == Some(user));
         if owned.is_some_and(|c| c.kind == channel_kind::GROUP_DM) {

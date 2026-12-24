@@ -438,6 +438,12 @@ pub fn notice_button(ui: &mut Ui, label: &str, fg: Color32, hover: Color32) -> R
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// How wide [`notice_button`] is with this label.
+pub fn notice_button_width(ui: &Ui, label: &str) -> f32 {
+    let g = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_owned(), crate::style::medium(14.0), Color32::WHITE);
+    (g.size().x + 22.0).round()
+}
+
 /// What happened in an [`Alert`] this frame.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Answer {

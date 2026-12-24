@@ -17,7 +17,16 @@ name: Windows build
 on:
   push:
     branches: [main, 'claude/**', '!claude/obsidian-*']
+    paths-ignore: &no-app-code
+      # Nothing here ends up in Discord Obsidian.
+      - "*.md"
+      - "docs/**"
+      - "server/**"
+      - "trailer/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/*.*"
   pull_request:
+    paths-ignore: *no-app-code
   workflow_dispatch:
     inputs:
       draft_release:
@@ -27,6 +36,11 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  # A newer push to the same branch or pull request stops the build before it.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:

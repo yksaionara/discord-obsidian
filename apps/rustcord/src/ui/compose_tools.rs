@@ -412,8 +412,9 @@ fn builtin_id(name: &str) -> Option<&'static str> {
 }
 
 /// An option of a built-in command: (type, name, description, required).
+/// Text other than a message (a nickname, a reason) holds no mentions.
 fn builtin_option(kind: u8, name: &str, desc: &str, required: bool) -> Value {
-    json!({ "type": kind, "name": name, "description": crate::i18n::tr(desc), "required": required })
+    json!({ "type": kind, "name": name, "description": crate::i18n::tr(desc), "required": required, "literal": u64::from(kind) == super::slash::STRING && name != "message" })
 }
 
 /// A choice list for a built-in option: (value, label).

@@ -95,7 +95,11 @@ pub async fn run(mut rx: UnboundedReceiver<Msg>, presence: Presence) {
         };
         again = next.map(|d| tokio::time::Instant::now() + d);
         if let Ok(mut p) = presence.lock() {
-            p.set_soundcloud(now);
+            // (Told to stop just now: what it found isn't shown any more.)
+            match rx.try_recv() {
+                Ok(msg) => early = Some(Some(msg)),
+                Err(_) => p.set_soundcloud(now),
+            }
         }
     }
 }

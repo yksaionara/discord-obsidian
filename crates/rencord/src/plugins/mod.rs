@@ -8,6 +8,7 @@ pub mod better_gif_picker;
 mod better_nsfw_tag;
 mod clear_urls;
 mod compress_to_fit;
+pub mod do_not_track;
 pub mod fake_nitro;
 mod game_activity_toggle;
 mod member_count;
@@ -18,6 +19,7 @@ mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
 pub mod open_in_app;
+pub mod pin_dms;
 mod platform_indicators;
 mod reverse_image_search;
 mod send_timestamps;
@@ -43,6 +45,7 @@ pub use better_gif_picker::BetterGifPicker;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use clear_urls::ClearUrls;
 pub use compress_to_fit::CompressToFit;
+pub use do_not_track::DoNotTrack;
 pub use fake_nitro::FakeNitro;
 pub use game_activity_toggle::GameActivityToggle;
 pub use member_count::MemberCount;
@@ -72,6 +75,28 @@ pub use vencord_ui::{
 };
 pub use voice_chat_double_click::VoiceChatDoubleClick;
 pub use voice_messages::VoiceMessages;
+
+pub mod copy_user_urls;
+pub mod copy_emoji_markdown;
+pub mod voice_download;
+pub mod always_expand_roles;
+pub mod force_owner_crown;
+pub mod better_role_dot;
+pub mod plain_folder_icon;
+pub mod no_server_emojis;
+pub mod quick_mention;
+pub mod no_typing_animation;
+pub mod image_link;
+pub mod no_mosaic;
+pub mod show_all_message_buttons;
+pub mod view_raw;
+pub mod message_latency;
+pub mod copy_message_timestamp;
+pub mod copy_message_quote;
+pub mod copy_attachment_links;
+pub mod auto_dnd_while_playing;
+pub mod one_ping_per_dm;
+pub mod streamer_mode_on_stream;
 
 use crate::Plugin;
 
@@ -104,6 +129,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterNsfwTag),
         Box::new(GameActivityToggle),
         Box::new(BetterFolders),
+        Box::new(pin_dms::PinDms),
         Box::new(NoPendingCount),
         Box::new(BetterGifPicker),
         Box::new(ShowHiddenChannels),
@@ -125,5 +151,44 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ServerListIndicators),
         Box::new(ShowTimeoutDuration),
         Box::new(VoiceChatDoubleClick),
+        Box::new(copy_user_urls::CopyUserURLs),
+        Box::new(copy_emoji_markdown::CopyEmojiMarkdown),
+        Box::new(voice_download::VoiceDownload),
+        Box::new(always_expand_roles::AlwaysExpandRoles),
+        Box::new(force_owner_crown::ForceOwnerCrown),
+        Box::new(better_role_dot::BetterRoleDot),
+        Box::new(plain_folder_icon::PlainFolderIcon),
+        Box::new(no_server_emojis::NoServerEmojis),
+        Box::new(quick_mention::QuickMention),
+        Box::new(no_typing_animation::NoTypingAnimation),
+        Box::new(image_link::ImageLink),
+        Box::new(no_mosaic::NoMosaic),
+        Box::new(show_all_message_buttons::ShowAllMessageButtons),
+        Box::new(view_raw::ViewRaw),
+        Box::new(message_latency::MessageLatency),
+        Box::new(copy_message_timestamp::CopyMessageTimestamp),
+        Box::new(copy_message_quote::CopyMessageQuote),
+        Box::new(copy_attachment_links::CopyAttachmentLinks),
+        Box::new(auto_dnd_while_playing::AutoDNDWhilePlaying),
+        Box::new(one_ping_per_dm::OnePingPerDM),
+        Box::new(streamer_mode_on_stream::StreamerModeOnStream),
+        Box::new(DoNotTrack),
     ]
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn new_ports_are_registered_once_and_off_by_default() {
+        let entries = builtin();
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation"] {
+            let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
+            let meta = matches.next().expect("registered");
+            assert!(matches.next().is_none());
+            assert_eq!(meta.vencord_equivalent, Some(id));
+            assert!(!meta.default_enabled);
+        }
+    }
 }

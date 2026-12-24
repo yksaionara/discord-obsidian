@@ -117,7 +117,7 @@ fn round_button(ui: &Ui, rect: Rect, id: egui::Id, glyph: &str, tip: &str) -> eg
 }
 
 /// One line of text cut to `width` with "…".
-fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+pub(super) fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     ui.fonts(|f| f.layout_job(job))

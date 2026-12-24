@@ -48,7 +48,13 @@ function makePage() {
   }
   FakeWebSocket.prototype.CONNECTING = 0; FakeWebSocket.prototype.OPEN = 1;
   const store = () => { const m = new Map(); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), clear: () => m.clear() }; };
+  // The page's controls (none until Discord's app draws them), and its timers, run by hand.
+  const controls = [];
+  const intervals = new Map();
   const sandbox = {
+    document: { querySelector: () => controls[0] ?? null },
+    setInterval: f => { intervals.set(intervals.size + 1, f); return intervals.size; },
+    clearInterval: id => intervals.delete(id),
     location: { origin: "https://discord.com", href: "https://discord.com/login#x", pathname: "/login" },
     sessionStorage: store(), localStorage: store(),
     performance, crypto: { getRandomValues: webcrypto.getRandomValues.bind(webcrypto), subtle: { digest: webcrypto.subtle.digest.bind(webcrypto.subtle), decrypt: webcrypto.subtle.decrypt.bind(webcrypto.subtle) } }, TextEncoder, TextDecoder, URL, Headers, Request, Response, Blob, FormData, URLSearchParams,
@@ -65,7 +71,8 @@ function makePage() {
   vm.runInContext(source, sandbox);
   const api = () => posted.filter(m => m.startsWith("api:CAP:")).map(m => JSON.parse(m.slice(8)));
   const answer = async (id, a) => { sandbox.__answer(id, a); await new Promise(r => setTimeout(r, 5)); };
-  return { w: sandbox, posted, api, answer, browserSends, realSockets };
+  const look = () => [...intervals.values()].forEach(f => f());
+  return { w: sandbox, posted, api, answer, browserSends, realSockets, controls, look };
 }
 const tick = () => new Promise(r => setTimeout(r, 5));
 const ok = (status, body, headers = [["content-type", "application/json"]]) => ({ status, statusText: "", headers, body, base64: false });
@@ -102,6 +109,17 @@ await test("an XHR to the API goes to RustCord and settles like a browser's", as
   await p.answer(req.id, ok(500, ""));
   await p.answer("0000000000000000-1", ok(500, ""));
   assert.equal(x.status, 200);
+});
+
+await test("the page says once that there is something to use on it", async () => {
+  const p = makePage();
+  const said = () => p.posted.filter(m => m.startsWith("shown:"));
+  p.look();
+  assert.deepEqual(said(), [], "an empty page isn't shown");
+  p.controls.push({});
+  p.look();
+  p.look();
+  assert.deepEqual(said(), ["shown:CAP:"]);
 });
 
 await test("a sign-in answer RustCord holds never reaches the page, and nothing more is sent", async () => {

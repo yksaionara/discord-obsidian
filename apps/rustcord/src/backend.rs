@@ -194,6 +194,8 @@ pub enum Command {
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
     SpotifyPoll { user: Id, fresh: bool },
+    /// Take every activity out of your presence, the ones being looked up too.
+    HideActivities,
     /// "Listening to SoundCloud" (`crate::soundcloud`): `share` is whether
     /// to (online, sharing activity, the switch on). Sent when that changes
     /// and after each new session; the system says when the song changes.
@@ -202,7 +204,8 @@ pub enum Command {
     Camera(Option<String>),
     /// Send a raw gateway payload (e.g. op 31, the soundboard sounds request).
     GatewaySend(serde_json::Value),
-    /// Who READY tells Rich Presence programs they talk to.
+    /// Who READY tells Rich Presence programs they talk to. They can connect
+    /// from then on; `Null` closes the pipe again.
     RpcUser(serde_json::Value),
     /// The games' Rich Presence activities now (application ID, RPC activity), and your
     /// settings for who may join their parties: resolved (name, images) and put in your
@@ -931,6 +934,31 @@ impl VoiceToggles {
     }
 }
 
+/// When the member searches of "@" lists and pickers go to the gateway,
+/// which ends a session that sends more than 120 messages a minute.
+#[derive(Default)]
+struct MemberSearch {
+    /// When the last one went, or the waiting one will.
+    slot: Option<tokio::time::Instant>,
+    waiting: Option<tokio::task::AbortHandle>,
+}
+
+impl MemberSearch {
+    /// (Leaves room for everything else that goes there.)
+    const GAP: std::time::Duration = std::time::Duration::from_millis(750);
+
+    /// When a search asked for at `now` goes (it takes the waiting one's place).
+    fn at(&mut self, now: tokio::time::Instant) -> tokio::time::Instant {
+        let at = match self.slot {
+            Some(slot) if slot > now => slot,
+            Some(slot) => now.max(slot + Self::GAP),
+            None => now,
+        };
+        self.slot = Some(at);
+        at
+    }
+}
+
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
     #[cfg(windows)]
@@ -949,6 +977,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
     // The gateway connection's task, to know when it has closed (quitting).
     let mut gateway_task: Option<JoinHandle<()>> = None;
+    let mut member_search = MemberSearch::default();
     let mut registry: Option<JoinHandle<()>> = None;
     // The account the registry loop says hello for (sharing, not Invisible).
     let mut registry_hello: Option<Id> = None;
@@ -1004,6 +1033,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // put its token or its track into the next one's.
     let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    // Your status is saved one change at a time, and only the newest of those
+    // waiting: (how many were asked for, whose turn it is).
+    let mut status_saves: std::sync::Arc<(std::sync::atomic::AtomicU64, tokio::sync::Mutex<()>)> = Default::default();
     /// How many games' names are looked up (see `Command::RpcActivities`).
     const MAX_RPC_APPS: usize = 32;
     let rpc_names: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> = Default::default();
@@ -1013,10 +1045,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Picture URLs Discord didn't take as external assets: not asked for again
     // (a game repeating them would otherwise repeat the request each update).
     let rpc_assets_failed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Default::default();
-    {
-        let (user, em) = (rpc_user.clone(), em.clone());
-        tokio::spawn(crate::rpc::serve(user, move |e| em.emit(Event::Rpc(e))));
-    }
+    let mut rpc_server: Option<tokio::task::JoinHandle<()>> = None;
 
     // Friend-list changes, one at a time and paced (see `relationship_queue`).
     let rel_queue = {
@@ -1063,6 +1092,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 em = base.for_session(session);
                 http = Http::new(Some(token.clone()));
                 new_ack_session(&mut ack_queue, &mut ack_token);
+                status_saves = Default::default();
                 // The last account's Spotify token and track aren't this one's,
                 // nor are the games' activities still being looked up for it.
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1143,9 +1173,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Ok(mut p) = presence.lock() {
                     p.set_settings(crate::presence::Settings { status: status.clone(), custom: custom.clone(), emoji, afk_timeout: None });
                 }
-                let (http, em) = (http.clone(), em.clone());
+                let (http, em, saves) = (http.clone(), em.clone(), status_saves.clone());
+                let mine = saves.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 tokio::spawn(async move {
-                    let error = http.save_status(&status, custom.as_ref()).await.err().map(|e| format!("{e:#}"));
+                    let _turn = saves.1.lock().await;
+                    let error = match saves.0.load(std::sync::atomic::Ordering::SeqCst) == mine {
+                        true => http.save_status(&status, custom.as_ref()).await.err().map(|e| format!("{e:#}")),
+                        false => None,
+                    };
                     em.emit(Event::StatusSaved { error });
                 });
             }
@@ -1445,6 +1480,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 call_gen = gen;
             }
             Command::RpcUser(user) => {
+                if user.is_null() {
+                    if let Some(server) = rpc_server.take() {
+                        server.abort();
+                    }
+                } else if rpc_server.is_none() {
+                    // (It outlives the session it's started in.)
+                    let (user, em) = (rpc_user.clone(), base.clone());
+                    rpc_server = Some(tokio::spawn(crate::rpc::serve(user, move |e| em.emit(Event::Rpc(e)))));
+                }
                 if let Ok(mut u) = rpc_user.lock() {
                     *u = user;
                 }
@@ -1568,6 +1612,19 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::SoundCloud { share } => {
                 let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: share, http: http.clone() });
+            }
+            Command::HideActivities => {
+                spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(mut s) = spotify_now.lock() {
+                    *s = None;
+                }
+                // (Before the lock: a track found at this moment is then
+                // dropped, see `soundcloud::run`.)
+                let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: false, http: http.clone() });
+                if let Ok(mut p) = presence.lock() {
+                    p.hide_activities();
+                }
             }
             Command::SpotifyPoll { user, fresh } => {
                 use std::sync::atomic::Ordering::SeqCst;
@@ -1973,12 +2030,29 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     None => em.emit(Event::Stream(gen, voice::StreamEvent::Disconnected { reason: Some("you're not connected to voice".into()) })),
                 }
             }
+            // One search per letter typed soon adds up to more than the gateway
+            // takes: those that follow quickly wait, and only the last goes.
             Command::SearchMembers { guild, query } => {
                 if let Some(g) = &gateway {
-                    let _ = g.send(GatewayCommand::Send(serde_json::json!({
+                    let search = GatewayCommand::Send(serde_json::json!({
                         "op": 8,
                         "d": { "guild_id": guild.to_string(), "query": query, "limit": 25, "presences": false }
-                    })));
+                    }));
+                    if let Some(waiting) = member_search.waiting.take() {
+                        waiting.abort();
+                    }
+                    let now = tokio::time::Instant::now();
+                    let at = member_search.at(now);
+                    if at == now {
+                        let _ = g.send(search);
+                    } else {
+                        let g = g.clone();
+                        let wait = tokio::spawn(async move {
+                            tokio::time::sleep_until(at).await;
+                            let _ = g.send(search);
+                        });
+                        member_search.waiting = Some(wait.abort_handle());
+                    }
                 }
             }
             Command::RequestMembers { guild, users } => {
@@ -2600,6 +2674,20 @@ mod tests {
         let at = toggles.deadline().unwrap();
         assert!(toggles.send_now(at));
         assert_eq!(toggles.deadline(), None);
+    }
+
+    #[test]
+    fn member_searches_never_outrun_the_gateway() {
+        let mut search = super::MemberSearch::default();
+        let gap = super::MemberSearch::GAP;
+        let start = tokio::time::Instant::now();
+        assert_eq!(search.at(start), start, "the first goes at once");
+        // Letters typed meanwhile share one place, which doesn't move away.
+        for ms in [50, 150, 400] {
+            assert_eq!(search.at(start + std::time::Duration::from_millis(ms)), start + gap);
+        }
+        assert_eq!(search.at(start + gap + std::time::Duration::from_millis(10)), start + gap * 2);
+        assert_eq!(search.at(start + gap * 9), start + gap * 9);
     }
 
     /// The start of what GitHub Pages answers for a mistyped link.

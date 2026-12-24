@@ -118,17 +118,67 @@ impl Drop for StreamReady {
 pub(crate) const STREAM_AUDIO_FRAME: usize = 1920;
 // 100 ms stereo PCM, reserved once (38,400 bytes); trim before extending.
 const STREAM_AUDIO_PENDING: usize = STREAM_AUDIO_FRAME * 5;
+/// Sound that always waits longer than this, 10 ms, only makes the share's sound late.
+const STREAM_AUDIO_SPARE: usize = STREAM_AUDIO_FRAME / 2;
+/// How long the wait is watched before anything is done about it: 50 frames, one second.
+const STREAM_AUDIO_WATCHED: u8 = 50;
+/// Samples taken on top of a frame's 960 while catching up: 5 ms every second, too little
+/// to hear.
+const STREAM_AUDIO_CATCH_UP: usize = 5;
 
 struct StreamAudio {
     encoder: Encoder,
     pending: Vec<f32>,
     speaking: bool,
     last_tick: Instant,
+    /// How long ago the first sample of the last frame was captured.
+    age: Duration,
+    /// The least that waited behind a frame lately, over how many frames.
+    waited: (usize, u8),
+    catching_up: bool,
+    /// The capture `pending` is from.
+    epoch: u64,
 }
 impl StreamAudio {
     fn clear(&mut self) {
         self.pending.clear();
         self.speaking = false;
+        self.waited = (usize::MAX, 0);
+        self.catching_up = false;
+    }
+    /// The next frame of what waits. As much sound comes in as goes out, so what a hiccup
+    /// left waiting would make the sound late until the share ends: a frame then takes in
+    /// slightly more than it lasts, until nothing waits.
+    fn frame(&mut self) -> Option<[f32; STREAM_AUDIO_FRAME]> {
+        if self.pending.len() < STREAM_AUDIO_FRAME {
+            return None;
+        }
+        self.age = Duration::from_micros(self.pending.len() as u64 / 2 * 1000 / 48);
+        let more = STREAM_AUDIO_FRAME + 2 * STREAM_AUDIO_CATCH_UP;
+        let taken = if self.catching_up && self.pending.len() >= more { more } else { STREAM_AUDIO_FRAME };
+        let step = (taken / 2 - 1) as f32 / (STREAM_AUDIO_FRAME / 2 - 1) as f32;
+        let frame = std::array::from_fn(|i| {
+            if taken == STREAM_AUDIO_FRAME {
+                return self.pending[i];
+            }
+            let at = (i / 2) as f32 * step;
+            let (sample, side) = (at as usize, i % 2);
+            let next = (sample + 1).min(taken / 2 - 1);
+            let (a, b) = (self.pending[sample * 2 + side], self.pending[next * 2 + side]);
+            a + (b - a) * at.fract()
+        });
+        self.pending.drain(..taken);
+        let (least, frames) = self.waited;
+        let least = least.min(self.pending.len());
+        self.waited = (least, frames + 1);
+        if least <= STREAM_AUDIO_SPARE {
+            self.catching_up = false;
+        }
+        if self.waited.1 == STREAM_AUDIO_WATCHED {
+            self.catching_up = least > STREAM_AUDIO_SPARE;
+            self.waited = (usize::MAX, 0);
+        }
+        Some(frame)
     }
     fn next(
         &mut self,
@@ -139,8 +189,10 @@ impl StreamAudio {
     ) -> Option<[f32; STREAM_AUDIO_FRAME]> {
         let enabled = secure && now.duration_since(self.last_tick) < Duration::from_millis(100);
         self.last_tick = now;
-        if !enabled {
+        // Another source, or another key: what waits from before isn't sent any more.
+        if !enabled || epoch != self.epoch {
             self.clear();
+            self.epoch = epoch;
         }
         // Snapshot the queue length: a busy capture producer cannot starve signaling.
         for _ in 0..source.len().min(source.max_capacity()) {
@@ -163,19 +215,18 @@ impl StreamAudio {
             self.pending
                 .extend(chunk.iter().map(|sample| sample.clamp(-1.0, 1.0)));
         }
-        if self.pending.len() < STREAM_AUDIO_FRAME {
-            return None;
-        }
-        let frame = std::array::from_fn(|i| self.pending[i]);
-        self.pending.drain(..STREAM_AUDIO_FRAME);
-        Some(frame)
+        self.frame()
     }
 }
 
 /// Shared system audio's encoder, for a share that sends it: 20 ms stereo Opus frames
 /// on the stream's own audio SSRC.
 fn share_audio_for(video: Option<&crate::screen::Video>) -> Result<Option<StreamAudio>, &'static str> {
-    if video.is_none_or(|video| video.audio.is_none()) {
+    share_encoder(video.is_some_and(|video| video.audio.is_some()))
+}
+
+fn share_encoder(audio: bool) -> Result<Option<StreamAudio>, &'static str> {
+    if !audio {
         return Ok(None);
     }
     let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Audio)
@@ -188,6 +239,10 @@ fn share_audio_for(video: Option<&crate::screen::Video>) -> Result<Option<Stream
         pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
         speaking: false,
         last_tick: Instant::now(),
+        age: Duration::ZERO,
+        waited: (usize::MAX, 0),
+        catching_up: false,
+        epoch: 0,
     }))
 }
 
@@ -600,6 +655,11 @@ pub(crate) async fn run_stream(
     getrandom::fill(&mut audio_encoded[..2]).map_err(|_| "Stream random initialization failed")?;
     let mut audio_sequence = u16::from_be_bytes([audio_encoded[0], audio_encoded[1]]);
     let mut audio_timestamp = 0u32;
+    // What was sent when, reported to those watching so sound and picture stay together.
+    let clock = crate::sent_clock::WallClock::new();
+    let mut sent_audio = crate::sent_clock::SentClock::new(48_000);
+    let mut sent_video = crate::sent_clock::SentClock::new(90_000);
+    let mut next_clock_report = Instant::now();
     let group = dave_group(credentials.server)?;
     let mut _ready = video
         .as_ref()
@@ -801,8 +861,10 @@ pub(crate) async fn run_stream(
                 for packet in outgoing.next_batch(now, target) {
                     let extensions = bwe.send(now, crate::video::WIRE_OVERHEAD + packet.payload.len(), crate::bwe::Kind::Media);
                     let sealed = crypto.seal_video(&packet.header, extensions, &packet.payload, 0)?;
-                    udp_failures.send(socket, &sealed, "Stream UDP send failed")?;
-                    stats.bytes(sealed.len());
+                    if udp_failures.send(socket, &sealed, "Stream UDP send failed")? {
+                        stats.bytes(sealed.len());
+                        sent_video.sent(packet.payload.len());
+                    }
                     if rtx_ssrc != 0 {
                         history.remember(packet, now);
                     }
@@ -1038,8 +1100,21 @@ pub(crate) async fn run_stream(
                     let header = crate::crypto::rtp_header(audio_sequence, audio_timestamp, audio_ssrc);
                     let crypto = encryption.as_mut().ok_or("Missing stream transport key")?;
                     let socket = udp.as_ref().ok_or("Missing stream UDP socket")?;
-                    udp_failures.send(socket, &crypto.seal_soundshare(&header, &data)?, "Stream audio UDP send failed")?;
+                    if udp_failures.send(socket, &crypto.seal_soundshare(&header, &data)?, "Stream audio UDP send failed")? {
+                        sent_audio.captured((now - shared.age).into_std(), audio_timestamp);
+                        sent_audio.sent(data.len());
+                    }
                     audio_sequence = audio_sequence.wrapping_add(1);
+                }
+                if secure && announced && video.is_some() && now >= next_clock_report
+                    && let Some(crypto) = encryption.as_mut() && let Some(socket) = &udp
+                {
+                    for (sent, ssrc) in [(&sent_audio, audio_ssrc), (&sent_video, video_ssrc)] {
+                        if let Some((header, body)) = sent.report(ssrc, &clock, now.into_std()) {
+                            udp_failures.send(socket, &crypto.seal_rtcp(&header, &body)?, "Stream clock report failed")?;
+                            next_clock_report = now + crate::sent_clock::INTERVAL;
+                        }
+                    }
                 }
                 audio_timestamp = audio_timestamp.wrapping_add(960);
             }
@@ -1101,6 +1176,7 @@ pub(crate) async fn run_stream(
                 };
                 video_timestamp = frame.timestamp;
                 outgoing.queue(packets, Instant::now());
+                sent_video.captured(frame.captured, frame.timestamp);
                 outgoing_keyframe = frame.keyframe;
                 stats.set_codec(if frame.av1 { Codec::Av1 } else { Codec::H264 });
                 stats.frame();

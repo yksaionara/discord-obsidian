@@ -673,7 +673,7 @@ const NAV: &[(&str, &[Page])] = &[
         "Experience",
         &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", VOICE_SECTIONS),
-            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "UI Themes", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
+            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "UI Themes", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode", "Layout"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
             page(SettingsTab::System, "System", "system", SYSTEM_SECTIONS),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
@@ -2577,6 +2577,14 @@ impl RustCord {
             crate::features::apply_zoom(ui.ctx(), self.prefs.zoom);
             self.save_prefs();
         }
+        if cfg!(target_os = "linux") {
+            ui.add_space(12.0);
+            if let Some(v) = toggle_row(ui, t, "Use System Font", "Show text in the font picked in your desktop's settings instead of Discord's. A theme that names a font keeps its own.", self.prefs.desktop_font) {
+                self.prefs.desktop_font = v;
+                self.save_prefs();
+                self.apply_theme();
+            }
+        }
         self.window_transparency_settings(ui, t);
         ui.add_space(12.0);
         note(ui, t, "Custom themes and QuickCSS are under Discord Obsidian → Themes.");
@@ -2676,6 +2684,12 @@ impl RustCord {
             self.prefs.send_button = v;
             self.save_prefs();
         }
+        let ctrl_title = if cfg!(target_os = "macos") { "Send with Cmd + Enter" } else { "Send with Ctrl + Enter" };
+        let ctrl_note = if cfg!(target_os = "macos") { "Cmd + Enter sends and Enter starts a new line, so the Enter that confirms an IME candidate never sends." } else { "Ctrl + Enter sends and Enter starts a new line, so the Enter that confirms an IME candidate never sends." };
+        if let Some(v) = toggle_row(ui, t, ctrl_title, ctrl_note, self.prefs.ctrl_enter_send) {
+            self.prefs.ctrl_enter_send = v;
+            self.save_prefs();
+        }
 
         section(ui, t, 5, "Typing Effects");
         self.typing_effects(ui, t);
@@ -2697,9 +2711,8 @@ impl RustCord {
 
         section(ui, t, STREAMER_MODE_SECTION, "Streamer Mode");
         let mut changed = false;
-        if let Some(v) = toggle_row(ui, t, "Enable Streamer Mode", "Streamer Mode hides your personal info so others watching your stream can't see it.", self.prefs.streamer_mode) {
-            self.prefs.streamer_mode = v;
-            changed = true;
+        if let Some(v) = toggle_row(ui, t, "Enable Streamer Mode", "Streamer Mode hides your personal info so others watching your stream can't see it.", self.prefs.streaming()) {
+            self.set_streamer_mode(v);
         }
         {
             if let Some(v) = toggle_row(ui, t, "Automatically enable Streamer Mode if OBS or XSplit are running", "", self.prefs.streamer_auto) {
@@ -2725,6 +2738,17 @@ impl RustCord {
         if let Some(v) = toggle_row(ui, t, "Hide invite links to Discord servers", "While Streamer Mode is on, the code of every invite link in chat is shown as dots.", self.prefs.streamer_hide_invites) {
             self.prefs.streamer_hide_invites = v;
             self.save_prefs();
+        }
+
+        section(ui, t, 8, "Layout");
+        note(ui, t, "The grip at the top of the member list drags it to the other side, too.");
+        let now = self.prefs.member_list_side;
+        for (side, title) in [(super::layout::Side::Right, "Member list on the right"), (super::layout::Side::Left, "Member list on the left")] {
+            if radio_row(ui, t, title, "", now == side) && now != side {
+                self.prefs.member_list_side = side;
+                self.save_prefs();
+            }
+            ui.add_space(8.0);
         }
     }
 
@@ -2962,11 +2986,11 @@ impl RustCord {
         }
     }
 
-    /// Discord's startup switches (Windows), for an installed copy only: a
-    /// copy run from anywhere else never puts itself among what Windows starts
-    /// at sign-in (see autostart.rs). The sign-in entry is written only when a
+    /// Discord's startup switches (Windows and Linux), for an installed copy only:
+    /// a copy run from anywhere else never puts itself among what starts at
+    /// sign-in (see autostart.rs). The sign-in entry is written only when a
     /// switch is flipped.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn startup_rows(&mut self, ui: &mut Ui, t: &Theme) {
         let Some(exe) = crate::updater::installed_exe() else { return };
         let at_login = crate::autostart::at_login(exe);
@@ -2978,9 +3002,12 @@ impl RustCord {
         let minimized = at_login == Some(true);
         let picked = ui.add_enabled_ui(opens, |ui| toggle_row(ui, t, "Start Discord Obsidian minimized", "Start Discord Obsidian in the background, out of your way.", minimized)).inner;
         if let Some(v) = picked {
-            self.prefs.start_minimized = v;
-            self.save_prefs();
-            crate::autostart::set(exe, true, v);
+            // (Kept only once the entry says so too: else the switch would
+            // show one thing and the next start do another.)
+            if crate::autostart::set(exe, true, v) {
+                self.prefs.start_minimized = v;
+                self.save_prefs();
+            }
         }
     }
 
@@ -2989,7 +3016,7 @@ impl RustCord {
         let general = usize::from(cfg!(any(windows, target_os = "linux")));
         if general == 1 {
             section(ui, t, 0, "General");
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             self.startup_rows(ui, t);
             if self.tray_available() {
                 if let Some(v) = toggle_row(ui, t, "Minimize Discord Obsidian to System Tray", "Clicking X minimizes Discord Obsidian instead of closing it completely.", self.prefs.minimize_to_tray) {
@@ -3723,6 +3750,10 @@ impl RustCord {
         ui.add_space(20.0);
         if let Some(v) = toggle_row(ui, t, "Always preview video", "Pops up a preview of your camera every time you turn on video, before anyone else sees it.", self.voice_ui.prefs.always_preview_video) {
             self.voice_ui.prefs.always_preview_video = v;
+            self.voice_ui.changed();
+        }
+        if let Some(v) = toggle_row(ui, t, "Mirror my own camera", "Flips your camera on your own screen, as in a mirror. Others see it the right way round.", self.voice_ui.prefs.mirror_camera) {
+            self.voice_ui.prefs.mirror_camera = v;
             self.voice_ui.changed();
         }
         note(ui, t, "Your camera is sent end-to-end encrypted, like your voice.");

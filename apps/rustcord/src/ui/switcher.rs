@@ -221,7 +221,7 @@ impl RustCord {
     fn switcher_search(&self, ctx: &egui::Context, mode: Mode, q: &str) -> Vec<Row> {
         let mut found: Vec<(u8, Row)> = Vec::new();
         if matches!(mode, Mode::All | Mode::Users) {
-            for id in self.store.dm_list() {
+            for id in self.store.dm_list().iter().copied() {
                 let Some(c) = self.store.channels.get(&id) else { continue };
                 if mode == Mode::Users && c.kind != channel_kind::DM {
                     continue;

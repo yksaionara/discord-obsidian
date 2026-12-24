@@ -150,6 +150,13 @@ impl SelfPresence {
         self.push();
     }
 
+    /// Nothing you play or listen to any more, all at once.
+    pub fn hide_activities(&mut self) {
+        self.games.clear();
+        (self.detected, self.spotify, self.soundcloud) = (None, None, None);
+        self.push();
+    }
+
     fn apply(&mut self, s: Settings) {
         self.status = s.status;
         self.custom = s.custom;

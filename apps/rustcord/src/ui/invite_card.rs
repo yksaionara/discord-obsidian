@@ -105,7 +105,7 @@ fn button_width(ui: &Ui, label: &str) -> f32 {
 }
 
 /// A server's icon (or its initials) in a rounded square.
-fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, name: &str, rounding: f32) {
+pub(super) fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, name: &str, rounding: f32) {
     match icon {
         Some(h) => {
             let ext = if h.starts_with("a_") { "gif" } else { "png" };
@@ -114,7 +114,7 @@ fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, nam
         }
         None => {
             ui.painter().rect_filled(rect, rounding, t.accent);
-            let g = text(ui, super::acronym(name), FontId::proportional((rect.height() * 0.32).max(12.0)), Color32::WHITE, f32::INFINITY);
+            let g = text(ui, super::acronym(name), FontId::proportional((rect.height() * 0.32).max(rect.height().min(24.0) * 0.5)), Color32::WHITE, f32::INFINITY);
             ui.painter().with_clip_rect(rect).galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
         }
     }

@@ -194,6 +194,7 @@ enum Pick {
     Kick,
     Ban,
     CopyId,
+    CopyUrl,
     ModView,
     Transfer,
 }
@@ -1190,6 +1191,9 @@ impl RustCord {
                 }
                 rows.group();
                 rows.item(ui, Some(icon::ID), "Copy User ID", false, Pick::CopyId);
+                if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() {
+                    rows.item(ui, Some(icon::LINK), "Copy User URL", false, Pick::CopyUrl);
+                }
             });
         });
         ctx.move_to_top(area.response.layer_id);
@@ -1360,6 +1364,7 @@ impl RustCord {
             Pick::Kick => self.moderation.dialog = Some(Dialog::Kick { guild: g, user, reason: String::new() }),
             Pick::Ban => self.moderation.dialog = Some(Dialog::Ban { guild: g, user, reason: None, other: String::new(), history: 3600, history_open: false, error: false }),
             Pick::CopyId => self.ctx.copy_text(uid.to_string()),
+            Pick::CopyUrl => self.ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(uid)),
             Pick::ModView => self.open_mod_view(g, user),
             Pick::Transfer => self.moderation.dialog = Some(Dialog::Transfer { guild: g, user, ack: false }),
         }

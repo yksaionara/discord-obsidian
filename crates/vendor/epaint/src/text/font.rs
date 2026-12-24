@@ -113,6 +113,10 @@ pub struct FontImpl {
     /// RustCord: the font's bytes and pixels per em for its own hinting.
     hinting: Option<(&'static [u8], u32, f32)>,
 
+    /// RustCord: the weight a variable font is drawn in (see
+    /// [`super::fonts::FontData::weight`]).
+    weight: Option<u16>,
+
     /// RustCord: the font's own hinting at this size, if it has any (see
     /// `super::hinted`): glyphs are then drawn from the hinted outlines. Made
     /// on the first glyph drawn, so the many fallback fonts that never draw
@@ -140,6 +144,15 @@ pub struct FontImpl {
     atlas: Arc<Mutex<TextureAtlas>>,
 }
 
+/// RustCord: a font to shape text with, in the weight it is drawn in.
+fn shaping_face(bytes: &[u8], index: u32, weight: Option<u16>) -> Option<rustybuzz::Face<'_>> {
+    let mut face = rustybuzz::Face::from_slice(bytes, index)?;
+    if let Some(weight) = weight {
+        face.set_variations(&[rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(b"wght"), value: f32::from(weight) }]);
+    }
+    Some(face)
+}
+
 impl FontImpl {
     pub fn new(
         atlas: Arc<Mutex<TextureAtlas>>,
@@ -151,6 +164,7 @@ impl FontImpl {
         scale_in_pixels: f32,
         tweak: FontTweak,
         hinting: Option<(&'static [u8], u32, f32)>,
+        weight: Option<u16>,
     ) -> Self {
         assert!(scale_in_pixels > 0.0);
         assert!(pixels_per_point > 0.0);
@@ -199,6 +213,7 @@ impl FontImpl {
             kern_cache: Default::default(),
             gray,
             hinting,
+            weight,
             hinted: std::sync::OnceLock::new(),
             height_in_points: ascent - descent + line_gap,
             y_offset_in_points,
@@ -364,7 +379,7 @@ impl FontImpl {
     fn raster_glyph(&self, glyph_id: ab_glyph::GlyphId) -> Option<super::hinted::Raster> {
         use ab_glyph::Font as _;
         self.hinted
-            .get_or_init(|| self.hinting.and_then(|(bytes, index, pixels_per_em)| super::hinted::Hinted::new(bytes, index, pixels_per_em)))
+            .get_or_init(|| self.hinting.and_then(|(bytes, index, pixels_per_em)| super::hinted::Hinted::new(bytes, index, pixels_per_em, self.weight)))
             .as_ref()
             .and_then(|h| h.raster(glyph_id.0, 3.0))
             .or_else(|| {
@@ -480,11 +495,11 @@ impl FontImpl {
     /// be read for shaping.
     pub(crate) fn shape_run(&self, text: &str, before: &str, after: &str) -> Option<Vec<ShapedCluster>> {
         use ab_glyph::Font as _;
-        let shaper = self.shaper.get_or_init(|| self.hinting.and_then(|(bytes, index, _)| rustybuzz::Face::from_slice(bytes, index)));
+        let shaper = self.shaper.get_or_init(|| self.hinting.and_then(|(bytes, index, _)| shaping_face(bytes, index, self.weight)));
         match shaper {
             Some(face) => Some(self.shape_with(face, text, before, after)),
             // A font whose bytes aren't `'static` is read for each run.
-            None => rustybuzz::Face::from_slice(self.ab_glyph_font.font_data(), self.index).map(|face| self.shape_with(&face, text, before, after)),
+            None => shaping_face(self.ab_glyph_font.font_data(), self.index, self.weight).map(|face| self.shape_with(&face, text, before, after)),
         }
     }
 

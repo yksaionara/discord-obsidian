@@ -281,6 +281,8 @@ const RECENT_PICTURES: usize = 8;
 pub(crate) struct EncodedFrame {
     pub data: Vec<u8>,
     pub timestamp: u32,
+    /// When `timestamp` was, on this computer's clock.
+    pub captured: std::time::Instant,
     pub keyframe: bool,
     /// AV1 rather than H.264.
     pub av1: bool,
@@ -632,6 +634,7 @@ fn encode_loop(
         let frame = EncodedFrame {
             data: encoded.data,
             timestamp: rtp_timestamp(encoded.captured),
+            captured: encoded.captured,
             keyframe: encoded.keyframe,
             av1: encoded.av1,
         };

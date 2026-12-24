@@ -12,9 +12,11 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 icon="$data/icons/hicolor/256x256/apps/rustcord.png"
 entry="$data/applications/rustcord.desktop"
 record="$data/rustcord/install-path"
+# Written by RustCord's "Automatically open RustCord when your computer starts up".
+autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/rustcord.desktop"
 
 if [ "${1:-}" = "--uninstall" ]; then
-    rm -f "$bin/rustcord" "$entry" "$icon" "$record"
+    rm -f "$bin/rustcord" "$entry" "$icon" "$record" "$autostart"
     rmdir "$(dirname "$record")" 2>/dev/null || true
     echo "RustCord is uninstalled. Your settings and login stay in ~/.config/rustcord,"
     echo "~/.cache/rustcord and your keyring until you delete them."

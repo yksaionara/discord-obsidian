@@ -293,7 +293,10 @@ pub fn fake_emoji(url: &str) -> Option<FakeEmoji> {
 /// `url` is a sticker's picture on Discord's CDN: the sticker, and the name it was sent with.
 pub fn fake_sticker(url: &str) -> Option<(Id, Option<String>)> {
     let u = cdn_url(url)?;
-    let (id, _) = u.path().strip_prefix("/stickers/")?.split_once('.')?;
+    let (id, ext) = u.path().strip_prefix("/stickers/")?.split_once('.')?;
+    if !matches!(ext, "png" | "webp" | "gif") {
+        return None;
+    }
     Some((digits(id)?, param(&u, "name")))
 }
 
@@ -360,7 +363,8 @@ fn encode(s: &str) -> String {
 
 fn cdn_url(url: &str) -> Option<url::Url> {
     let u = url::Url::parse(url).ok()?;
-    CDN_HOSTS.contains(&u.host_str()?).then_some(u)
+    (u.scheme() == "https" && u.username().is_empty() && u.password().is_none()
+        && u.port().is_none() && CDN_HOSTS.contains(&u.host_str()?)).then_some(u)
 }
 
 fn param(u: &url::Url, key: &str) -> Option<String> {
@@ -425,6 +429,10 @@ mod tests {
         assert_eq!(fake_emoji("https://cdn.discordapp.com/emojis/2.png").map(|e| (e.animated, e.name)), Some((false, None)));
         assert!(fake_emoji("https://example.com/emojis/2.png").is_none(), "only Discord's CDN");
         assert!(fake_emoji("https://cdn.discordapp.com/emojis/2.jpg").is_none());
+        assert!(fake_emoji("http://cdn.discordapp.com/emojis/2.png").is_none());
+        assert!(fake_emoji("https://user@cdn.discordapp.com/emojis/2.png").is_none());
+        assert!(fake_sticker("https://media.discordapp.net/stickers/9.json").is_none());
+        assert!(fake_sticker("https://media.discordapp.net/stickers/9.png/other").is_none());
         assert!(links_emoji("look [kekw](https://cdn.discordapp.com/emojis/2.png?size=48&name=kekw) ok"));
         assert!(links_emoji("||https://cdn.discordapp.com/emojis/2.gif||"));
         assert!(!links_emoji("https://cdn.discordapp.com/attachments/1/2/cat.png"));

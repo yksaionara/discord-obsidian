@@ -427,6 +427,8 @@ pub struct VoicePrefs {
     pub camera_device_name: Option<String>,
     /// Show your picture and ask before the camera is turned on.
     pub always_preview_video: bool,
+    /// Your own camera is flipped on your screen, as in a mirror (what others see isn't).
+    pub mirror_camera: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
     /// The share window's Stream Mode, Custom's resolution (a height, 0:
@@ -517,6 +519,7 @@ impl Default for VoicePrefs {
             camera_device: None,
             camera_device_name: None,
             always_preview_video: false,
+            mirror_camera: false,
             video_hardware_acceleration: true,
             // Discord's default with Nitro, for everyone (every quality is
             // offered with or without Nitro).
@@ -1191,7 +1194,7 @@ impl RustCord {
     /// presence ("Listening to Spotify"), like Discord's own client does for a
     /// connected Spotify account. Off with "Share your detected activities".
     pub fn spotify_tick(&mut self) {
-        if self.demo || self.conn != crate::app::ConnState::Online || self.spotify_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+        if self.demo || self.conn != crate::app::ConnState::Online || self.do_not_track() || self.spotify_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
             return;
         }
         let Some(user) = self.store.me_id() else { return };
@@ -1223,7 +1226,45 @@ impl RustCord {
     /// account's settings have arrived (READY doesn't carry them), so a game
     /// already running at start-up isn't shown while the answer is on its way.
     pub fn sharing_activity(&self) -> bool {
-        matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+        !self.do_not_track() && matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+    }
+
+    /// Rencord's DoNotTrack is on: nothing about your activity is looked up or shared.
+    pub fn do_not_track(&self) -> bool {
+        self.rencord.enabled(rencord::plugins::do_not_track::ID).is_some()
+    }
+
+    /// Let games connect for Rich Presence, as the account logged in, or stop it.
+    pub fn serve_rpc(&self) {
+        let Some(me) = &self.store.me else { return };
+        let user = if self.do_not_track() {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!({
+                "id": me.id.to_string(), "username": me.username, "discriminator": "0",
+                "global_name": me.global_name, "avatar": me.avatar, "bot": false, "flags": 0,
+                "premium_type": me.premium_type.unwrap_or(0),
+            })
+        };
+        self.backend.send(Command::RpcUser(user));
+    }
+
+    /// DoNotTrack was switched: the pipe closes and what is shown goes, or
+    /// both come back. (Game detection and the badge follow by themselves.)
+    pub fn do_not_track_tick(&mut self) {
+        let on = self.do_not_track();
+        if on == self.do_not_track_was {
+            return;
+        }
+        self.do_not_track_was = on;
+        if on {
+            self.rpc_activities.clear();
+            // (Now, whatever `sync_rpc_presence`'s limit says.)
+            self.rpc_sends.clear();
+            self.backend.send(Command::HideActivities);
+        }
+        self.serve_rpc();
+        self.sync_rpc_presence();
     }
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
@@ -1911,6 +1952,7 @@ impl RustCord {
                 log::info!("voice: {phase} (call {gen}, {} ms after the join)", v.joined_at.elapsed().as_millis());
                 v.phase = phase;
             }
+            voice::VoiceEvent::NoSound => self.toast(crate::i18n::tr("This call has no sound: your speakers couldn't be opened"), true),
             // Others coming and going, once you're in (the roster at join time is silent).
             // (Discord stays quiet in channels of more than 25 people.)
             voice::VoiceEvent::UserJoined(_) | voice::VoiceEvent::UserLeft(_) if v.connected => {
@@ -1920,11 +1962,6 @@ impl RustCord {
                 }
             }
             voice::VoiceEvent::UserJoined(_) | voice::VoiceEvent::UserLeft(_) => {}
-            // No microphone or speakers: the call stays, they're retried.
-            voice::VoiceEvent::AudioUnavailable(why) => {
-                log::warn!("voice: in the call without audio devices: {why}");
-                self.toast(crate::i18n::trf("Couldn't open your microphone or speakers ({why}). You're still in the call, and Discord Obsidian keeps trying them.", &[("why", &why)]), true);
-            }
             voice::VoiceEvent::Disconnected { reason } => {
                 log::info!("voice: disconnected ({reason:?}, call {gen})");
                 match reason {

@@ -8,14 +8,37 @@ on:
   push:
     branches: [main, linux]
     tags: ["v*"]
+    paths-ignore: &no-app-code
+      # Nothing here ends up in RustCord. (A version tag always builds.)
+      - "*.md"
+      - "bucket/**"
+      - "docs/**"
+      - "packaging/winget/**"
+      - "server/**"
+      - "trailer/**"
+      - "website/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/*.*"
+      - ".github/workflows/package-managers.yml"
+      - ".github/workflows/website.yml"
   pull_request:
+    paths-ignore: *no-app-code
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to the same branch or pull request stops the build before it. Version
+  # tags are never stopped: their build makes the release's files.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   build:
+    # The commit that starts a version ("RustCord 1.2.3: ...") is pushed with its tag, which
+    # builds the same code: once is enough.
+    if: ${{ github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'RustCord 0.') }}
     # The oldest supported Ubuntu with WebKitGTK 4.1: the binary then runs on
     # Ubuntu 22.04+, Debian 12+, Fedora 36+ and other distributions this new.
     strategy:

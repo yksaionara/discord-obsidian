@@ -120,6 +120,7 @@ enum Act {
     ServerDeaf(Id, bool),
     Disconnect(Id),
     CopyId(Id),
+    CopyUrl(Id),
     /// Mute a channel for this many seconds (-1: until unmuted), or unmute (None).
     MuteChannel(Id, Option<i64>),
     /// A channel's notification level (3: use the category / server default).
@@ -848,6 +849,9 @@ impl RustCord {
                             if item_row(ui, &t, Some(icon::ID), "Copy User ID", false).clicked() {
                                 acts.push(Act::CopyId(uid));
                             }
+                            if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() && item_row(ui, &t, Some(icon::LINK), "Copy User URL", false).clicked() {
+                                acts.push(Act::CopyUrl(uid));
+                            }
                             if !on_move_to && ui.rect_contains_pointer(ui.min_rect()) {
                                 clear_sub = true;
                             }
@@ -1146,6 +1150,10 @@ impl RustCord {
                     } else if let Some(g) = place_guild {
                         self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(serde_json::json!({ "channel_id": null })));
                     }
+                    close = true;
+                }
+                Act::CopyUrl(uid) => {
+                    ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(uid));
                     close = true;
                 }
                 Act::CopyId(uid) => {

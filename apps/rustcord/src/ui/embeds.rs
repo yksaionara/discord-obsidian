@@ -342,6 +342,13 @@ impl RustCord {
                 self.music_card(ui, m, idx, e, &parts, src, vec2(ui.available_width().min(max_w), height), bg, rounding, actions);
                 continue;
             }
+            if !e.components.is_empty() {
+                if cards {
+                    gap(ui);
+                    self.embed_components(ui, m, idx, e, hidden, can_suppress, actions);
+                }
+                continue;
+            }
             if parts.inline(e) {
                 gap(ui);
                 self.inline_media(ui, m, idx, e, &parts, hidden, sens, actions);
@@ -358,6 +365,51 @@ impl RustCord {
         }
         if shown > 0 && m.components.is_empty() && m.reactions.is_empty() {
             ui.add_space(2.0);
+        }
+    }
+
+    /// A link preview built from message components: the same card a bot's
+    /// Components V2 message has.
+    #[allow(clippy::too_many_arguments)]
+    fn embed_components(&self, ui: &mut Ui, m: &Message, idx: usize, e: &Embed, hidden: bool, can_suppress: bool, actions: &mut Vec<UiAction>) {
+        let mut local = Vec::new();
+        let r = ui.scope(|ui| {
+            for c in &e.components {
+                self.component_ui(ui, m, c, &mut local);
+            }
+        });
+        let r = r.response.rect;
+        if hidden {
+            self.embed_spoiler(ui, m, idx, r, 8.0, actions);
+            return;
+        }
+        actions.append(&mut local);
+        if can_suppress {
+            self.embed_suppress(ui, m, idx, r, actions);
+        }
+    }
+
+    /// A spoilered embed: covered until clicked (Discord blurs it).
+    fn embed_spoiler(&self, ui: &mut Ui, m: &Message, idx: usize, r: Rect, rounding: f32, actions: &mut Vec<UiAction>) {
+        let cover = ui.interact(r, ui.id().with(("embed_spoiler", m.id.0, idx)), Sense::click());
+        let (bg, bg_hover, _) = spoiler_colors(&self.theme);
+        ui.painter().rect_filled(r, rounding, if cover.hovered() { bg_hover } else { bg });
+        spoiler_tag(ui, r, cover.hovered());
+        if cover.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            actions.push(UiAction::Reveal(m.id, SPOILER_KEY + idx));
+        }
+    }
+
+    /// Discord's "remove all embeds" ✕, just right of the card while hovered.
+    fn embed_suppress(&self, ui: &mut Ui, m: &Message, idx: usize, r: Rect, actions: &mut Vec<UiAction>) {
+        let t = &self.theme;
+        let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
+        if ui.rect_contains_pointer(r.union(x)) && self.context_menu.is_none() {
+            let b = ui.interact(x, ui.id().with(("embed_suppress", m.id.0, idx)), Sense::click());
+            ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
+            if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove all embeds")).clicked() {
+                actions.push(UiAction::SuppressEmbeds { channel: m.channel_id, msg: m.id });
+            }
         }
     }
 
@@ -911,28 +963,13 @@ impl RustCord {
             });
         let r = frame.response.rect;
         if hidden {
-            // A spoilered embed: covered until clicked (Discord blurs it).
-            let cover = ui.interact(r, ui.id().with(("embed_spoiler", m.id.0, idx)), Sense::click());
-            let (bg, bg_hover, _) = spoiler_colors(t);
-            ui.painter().rect_filled(r, 4.0, if cover.hovered() { bg_hover } else { bg });
-            spoiler_tag(ui, r, cover.hovered());
-            if cover.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                actions.push(UiAction::Reveal(m.id, SPOILER_KEY + idx));
-            }
+            self.embed_spoiler(ui, m, idx, r, 4.0, actions);
             return;
         }
         actions.append(&mut local);
         paint_embed_bar(ui.painter(), r, 4.0, outline.width, bar);
-        // Discord's "remove all embeds" ✕, just right of the card while hovered.
         if can_suppress {
-            let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
-            if ui.rect_contains_pointer(r.union(x)) && self.context_menu.is_none() {
-                let b = ui.interact(x, ui.id().with(("embed_suppress", m.id.0, idx)), Sense::click());
-                ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
-                if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove all embeds")).clicked() {
-                    actions.push(UiAction::SuppressEmbeds { channel: m.channel_id, msg: m.id });
-                }
-            }
+            self.embed_suppress(ui, m, idx, r, actions);
         }
     }
 
@@ -1763,6 +1800,29 @@ mod tests {
         assert_eq!(strip, Rect::from_min_max(pos2(64.0, 66.0), pos2(68.0, 356.0)));
         // The no-colour fallback is see-through.
         assert!(!overlay(0.2).is_opaque());
+    }
+
+    /// A link preview can be a card made of message components. A piece
+    /// RustCord can't read is left out, and the message still arrives.
+    #[test]
+    fn a_preview_made_of_components_keeps_what_can_be_read() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "id": "1", "channel_id": "2", "author": { "id": "3", "username": "ferris" }, "content": "https://rustacean.net/card",
+            "embeds": [
+                { "type": "components", "url": "https://rustacean.net/card", "components": [
+                    { "type": 17, "accent_color": null, "components": [{ "type": 10, "content": "### Ferris" }] },
+                    { "type": "from the future" },
+                ] },
+                { "type": "link", "title": "Plain", "components": null },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(m.embeds.len(), 2);
+        assert_eq!(m.embeds[0].components.len(), 1);
+        assert_eq!(m.embeds[0].components[0].components[0].content.as_deref(), Some("### Ferris"));
+        assert!(m.embeds[1].components.is_empty());
+        // Ordinary previews are saved as before.
+        assert!(!serde_json::to_string(&m.embeds[1]).unwrap().contains("components"));
     }
 
     /// Discord's component states: in a server you only preview (or while an

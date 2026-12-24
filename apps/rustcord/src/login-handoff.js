@@ -158,6 +158,13 @@
   const pageLoad = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
   // (Said first: RustCord then drops what an earlier load asked for.)
   try { window.ipc.postMessage("page:" + capability + pageLoad); } catch {}
+  // Said once there is something to use on the page. Until then its window is
+  // empty, however much of Discord's page has come.
+  const looking = setInterval(() => {
+    if (!document.querySelector("input, button")) return;
+    clearInterval(looking);
+    try { window.ipc.postMessage("shown:" + capability); } catch {}
+  }, 250);
   const waiting = new Map();
   let lastId = 0;
   try {

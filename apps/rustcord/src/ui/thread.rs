@@ -210,6 +210,9 @@ impl RustCord {
         }
         rows.push(Row::Sep);
         rows.push(item(Some(icon::ID), "Copy Thread ID", ChannelAct::CopyId));
+        if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+            rows.push(item(None, "Copy Thread JSON", ChannelAct::CopyRaw));
+        }
         rows
     }
 
@@ -557,7 +560,7 @@ impl RustCord {
             if menu {
                 self.thread_member_menu(guild, id, user, at);
             } else {
-                self.open_profile(user, Some(guild), at - vec2(352.0, 0.0));
+                self.open_profile(user, Some(guild), self.beside_member_list(at));
             }
         }
     }

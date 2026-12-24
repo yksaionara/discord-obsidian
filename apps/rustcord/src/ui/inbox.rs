@@ -570,7 +570,7 @@ impl RustCord {
     fn unread_cards(&self) -> Vec<UnreadCard> {
         let collapsed: HashSet<Id> = self.account_proto.inbox_collapsed().into_iter().map(|(_, c)| c).collect();
         let mut out = Vec::new();
-        for dm in self.store.dm_list() {
+        for dm in self.store.dm_list().iter().copied() {
             self.unread_card(&mut out, None, dm, &collapsed);
         }
         let mut guilds: Vec<Id> = self.store.folders.iter().flat_map(|f| f.guild_ids.iter().copied()).filter(|g| self.store.guilds.contains_key(g)).collect();

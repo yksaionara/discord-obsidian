@@ -53,7 +53,7 @@ impl Playout {
         };
         self.started = true;
         let gain = f32::from(volume.min(crate::MAX_PERCENT)) / 100.0;
-        for sample in &mut frame.samples {
+        for sample in frame.samples.as_flattened_mut() {
             *sample = if sample.is_finite() {
                 (*sample * gain).clamp(-1.0, 1.0)
             } else {
@@ -74,14 +74,14 @@ mod tests {
         let mut playout = Playout::default();
         for _ in 0..3 {
             send.send(PlaybackFrame {
-                samples: [0.8; 960],
+                samples: crate::both(&[0.8; 960]),
                 presentation: Some(clock.stamp(std::time::Instant::now())),
             })
             .unwrap();
         }
         assert_eq!(
             playout.next(&receive, 100, true, false).unwrap().samples[0],
-            0.8
+            [0.8; 2]
         );
         clock.reset();
         assert!(playout.next(&receive, 100, true, false).is_none());
@@ -90,7 +90,7 @@ mod tests {
         }
         assert_eq!(
             playout.next(&receive, 100, true, false).unwrap().samples[0],
-            0.2
+            [0.2; 2]
         );
     }
     #[test]
@@ -107,7 +107,7 @@ mod tests {
             }
             let frame = playout.next(&receive, 100, true, false);
             if let Some(frame) = frame {
-                assert_eq!((frame.samples[0] * 100.0).round() as u32, expected);
+                assert_eq!((frame.samples[0][0] * 100.0).round() as u32, expected);
                 expected += 1;
             } else {
                 assert!(tick < 2, "a sub-stall scheduling burst interrupted PCM");

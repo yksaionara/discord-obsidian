@@ -9,7 +9,8 @@
 //! Reduced Motion on), stays for Settings → Accessibility's toast duration
 //! (3 s by default), then leaves the same way while the next one waits
 //! 400 ms before it comes in. Text is cut after two lines; hovering a cut
-//! one shows all of it.
+//! one shows all of it. A failure says why at the end of its text, so it may
+//! take more lines, and stays longer for each.
 //!
 //! Reminders, bookmarks and scheduled messages don't toast: like Discord
 //! (web module 113367), they say so in a notice under the title bar's Inbox
@@ -42,6 +43,10 @@ const ANIMATION: Duration = Duration::from_millis(300);
 const QUEUE_ENTER_DELAY: Duration = Duration::from_millis(400);
 const MAX_WIDTH: f32 = 280.0;
 const TEXT_LINES: usize = 2;
+/// A failure's text may be this long, and each line past [`TEXT_LINES`]
+/// gives it this much longer on screen.
+const FAILURE_LINES: usize = 6;
+const EXTRA_LINE_STAY: Duration = Duration::from_secs(2);
 /// The toast's CSS: 12 px padding, 8 px between icon and text, an 18 px
 /// ("sm") icon, body-md text (16 px, 1.25 line height), radius-md corners.
 const PADDING: f32 = 12.0;
@@ -110,6 +115,22 @@ struct Shown {
     timer: Instant,
     /// It followed another one: it waits [`QUEUE_ENTER_DELAY`] to come in.
     delayed: bool,
+}
+
+impl Toast {
+    fn max_lines(&self) -> usize {
+        if self.kind == ToastKind::Failure {
+            FAILURE_LINES
+        } else {
+            TEXT_LINES
+        }
+    }
+
+    /// How much longer than usual it stays (once it is laid out).
+    fn extra_stay(&self) -> Duration {
+        let lines = self.galley.as_ref().map_or(0, |(g, _)| g.rows.len());
+        EXTRA_LINE_STAY * lines.saturating_sub(TEXT_LINES) as u32
+    }
 }
 
 /// The Inbox notice on screen.
@@ -201,8 +222,8 @@ impl RustCord {
         self.toasts.push(text.into(), ToastKind::Success);
     }
 
-    /// A failure toast (red mark). Failures are also logged: a toast is cut
-    /// after two lines and gone after a few seconds.
+    /// A failure toast (red mark). Failures are also logged: a toast is gone
+    /// after a few seconds.
     pub fn toast_failure(&mut self, text: impl Into<String>) {
         let text = text.into();
         log::warn!("toast: {text}");
@@ -223,7 +244,7 @@ impl RustCord {
         let toasts = &mut self.toasts;
         // The one on screen has had its time: it leaves, and the next one
         // waiting (if any) takes its place.
-        if toasts.current.as_ref().is_some_and(|c| now >= c.timer + stay) {
+        if toasts.current.as_ref().is_some_and(|c| now >= c.timer + stay + c.toast.extra_stay()) {
             let mut gone = toasts.current.take().expect("checked above");
             gone.since = now;
             toasts.leaving = Some(gone);
@@ -251,7 +272,7 @@ impl RustCord {
             animating |= p < 1.0;
             paint(ctx, t, &mut c.toast, top, p.min(1.0), slide, ppp, "toast");
             if !animating {
-                ctx.request_repaint_after((c.timer + stay).saturating_duration_since(now));
+                ctx.request_repaint_after((c.timer + stay + c.toast.extra_stay()).saturating_duration_since(now));
             }
         }
         if animating {
@@ -364,7 +385,7 @@ fn paint(ctx: &egui::Context, t: &crate::style::Theme, toast: &mut Toast, top: f
                 toast.text.clone(),
                 egui::TextFormat { font_id: FontId::proportional(FONT_SIZE), color: t.header_primary, line_height: Some(LINE_HEIGHT), ..Default::default() },
             );
-            job.wrap = egui::text::TextWrapping { max_width: room, max_rows: TEXT_LINES, break_anywhere: false, overflow_character: Some('…') };
+            job.wrap = egui::text::TextWrapping { max_width: room, max_rows: toast.max_lines(), break_anywhere: false, overflow_character: Some('…') };
             let g = ctx.fonts(|f| f.layout_job(job));
             toast.galley = Some((g.clone(), ppp));
             g

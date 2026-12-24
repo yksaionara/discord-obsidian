@@ -387,7 +387,7 @@ async fn local_voice_exchange(guild: bool) {
     })
     .await
     .unwrap();
-    assert!(pcm.iter().any(|s| s.abs() > 0.01));
+    assert!(pcm.as_flattened().iter().any(|s| s.abs() > 0.01));
     if guild {
         done_tx.send(()).unwrap();
         assert_eq!(
@@ -971,6 +971,7 @@ async fn our_camera_is_announced_encrypted_and_sent() {
         let mut announcement: Option<Value> = None;
         let mut packet = [0u8; 4096];
         let mut seen_tx = Some(seen_tx);
+        let mut reported = false;
         loop {
             tokio::select! {
                 event = ws.next() => {
@@ -986,6 +987,11 @@ async fn our_camera_is_announced_encrypted_and_sent() {
                 }
                 received = udp.recv_from(&mut packet) => {
                     let (length, _) = received.unwrap();
+                    // The camera's clock report: what puts its picture beside the voice.
+                    if let Some(report) = transport.open_rtcp(&packet[..length]) {
+                        reported |= report[1] == 200 && report[4..8] == 60u32.to_be_bytes();
+                        continue;
+                    }
                     let Some(rtp) = transport.open(&packet[..length]) else { continue };
                     if rtp.payload_type != crate::crypto::H264_PAYLOAD_TYPE || rtp.ssrc != 60 {
                         continue;
@@ -994,7 +1000,7 @@ async fn our_camera_is_announced_encrypted_and_sent() {
                     let announced = announcement.clone().expect("camera media before its announcement");
                     let Some(picture) = receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload) else { continue };
                     let Ok(clear) = bob.session.decrypt(1, davey::MediaType::VIDEO, &picture.data) else { continue };
-                    if let Some(tx) = seen_tx.take() {
+                    if reported && let Some(tx) = seen_tx.take() {
                         let _ = tx.send((announced, crate::video_codec::is_keyframe(&clear)));
                     }
                 }
@@ -1037,7 +1043,7 @@ async fn our_camera_is_announced_encrypted_and_sent() {
             tokio::time::sleep(Duration::from_millis(50)).await;
             if ready.load(Ordering::Acquire) {
                 timestamp = timestamp.wrapping_add(4_500);
-                if frames_tx.try_send(crate::screen::EncodedFrame { data: picture.clone(), timestamp, keyframe: true, av1: false }).is_err() && frames_tx.is_closed() {
+                if frames_tx.try_send(crate::screen::EncodedFrame { data: picture.clone(), timestamp, captured: std::time::Instant::now(), keyframe: true, av1: false }).is_err() && frames_tx.is_closed() {
                     break;
                 }
             }
@@ -1418,7 +1424,7 @@ async fn a_crowded_stage_without_dave_carries_audio_both_ways() {
             while let Ok(status) = status_rx.try_recv() {
                 seen.push(status);
             }
-            if seen.contains(&Status::RemoteAudio) && playback_rx.try_iter().any(|pcm| pcm.iter().any(|s| s.abs() > 0.01)) {
+            if seen.contains(&Status::RemoteAudio) && playback_rx.try_iter().any(|pcm| pcm.as_flattened().iter().any(|s| s.abs() > 0.01)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

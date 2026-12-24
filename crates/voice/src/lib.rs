@@ -53,6 +53,7 @@ mod mixer;
 mod presentation;
 pub mod regions;
 mod screen;
+mod sent_clock;
 mod settings;
 mod stats;
 mod stream;
@@ -112,6 +113,13 @@ pub const SPEAKING_THRESHOLD_DB: f32 = audio::SEND_THRESHOLD_DB as f32;
 /// One 20 ms mono 48 kHz PCM frame.
 pub(crate) type Frame = [f32; 960];
 
+/// One 20 ms stereo 48 kHz PCM frame for the speakers: each sample's left and right.
+pub(crate) type Stereo = [[f32; 2]; 960];
+/// A mono frame on both sides.
+pub(crate) fn both(frame: &Frame) -> Stereo {
+    frame.map(|sample| [sample; 2])
+}
+
 /// Voice credentials for one call, collected from the main gateway.
 #[derive(Clone)]
 pub struct VoiceConfig {
@@ -165,14 +173,14 @@ pub enum VoiceEvent {
     /// Round trip to the voice server in milliseconds: its UDP ping's, as Discord's
     /// desktop client shows it (the gateway heartbeat's until the first answer).
     Ping(u32),
-    /// Your microphone and speakers couldn't be opened (why). The call goes on without
-    /// them and they're retried until Windows offers them again. Sent once per call.
-    AudioUnavailable(&'static str),
     /// Where connecting stands, for the log and the status line: "connecting" (opening the
     /// voice WebSocket), "discovering" (UDP address discovery), "securing" (transport key
     /// received, DAVE group negotiation), "waiting for a peer" (secured, alone in the
     /// channel). Each is sent when that phase begins.
     Progress(&'static str),
+    /// The speakers don't open or don't play (the log says why): the call has no sound yet. It
+    /// goes on, and they are tried again until they do. Sent at most once per connection.
+    NoSound,
     /// The call ended. `None` after `disconnect()`/drop; otherwise why it failed. Always the
     /// last event. Speaking users get `Speaking { speaking: false }` before it.
     Disconnected { reason: Option<String> },
@@ -370,23 +378,20 @@ impl VoiceHandle {
         let (controls, control_receive) = watch::channel(Controls::default());
         let (camera_send, camera_receive) = mpsc::channel();
         let events = Events::new(move |event| on_event(event));
-        let shared = Arc::new({
-            // No devices doesn't end the call (Discord stays in the channel too): say so.
-            let audio_events = events.clone();
-            let audio = audio::Audio::start(capture_send, playback_receive, move |error| {
-                audio_events.emit(VoiceEvent::AudioUnavailable(error));
-            });
-            let failure = OnceLock::new();
-            let audio = audio.map_err(|error| failure.set(error)).ok();
-            Shared {
-                controls: Mutex::new(audio.is_some().then_some(controls)),
-                audio: Mutex::new(audio),
-                failure,
-                identity: crypto::Identity::generate(),
-                streams,
-                camera: Mutex::new(camera_send),
-                feeds: Arc::default(),
-            }
+        let sound_events = events.clone();
+        let audio = audio::Audio::start(capture_send, playback_receive, move |_| {
+            sound_events.emit(VoiceEvent::NoSound);
+        });
+        let failure = OnceLock::new();
+        let audio = audio.map_err(|error| failure.set(error)).ok();
+        let shared = Arc::new(Shared {
+            controls: Mutex::new(audio.is_some().then_some(controls)),
+            audio: Mutex::new(audio),
+            failure,
+            identity: crypto::Identity::generate(),
+            streams,
+            camera: Mutex::new(camera_send),
+            feeds: Arc::default(),
         });
         let credentials = Credentials {
             user: cfg.user_id,

@@ -802,6 +802,12 @@ impl RustCord {
             Ok(_) => {}
             Err(e) => {
                 self.profile_editor.failed = true;
+                // What was in it (the names of the fields, not what they
+                // say): a refusal alone doesn't tell which part Discord minds.
+                if let Some(Step::Patch { path, body, .. }) = &self.profile_editor.sending {
+                    let fields: Vec<&str> = body.as_object().into_iter().flat_map(|b| b.keys().map(String::as_str)).collect();
+                    log::warn!("profile: {path} refused, with {}: {e}", fields.join(", "));
+                }
                 self.toast(crate::i18n::trf("Couldn't save your profile: {e}", &[("e", &e)]), true);
             }
         }

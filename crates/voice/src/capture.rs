@@ -6,6 +6,10 @@
 use crate::Frame;
 use std::sync::mpsc::Receiver;
 
+/// How long before it is sent a frame's first sample was captured: the frame itself, and
+/// the one kept waiting behind it.
+pub(crate) const AGE: std::time::Duration = std::time::Duration::from_millis(40);
+
 #[derive(Default)]
 pub(crate) struct CapturePacer {
     // One frame of lookahead absorbs callback/worker jitter. The input channel

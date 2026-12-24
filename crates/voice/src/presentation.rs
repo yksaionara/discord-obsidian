@@ -134,14 +134,14 @@ impl Presentation {
 /// the call mixes it into the speaker frame, which reports the estimated playout time.
 #[derive(Clone, Debug)]
 pub(crate) struct PlaybackFrame {
-    pub samples: crate::Frame,
+    pub samples: crate::Stereo,
     pub presentation: Option<Presentation>,
 }
 #[cfg(test)]
 impl From<crate::Frame> for PlaybackFrame {
     fn from(samples: crate::Frame) -> Self {
         Self {
-            samples,
+            samples: crate::both(&samples),
             presentation: None,
         }
     }

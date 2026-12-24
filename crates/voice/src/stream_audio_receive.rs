@@ -3,10 +3,10 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: none apart from the header (its statistics are read by the tests only).
+// RustCord changes: stereo (Serein decodes to mono); its statistics are read by the tests only.
 //! Timestamp-preserving audio for a watched stream, separate from normal call mixing.
 //! Bounded compressed reordering and one Opus packet of PCM per announced source.
-use crate::{Frame, stream_sync::Sync, video_receive::MAX_SOURCES};
+use crate::{Stereo, stream_sync::Sync, video_receive::MAX_SOURCES};
 use opus2::{Channels, Decoder};
 use std::time::Instant;
 
@@ -32,7 +32,8 @@ struct Source {
     next: Option<u16>,
     latest: Option<(u16, u32)>,
     cursor: Option<u32>,
-    pcm: Box<[f32; 5760]>,
+    /// Left and right of each sample.
+    pcm: Box<[[f32; 2]; 5760]>,
     pcm_timestamp: u32,
     offset: usize,
     length: usize,
@@ -48,7 +49,7 @@ impl Source {
         self.next = None;
         self.latest = None;
         self.cursor = None;
-        self.pcm.fill(0.0);
+        self.pcm.fill([0.0; 2]);
         self.offset = 0;
         self.length = 0;
         self.missing = 0;
@@ -125,7 +126,7 @@ impl Source {
             opus: opus.into_boxed_slice(),
         });
     }
-    fn pop(&mut self, clock: &mut Sync, now: Instant) -> Option<Frame> {
+    fn pop(&mut self, clock: &mut Sync, now: Instant) -> Option<Stereo> {
         let timestamp = self.cursor?;
         let deadline = clock.deadline(self.user, self.ssrc, 48_000, timestamp, now);
         let target = clock.target(self.ssrc);
@@ -154,7 +155,7 @@ impl Source {
         self.stats[4] += adjustment.max(0) as u64;
         self.stats[5] += (-adjustment).max(0) as u64;
         let wanted = (960 + adjustment) as usize;
-        let mut frame = [0.0; 965];
+        let mut frame = [[0.0f32; 2]; 965];
         let mut filled = 0usize;
         let mut decoded = 0;
         while filled < wanted {
@@ -176,7 +177,7 @@ impl Source {
                     self.pcm_timestamp = cursor;
                     self.length = self
                         .decoder
-                        .decode_float(&[], &mut self.pcm[..count], false)
+                        .decode_float(&[], self.pcm[..count].as_flattened_mut(), false)
                         .inspect_err(|_| self.stats[2] += 1)
                         .unwrap_or(0);
                     self.stats[1] += self.length as u64;
@@ -195,7 +196,7 @@ impl Source {
                     self.pcm_timestamp = packet.timestamp;
                     self.length = self
                         .decoder
-                        .decode_float(&packet.opus, self.pcm.as_mut(), false)
+                        .decode_float(&packet.opus, self.pcm.as_flattened_mut(), false)
                         .inspect_err(|_| self.stats[2] += 1)
                         .unwrap_or(0);
                     self.stats[0] += self.length as u64;
@@ -233,7 +234,7 @@ impl Source {
             let position = i as f32 * wanted as f32 / 960.0;
             let left = position as usize;
             let right = (left + 1).min(wanted - 1);
-            frame[left] + (frame[right] - frame[left]) * position.fract()
+            std::array::from_fn(|side| frame[left][side] + (frame[right][side] - frame[left][side]) * position.fract())
         });
         self.presentation = clock.audio_frame(self.user, self.ssrc, timestamp, now);
         Some(output)
@@ -287,13 +288,13 @@ impl Audio {
             presentation: None,
             user,
             ssrc,
-            decoder: Decoder::new(48_000, Channels::Mono)
+            decoder: Decoder::new(48_000, Channels::Stereo)
                 .map_err(|_| "Stream audio decoder initialization failed")?,
             packets: Vec::new(),
             next: None,
             latest: None,
             cursor: None,
-            pcm: Box::new([0.0; 5760]),
+            pcm: Box::new([[0.0; 2]; 5760]),
             pcm_timestamp: 0,
             offset: 0,
             length: 0,
@@ -329,11 +330,11 @@ impl Audio {
         }
     }
     #[cfg(test)]
-    pub fn pop(&mut self, clock: &mut Sync, now: Instant) -> Option<Frame> {
+    pub fn pop(&mut self, clock: &mut Sync, now: Instant) -> Option<Stereo> {
         self.pop_timed(clock, now).map(|frame| frame.samples)
     }
     pub fn pop_timed(&mut self, clock: &mut Sync, now: Instant) -> Option<crate::PlaybackFrame> {
-        let mut output = [0.0; 960];
+        let mut output = [[0.0; 2]; 960];
         let mut heard = false;
         let mut presentation = None;
         for source in &mut self.sources {
@@ -342,7 +343,7 @@ impl Audio {
                 if presentation.is_none() {
                     presentation = source.presentation.clone();
                 }
-                for (mixed, sample) in output.iter_mut().zip(frame) {
+                for (mixed, sample) in output.as_flattened_mut().iter_mut().zip(frame.as_flattened()) {
                     if sample.is_finite() {
                         *mixed += sample;
                     }
@@ -350,6 +351,7 @@ impl Audio {
             }
         }
         output
+            .as_flattened_mut()
             .iter_mut()
             .for_each(|sample| *sample = sample.clamp(-1.0, 1.0));
         heard.then_some(crate::PlaybackFrame {
@@ -441,6 +443,7 @@ mod tests {
                 .unwrap();
             assert!(
                 frame
+                    .as_flattened()
                     .iter()
                     .all(|sample| sample.is_finite() && sample.abs() <= 1.0)
             );
@@ -453,7 +456,44 @@ mod tests {
         assert_eq!(audio.sources[0].offset, audio.sources[0].length);
         audio.clear();
         assert!(audio.pop(&mut sync, now + Duration::from_secs(1)).is_none());
-        assert!(audio.sources[0].pcm.iter().all(|sample| *sample == 0.0));
+        assert!(audio.sources[0].pcm.as_flattened().iter().all(|sample| *sample == 0.0));
+    }
+    #[test]
+    fn a_stereo_stream_keeps_its_sides_and_a_mono_one_plays_on_both() {
+        for channels in [Channels::Stereo, Channels::Mono] {
+            let now = Instant::now();
+            let mut audio = Audio::default();
+            let mut sync = Sync::default();
+            audio.announce(7, 70).unwrap();
+            let mut encoder = Encoder::new(48_000, channels, Application::Audio).unwrap();
+            // Stereo: a tone on the left, silence on the right.
+            let tone = |n: usize| (n as f32 * 0.05).sin() * 0.4;
+            let mut bytes = [0; 1275];
+            for packet in 0..10usize {
+                let samples = packet * 960..(packet + 1) * 960;
+                let input: Vec<f32> = match channels {
+                    Channels::Stereo => samples.flat_map(|n| [tone(n), 0.0]).collect(),
+                    Channels::Mono => samples.map(tone).collect(),
+                };
+                let length = encoder.encode_float(&input, &mut bytes).unwrap();
+                audio.push(70, packet as u16, packet as u32 * 960, bytes[..length].to_vec(), &mut sync, now);
+            }
+            let mut energy = [0.0f32; 2];
+            for n in 0..10 {
+                let at = now + super::super::stream_sync::BUFFER + Duration::from_millis(n * 20);
+                // (The first packets hold the encoder's start.)
+                let Some(frame) = audio.pop(&mut sync, at).filter(|_| n >= 4) else { continue };
+                for [left, right] in frame {
+                    energy[0] += left * left;
+                    energy[1] += right * right;
+                }
+            }
+            assert!(energy[0] > 100.0, "{energy:?}");
+            match channels {
+                Channels::Stereo => assert!(energy[1] < energy[0] / 100.0, "{energy:?}"),
+                Channels::Mono => assert_eq!(energy[0], energy[1]),
+            }
+        }
     }
     #[test]
     fn packet_source_and_late_input_bounds_survive_pressure_and_owner_changes() {
@@ -507,7 +547,7 @@ mod tests {
                 );
                 if let Some(frame) = audio.pop(&mut sync, now)
                     && n >= 250
-                    && frame.iter().any(|sample| sample.abs() > 0.001)
+                    && frame.as_flattened().iter().any(|sample| sample.abs() > 0.001)
                 {
                     audible += 1;
                 }
@@ -576,7 +616,7 @@ mod tests {
                     peak_target = peak_target.max(sync.target(70));
                     if let Some(frame) = audio.pop(&mut sync, now)
                         && tick >= 8950
-                        && frame.iter().any(|value| value.abs() > 0.001)
+                        && frame.as_flattened().iter().any(|value| value.abs() > 0.001)
                     {
                         audible += 1;
                     }

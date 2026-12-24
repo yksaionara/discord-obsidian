@@ -80,6 +80,8 @@ where
         return;
     };
     log::info!("rpc: serving Rich Presence on {name}");
+    // (Dropped with this task, which hangs up on the games.)
+    let mut games = tokio::task::JoinSet::new();
     let mut next = 1u64;
     loop {
         if let Err(e) = server.connect().await {
@@ -89,7 +91,8 @@ where
             next += 1;
             let (user, on_event) = (user.clone(), on_event.clone());
             let conn = server;
-            tokio::spawn(async move { handle(conn, id, user, on_event).await });
+            while games.try_join_next().is_some() {}
+            games.spawn(async move { handle(conn, id, user, on_event).await });
         }
         server = match ServerOptions::new().create(&name) {
             Ok(s) => s,
@@ -142,6 +145,8 @@ where
         }
     }
     log::info!("rpc: serving Rich Presence on {}", path.display());
+    // (Dropped with this task, which hangs up on the games.)
+    let mut games = tokio::task::JoinSet::new();
     let mut next = 1u64;
     loop {
         match listener.accept().await {
@@ -149,7 +154,8 @@ where
                 let id = next;
                 next += 1;
                 let (user, on_event) = (user.clone(), on_event.clone());
-                tokio::spawn(async move { handle(conn, id, user, on_event).await });
+                while games.try_join_next().is_some() {}
+                games.spawn(async move { handle(conn, id, user, on_event).await });
             }
             Err(e) => {
                 log::warn!("rpc: accept failed: {e}");

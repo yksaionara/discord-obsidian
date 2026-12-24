@@ -165,7 +165,7 @@ impl RustCord {
     /// Streamer Mode hides personal information, the subscriber's settings
     /// page too (Discord's Nitro panel has the obscured notice).
     pub(crate) fn nitro_gate(&self, streamer: bool) -> Gate {
-        if self.prefs.streaming_hides(|p| p.streamer_hide_personal) || (streamer && self.prefs.streamer_mode) {
+        if self.prefs.streaming_hides(|p| p.streamer_hide_personal) || (streamer && self.prefs.streaming()) {
             return Gate::StreamerMode;
         }
         if self.payment_sources().is_some_and(purchases_paused) {

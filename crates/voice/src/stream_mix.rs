@@ -4,7 +4,7 @@
 //! Serein hands each watched stream's PCM to the call loop, which bridges it with
 //! `stream_playout` and mixes it with the participants' voices. RustCord's call starts before
 //! any stream and streams come and go, so each watch registers an input here instead.
-use crate::{Frame, PlaybackFrame, stream_playout::Playout};
+use crate::{Frame, PlaybackFrame, Stereo, both, stream_playout::Playout};
 use std::{
     sync::{
         Arc, Mutex, Weak,
@@ -89,11 +89,13 @@ impl StreamMix {
         self.lock().len()
     }
 
-    /// One call tick: add every watched stream to `call` (None when no participant spoke).
+    /// One call tick: add every watched stream, in stereo, to `call` (None when no
+    /// participant spoke), which plays on both sides.
     /// While `enabled` is false (deafened, or the call is not secure) queued PCM is dropped.
     /// While `talking` (someone else in the call is heard) the streams play lower by the
     /// "Stream Attenuation" setting, ramped across the frame so the change doesn't click.
-    pub fn mix(&self, call: Option<Frame>, enabled: bool, stalled: bool, talking: bool) -> Option<Frame> {
+    pub fn mix(&self, call: Option<Frame>, enabled: bool, stalled: bool, talking: bool) -> Option<Stereo> {
+        let call = call.map(|frame| both(&frame));
         // Registration never blocks the media clock: a contended tick skips stream audio.
         let Ok(mut inputs) = self.inputs.try_lock() else {
             return call;
@@ -120,10 +122,12 @@ impl StreamMix {
                 // Lock-free: lets the watched video follow this audio's estimated playout.
                 presentation.played(Instant::now() + OUTPUT_LATENCY);
             }
-            let mixed = output.get_or_insert([0.0; 960]);
+            let mixed = output.get_or_insert([[0.0; 2]; 960]);
             for (i, (out, sample)) in mixed.iter_mut().zip(frame.samples).enumerate() {
                 let gain = 1.0 - (from + step * (i + 1) as f32);
-                *out = (*out + sample * gain).clamp(-1.0, 1.0);
+                for (out, sample) in out.iter_mut().zip(sample) {
+                    *out = (*out + sample * gain).clamp(-1.0, 1.0);
+                }
             }
         }
         output
@@ -145,11 +149,11 @@ mod tests {
             send.send([0.4; 960].into()).unwrap();
         }
         let mixed = mix.mix(Some([0.1; 960]), true, false, false).unwrap();
-        assert!((mixed[0] - 0.3).abs() < 1e-6, "{}", mixed[0]);
+        assert!((mixed[0][1] - 0.3).abs() < 1e-6, "{:?}", mixed[0]);
         let alone = mix.mix(None, true, false, false).unwrap();
-        assert!((alone[0] - 0.2).abs() < 1e-6);
+        assert!((alone[0][0] - 0.2).abs() < 1e-6);
         // Deafened: queued stream audio is dropped, the call frame passes through.
-        assert_eq!(mix.mix(Some([0.0; 960]), false, false, false), Some([0.0; 960]));
+        assert_eq!(mix.mix(Some([0.0; 960]), false, false, false), Some([[0.0; 2]; 960]));
         volume.store(0, Ordering::Relaxed);
         for _ in 0..3 {
             send.send([0.4; 960].into()).unwrap();
@@ -166,7 +170,7 @@ mod tests {
         let (send, _registration) = mix.register(Arc::new(AtomicU16::new(100)));
         let tick = |talking: bool| {
             send.send([0.4; 960].into()).unwrap();
-            mix.mix(None, true, false, talking).map(|frame| frame[959])
+            mix.mix(None, true, false, talking).map(|frame| frame[959][0])
         };
         crate::settings::set_audio_settings(&crate::settings::AudioSettings {
             stream_attenuation: 0.5,

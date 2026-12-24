@@ -504,7 +504,11 @@ impl RustCord {
         };
         let here = rules.here;
         let mut hits: Vec<(f64, String, Entry)> = Vec::new();
+        let show_mode = self.rencord.enabled(rencord::plugins::no_server_emojis::ID).map(|p| p.settings.text("shownEmojis"));
         for gid in here.iter().chain(self.store.guild_order.iter().filter(|g| Some(**g) != here)) {
+            if show_mode.as_deref().is_some_and(|mode| !rencord::plugins::no_server_emojis::allows_server(mode, here, *gid)) {
+                continue;
+            }
             let Some(g) = self.store.guilds.get(gid) else { continue };
             let usable = |e: &&discord::model::GuildEmoji| rules.access(*gid, e.animated, e.managed) == crate::features::EmojiAccess::Usable;
             for e in g.guild.emojis.iter().filter(|e| e.available != Some(false) || rules.fake).filter(usable) {
@@ -630,6 +634,26 @@ impl RustCord {
             return text.to_string();
         }
         replace_names(text, '@', &self.mention_names(ch))
+    }
+
+    /// What someone picked for a command's text option goes in as (as in the
+    /// message box: [`user_insert`]), with a space after it.
+    pub(super) fn picked_person(&mut self, id: Id, ch: Id) -> Option<String> {
+        let (user, nick) = self.mention_pool(ch).into_iter().find(|(u, _)| u.id == id)?;
+        Some(user_insert(&user, nick.as_deref(), &mut self.compose.picked))
+    }
+
+    /// [`Self::resolve_mentions`] for a command's text: what was picked into it
+    /// (see `CommandOption::named`) comes first, whatever else has the name.
+    pub(super) fn resolve_picked(&self, text: &str, named: &[(char, String, String)], ch: Id) -> String {
+        let mut text = text.to_string();
+        for sigil in ['#', '@'] {
+            let names: Vec<(String, String)> = named.iter().filter(|n| n.0 == sigil).map(|n| (n.1.clone(), n.2.clone())).collect();
+            if !names.is_empty() {
+                text = replace_names(&text, sigil, &names);
+            }
+        }
+        self.resolve_mentions(&text, ch)
     }
 
     /// Where `text`'s "@name" and "#channel" are, as `resolve_mentions`

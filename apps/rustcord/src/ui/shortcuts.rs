@@ -583,7 +583,7 @@ impl RustCord {
             !category.is_some_and(|p| self.collapsed.contains(&p)) || open(id) || self.store.is_unread(id) || self.store.mentions(id) > 0
         };
         match place {
-            None => self.store.dm_list(),
+            None => self.dms_shown(),
             Some(FAVORITES) => self.store.favorite_channels().into_iter().filter(|f| !f.category && text(f.id)).map(|f| f.id).collect(),
             Some(g) => self
                 .store
@@ -852,8 +852,15 @@ impl RustCord {
         let chat_key = ctx.input(|i| {
             i.events.iter().any(|e| matches!(e, egui::Event::Key { key, modifiers, pressed: true, .. } if action_with(*key, *modifiers, MAC, keybinds).is_some_and(|a| a.chat_only())))
         });
-        // Ctrl + Enter is left alone unless a call is ringing.
+        // Ctrl + Enter is left alone unless a call is ringing, and then too
+        // while it's what sends the message being written.
         let ringing = self.incoming_call().is_some();
+        let writing = ringing
+            && self.prefs.ctrl_enter_send
+            && ctx.memory(|m| m.focused()).is_some_and(|f| {
+                let on = |ch: &Id| f == super::translate_send::composer_id(*ch);
+                self.drafts.iter().any(|(ch, d)| !d.trim().is_empty() && on(ch)) || self.uploads.iter().any(|(ch, u)| !u.is_empty() && on(ch))
+            });
         let chat_free = chat_key
             && signed_in
             && !combos
@@ -884,7 +891,7 @@ impl RustCord {
                 }
                 let Some(act) = action_with(*key, *modifiers, MAC, keybinds)
                     .filter(|_| !global(*key, *modifiers))
-                    .filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only()) && (ringing || *a != Action::AnswerCall))
+                    .filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only()) && (*a != Action::AnswerCall || (ringing && !(writing && *key == Key::Enter))))
                 else {
                     return true;
                 };

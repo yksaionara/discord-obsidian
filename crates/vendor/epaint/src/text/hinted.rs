@@ -93,12 +93,14 @@ impl OutlinePen for Collect {
 impl Hinted {
     /// `None` for fonts without TrueType instructions (they are drawn from
     /// their plain outlines).
-    pub fn new(data: &'static [u8], index: u32, pixels_per_em: f32) -> Option<Self> {
-        Self::with_mode(data, index, pixels_per_em, 0)
+    /// `weight` is the one a variable font is drawn in (see
+    /// [`super::fonts::FontData::weight`]).
+    pub fn new(data: &'static [u8], index: u32, pixels_per_em: f32, weight: Option<u16>) -> Option<Self> {
+        Self::with_mode(data, index, pixels_per_em, weight, 0)
     }
 
     /// (`mode` picks the hinting target; the others are for comparing.)
-    pub fn with_mode(data: &'static [u8], index: u32, pixels_per_em: f32, mode: u8) -> Option<Self> {
+    pub fn with_mode(data: &'static [u8], index: u32, pixels_per_em: f32, weight: Option<u16>, mode: u8) -> Option<Self> {
         let font = FontRef::from_index(data, index).ok()?;
         font.table_data(Tag::new(b"fpgm"))?;
         font.table_data(Tag::new(b"glyf"))?;
@@ -114,7 +116,9 @@ impl Hinted {
             _ => Target::Mono,
         };
         let options = HintingOptions { engine: Engine::Interpreter, target };
-        let instance = HintingInstance::new(&font.outline_glyphs(), Size::new(pixels_per_em), LocationRef::default(), options).ok()?;
+        let location = weight.map(|w| font.axes().location([("wght", f32::from(w))]));
+        let location = location.as_ref().map_or_else(LocationRef::default, LocationRef::from);
+        let instance = HintingInstance::new(&font.outline_glyphs(), Size::new(pixels_per_em), location, options).ok()?;
         Some(Self { data, index, instance })
     }
 

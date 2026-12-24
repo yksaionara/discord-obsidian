@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{WebContext, WebView, WebViewBuilder};
@@ -210,6 +211,12 @@ pub struct LoginView {
     _context: Box<WebContext>,
     /// WebView2's browser or the page's process stopped: the page is gone.
     failed: Receiver<()>,
+    /// A page of Discord's has come (its script ran).
+    loaded: Arc<AtomicBool>,
+    /// Since when the window has shown nothing to use; `None` once it does.
+    empty_since: Arc<Mutex<Option<Instant>>>,
+    /// The page couldn't be fetched: no connection, or discord.com is blocked.
+    unreachable: Arc<AtomicBool>,
     tokens: Receiver<String>,
     /// Problems the page reports that need the person's attention.
     notes: Receiver<String>,
@@ -373,17 +380,19 @@ fn page_windows(parent: &impl HasWindowHandle) -> Vec<isize> {
 
 /// Logs what goes wrong in the page's WebView2, and tells `failed` when the
 /// page is gone for good: its browser process or its page's process stopped
-/// (a GPU process that stops is started again by WebView2 itself).
+/// (a GPU process that stops is started again by WebView2 itself). Sets
+/// `unreachable` when a page couldn't be fetched.
 #[cfg(windows)]
-fn watch_processes(view: &WebView, failed: SyncSender<()>, ctx: egui::Context) {
+fn watch_processes(view: &WebView, failed: SyncSender<()>, unreachable: Arc<AtomicBool>, ctx: egui::Context) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-        COREWEBVIEW2_WEB_ERROR_STATUS,
+        COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
     };
     use webview2_com::{NavigationCompletedEventHandler, ProcessFailedEventHandler};
     use wry::WebViewExtWindows;
     let webview = view.webview();
     let mut token = 0;
+    let load_ctx = ctx.clone();
     let stopped = ProcessFailedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -397,7 +406,7 @@ fn watch_processes(view: &WebView, failed: SyncSender<()>, ctx: egui::Context) {
         }
         Ok(())
     }));
-    let loaded = NavigationCompletedEventHandler::create(Box::new(|_, args| {
+    let loaded = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let mut ok = Default::default();
         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
@@ -408,6 +417,11 @@ fn watch_processes(view: &WebView, failed: SyncSender<()>, ctx: egui::Context) {
         }
         if !ok.as_bool() {
             log::warn!("login page: a page didn't load (WebView2 web error {})", status.0);
+            // (These two are a page given up for another one, or refused by RustCord.)
+            if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED && status != COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
+                unreachable.store(true, Ordering::Relaxed);
+                load_ctx.request_repaint();
+            }
         }
         Ok(())
     }));
@@ -442,7 +456,7 @@ impl LoginView {
         let capability = random_hex(32) + ":";
         let answer_fn = format!("__rustcord_{}", random_hex(12));
         let (diag_prefix, note_prefix, env_prefix, api_prefix) = (format!("diag:{capability}"), format!("note:{capability}"), format!("env:{capability}"), format!("api:{capability}"));
-        let (page_prefix, cancel_prefix) = (format!("page:{capability}"), format!("cancel:{capability}"));
+        let (page_prefix, cancel_prefix, shown_prefix) = (format!("page:{capability}"), format!("cancel:{capability}"), format!("shown:{capability}"));
         let script = include_str!("login-handoff.js")
             .replace("__RUSTCORD_LOGIN_CAPABILITY__", &capability)
             .replace("__RUSTCORD_ANSWER__", &answer_fn)
@@ -451,6 +465,10 @@ impl LoginView {
         let replies = Answers { send: send_answer, tokens: send.clone(), calls: calls.clone(), in_flight: Default::default(), ctx: ctx.clone() };
         let nav_link = send_link.clone();
         let (nav_ctx, popup_ctx, ipc_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
+        let loaded = Arc::new(AtomicBool::new(false));
+        let page_loaded = loaded.clone();
+        let empty_since = Arc::new(Mutex::new(Some(Instant::now())));
+        let page_empty = empty_since.clone();
         let mut context = page_context();
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_url("https://discord.com/login")
@@ -521,10 +539,20 @@ impl LoginView {
                 }
                 if let Some(tag) = body.strip_prefix(&page_prefix) {
                     if tag.len() == 16 && tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        page_loaded.store(true, Ordering::Relaxed);
+                        if let Ok(mut since) = page_empty.lock() {
+                            since.get_or_insert_with(Instant::now);
+                        }
+                        ipc_ctx.request_repaint();
                         if let Ok(mut calls) = replies.calls.lock() {
                             calls.page_loaded(tag);
                         }
                     }
+                } else if *body == shown_prefix {
+                    if let Ok(mut since) = page_empty.lock() {
+                        *since = None;
+                    }
+                    ipc_ctx.request_repaint();
                 } else if let Some(id) = body.strip_prefix(&cancel_prefix) {
                     if call_id(id) {
                         if let Ok(mut calls) = replies.calls.lock() {
@@ -551,11 +579,12 @@ impl LoginView {
             .with_bounds(bounds(rect, pixels_per_point));
         let view = build_hidden(builder, parent).map_err(|e| format!("Couldn't open Discord's login page: {e}"))?;
         let (send_failed, failed) = sync_channel(1);
+        let unreachable = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
-        watch_processes(&view, send_failed, ctx.clone());
+        watch_processes(&view, send_failed, unreachable.clone(), ctx.clone());
         #[cfg(not(windows))]
         drop(send_failed);
-        Ok(Self { view, _context: context, failed, tokens, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
+        Ok(Self { view, _context: context, failed, loaded, empty_since, unreachable, tokens, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
     }
 
     /// Give the page the answers Discord has sent it since the last frame.
@@ -596,6 +625,16 @@ impl LoginView {
     /// Whether the page has gone for good (see `watch_processes`).
     pub fn failed(&self) -> bool {
         self.failed.try_recv().is_ok()
+    }
+
+    /// How long the window has been empty; `None` while there is something to use on it.
+    pub fn empty_for(&self) -> Option<Duration> {
+        self.empty_since.lock().ok().and_then(|since| *since).map(|since| since.elapsed())
+    }
+
+    /// Whether Discord's page couldn't be fetched at all (known on Windows).
+    pub fn unreachable(&self) -> bool {
+        self.unreachable.load(Ordering::Relaxed) && !self.loaded.load(Ordering::Relaxed)
     }
 
     /// Latest problem the page reported, if any arrived.

@@ -46,7 +46,11 @@ impl RustCord {
             .enabled("PlatformIndicators")
             .filter(|e| e.settings.bool("list"))
             .map(|e| e.settings.bool("colorMobileIndicator"));
-        let crowned = self.store.crowned_owner(gid);
+        let crowned = if self.rencord.enabled(rencord::plugins::force_owner_crown::ID).is_some() {
+            self.store.guilds.get(&gid).and_then(|g| g.guild.owner_id)
+        } else {
+            self.store.crowned_owner(gid)
+        };
         let mut open: Option<(User, egui::Pos2)> = None;
         // Right-click: the member menu (moderation.rs).
         let mut menu: Option<(User, egui::Pos2)> = None;
@@ -140,7 +144,17 @@ impl RustCord {
                         let style_color = super::name_style_colors(user).and_then(|c| c.first().copied()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
                         let color = if has_role_color { name_color(member_roles) } else { style_color.unwrap_or_else(|| name_color(member_roles)) };
                         let y = if sub.is_some() { inner.center().y - 8.0 } else { inner.center().y };
-                        let galley = painter.layout_no_wrap(name, font, color);
+                        // What stands after the name keeps its room: a long
+                        // name ends in "…" before it, as in Discord.
+                        let server_tag = user.server_tag();
+                        let staff = self.staff_tag(Some(gid), self.current_channel, user.id, member_roles);
+                        let after = server_tag.as_ref().map_or(0.0, |(tag, badge)| 8.0 + super::tag_chip_width(&painter, tag, badge.is_some()))
+                            + super::bot_badge_width(&painter, user).map_or(0.0, |w| w + 4.0)
+                            + if staff.is_some() || crowned == Some(user.id) { 18.0 } else { 0.0 }
+                            + if boosting_since.is_some() { 17.0 } else { 0.0 }
+                            + if platform_cfg.is_some() { super::platform_indicators_width(&presence.client_status) } else { 0.0 };
+                        let room = inner.right() - 4.0 - (av.right() + 12.0) - after;
+                        let galley = super::media_viewer::elided(ui, &name, font, color, room.max(24.0));
                         let name_w = galley.size().x;
                         let name_pos = pos2(av.right() + 12.0, y - galley.size().y / 2.0);
                         // A gradient role colour slides and glows while the row is hovered, as in Discord.
@@ -156,13 +170,12 @@ impl RustCord {
                         // After the name, as Discord orders them: the server tag,
                         // then the APP tag, the owner's crown and the boost gem.
                         let mut x = av.right() + 12.0 + name_w;
-                        if let Some((tag, badge)) = user.server_tag() {
+                        if let Some((tag, badge)) = server_tag {
                             x += 4.0 + super::paint_tag_chip(ui, &painter, x + 4.0, y, &tag, badge.as_deref(), &t);
                         }
                         if let Some(right) = super::paint_bot_badge(&painter, x + 4.0, y, user, &t) {
                             x = right;
                         }
-                        let staff = self.staff_tag(Some(gid), self.current_channel, user.id, member_roles);
                         if staff.is_some() || crowned == Some(user.id) {
                             let (label, badge_color) = staff.unwrap_or((crate::i18n::tr("Server Owner"), super::group_dm::CROWN));
                             let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
@@ -223,7 +236,7 @@ impl RustCord {
             }
         }
         if let Some((user, at)) = open {
-            self.open_profile(user, Some(gid), at - vec2(352.0, 0.0));
+            self.open_profile(user, Some(gid), self.beside_member_list(at));
         }
         if let Some((user, at)) = menu {
             self.open_member_menu(gid, user, at);

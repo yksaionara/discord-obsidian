@@ -15,6 +15,7 @@ impl RustCord {
         self.screen == Screen::Main
             && self.store.me.is_some()
             && !self.prefs.share_rustcord
+            && !self.do_not_track()
             && !self.prefs.badge_offered
             && (self.demo || crate::registry::url().is_some())
     }

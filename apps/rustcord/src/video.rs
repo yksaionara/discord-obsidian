@@ -1386,9 +1386,11 @@ impl windows::Win32::System::Com::IStream_Impl for LentStream_Impl {
 /// Windows' video decoder starts a worker thread for every processor, each
 /// with frame buffers of its own: an 80-frame clip took 12.5 MB of Windows'
 /// heap, 6.6 MB with one thread, decoded in about the same time (a GIF
-/// picker decodes several at once, from videos up to 640x640). Videos up to
-/// 720p get one thread; bigger ones keep the decoder's own choice. Called
-/// once the reader has its decoder (after `SetCurrentMediaType`), before the
+/// picker decodes several at once, from videos up to 640x640). Clips up to
+/// 720p get one thread; bigger ones keep the decoder's own choice, and so
+/// does a video you play (one at a time, and it has to keep up with its
+/// sound: 720p at 60 fps can be too much for one thread). Called once the
+/// reader has its decoder (after `SetCurrentMediaType`), before the
 /// first frame.
 #[cfg(windows)]
 unsafe fn limit_decoder_threads(reader: &windows::Win32::Media::MediaFoundation::IMFSourceReader, stream: u32, (w, h): (usize, usize)) {
@@ -1589,7 +1591,9 @@ fn read_frames(
             // all the same: by the standard's numbers.)
             let nv12 = layout.7.is_some();
             let (mut w, mut h, mut stride, mut ax, mut ay, mut aw, mut ah, mut yuv) = layout;
-            limit_decoder_threads(&reader, stream_ix, (w, h));
+            if matches!(src, MediaSrc::Bytes(_)) {
+                limit_decoder_threads(&reader, stream_ix, (w, h));
+            }
             if let Ok(pv) = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) {
                 if let Ok(d) = u64::try_from(&pv) {
                     on_duration(d as i64);
@@ -1640,7 +1644,7 @@ fn read_frames(
                         None => put_row(&line(ay + y, w * 4)[ax * 4..(ax + aw) * 4], out),
                     };
                     // (Locked until `scale` is done.)
-                    let img = scale(&FrameRows { size: [aw, ah], row: &row });
+                    let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row });
                     let _ = b2.Unlock2D();
                     img
                 } else {
@@ -1670,7 +1674,7 @@ fn read_frames(
                             None => put_row(line(if stride < 0 { h - 1 - sy } else { sy }, (ax + aw) * 4).get(ax * 4..).unwrap_or_default(), out),
                         }
                     };
-                    let img = scale(&FrameRows { size: [aw, ah], row: &row });
+                    let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row });
                     let _ = buf.Unlock();
                     img
                 };
@@ -2062,6 +2066,8 @@ pub fn fit_within(frame: &FrameRows, max_w: usize, max_h: usize) -> ColorImage {
 /// `row(y, out)` puts row `y` into `out` as RGBA (`out` comes zeroed).
 pub struct FrameRows<'a> {
     pub size: [usize; 2],
+    /// Its time in the video (100 ns).
+    pub at: i64,
     pub row: &'a dyn Fn(usize, &mut [u8]),
 }
 
@@ -2143,7 +2149,7 @@ fn shrink_rgba(rgba: &[u8], from: [usize; 2], to: [usize; 2]) -> Vec<u8> {
 fn shrink_rows(from: [usize; 2], to: [usize; 2], row: &dyn Fn(usize, &mut [u8])) -> Vec<u8> {
     let ([w, h], [nw, nh]) = (from, to);
     if from == to {
-        return FrameRows { size: from, row }.rgba();
+        return FrameRows { size: from, at: 0, row }.rgba();
     }
     let (columns, rows) = (triangle_taps(w, nw), triangle_taps(h, nh));
     // The input rows read lately, each kept until one `at_once` rows on
@@ -2462,11 +2468,11 @@ mod tests {
             let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(from[0] as u32, from[1] as u32, px.clone()).unwrap());
             let theirs = img.thumbnail(max, max).into_rgba8();
             let row = |y: usize, out: &mut [u8]| out.copy_from_slice(&px[y * from[0] * 4..][..from[0] * 4]);
-            let ours = FrameRows { size: from, row: &row }.thumbnail(max).unwrap();
+            let ours = FrameRows { size: from, at: 0, row: &row }.thumbnail(max).unwrap();
             assert_eq!(ours.size, [theirs.width() as usize, theirs.height() as usize], "{from:?}");
             assert!(ours.pixels == crate::net_images::rgba_into_image(ours.size, theirs.into_raw()).pixels, "{from:?}");
         }
-        assert!(FrameRows { size: [256, 10], row: &|_, _| {} }.thumbnail(256).is_none());
+        assert!(FrameRows { size: [256, 10], at: 0, row: &|_, _| {} }.thumbnail(256).is_none());
     }
 
     #[test]

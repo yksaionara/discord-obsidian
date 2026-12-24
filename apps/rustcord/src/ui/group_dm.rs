@@ -197,7 +197,7 @@ impl RustCord {
             ui.add_space(super::USER_PANEL_SPACE / 2.0);
         });
         if let Some((user, at)) = open {
-            self.open_profile(user, None, at - vec2(352.0, 0.0));
+            self.open_profile(user, None, self.beside_member_list(at));
         }
         if invite {
             self.open_group_invite(ch);

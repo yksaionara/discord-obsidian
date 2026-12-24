@@ -315,7 +315,10 @@ mod linux {
         }
         /// A panel restart takes the watcher away for a moment: keep the
         /// service waiting, and tell the app so a hidden window comes back.
+        /// So is a desktop that shows no such icons (GNOME without its
+        /// AppIndicator extension), or not yet.
         fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+            log::info!("tray: the desktop shows no notification-area icons now");
             self.send(TrayAction::TrayDown);
             true
         }
@@ -436,14 +439,16 @@ mod linux {
         use ksni::blocking::TrayMethods;
         let _ = CTX.set(ctx.clone());
         let (tx, rx) = std::sync::mpsc::channel();
-        match (Tray { tx, ctx, state: TrayState::default() }).spawn() {
+        // Started at login, RustCord can be here before the desktop's panel is:
+        // the icon then waits for it (`watcher_offline`, then
+        // `watcher_online`), as it does when the panel restarts.
+        match (Tray { tx, ctx, state: TrayState::default() }).assume_sni_available(true).spawn() {
             Ok(handle) => {
                 *TRAY.get_or_init(|| Mutex::new(None)).lock().ok()? = Some(handle);
                 log::info!("tray: Linux status notifier started");
                 Some(rx)
             }
             Err(e) => {
-                // GNOME without its AppIndicator extension is the usual case.
                 log::info!("tray: no notification-area icon on this desktop ({e})");
                 None
             }

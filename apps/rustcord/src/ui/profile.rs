@@ -374,7 +374,7 @@ fn badge_tooltip(ui: &mut Ui, t: &crate::style::Theme, b: &discord::model::Profi
 /// 12 px, then the role's icon. Allocated as one measured widget so wrapping
 /// rows break cleanly. A `removable` one ends in a 24 px × button instead of
 /// its 8 px of padding; returns whether that was clicked.
-fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, removable: bool, salt: Id, edge: Color32) -> bool {
+fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, removable: bool, salt: Id, edge: Color32, copy_colour: bool) -> bool {
     let galley = ui.painter().layout_no_wrap(r.name.clone(), FontId::proportional(12.0), t.text_normal);
     let role_icon = r.icon_url().or_else(|| r.unicode_emoji.as_deref().map(crate::emoji::twemoji_url));
     let width = 7.0 + 12.0 + 4.0 + galley.size().x + if role_icon.is_some() { 16.0 } else { 0.0 } + if removable { 24.0 } else { 9.0 };
@@ -385,6 +385,12 @@ fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, rem
     let dot = pos2(rect.left() + 13.0, rect.center().y);
     let color = if r.color == 0 { t.interactive_normal } else { rgb(r.color) };
     p.circle_filled(dot, 6.0, color);
+    if copy_colour && r.color != 0 {
+        let hit = ui.interact(Rect::from_center_size(dot, vec2(12.0, 12.0)), egui::Id::new(("role_colour", salt.0, r.id.0)), Sense::click());
+        if hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Copy role colour")).clicked() {
+            ui.ctx().copy_text(rencord::plugins::better_role_dot::hex_colour(r.color));
+        }
+    }
     let x = rect.left() + 23.0;
     p.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley.clone(), t.text_normal);
     if let Some(u) = role_icon {
@@ -1135,7 +1141,8 @@ impl RustCord {
                     (None, None) => (app_icon(), None),
                 };
                 match large {
-                    Some(u) => egui::Image::new(u).rounding(6.0).paint_at(ui, art),
+                    // (Any shape of picture fills the square, cropped, as in Discord.)
+                    Some(u) => super::paint_cover(ui, art, &u, Rounding::same(6.0)),
                     None => {
                         ui.painter().rect_filled(art, 6.0, overlay(0.16));
                         ui.painter().text(art.center(), Align2::CENTER_CENTER, icon::GAME, icon_font(art_size * 0.4), t.interactive_normal);
@@ -1147,7 +1154,7 @@ impl RustCord {
                 let badge_rect = Rect::from_center_size(art.right_bottom() - vec2(badge * 0.3, badge * 0.3), vec2(badge, badge));
                 if let Some(u) = &small {
                     ui.painter().circle_filled(badge_rect.center(), badge / 2.0 + 2.0, if t.light { t.bg_secondary } else { t.bg_floating });
-                    egui::Image::new(u.as_str()).rounding(badge / 2.0).paint_at(ui, badge_rect);
+                    super::paint_cover(ui, badge_rect, u, Rounding::same(badge / 2.0));
                 }
                 let over_small = small.is_some() && ui.rect_contains_pointer(badge_rect.expand(2.0));
                 let tip = if over_small { assets.and_then(|x| x.small_text.as_deref()) } else { assets.and_then(|x| x.large_text.as_deref()) };
@@ -2259,7 +2266,7 @@ impl RustCord {
                 }
                 let open_id = egui::Id::new(("roles_open", user.id.0, guild.map(|g| g.0)));
                 let adding_id = egui::Id::new(("roles_adding", user.id.0, guild.map(|g| g.0)));
-                let show_all = !expandable || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
+                let show_all = !expandable || self.rencord.enabled(rencord::plugins::always_expand_roles::ID).is_some() || ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
                 let mut adding = ui.data(|d| d.get_temp::<bool>(adding_id).unwrap_or(false));
                 // The pills' 1 px edge: white 8 % on a profile theme.
                 let edge = if self.theme_colors(user.id, guild).is_some() { crate::style::rgba(255, 255, 255, 20) } else { t.border_subtle };
@@ -2267,7 +2274,7 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                     let shown = if show_all { guild_roles.len() } else { 3 };
                     for r in guild_roles.iter().take(shown) {
-                        if role_chip(ui, t, r, can_edit(r), user.id, edge) {
+                        if role_chip(ui, t, r, can_edit(r), user.id, edge, self.rencord.enabled(rencord::plugins::better_role_dot::ID).is_some_and(|p| p.settings.bool("copyRoleColorInProfilePopout"))) {
                             if let Some(g) = guild {
                                 out.role_change = Some((g, r.id, false));
                             }
@@ -2475,6 +2482,7 @@ impl RustCord {
     pub fn dm_profile_panel(&mut self, ui: &mut Ui, user: &User) {
         self.want_profile(user.id, None);
         let effect = self.want_profile_effect(user.id, None);
+        let frame = self.want_profile_frame(user.id, None);
         if Some(user.id) != self.store.me_id() && !user.bot {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
@@ -2483,6 +2491,10 @@ impl RustCord {
         // Discord's redesigned sidebar: a card floating 8 px in from the chat
         // (2 px padding inside), "View Full Profile" pinned at its foot.
         let card = ui.max_rect().shrink(8.0);
+        let frame = self.profile_frame_shapes(ui.ctx(), card, frame, 510.0);
+        // (A frame pokes out over the panel's edges.)
+        let around = ui.painter().with_clip_rect(ui.ctx().screen_rect());
+        around.extend(frame.back);
         ui.painter().add(self.popout_shapes(card, user.id, None));
         let mut actions = Vec::new();
         let mut full_profile = false;
@@ -2517,6 +2529,7 @@ impl RustCord {
             let hovered = ui.rect_contains_pointer(card);
             self.paint_profile_effect(ui, card.shrink(2.0), sku, user.id.0, CardKind::Panel as u8, hovered);
         }
+        around.extend(frame.front);
         // 40 px, 16 px in: --background-mod-subtle with a faint edge.
         let button = Rect::from_min_max(footer.min + vec2(16.0, 16.0), footer.max - vec2(16.0, 16.0));
         let resp = ui.interact(button, egui::Id::new(("dm_view_full_profile", user.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2569,6 +2582,7 @@ impl RustCord {
         let Some(p) = &self.profile else { return };
         let (user, guild, pos, opened) = (p.user.clone(), p.guild, p.pos, p.opened_frame);
         let effect = self.want_profile_effect(user.id, guild);
+        let worn_frame = self.want_profile_frame(user.id, guild);
         if Some(user.id) != self.store.me_id() && !user.bot {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
@@ -2588,6 +2602,7 @@ impl RustCord {
                 // (the click, left or right of it); again for the next person.
                 let leftwards = ctx.input(|i| i.pointer.press_origin()).is_some_and(|click| click.x > pos.x + POPOUT_W / 2.0);
                 motion::tag(ui, Motion::Slide(vec2(if leftwards { -10.0 } else { 10.0 }, 0.0)), user.id.0 ^ guild.map_or(0, |g| g.0.rotate_left(1)));
+                let behind = ui.painter().add(egui::Shape::Noop);
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let inset = self.popout_inset(user.id, guild);
                 let frame = Frame::none().rounding(8.0).show(ui, |ui| {
@@ -2600,6 +2615,9 @@ impl RustCord {
                     let hovered = ui.rect_contains_pointer(rect);
                     self.paint_profile_effect(ui, rect.shrink(inset), sku, opened, CardKind::Popout as u8, hovered);
                 }
+                let around = self.profile_frame_shapes(ctx, rect, worn_frame, 480.0);
+                ui.painter().set(behind, egui::Shape::Vec(around.back));
+                ui.painter().extend(around.front);
             });
         if out.edit_status {
             self.profile = None;
@@ -3563,6 +3581,7 @@ impl RustCord {
         }
         self.api_get_once(&format!("outbox:{}", user.id), format!("/content-inventory/users/{}/outbox", user.id));
         let effect = self.want_profile_effect(user.id, guild);
+        let frame = self.want_profile_frame(user.id, guild);
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -3655,6 +3674,10 @@ impl RustCord {
             // The card: --shadow-medium under it; plain, --background-surface-high
             // with a faint outline.
             let card_top = Rounding { nw: 16.0, ne: 16.0, sw: 0.0, se: 0.0 };
+            // (Only a floating window has room for a frame around the card.)
+            let around = self.profile_frame_shapes(ctx, left, frame, 785.0);
+            let unclipped = ui.painter().with_clip_rect(screen);
+            unclipped.extend(around.back);
             ui.painter().with_clip_rect(modal).add(Shadow { offset: vec2(0.0, 4.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(41) }.as_shape(left, card_top));
             if self.card_theme(user.id, guild).is_none() {
                 ui.painter().rect(left, card_top, t.surface_high, Stroke::new(1.0_f32, overlay(0.04)));
@@ -3697,6 +3720,7 @@ impl RustCord {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
             });
+            unclipped.extend(around.front);
 
             // Right: tabs.
             let right = Rect::from_min_max(pos2(left.right() + 32.0, left.top() + 20.0), pos2(modal.right() - pad - edge, modal.bottom() - 16.0));
@@ -3968,12 +3992,14 @@ impl RustCord {
         let key = (me, guild);
         let saved = self.profiles.insert(key, Ok(std::mem::take(profile)));
         let effect = self.want_profile_effect(me, guild);
+        let frame = self.want_profile_frame(me, guild);
         let ct = self.card_text_theme(me, guild);
         let bg = self.popout_background(me, guild);
         let mut draft = std::mem::take(&mut self.profile_editor.draft);
         let mut actions = Vec::new();
         let mut out = CardOut::default();
         let mut add_connection = false;
+        let behind = ui.painter().add(egui::Shape::Noop);
         let slot = ui.painter().add(egui::Shape::Noop);
         let card = ui.scope(|ui| {
             let Some(Ok(shown)) = self.profiles.get(&key) else { return };
@@ -3998,6 +4024,9 @@ impl RustCord {
             let hovered = ui.rect_contains_pointer(rect);
             self.paint_profile_effect(ui, rect, sku, 0, EDITOR_EFFECT_SLOT, hovered);
         }
+        let around = self.profile_frame_shapes(ui.ctx(), rect, frame, 0.0);
+        ui.painter().set(behind, egui::Shape::Vec(around.back));
+        ui.painter().extend(around.front);
         let shown = match saved {
             Some(saved) => self.profiles.insert(key, saved),
             None => self.profiles.remove(&key),
@@ -4323,7 +4352,7 @@ impl RustCord {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                         for r in &guild_roles {
-                            role_chip(ui, &t, r, false, u.id, t.border_subtle);
+                            role_chip(ui, &t, r, false, u.id, t.border_subtle, self.rencord.enabled(rencord::plugins::better_role_dot::ID).is_some_and(|p| p.settings.bool("copyRoleColorInProfilePopout")));
                         }
                     });
                 }

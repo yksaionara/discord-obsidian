@@ -43,11 +43,12 @@ impl<Op: Clone + 'static> Calls<Op> {
     }
 
     /// Hand the calls Discord has answered to `done` (run after the frame,
-    /// with `&mut RustCord`).
+    /// with `&mut RustCord`). One that's neither answered nor under way was
+    /// lost with its session (Ctrl + R, another account).
     pub(super) fn poll(&mut self, app: &RustCord, acts: &mut Vec<Act>, done: fn(&mut RustCord, Op, Result<Value, String>)) {
         self.0.retain(|(tag, op)| {
             if app.api_result(tag).is_none() {
-                return true;
+                return app.api_busy(tag);
             }
             let (tag, op) = (tag.clone(), op.clone());
             acts.push(Act::Run(Box::new(move |app: &mut RustCord| {

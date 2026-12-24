@@ -145,7 +145,7 @@ impl RustCord {
 
         // (channel id, label, sublabel, avatar url, is_dm)
         let mut dests: Vec<(Id, String, String, Option<String>, bool)> = Vec::new();
-        for id in self.store.dm_list() {
+        for id in self.store.dm_list().iter().copied() {
             let Some(c) = self.store.channels.get(&id) else { continue };
             let avatar = (c.kind == channel_kind::DM)
                 .then(|| c.recipients.first().map(|u| u.avatar_or_default(64)))

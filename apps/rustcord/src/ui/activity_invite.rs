@@ -433,7 +433,7 @@ impl RustCord {
         let pic = Rect::from_min_size(pos2(x, row_top + 1.0), vec2(32.0, 32.0));
         ui.painter().rect_filled(pic, 8.0, Color32::from_black_alpha(163));
         if let Some(u) = &icon {
-            egui::Image::new(u.clone()).rounding(8.0).paint_at(ui, pic);
+            super::paint_cover(ui, pic, u, Rounding::same(8.0));
         }
         ui.painter().rect_stroke(pic.shrink(0.5), 8.0, Stroke::new(1.0_f32, Color32::from_black_alpha(51)));
         let tx = pic.right() + 8.0;

@@ -407,7 +407,7 @@ impl RustCord {
                 _ => Some(crate::store::Store::channel_label(c)),
             }
         };
-        self.store.dm_list().into_iter().filter_map(|id| Some((id, name(id)?))).collect()
+        self.store.dm_list().iter().copied().filter_map(|id| Some((id, name(id)?))).collect()
     }
 
     /// Where searches from `ch` are remembered: its server, the DM, or (a
