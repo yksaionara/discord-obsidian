@@ -1253,7 +1253,7 @@
   "Customize Your Server": "ปรับแต่งเซิร์ฟเวอร์ของคุณ",
   "Customize your profile": "ปรับแต่งโปรไฟล์ของคุณ",
   "Cut": "ตัด",
-  "Cuts background noise (RNNoise).": "ตัดเสียงรบกวนรอบข้าง (RNNoise)",
+  "Cuts background noise (DeepFilterNet).": "ตัดเสียงรบกวนรอบข้าง (DeepFilterNet)",
   "Czech": "เชก",
   "DEFAULT LAYOUT": "เลย์เอาต์เริ่มต้น",
   "DEFAULT NOTIFICATION SETTINGS": "ตั้งค่าการแจ้งเตือนเดิม",

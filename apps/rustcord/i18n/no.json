@@ -1245,7 +1245,7 @@
   "Customize Your Server": "Tilpass serveren din",
   "Customize your profile": "Tilpass profilen din",
   "Cut": "Klipp ut",
-  "Cuts background noise (RNNoise).": "Fjerner bakgrunnsstøy (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Fjerner bakgrunnsstøy (DeepFilterNet).",
   "Czech": "Tsjekkisk",
   "DEFAULT LAYOUT": "Standardoppsett",
   "DEFAULT NOTIFICATION SETTINGS": "Standard varslingsinnstillinger",

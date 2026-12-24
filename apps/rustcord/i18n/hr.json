@@ -1244,7 +1244,7 @@
   "Customize Your Server": "Prilagodi svoj server",
   "Customize your profile": "Uredi svoj profil",
   "Cut": "Izreži",
-  "Cuts background noise (RNNoise).": "Uklanja šum u pozadini (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Uklanja šum u pozadini (DeepFilterNet).",
   "Czech": "Češki",
   "DEFAULT LAYOUT": "Zadani raspored",
   "DEFAULT NOTIFICATION SETTINGS": "Zadane postavke obavijesti",

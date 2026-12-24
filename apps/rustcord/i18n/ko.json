@@ -1253,7 +1253,7 @@
   "Customize Your Server": "서버 커스터마이즈하기",
   "Customize your profile": "프로필 커스터마이즈",
   "Cut": "잘라내기",
-  "Cuts background noise (RNNoise).": "배경 소음을 줄여요(RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "배경 소음을 줄여요(DeepFilterNet).",
   "Czech": "체코어",
   "DEFAULT LAYOUT": "기본 레이아웃",
   "DEFAULT NOTIFICATION SETTINGS": "알림 설정 초기화",

@@ -1487,8 +1487,10 @@ impl RustCord {
     /// Discord's Noise Suppression popout over Voice Connected's waveform
     /// button (web's NOISE_CANCELLATION_POPOUT): 244 px wide, 16 px in, 8 px
     /// apart: the switch (RustCord's Voice Isolation), what it does, the mic
-    /// test, and what powers it. Discord's text, without its Krisp: RustCord
-    /// suppresses noise with RNNoise. Closes on a click outside or Esc.
+    /// test, and what powers it. Discord's text, without its Krisp: Discord
+    /// Obsidian suppresses noise with DeepFilterNet. The mic test plays back
+    /// what the call would send, noise suppression included, and the switch
+    /// changes it as you listen. Closes on a click outside or Esc.
     fn noise_suppression_popout(&mut self, ctx: &egui::Context, button: Rect) {
         let t = self.theme.clone();
         let strong = bold_font(14.0);
@@ -1533,7 +1535,7 @@ impl RustCord {
                         ui.label(RichText::new(crate::i18n::tr(e)).size(12.0).color(t.danger));
                     }
                     ui.label(RichText::new(crate::i18n::tr("Powered by")).font(strong.clone()).color(t.header_primary));
-                    ui.label(RichText::new("RNNoise").size(14.0).color(t.text_normal));
+                    ui.label(RichText::new("DeepFilterNet").size(14.0).color(t.text_normal));
                 });
             });
         if testing {

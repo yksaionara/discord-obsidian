@@ -1251,7 +1251,7 @@
   "Customize Your Server": "Προσάρμοσε τον διακομιστή σου",
   "Customize your profile": "Προσάρμοσε το προφίλ σου",
   "Cut": "Αποκοπή",
-  "Cuts background noise (RNNoise).": "Κόβει τον θόρυβο παρασκηνίου (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Κόβει τον θόρυβο παρασκηνίου (DeepFilterNet).",
   "Czech": "Τσέχικα",
   "DEFAULT LAYOUT": "Προεπιλεγμένη διάταξη",
   "DEFAULT NOTIFICATION SETTINGS": "Προκαθορισμένες ρυθμίσεις ειδοποιήσεων",

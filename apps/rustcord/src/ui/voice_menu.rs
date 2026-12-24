@@ -948,7 +948,7 @@ impl RustCord {
                         None => {
                             for (on, title) in [(true, "Voice Isolation"), (false, "Studio")] {
                                 let r = radio_row(ui, &t, title, !custom && iso == on);
-                                let r = r.on_hover_text(crate::i18n::tr(if on { "Cuts background noise (RNNoise)." } else { "No processing: your microphone as it is." }));
+                                let r = r.on_hover_text(crate::i18n::tr(if on { "Cuts background noise (DeepFilterNet)." } else { "No processing: your microphone as it is." }));
                                 if r.clicked() {
                                     acts.push(Act::Isolation(on));
                                 }

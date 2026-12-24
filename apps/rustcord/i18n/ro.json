@@ -1245,7 +1245,7 @@
   "Customize Your Server": "Personalizează-ți serverul",
   "Customize your profile": "Personalizează-ți profilul",
   "Cut": "Taie",
-  "Cuts background noise (RNNoise).": "Reduce zgomotul de fundal (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Reduce zgomotul de fundal (DeepFilterNet).",
   "Czech": "Cehă",
   "DEFAULT LAYOUT": "Aspect implicit",
   "DEFAULT NOTIFICATION SETTINGS": "Setări de notificare implicite",

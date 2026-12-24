@@ -1221,7 +1221,7 @@
   "Customize Your Server": "Sesuaikan Servermu",
   "Customize your profile": "Sesuaikan profilmu",
   "Cut": "Potong",
-  "Cuts background noise (RNNoise).": "Meredam kebisingan latar belakang (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Meredam kebisingan latar belakang (DeepFilterNet).",
   "Czech": "Ceko",
   "DEFAULT LAYOUT": "TATA LETAK DEFAULT",
   "DEFAULT NOTIFICATION SETTINGS": "PENGATURAN NOTIFIKASI DEFAULT",

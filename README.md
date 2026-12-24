@@ -359,9 +359,10 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 
 - Voice channels and calls: mute, deafen, devices, volumes, ping stats and automatic rejoin. The
   microphone goes out as Discord's own client sends it: WebRTC's echo cancellation (AEC3) and
-  automatic gain control (AGC2) around Voice Isolation's noise suppression (RNNoise, where
-  Discord uses Krisp), which also keeps typing and breathing out, a speech detector for "Automatically determine input sensitivity" (on, as
-  in Discord), and mono Opus with forward error correction
+  automatic gain control (AGC2) around Voice Isolation's noise suppression (DeepFilterNet 3,
+  where Discord uses Krisp), which also keeps typing and breathing out, a speech detector
+  (RNNoise's) for "Automatically determine input sensitivity" (on, as in Discord), and mono
+  Opus with forward error correction
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
 - Drag someone in voice onto another voice channel to move them there (Move Members), or yourself to switch
 - Camera video in calls

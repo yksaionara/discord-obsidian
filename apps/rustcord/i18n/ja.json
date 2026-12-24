@@ -1253,7 +1253,7 @@
   "Customize Your Server": "サーバーをカスタマイズ",
   "Customize your profile": "プロフィールをカスタマイズ",
   "Cut": "切り取り",
-  "Cuts background noise (RNNoise).": "背景ノイズをカットします（RNNoise）。",
+  "Cuts background noise (DeepFilterNet).": "背景ノイズをカットします（DeepFilterNet）。",
   "Czech": "チェコ語",
   "DEFAULT LAYOUT": "デフォルトのレイアウト",
   "DEFAULT NOTIFICATION SETTINGS": "標準の通知設定",

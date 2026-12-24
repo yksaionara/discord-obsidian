@@ -1253,7 +1253,7 @@
   "Customize Your Server": "Персонализируйте свой сервер",
   "Customize your profile": "Настраивайте свой профиль",
   "Cut": "Вырезать",
-  "Cuts background noise (RNNoise).": "Убирает фоновый шум (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Убирает фоновый шум (DeepFilterNet).",
   "Czech": "Чешский",
   "DEFAULT LAYOUT": "Стандартное расположение",
   "DEFAULT NOTIFICATION SETTINGS": "Стандартные настройки уведомлений",

@@ -1414,7 +1414,7 @@ pub(crate) async fn run(
                     if let Some(socket) = &udp
                         && udp_failures.send(socket, &wire, "Voice UDP send failed")?
                     {
-                        sent_audio.captured((now - crate::capture::AGE).into_std(), timestamp);
+                        sent_audio.captured((now - crate::capture::AGE - crate::settings::isolation_delay()).into_std(), timestamp);
                         sent_audio.sent(data.len());
                     }
                     sequence = sequence.wrapping_add(1);

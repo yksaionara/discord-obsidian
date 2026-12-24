@@ -1245,7 +1245,7 @@
   "Customize Your Server": "Tilpas din server",
   "Customize your profile": "Tilpas din profil",
   "Cut": "Klip",
-  "Cuts background noise (RNNoise).": "Skærer baggrundsstøj væk (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Skærer baggrundsstøj væk (DeepFilterNet).",
   "Czech": "Tjekkisk",
   "DEFAULT LAYOUT": "Standard layout",
   "DEFAULT NOTIFICATION SETTINGS": "Standardmeddelsesindstillinger",

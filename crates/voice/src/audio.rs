@@ -4,8 +4,8 @@
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
 // RustCord changes: the system default devices (followed when they change) or the devices
-// chosen in settings (`settings.rs`), microphone/speaker volume and RNNoise "Voice
-// Isolation" from those settings, echo cancellation fed with what the speakers played
+// chosen in settings (`settings.rs`), microphone/speaker volume and DeepFilterNet
+// "Voice Isolation" from those settings, echo cancellation fed with what the speakers played
 // (`echo.rs`), a loopback mic test, no preview, a fixed energy gate for sending, and
 // automatic gain control (`agc.rs`).
 //! Microphone capture and speaker playback on the chosen or system default devices.

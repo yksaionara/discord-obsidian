@@ -1250,7 +1250,7 @@
   "Customize Your Server": "Sunucunu Özelleştir",
   "Customize your profile": "Profilini özelleştir",
   "Cut": "Kes",
-  "Cuts background noise (RNNoise).": "Arka plan gürültüsünü keser (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Arka plan gürültüsünü keser (DeepFilterNet).",
   "Czech": "Çekçe",
   "DEFAULT LAYOUT": "Varsayılan Düzen",
   "DEFAULT NOTIFICATION SETTINGS": "Varsayılan Bildirim Ayarları",

@@ -1237,7 +1237,7 @@
   "Customize Your Server": "Pas je server aan",
   "Customize your profile": "Pas je profiel aan",
   "Cut": "Knippen",
-  "Cuts background noise (RNNoise).": "Onderdrukt achtergrondgeluid (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Onderdrukt achtergrondgeluid (DeepFilterNet).",
   "Czech": "Tjechisch",
   "DEFAULT LAYOUT": "Standaardlay-out",
   "DEFAULT NOTIFICATION SETTINGS": "Standaard meldinginstellingen",

@@ -1249,7 +1249,7 @@
   "Customize Your Server": "Personnalise ton serveur",
   "Customize your profile": "Personnalise ton profil",
   "Cut": "Couper",
-  "Cuts background noise (RNNoise).": "Supprime les bruits de fond (RNNoise).",
+  "Cuts background noise (DeepFilterNet).": "Supprime les bruits de fond (DeepFilterNet).",
   "Czech": "Tchèque",
   "DEFAULT LAYOUT": "Disposition par défaut",
   "DEFAULT NOTIFICATION SETTINGS": "Paramètres de notification par défaut",

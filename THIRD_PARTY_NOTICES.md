@@ -83,11 +83,42 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## nnnoiseless (RNNoise)
+## DeepFilterNet 3 (dfn3_rs)
 
 Voice & Video's "Voice Isolation" (noise suppression in `crates/voice/src/settings.rs`)
-uses [nnnoiseless](https://github.com/jneem/nnnoiseless) 0.5.2, a Rust port of Xiph's
-[RNNoise](https://gitlab.xiph.org/xiph/rnnoise), including its trained model:
+uses [dfn3_rs](https://github.com/TanixLu/dfn3_rs) 0.1.2, an independent Rust
+implementation of [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) 3 by Hendrik
+Schröter and contributors, including its trained model (repacked from DeepFilterNet's
+`DeepFilterNet3_onnx.tar.gz`). Code and model are MIT OR Apache-2.0, used under MIT:
+
+```
+The MIT License (MIT)
+Copyright (c) 2021 Hendrik Schröter
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## nnnoiseless (RNNoise)
+
+Voice & Video's "Automatically determine input sensitivity" (the speech detector in
+`crates/voice/src/settings.rs`) uses [nnnoiseless](https://github.com/jneem/nnnoiseless)
+0.5.2, a Rust port of Xiph's [RNNoise](https://gitlab.xiph.org/xiph/rnnoise), including
+its trained model:
 
 ```
 Copyright (c) 2020, Joe Neeman
