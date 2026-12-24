@@ -6,11 +6,17 @@
 # (apps/rustcord/src/updater.rs): run this by hand with "draft release" ticked
 # and the installer goes on a new draft release of Cargo.toml's version, which
 # no copy sees until someone publishes it.
+#
+# The installer and the tests are made at the same time, on a machine each, and
+# a draft release waits for both. Release branches (claude/obsidian-*) build
+# only when run by hand, so that a release isn't built twice. Compiled
+# dependencies are kept from main's builds alone: GitHub lets every branch use
+# main's, and no branch another's.
 name: Windows build
 
 on:
   push:
-    branches: [main, 'claude/**']
+    branches: [main, 'claude/**', '!claude/obsidian-*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -42,6 +48,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check Cargo.lock is up to date
         run: cargo fetch --locked
@@ -51,12 +59,6 @@ jobs:
         env:
           # The registry behind the Discord Obsidian badge (server/README.md).
           RUSTCORD_REGISTRY_URL: ${{ secrets.RUSTCORD_REGISTRY_URL }}
-
-      - name: Test
-        run: |
-          cargo test --locked --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p egui-winit
 
       - name: Make Discord-Setup.exe
         id: setup
@@ -81,10 +83,40 @@ jobs:
           path: dist/Discord-Setup.exe
           if-no-files-found: error
 
+  test:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install NASM
+        # BoringSSL (crates/discord's connection to Discord) builds its assembly
+        # with it. (LLVM, for its bindings, is already on GitHub's image.)
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check Cargo.lock is up to date
+        run: cargo fetch --locked
+
+      - name: Test
+        run: |
+          cargo test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p egui-winit
+
   draft-release:
     # The only job that may write to the repository: it puts what `build` made
-    # on a draft release, and runs nothing from the repository itself.
-    needs: build
+    # on a draft release once the tests pass too, and runs nothing from the
+    # repository itself.
+    needs: [build, test]
     if: github.event_name == 'workflow_dispatch' && inputs.draft_release
     runs-on: ubuntu-latest
     permissions:

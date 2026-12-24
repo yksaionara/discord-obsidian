@@ -11,7 +11,9 @@ Discord's API and gateway, `crates/voice` calls, Go Live and the camera,
 - Windows-only code (`*_windows.rs`, Go Live capture, the updater) doesn't
   build on Linux. `.github/workflows/windows.yml` builds and tests it on
   every push to `main` and `claude/**`, and makes `Discord-Setup.exe` as the
-  run's artifact.
+  run's artifact. Release branches, `claude/obsidian-<version>`, build only
+  when it is run by hand. After a release `main` is moved up to it: other
+  branches' builds reuse the dependencies compiled there.
 - The app is named Discord Obsidian wherever it shows a name (`APP_NAME`,
   sentences, all 32 `apps/rustcord/i18n/*.json`, whose keys are the English
   text: change a key there with the code). Folder, credential, registry and
