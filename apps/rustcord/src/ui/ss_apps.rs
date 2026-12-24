@@ -467,8 +467,8 @@ impl RustCord {
 
             let button = Rect::from_min_max(pos2(r.right() - 100.0, r.center().y - 18.0), pos2(r.right(), r.center().y + 18.0));
             if s.calls.busy(|c| matches!(c, Call::RemoveApp(_, a) if *a == id)) {
-                ui.put(button, egui::Spinner::new().size(16.0));
-            } else if ui.put(button, |ui: &mut Ui| super::btn(ui, t, Btn::Critical, "Remove", true)).clicked() {
+                super::super::put_over(ui, button, egui::Spinner::new().size(16.0));
+            } else if super::super::put_over(ui, button, |ui: &mut Ui| super::btn(ui, t, Btn::Critical, "Remove", true)).clicked() {
                 s.confirm = Some(Confirm::RemoveApp { id, name: name.to_string() });
             }
             ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0_f32, t.border_subtle));

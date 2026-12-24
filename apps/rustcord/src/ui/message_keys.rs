@@ -204,7 +204,7 @@ impl RustCord {
                     }
                 }
                 Act::Reply => {
-                    if live {
+                    if live && self.can_reply(ch) {
                         self.start_reply(ch, id);
                     }
                 }

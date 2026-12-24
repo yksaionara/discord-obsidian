@@ -49,7 +49,7 @@ impl ApiError {
 #[derive(Clone)]
 pub struct Http {
     /// Talks to discord.com with the web client's headers, over the
-    /// browser's TLS handshake and HTTP/2 settings.
+    /// browser's TLS handshake (see [`discord_client`]).
     client: wreq::Client,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
     plain: reqwest::Client,
@@ -658,8 +658,8 @@ fn discord_headers() -> reqwest::header::HeaderMap {
     h
 }
 
-/// Log, once per run, which HTTP version Discord's API answers over (HTTP/2
-/// when the connection offered it, as a browser's does).
+/// Log, once per run, which HTTP version Discord's API answers over (HTTP/1.1
+/// on Windows and Linux, see [`discord_client`]; HTTP/2 on macOS).
 fn note_http_version(version: reqwest::Version) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -696,8 +696,13 @@ pub(crate) fn discord_client() -> wreq::Client {
     static CLIENT: std::sync::OnceLock<wreq::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            wreq::Client::builder()
-                .emulation(crate::fingerprint::browser_emulation())
+            let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
+            // Since 2026-12-23 Cloudflare in front of Discord answers 403
+            // "internal network error" (code 40333) to every request over
+            // HTTP/2 from the Chrome profile, whatever its headers. The same
+            // handshake over HTTP/1.1 is served, as is Safari's over HTTP/2.
+            let builder = if cfg!(target_os = "macos") { builder } else { builder.http1_only() };
+            builder
                 .cookie_store(true)
                 // (As before: a request that is redirected isn't followed.)
                 .redirect(wreq::redirect::Policy::none())
@@ -2013,7 +2018,7 @@ mod tests {
     fn stored_attachments_include_only_supplied_metadata() {
         let mut file = Upload {
             filename: "cat.png".into(), description: None,
-            data: UploadData::Disk("original.png".into()),
+            data: UploadData::Disk("original.png".into()), anonymise: None,
         };
         assert_eq!(stored_attachment(0, &file, "cloud/key"), json!({
             "id": "0", "filename": "cat.png", "uploaded_filename": "cloud/key"
@@ -2037,7 +2042,7 @@ mod tests {
             voice: Some(VoiceMessageMeta { duration_secs: 3.48, waveform: "AAB/".into() }),
             ..Default::default()
         };
-        let file = Upload { filename: "voice-message.ogg".into(), description: None, data: UploadData::Memory(vec![1u8, 2].into()) };
+        let file = Upload { filename: "voice-message.ogg".into(), description: None, data: UploadData::Memory(vec![1u8, 2].into()), anonymise: None };
         let mut attachments = vec![stored_attachment(0, &file, "cloud/voice-message.ogg")];
         describe_voice_message(&mut attachments, msg.voice.as_ref().unwrap());
         let mut body = serde_json::to_value(&msg).unwrap();

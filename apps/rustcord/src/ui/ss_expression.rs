@@ -291,7 +291,7 @@ fn emoji_field(ui: &mut Ui, t: &Theme, label: &str, id: egui::Id, text: &mut Str
         let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
         ui.painter().rect_filled(r, 8.0, overlay(0.06));
         match EmojiPick::resolve(text, server) {
-            Some(p) => egui::Image::new(p.image()).paint_at(ui, r.shrink(6.0)),
+            Some(p) => super::super::paint_contained(ui, r.shrink(6.0), egui::Image::new(p.image())),
             None => {
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), t.interactive_muted);
             }
@@ -332,7 +332,7 @@ fn round_button(ui: &Ui, t: &Theme, center: egui::Pos2, id: egui::Id, glyph: &st
 /// The red "×" on a hovered row or tile; a spinner while it's deleting.
 fn delete_button(ui: &mut Ui, t: &Theme, r: Rect, id: egui::Id, show: bool, deleting: bool) -> bool {
     if deleting {
-        ui.put(r, egui::Spinner::new().size(14.0));
+        super::super::put_over(ui, r, egui::Spinner::new().size(14.0));
         return false;
     }
     let xr = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -549,7 +549,7 @@ impl RustCord {
         let y = r.bottom() - 22.0;
         let mut x = r.left() + 10.0;
         if let Some(url) = super::super::emoji_image(None, tags.split(',').next(), false) {
-            egui::Image::new(url).paint_at(ui, Rect::from_min_size(pos2(x, y - 8.0), vec2(16.0, 16.0)));
+            super::super::paint_contained(ui, Rect::from_min_size(pos2(x, y - 8.0), vec2(16.0, 16.0)), egui::Image::new(url));
             x += 20.0;
         }
         ui.painter_at(r.shrink2(vec2(8.0, 0.0))).text(pos2(x, y), Align2::LEFT_CENTER, name, super::bold_font(14.0), t.header_primary);
@@ -922,7 +922,7 @@ impl RustCord {
                 None => v.get("emoji_name").and_then(Value::as_str).filter(|e| !e.is_empty()).map(crate::emoji::twemoji_url),
             };
             if let Some(url) = emoji {
-                egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, row.center().y), vec2(22.0, 22.0)));
+                super::super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, row.center().y), vec2(22.0, 22.0)), egui::Image::new(url));
                 x += 30.0;
             }
             let name_clip = ui.painter_at(Rect::from_min_max(row.min, pos2(user_x - 16.0, row.bottom())));

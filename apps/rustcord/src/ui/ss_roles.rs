@@ -120,7 +120,7 @@ impl RustCord {
         let manage = self.store.guild_perms(g) & MANAGE_ROLES != 0;
         let top = self.store.my_top_role(g);
         // The highest place a role you manage can take: under your own.
-        let first = order.iter().position(|&(_, p)| p < top).unwrap_or(order.len());
+        let first = order.iter().position(|&(id, p)| crate::store::RoleRank::new(p, id) < top).unwrap_or(order.len());
         let movable = |i: usize| manage && i >= first && i < order.len();
         let ctx = ui.ctx().clone();
 
@@ -156,7 +156,7 @@ impl RustCord {
             let (Some(p), Some(start)) = (ctx.pointer_latest_pos(), rows.first().map(|r| r.1.top())) else { continue };
             let to = (((p.y - start) / ROLE_ROW).floor().max(0.0) as usize).clamp(first, order.len() - 1);
             if resp.drag_stopped() {
-                acts.push(Act::MoveRoles(moved_below(&order, first, from, to, top)));
+                acts.push(Act::MoveRoles(moved_below(&order, first, from, to, top.0)));
             } else {
                 let y = start + ROLE_ROW * (to + usize::from(to > from)) as f32;
                 ui.painter().hline(row.x_range(), y, Stroke::new(3.0_f32, t.text_link));
@@ -180,14 +180,19 @@ impl RustCord {
                 act: RoleAct::Duplicate, danger: false, enabled: !st.busy(|p| matches!(p, super::Pending::CreateRole)),
             });
         }
-        if movable(from) {
+        // (Not offered where the roles would keep their positions: under a
+        // role in the lowest places, several share position 1.)
+        let moves = |ok: bool, to: usize| if ok { moved_below(&order, first, from, to, top.0) } else { Vec::new() };
+        let up = moves(movable(from) && from > first, from.saturating_sub(1));
+        let down = moves(movable(from) && from + 1 < order.len(), from + 1);
+        if !up.is_empty() || !down.is_empty() {
             menu.push(Row::Sep);
-            if from > first {
-                menu.push(item(None, tr("Move Up"), RoleAct::Up));
-            }
-            if from + 1 < order.len() {
-                menu.push(item(None, tr("Move Down"), RoleAct::Down));
-            }
+        }
+        if !up.is_empty() {
+            menu.push(item(None, tr("Move Up"), RoleAct::Up));
+        }
+        if !down.is_empty() {
+            menu.push(item(None, tr("Move Down"), RoleAct::Down));
         }
         menu.push(Row::Sep);
         menu.push(item(None, tr("Copy Role ID"), RoleAct::CopyId));
@@ -209,8 +214,8 @@ impl RustCord {
             }
             Some(RoleAct::ViewAs) => acts.push(Act::ViewAs(id)),
             Some(RoleAct::Duplicate) => acts.push(Act::DuplicateRole(id)),
-            Some(RoleAct::Up) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from - 1, top))),
-            Some(RoleAct::Down) => acts.push(Act::MoveRoles(moved_below(&order, first, from, from + 1, top))),
+            Some(RoleAct::Up) => acts.push(Act::MoveRoles(up)),
+            Some(RoleAct::Down) => acts.push(Act::MoveRoles(down)),
             Some(RoleAct::CopyId) => ctx.copy_text(id.to_string()),
             Some(RoleAct::Delete) => st.modal = Some(Modal::DeleteRole { id, name: role.name.clone() }),
             None => {}

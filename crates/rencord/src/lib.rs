@@ -125,6 +125,10 @@ pub trait Plugin: Send {
         true
     }
 
+    /// Files are about to be uploaded: choose the names they get. (A
+    /// message's own files come with [`Plugin::before_send`].)
+    fn name_uploads(&mut self, _cx: &Cx, _uploads: &mut [discord::model::Upload]) {}
+
     /// Called before an edit is submitted. Return `false` to cancel.
     fn before_edit(&mut self, _cx: &Cx, _channel: Id, _content: &mut String) -> bool {
         true
@@ -349,6 +353,15 @@ impl Rencord {
             self.external.filter(false, &mut msg.content);
         }
         allowed
+    }
+
+    /// Files uploaded without a message of their own (a forum post's, a
+    /// command's or a bot form's) get their names.
+    pub fn name_uploads(&mut self, uploads: &mut [discord::model::Upload]) {
+        self.each(|p, cx| {
+            p.name_uploads(cx, uploads);
+            true
+        });
     }
 
     pub fn before_edit(&mut self, channel: Id, content: &mut String) -> bool {

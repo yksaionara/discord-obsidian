@@ -4865,7 +4865,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Un plugin este un folder cu două fișiere: manifest.json și plugin.wasm (un modul WebAssembly).",
   "Add Media": "Adaugă media",
   "Blur what is behind": "Estompează ce e în spate",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Ține apăsat Shift, Ctrl sau Alt și apasă o tastă, sau apasă o tastă F, un buton lateral al mouse-ului ori doar Shift, Ctrl sau Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Lasă ce se află în spatele Discord Obsidian, cum ar fi imaginea de fundal, să se vadă prin tema ta de culoare. 0% o dezactivează.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica arată imaginea de fundal din Setările Windows, nu una animată dintr-o aplicație precum Wallpaper Engine. Acrylic o arată și pe aceea.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica cu mai mult din culoarea imaginii de fundal, ca la ferestrele cu file din Windows. Windows o face uniformă cât timp folosești altă fereastră.",
@@ -4900,5 +4899,15 @@
   "Screen {n}": "Ecran {n}",
   "Audio Device": "Dispozitiv audio",
   "Hide stream preview": "Ascunde previzualizarea transmisiunii",
-  "Notify my friends in the server": "Anunță-mi prietenii de pe server"
+  "Notify my friends in the server": "Anunță-mi prietenii de pe server",
+  "Anonymise file name: off": "Nume de fișier anonim: oprit",
+  "Anonymise file name: on": "Nume de fișier anonim: pornit",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Dă clic pe tastele unei scurtături ca să le schimbi sau pe × ca să le elimini; Resetează le aduce înapoi pe cele inițiale.",
+  "Click to change this keybind": "Dă clic pentru a schimba această scurtătură",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord a pornit criptarea de la un capăt la altul pentru acest podium; intră din nou în apel",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Apasă o combinație de taste (Ctrl sau Alt cu o tastă, ori o tastă F) sau Esc pentru a anula. Combinațiile deja folosite sunt ignorate.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Apasă o tastă, cu sau fără Shift, Ctrl sau Alt, ori un buton lateral al mouse-ului.",
+  "Soundboard Muted": "Panoul de sunete este dezactivat",
+  "Stage channels aren't end-to-end encrypted.": "Canalele podium nu sunt criptate de la un capăt la altul.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Cu această tastă se și scrie: scurtătura răspunde de fiecare dată când o apeși în altă aplicație."
 }

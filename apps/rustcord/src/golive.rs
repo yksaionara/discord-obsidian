@@ -89,6 +89,58 @@ struct Setup {
     /// (token, endpoint) from STREAM_SERVER_UPDATE.
     server: Option<(String, String)>,
     started: bool,
+    /// Yours: connections lost since one last stayed up for [`STREAM_STABLE`].
+    lost: usize,
+    /// When to connect again after one was lost.
+    again_at: Option<Instant>,
+    up_since: Option<Instant>,
+}
+
+impl Setup {
+    /// The connection ended for `reason`: whether to open it again, as Discord's own app
+    /// does, instead of ending the stream. (A stream Discord has ended says so meanwhile:
+    /// STREAM_DELETE.)
+    fn reconnects(&mut self, reason: &str, now: Instant) -> bool {
+        if self.up_since.take().is_some_and(|at| now.duration_since(at) >= STREAM_STABLE) {
+            self.lost = 0;
+        }
+        let Some(wait) = STREAM_BACKOFF.get(self.lost).filter(|_| connection_lost(reason)) else { return false };
+        self.lost += 1;
+        self.again_at = Some(now + *wait);
+        true
+    }
+}
+
+/// How long to wait before opening a lost stream connection again, each time in a row.
+const STREAM_BACKOFF: [Duration; 4] = [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)];
+/// A stream up for this long starts over with those.
+const STREAM_STABLE: Duration = Duration::from_secs(60);
+
+/// Whether a stream ended because its connection did (rather than what is shared, or
+/// something Discord won't change its mind about: a refused encryption or codec, malformed
+/// signaling). The reasons are the voice crate's.
+fn connection_lost(reason: &str) -> bool {
+    const LOST: [&str; 17] = [
+        "connection lost",
+        "connection closed",
+        // (Opening the next connection failed: the network is still away.)
+        "connection failed",
+        "resume failed",
+        "not acknowledged",
+        "timed out",
+        "signaling disconnected",
+        "UDP socket",
+        "UDP discovery failed",
+        "UDP keepalive failed",
+        "UDP receive failed",
+        "UDP send failed",
+        "RTCP send failed",
+        "NACK send failed",
+        "retransmission failed",
+        "reception report failed",
+        "transport feedback failed",
+    ];
+    LOST.iter().any(|r| reason.contains(r))
 }
 
 /// Your own Go Live.
@@ -101,6 +153,8 @@ pub struct GoLive {
     setup: Setup,
     pub gen: u64,
     pub connected: bool,
+    /// Alone in the stream: DAVE has no peer yet, so no frames are sent until someone joins.
+    pub waiting: bool,
     pub handle: Option<Arc<voice::StreamHandle>>,
     pub viewers: Vec<Id>,
     requested_at: Instant,
@@ -111,6 +165,17 @@ pub struct GoLive {
     still_due: Instant,
     /// That picture was asked of the capture.
     still_asked: bool,
+}
+
+impl GoLive {
+    /// The share has followed its game to a new window: a new connection and a change of
+    /// quality start from that one.
+    fn follow_window(&mut self) {
+        if let Some(id) = self.handle.as_ref().and_then(|h| h.followed()).filter(|id| *id != self.source.id) {
+            log::info!("go live: the game's new window is shared (stream {})", self.gen);
+            self.source.id = id;
+        }
+    }
 }
 
 /// Someone's stream you're watching.
@@ -624,7 +689,8 @@ impl RustCord {
     /// Switch your stream to `source` at `quality`, with or without its audio,
     /// without ending it (viewers keep watching). The new capture starts in the
     /// background; until then the stream goes on as it was.
-    pub fn change_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+    pub fn change_go_live(&mut self, mut source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+        source.game = self.shares_game(&source.id);
         let Some(g) = self.go_live.as_ref() else { return };
         if g.source == source && g.quality == quality && g.audio == audio {
             return;
@@ -700,13 +766,14 @@ impl RustCord {
     }
 
     /// Op 18: ask Discord for a stream in the call you're in.
-    pub(crate) fn start_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+    pub(crate) fn start_go_live(&mut self, mut source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
         self.remember_stream_choice(quality, audio);
         let Some(me) = self.store.me_id() else { return };
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join a voice channel to stream."), true);
             return;
         };
+        source.game = self.shares_game(&source.id);
         let key = stream_key(guild, channel, me);
         log::info!("go live: requesting {key}");
         // As web: the stream asks for the call's own region (a server channel's Region
@@ -726,6 +793,7 @@ impl RustCord {
             setup: Setup::default(),
             gen: next_gen(),
             connected: false,
+            waiting: false,
             handle: None,
             viewers: Vec::new(),
             requested_at: Instant::now(),
@@ -1064,6 +1132,8 @@ impl RustCord {
         if let Some(g) = self.go_live.as_mut().filter(|g| !g.setup.started) {
             if let Some(c) = cfg(&g.setup) {
                 g.setup.started = true;
+                g.setup.again_at = None;
+                g.follow_window();
                 g.gen = next_gen();
                 if let Some(h) = g.handle.take() {
                     h.stop();
@@ -1109,20 +1179,44 @@ impl RustCord {
         match e {
             voice::StreamEvent::Connected => {
                 if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
-                    log::info!("go live: live (stream {gen})");
                     g.connected = true;
+                    g.setup.up_since = Some(Instant::now());
                 }
                 if let Some(w) = self.watching.iter_mut().find(|w| w.gen == gen) {
-                    log::info!("watch: connected (stream {gen})");
                     w.connected = true;
                     w.retry = None;
                     w.connected_at = Some(Instant::now());
+                }
+            }
+            voice::StreamEvent::WaitingForPeer => {
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
+                    g.waiting = true;
+                    log::info!("go live: waiting for another participant to join the stream (stream {gen}); no video is sent until then");
+                }
+                if self.watching.iter().any(|w| w.gen == gen) {
+                    log::info!("watch: waiting for another participant in the stream (stream {gen})");
+                }
+            }
+            voice::StreamEvent::Ready => {
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
+                    g.waiting = false;
+                    log::info!("go live: live (stream {gen})");
+                }
+                if self.watching.iter().any(|w| w.gen == gen) {
+                    log::info!("watch: connected (stream {gen})");
                 }
             }
             voice::StreamEvent::Ping(_) => {}
             voice::StreamEvent::Disconnected { reason } => {
                 log::info!("stream {gen} ended: {reason:?}");
                 let Some(r) = reason else { return };
+                // A dropped connection isn't the end of your stream. (One you watch is asked
+                // for again below, see `rewatch_later`.)
+                let now = Instant::now();
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine).and_then(|g| g.setup.reconnects(&r, now).then_some(g)) {
+                    (g.connected, g.waiting, g.requested_at) = (false, false, now);
+                    return;
+                }
                 if mine {
                     self.stop_go_live();
                     self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &r)]), true);
@@ -1140,7 +1234,20 @@ impl RustCord {
     pub fn streams_tick(&mut self) {
         self.poll_change_stream();
         self.game_window_found();
+        if let Some(g) = &mut self.go_live {
+            g.follow_window();
+        }
         let now = Instant::now();
+        if let Some(setup) = self.go_live.as_mut().map(|g| &mut g.setup) {
+            match setup.again_at {
+                Some(at) if now >= at => {
+                    (setup.again_at, setup.started) = (None, false);
+                    self.maybe_connect_streams();
+                }
+                Some(at) => self.ctx.request_repaint_after(at - now),
+                None => {}
+            }
+        }
         if self.go_live.as_ref().is_some_and(|g| !g.connected && now >= g.requested_at + SETUP_TIMEOUT) {
             self.stop_go_live();
             self.toast(crate::i18n::tr("Discord didn't set up the stream in time. Try again."), true);
@@ -1221,9 +1328,12 @@ impl RustCord {
                         log::info!("watch stats ({}): {}", w.streamer, fmt(&h.stats()));
                     }
                 }
-                if let Some(h) = self.go_live.as_ref().and_then(|g| g.handle.as_ref()) {
-                    let s = h.stats();
-                    log::info!("go live stats: {}, keyframes sent {}", fmt(&s), s.keyframes);
+                if let Some(g) = self.go_live.as_ref().filter(|g| g.handle.is_some()) {
+                    let note = if g.waiting { " (waiting for another participant to join; no video is sent until then)" } else { "" };
+                    if let Some(h) = &g.handle {
+                        let s = h.stats();
+                        log::info!("go live stats: {}, keyframes sent {}{note}", fmt(&s), s.keyframes);
+                    }
                 }
             }
         }
@@ -1946,6 +2056,31 @@ mod tests {
         assert!(!blank_too_long(seconds(15), 1) && blank_too_long(seconds(16), 1));
         assert!(blank_too_long(seconds(24), 2));
         assert!(!blank_too_long(seconds(3600), 3), "then it's left waiting");
+    }
+
+    #[test]
+    fn a_dropped_stream_connection_is_opened_again() {
+        let start = Instant::now();
+        let mut setup = Setup { up_since: Some(start), ..Default::default() };
+        let mut now = start + Duration::from_secs(5);
+        for wait in STREAM_BACKOFF {
+            assert!(setup.reconnects("Discord stream connection lost", now));
+            assert_eq!(setup.again_at, Some(now + wait));
+            now += wait;
+        }
+        // Never up in between: the stream ends.
+        assert!(!setup.reconnects("Discord stream connection lost", now));
+        // Up for a while: the count starts over.
+        setup.up_since = Some(now);
+        assert!(setup.reconnects("Discord stream heartbeat was not acknowledged", now + STREAM_STABLE));
+        // The network is still away, or the way for the video went first.
+        for reason in ["Stream connection failed", "Stream resume failed", "Could not connect stream UDP socket", "Voice UDP keepalive failed", "Stream RTCP send failed", "Stream retransmission failed"] {
+            assert!(Setup::default().reconnects(reason, now), "{reason}");
+        }
+        // What is shared ended, or Discord refused the stream: no use trying again.
+        for reason in ["Discord voice requires DAVE end-to-end encryption (4017)", "Discord voice: unknown encryption mode (4016)", "Discord did not negotiate encrypted stream media", "Stream DAVE external sender validation failed", "Required stream transport encryption is unavailable", "The selected screen or window stopped sharing", "Discord requested a stream encryption downgrade", "Unsupported stream DAVE version"] {
+            assert!(!Setup::default().reconnects(reason, now), "{reason}");
+        }
     }
 
     #[test]

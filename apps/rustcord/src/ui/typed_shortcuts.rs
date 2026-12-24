@@ -115,7 +115,7 @@ impl RustCord {
             if text.trim().is_empty() && bare {
                 self.delete_message(channel, msg);
             } else if text != content {
-                self.submit_edit(EditState { channel, msg, text, focus: false });
+                self.submit_edit(EditState { channel, msg, before: String::new(), text, rect: None, focus: false });
             }
         }
         true

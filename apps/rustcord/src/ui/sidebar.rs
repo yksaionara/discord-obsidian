@@ -178,7 +178,8 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
     if !resp.hovered() || text.is_empty() {
         return resp;
     }
-    const BG: Color32 = Color32::from_rgb(0x11, 0x12, 0x14);
+    // (The names are dark in a light theme, so the bubble is light.)
+    let bg = if t.light { t.bg_floating } else { Color32::from_rgb(0x11, 0x12, 0x14) };
     let id = egui::Id::new("rail_tip");
     // (A rail row answers where it's drawn: beside the icon wherever the
     // macOS theme's Dock has moved it.)
@@ -191,7 +192,7 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
         .interactable(false)
         .show(&resp.ctx, |ui| {
             Frame::none()
-                .fill(BG)
+                .fill(bg)
                 .rounding(8.0)
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
                 .inner_margin(Margin::symmetric(12.0, 8.0))
@@ -219,7 +220,7 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
                     }
                     for row in rows {
                         ui.add_space(8.0);
-                        tip_row(ui, t, BG, row);
+                        tip_row(ui, t, bg, row);
                     }
                 });
         });
@@ -231,7 +232,7 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
     } else {
         vec![pos2(r.left() - 5.0, r.center().y), pos2(r.left() + 1.0, r.center().y - 6.0), pos2(r.left() + 1.0, r.center().y + 6.0)]
     };
-    painter.add(egui::Shape::convex_polygon(arrow, BG, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(arrow, bg, Stroke::NONE));
     resp
 }
 
@@ -2616,6 +2617,14 @@ impl RustCord {
                                 ui.painter().text(pos2(right - 8.0, r.center().y), Align2::CENTER_CENTER, glyph, icon_font(14.0), color);
                                 right -= 20.0;
                             }
+                            if self.voice_ui.soundboard_muted(uid) {
+                                let mark = Rect::from_center_size(pos2(right - 8.0, r.center().y), vec2(16.0, 16.0));
+                                let p = ui.painter();
+                                p.text(mark.center(), Align2::CENTER_CENTER, super::soundboard::SOUNDBOARD, icon_font(14.0), t.interactive_normal);
+                                p.line_segment([mark.left_bottom() + vec2(1.0, -1.0), mark.right_top() + vec2(-1.0, 1.0)], Stroke::new(1.5_f32, t.interactive_normal));
+                                ui.interact(mark, egui::Id::new(("soundboard_muted", id.0, uid.0)), Sense::hover()).on_hover_text(crate::i18n::tr("Soundboard Muted"));
+                                right -= 20.0;
+                            }
                             if flags.streaming {
                                 let g = ui.painter().layout_no_wrap("LIVE".into(), bold_font(10.0), Color32::WHITE);
                                 let pill = Rect::from_min_max(pos2(right - g.size().x - 10.0, r.center().y - 8.0), pos2(right, r.center().y + 8.0));
@@ -3335,7 +3344,7 @@ impl RustCord {
             _ => {
                 let mut x = av.right() + 8.0;
                 if let Some(url) = &status_emoji {
-                    egui::Image::new(url.as_str()).paint_at(ui, Rect::from_center_size(pos2(x + 7.0, sub_y), vec2(14.0, 14.0)));
+                    super::paint_contained(ui, Rect::from_center_size(pos2(x + 7.0, sub_y), vec2(14.0, 14.0)), egui::Image::new(url.as_str()));
                     x += 18.0;
                 }
                 painter.text(pos2(x, sub_y), Align2::LEFT_CENTER, &sub, small, t.interactive_normal);

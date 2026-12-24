@@ -205,7 +205,7 @@ fn look(tab: Weak<AtomicU8>, tx: Sender<Msg>, ctx: egui::Context) {
         if shown == Tab::Devices as u8 {
             if !std::mem::replace(&mut devices, true) {
                 let cameras: Vec<voice::ScreenSource> =
-                    voice::cameras().into_iter().map(|c| voice::ScreenSource { id: c.id, name: c.name, is_window: false, microphone: None }).collect();
+                    voice::cameras().into_iter().map(|c| voice::ScreenSource { id: c.id, name: c.name, is_window: false, microphone: None, game: false }).collect();
                 send(Msg::Devices(cameras.clone(), voice::audio_devices()));
                 for camera in cameras {
                     if now() != Some(shown) {
@@ -819,7 +819,7 @@ mod tests {
     use super::*;
 
     fn source(id: &str) -> voice::ScreenSource {
-        voice::ScreenSource { id: id.into(), name: id.into(), is_window: id.starts_with("window"), microphone: None }
+        voice::ScreenSource { id: id.into(), name: id.into(), is_window: id.starts_with("window"), microphone: None, game: false }
     }
 
     #[test]

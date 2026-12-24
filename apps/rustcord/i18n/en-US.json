@@ -217,5 +217,8 @@
   "{total} Results": {"plural": "total", "=0": "No Results", "one": "{total} Result", "other": "{total} Results"},
   "{user} timed out": "{user} Timed Out",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Let what is behind Discord Obsidian, such as your wallpaper, show through your color theme. 0% turns it off.",
-  "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica with more of your wallpaper's color, as Windows' tabbed windows have it. Windows turns it plain while another window is in use."
+  "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica with more of your wallpaper's color, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.",
+  "Anonymise file name: off": "Anonymize file name: off",
+  "Anonymise file name: on": "Anonymize file name: on",
+  "Soundboard Muted": "Soundboard Muted"
 }

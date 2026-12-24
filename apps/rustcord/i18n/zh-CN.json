@@ -4901,7 +4901,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "插件是一个包含两个文件的文件夹：manifest.json 和 plugin.wasm（WebAssembly 模块）。",
   "Add Media": "添加媒体",
   "Blur what is behind": "模糊后面的内容",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "按住 Shift、Ctrl 或 Alt 再按一个键，或按 F 键、鼠标侧键，或单独按 Shift、Ctrl 或 Alt。",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "让 Discord Obsidian 后面的内容（例如你的壁纸）透过颜色主题显示出来。0% 为关闭。",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica 显示 Windows 设置中的壁纸，而不是 Wallpaper Engine 等应用的动态壁纸。Acrylic 也会显示动态壁纸。",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "带有更多壁纸颜色的 Mica，与 Windows 的标签页窗口相同。使用其他窗口时，Windows 会将其变为纯色。",
@@ -4936,5 +4935,15 @@
   "Screen {n}": "屏幕 {n}",
   "Audio Device": "音频设备",
   "Hide stream preview": "隐藏直播预览",
-  "Notify my friends in the server": "通知服务器中的好友"
+  "Notify my friends in the server": "通知服务器中的好友",
+  "Anonymise file name: off": "匿名文件名：关",
+  "Anonymise file name: on": "匿名文件名：开",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "点击快捷键的按键可更改，点击 × 可移除；“重置”可恢复默认按键。",
+  "Click to change this keybind": "点击更改此热键",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord 已为此讲堂开启端到端加密，请重新加入通话",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "请按下组合键（Ctrl 或 Alt 加一个键，或一个 F 键），或按 Esc 取消。已被使用的组合键会被忽略。",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "按一个键（可同时按住 Shift、Ctrl 或 Alt），或按鼠标侧键。",
+  "Soundboard Muted": "声音板已静音",
+  "Stage channels aren't end-to-end encrypted.": "讲堂频道未进行端到端加密。",
+  "This key types too: the shortcut answers whenever you press it in another app.": "这个键也用来打字：在其他应用中每次按下它，快捷键都会生效。"
 }

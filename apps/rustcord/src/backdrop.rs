@@ -159,6 +159,33 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Materia
     }
 }
 
+/// Sets the see-through window's dark or light tint again where something
+/// else changed it: the backdrop would go dark behind a light theme's dark
+/// text (#581). Returns whether it had changed.
+#[cfg(windows)]
+pub fn keep_tint(hwnd: isize, dark: bool) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    let (hwnd, which) = (hwnd as HWND, DWMWA_USE_IMMERSIVE_DARK_MODE as u32);
+    let (mut now, wanted) = (dark as i32, dark as i32);
+    // SAFETY: the window is RustCord's own, alive while it draws, and the
+    // attribute is a BOOL.
+    unsafe {
+        let read = DwmGetWindowAttribute(hwnd, which, (&mut now as *mut i32).cast(), 4) >= 0;
+        let changed = read && (now != 0) != dark;
+        // (Set where it can't be read, too: setting it to what it is does nothing.)
+        if changed || !read {
+            DwmSetWindowAttribute(hwnd, which, (&wanted as *const i32).cast(), 4);
+        }
+        changed
+    }
+}
+
+#[cfg(not(windows))]
+pub fn keep_tint(_hwnd: isize, _dark: bool) -> bool {
+    false
+}
+
 /// Off Windows a window is see-through only if it was made so when RustCord
 /// started (see `main`), and nothing here blurs what is behind it.
 #[cfg(not(windows))]

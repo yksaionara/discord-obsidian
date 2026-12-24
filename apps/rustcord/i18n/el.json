@@ -4889,7 +4889,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Ένα πρόσθετο είναι ένας φάκελος με δύο αρχεία: manifest.json και plugin.wasm (μια μονάδα WebAssembly).",
   "Add Media": "Προσθήκη πολυμέσων",
   "Blur what is behind": "Θόλωμα όσων είναι πίσω",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Κράτα πατημένο το Shift, το Ctrl ή το Alt και πάτα ένα πλήκτρο, ή πάτα ένα πλήκτρο F, ένα πλαϊνό κουμπί του ποντικιού ή μόνο το Shift, το Ctrl ή το Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Άσε ό,τι βρίσκεται πίσω από το Discord Obsidian, όπως η ταπετσαρία σου, να φαίνεται μέσα από το χρωματικό σου θέμα. Το 0% το απενεργοποιεί.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Το Mica δείχνει την ταπετσαρία από τις Ρυθμίσεις των Windows, όχι μια κινούμενη από εφαρμογή όπως το Wallpaper Engine. Το Acrylic δείχνει και αυτή.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica με περισσότερο από το χρώμα της ταπετσαρίας σου, όπως στα παράθυρα με καρτέλες των Windows. Τα Windows την κάνουν συμπαγή όσο χρησιμοποιείς άλλο παράθυρο.",
@@ -4924,5 +4923,15 @@
   "Screen {n}": "Οθόνη {n}",
   "Audio Device": "Συσκευή ήχου",
   "Hide stream preview": "Απόκρυψη προεπισκόπησης μετάδοσης",
-  "Notify my friends in the server": "Ειδοποίηση των φίλων μου στον διακομιστή"
+  "Notify my friends in the server": "Ειδοποίηση των φίλων μου στον διακομιστή",
+  "Anonymise file name: off": "Ανώνυμο όνομα αρχείου: ανενεργό",
+  "Anonymise file name: on": "Ανώνυμο όνομα αρχείου: ενεργό",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Κάνε κλικ στα πλήκτρα μιας συντόμευσης για να τα αλλάξεις ή στο × για να τα αφαιρέσεις· η «Επαναφορά» φέρνει πίσω τα προεπιλεγμένα.",
+  "Click to change this keybind": "Κάνε κλικ για να αλλάξεις αυτή τη συντόμευση",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Το Discord ενεργοποίησε τη διατερματική κρυπτογράφηση για αυτή τη σκηνή· μπες ξανά στην κλήση",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Πάτησε έναν συνδυασμό πλήκτρων (Ctrl ή Alt με ένα πλήκτρο ή ένα πλήκτρο F) ή Esc για ακύρωση. Οι συνδυασμοί που χρησιμοποιούνται ήδη αγνοούνται.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Πάτα ένα πλήκτρο, με ή χωρίς Shift, Ctrl ή Alt, ή ένα πλαϊνό κουμπί του ποντικιού.",
+  "Soundboard Muted": "Το soundboard είναι σε σίγαση",
+  "Stage channels aren't end-to-end encrypted.": "Τα κανάλια σκηνής δεν έχουν διατερματική κρυπτογράφηση.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Αυτό το πλήκτρο γράφει κιόλας: η συντόμευση ενεργοποιείται κάθε φορά που το πατάς σε άλλη εφαρμογή."
 }

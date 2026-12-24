@@ -4878,7 +4878,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Ein Plugin ist ein Ordner mit zwei Dateien: manifest.json und plugin.wasm (ein WebAssembly-Modul).",
   "Add Media": "Medien hinzufügen",
   "Blur what is behind": "Dahinterliegendes weichzeichnen",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Halte Shift, Strg oder Alt gedrückt und drücke eine Taste, oder drücke eine F-Taste, eine seitliche Maustaste oder nur Shift, Strg oder Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Lass das, was hinter Discord Obsidian liegt, etwa dein Hintergrundbild, durch dein Farbdesign scheinen. 0 % schaltet es aus.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica zeigt das Hintergrundbild aus den Windows-Einstellungen, kein bewegtes aus einer App wie Wallpaper Engine. Acrylic zeigt auch das.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica mit mehr Farbe deines Hintergrundbilds, wie bei den Fenstern mit Registerkarten von Windows. Windows macht es einfarbig, solange du ein anderes Fenster benutzt.",
@@ -4913,5 +4912,15 @@
   "Screen {n}": "Bildschirm {n}",
   "Audio Device": "Audiogerät",
   "Hide stream preview": "Stream-Vorschau ausblenden",
-  "Notify my friends in the server": "Meine Freunde auf dem Server benachrichtigen"
+  "Notify my friends in the server": "Meine Freunde auf dem Server benachrichtigen",
+  "Anonymise file name: off": "Dateinamen anonymisieren: aus",
+  "Anonymise file name: on": "Dateinamen anonymisieren: an",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Klicke auf die Tasten eines Kürzels, um sie zu ändern, oder auf ×, um sie zu entfernen; „Zurücksetzen“ stellt die Standardkürzel wieder her.",
+  "Click to change this keybind": "Klicke, um diesen Hotkey zu ändern",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord hat die Ende-zu-Ende-Verschlüsselung für diesen Stage-Kanal eingeschaltet; tritt dem Anruf erneut bei",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Drücke eine Tastenkombination (Strg oder Alt mit einer Taste, oder eine F-Taste) oder Esc zum Abbrechen. Bereits verwendete Kombinationen werden ignoriert.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Drücke eine Taste, mit oder ohne Shift, Strg oder Alt, oder eine seitliche Maustaste.",
+  "Soundboard Muted": "Soundboard stummgeschaltet",
+  "Stage channels aren't end-to-end encrypted.": "Stage-Kanäle sind nicht Ende-zu-Ende-verschlüsselt.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Mit dieser Taste wird auch geschrieben: Das Kürzel reagiert jedes Mal, wenn du sie in einer anderen App drückst."
 }

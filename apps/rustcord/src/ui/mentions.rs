@@ -303,6 +303,65 @@ fn find_names<'a>(text: &str, sigil: char, names: &'a [(String, String)]) -> Vec
     found
 }
 
+/// The edit box of message `msg`.
+pub(super) fn edit_id(msg: Id) -> egui::Id {
+    egui::Id::new(("edit", msg.0))
+}
+
+/// What `find` makes of `text` at the caret of the text box `id`.
+fn mention_query(ctx: &egui::Context, id: egui::Id, text: &str, find: impl Fn(&str, usize) -> Option<(char, usize, String)>, channel: Id, edit: Option<Id>) -> Option<MentionQuery> {
+    let range = egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range())?;
+    let end = range.primary.index;
+    if range.secondary.index != end {
+        return None;
+    }
+    let (sigil, start, query) = find(text, end)?;
+    Some(MentionQuery { channel, edit, sigil, start, end, query })
+}
+
+/// Where the list of `height` goes for an edit box: above it, or below when
+/// there's more room there and it doesn't fit above. Shorter than the room it
+/// has, it scrolls.
+fn list_by_edit(edit: Rect, screen: Rect, height: f32) -> Rect {
+    let (above, below) = (edit.top() - 8.0 - screen.top() - 40.0, screen.bottom() - 8.0 - edit.bottom() - 8.0);
+    let up = above >= height.min(MAX_HEIGHT) || above >= below;
+    let view = height.min(MAX_HEIGHT).min(if up { above } else { below }).max(height.min(ROW));
+    let top = if up { edit.top() - 8.0 - view } else { edit.bottom() + 8.0 };
+    Rect::from_min_size(pos2(edit.left(), top), vec2(edit.width(), view))
+}
+
+/// `content` with each `<@id>`, `<@&id>` and `<#id>` that stands as a word of
+/// its own as the text `name` gives for it ('@', '&' or '#', and the ID).
+fn name_mentions(content: &str, mut name: impl FnMut(char, Id) -> Option<String>) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.find('>').unwrap_or(0);
+        let inner = rest.get(1..end).unwrap_or_default();
+        let (sigil, id) = match (inner.strip_prefix("@&"), inner.strip_prefix('@'), inner.strip_prefix('#')) {
+            (Some(id), ..) => ('&', id),
+            (_, Some(id), _) => ('@', id),
+            (.., Some(id)) => ('#', id),
+            _ => (' ', ""),
+        };
+        let alone = out.chars().next_back().is_none_or(char::is_whitespace);
+        match id.parse::<u64>().ok().filter(|_| alone).and_then(|id| name(sigil, Id(id))) {
+            Some(shown) => {
+                out.push_str(&shown);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('<');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 impl RustCord {
     /// Everyone RustCord knows who can be mentioned in a channel, most recent
     /// speakers first: (user, server nickname).
@@ -624,9 +683,75 @@ impl RustCord {
         names
     }
 
+    /// `content` as the edit box shows it: its mentions by name, as the
+    /// message box has them, which [`Self::resolve_mentions`] makes mentions
+    /// again. Any that wouldn't come back the same stay as they are.
+    pub(crate) fn mentions_by_name(&mut self, content: &str, ch: Id) -> String {
+        if !content.contains("<@") && !content.contains("<#") {
+            return content.to_string();
+        }
+        let pool = self.mention_pool(ch);
+        let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id).and_then(|g| self.store.guilds.get(&g));
+        let roles: Vec<(Id, String, u32)> = guild.map(|g| g.guild.roles.iter().map(|r| (r.id, r.name.clone(), r.color)).collect()).unwrap_or_default();
+        let channels: Vec<(Id, String)> = self.channel_pool(ch).iter().map(|c| (c.id, c.name.clone().unwrap_or_default())).collect();
+        let users = &self.store.users;
+        let picked = &mut self.compose.picked;
+        let text = name_mentions(content, |sigil, id| match sigil {
+            '&' => {
+                let (_, name, color) = roles.iter().find(|r| r.0 == id)?;
+                remember(picked, PickedMention { sigil: '@', name: name.clone(), user: None, color: *color });
+                Some(format!("@{name}"))
+            }
+            '#' => {
+                let (_, name) = channels.iter().find(|c| c.0 == id)?;
+                remember(picked, PickedMention { sigil: '#', name: name.clone(), user: None, color: 0 });
+                Some(format!("#{name}"))
+            }
+            _ => {
+                let known = pool.iter().find(|(u, _)| u.id == id).map(|(u, nick)| (u, nick.as_deref())).or_else(|| users.get(&id).map(|u| (u, None)));
+                let (user, nick) = known?;
+                Some(user_insert(user, nick, picked).trim_end().to_string())
+            }
+        });
+        if self.resolve_mentions(&text, ch) == content {
+            text
+        } else {
+            content.to_string()
+        }
+    }
+
+    /// The message being edited, if its box has the cursor.
+    pub(super) fn focused_edit(&self, ctx: &egui::Context) -> Option<Id> {
+        self.editing.as_ref().map(|e| e.msg).filter(|msg| ctx.memory(|m| m.has_focus(edit_id(*msg))))
+    }
+
+    /// [`Self::mention_keys`] for the edit box, before the messages draw.
+    pub(super) fn edit_mention_keys(&mut self, ui: &egui::Ui, ch: Id) {
+        // (Set again if its message is in view.)
+        if let Some(e) = self.editing.as_mut().filter(|e| e.channel == ch) {
+            e.rect = None;
+        }
+        let edit = self.focused_edit(ui.ctx());
+        if edit.is_some() && self.compose.mention.as_ref().is_some_and(|m| m.edit == edit) {
+            self.take_mention_keys(ui, ch);
+        }
+    }
+
+    /// Note the word at the caret of `ch`'s edit box, once it has drawn.
+    pub(super) fn track_edit_mention(&mut self, ctx: &egui::Context, ch: Id) {
+        let Some(msg) = self.focused_edit(ctx) else { return };
+        let Some(e) = self.editing.as_ref().filter(|e| e.channel == ch) else { return };
+        let now = mention_query(ctx, edit_id(msg), &e.text, |t, c| query_at(t, c).or_else(|| inline_at(t, c)), ch, Some(msg));
+        self.set_mention(now);
+    }
+
     /// Arrows / Enter / Tab / Escape for the list, taken before the message
     /// box sees them. True while the list has them.
     pub(super) fn mention_keys(&mut self, ui: &egui::Ui, ch: Id) -> bool {
+        self.compose.mention.as_ref().is_some_and(|m| m.edit.is_none()) && self.take_mention_keys(ui, ch)
+    }
+
+    fn take_mention_keys(&mut self, ui: &egui::Ui, ch: Id) -> bool {
         let Some(m) = self.compose.mention.as_ref().filter(|m| m.channel == ch) else { return false };
         if self.compose.mention_rows == 0 {
             return false;
@@ -653,11 +778,10 @@ impl RustCord {
 
     /// Note the "@word" / "#word" at the message box's caret (once it has drawn).
     pub(super) fn track_mention(&mut self, ctx: &egui::Context, ch: Id, id: egui::Id, draft: &str) {
-        let caret = egui::TextEdit::load_state(ctx, id)
-            .and_then(|s| s.cursor.char_range())
-            .filter(|r| r.primary.index == r.secondary.index)
-            .map(|r| r.primary.index);
-        let now = caret.and_then(|c| reaction_at(draft, c).or_else(|| query_at(draft, c)).or_else(|| inline_at(draft, c)).map(|(sigil, start, query)| MentionQuery { channel: ch, sigil, start, end: c, query }));
+        self.set_mention(mention_query(ctx, id, draft, |t, c| reaction_at(t, c).or_else(|| query_at(t, c)).or_else(|| inline_at(t, c)), ch, None));
+    }
+
+    fn set_mention(&mut self, now: Option<MentionQuery>) {
         // A different word: the highlight goes back to the first match.
         if now != self.compose.mention {
             self.compose.mention_sel = 0;
@@ -667,7 +791,18 @@ impl RustCord {
     }
 
     pub(super) fn mention_list_ui(&mut self, ctx: &egui::Context) {
-        let query = match (self.compose.composer_rect, self.compose.mention.clone()) {
+        // (Beside the edit box when that's where it's typed; the box has to
+        // be in view.)
+        let edit = self.compose.mention.as_ref().and_then(|m| m.edit);
+        let anchor = match edit {
+            // (A click on the list has just taken the cursor from the box.)
+            Some(msg) if self.focused_edit(ctx) == Some(msg) || ctx.input(|i| i.pointer.any_released()) => {
+                self.editing.as_ref().filter(|e| e.msg == msg).and_then(|e| Some((e.channel, e.rect?)))
+            }
+            Some(_) => None,
+            None => self.compose.composer_rect,
+        };
+        let query = match (anchor, self.compose.mention.clone()) {
             // (Not while the emoji, sticker or GIF picker is open, as on Discord.)
             (Some((ch, rect)), Some(m)) if m.channel == ch && (Some(ch) == self.viewport_channel() || Some(ch) == self.split_thread()) && self.compose.command.is_none() && self.compose.expression.is_none() => Some((rect, m)),
             _ => None,
@@ -710,7 +845,11 @@ impl RustCord {
         if m.sigil == ':' && self.account_proto.bool(&[6, 28]).unwrap_or(false) {
             self.ask_sticker_packs();
         }
-        let entries = self.mention_entries(ch, m.sigil, &m.query);
+        let mut entries = self.mention_entries(ch, m.sigil, &m.query);
+        if edit.is_some() {
+            // (A sticker is a message of its own: nothing to edit in.)
+            entries.retain(|e| !matches!(e, Entry::Sticker(_)));
+        }
         self.compose.mention_rows = entries.len();
         if entries.is_empty() {
             self.compose.mention_pick = false;
@@ -779,8 +918,13 @@ impl RustCord {
             + PAD_BOTTOM
             + if matches!(items.first(), Some(Item::Title(_))) { 0.0 } else { 8.0 };
         // Discord's: at most 490 px, and 120 px short of the window's top.
-        let view = height.min(MAX_HEIGHT.min(ctx.screen_rect().height() - 120.0 - composer.height())).max(height.min(ROW));
-        let rect = Rect::from_min_max(pos2(composer.left() + 8.0, composer.top() - 8.0 - view), pos2(composer.right() - 16.0, composer.top() - 8.0));
+        let screen = ctx.screen_rect();
+        let rect = if edit.is_some() {
+            list_by_edit(composer, screen, height)
+        } else {
+            let view = height.min(MAX_HEIGHT.min(screen.height() - 120.0 - composer.height())).max(height.min(ROW));
+            Rect::from_min_max(pos2(composer.left() + 8.0, composer.top() - 8.0 - view), pos2(composer.right() - 16.0, composer.top() - 8.0))
+        };
         let small = FontId::proportional(12.0);
         // (Arrows and a new query bring the highlighted row into sight.)
         let follow = std::mem::take(&mut self.compose.mention_follow);
@@ -920,7 +1064,7 @@ impl RustCord {
                         }
                         Entry::Emoji { name, url, from, .. } => {
                             let ic = Rect::from_min_size(pos2(row.left() + 8.0, mid - 10.0), vec2(20.0, 20.0));
-                            egui::Image::new(url.as_str()).show_loading_spinner(false).paint_at(ui, ic);
+                            super::paint_contained(ui, ic, egui::Image::new(url.as_str()).show_loading_spinner(false));
                             (ic.right() + 8.0, format!(":{name}:"), t.header_primary, from.clone().unwrap_or_default())
                         }
                     };
@@ -930,8 +1074,10 @@ impl RustCord {
                         _ => None,
                     };
                     let name_r = super::role_style::paint_text(&rp, pos2(name_x, mid), Align2::LEFT_CENTER, name, FontId::proportional(16.0), name_color, gradient, false);
-                    let detail_clip = Rect::from_min_max(pos2(name_r.right() + 16.0, row.top()), row.max);
-                    p.with_clip_rect(detail_clip).text(pos2(row.right() - 8.0, mid), Align2::RIGHT_CENTER, detail, small.clone(), t.header_secondary);
+                    // (Cut short at its end: a long one keeps its first words.)
+                    let detail_w = (row.right() - 8.0 - (name_r.right() + 16.0)).max(0.0);
+                    let detail = super::elide_text_emoji(ui, &detail, &small, detail_w);
+                    p.with_clip_rect(row).text(pos2(row.right() - 8.0, mid), Align2::RIGHT_CENTER, detail, small.clone(), t.header_secondary);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         chosen = Some(i);
                     }
@@ -968,7 +1114,11 @@ impl RustCord {
             Entry::Sticker(s) => Some(s.id),
             _ => None,
         };
-        let draft = self.drafts.entry(ch).or_default();
+        let draft = match (edit, self.editing.as_mut()) {
+            (Some(_), Some(e)) => &mut e.text,
+            (Some(_), None) => return,
+            (None, _) => self.drafts.entry(ch).or_default(),
+        };
         let chars: Vec<char> = draft.chars().collect();
         let sigil = if matches!(m.sigil, 'T' | 'G') { '@' } else { m.sigil };
         if m.end > chars.len() || chars.get(m.start) != Some(&sigil) {
@@ -989,14 +1139,17 @@ impl RustCord {
         let tail = &chars[m.end..];
         text.extend(tail.iter().skip(usize::from(tail.first() == Some(&' '))));
         *draft = text;
-        let id = egui::Id::new(("composer", ch.0));
+        let id = edit.map_or_else(|| egui::Id::new(("composer", ch.0)), edit_id);
         let mut st = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
         st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
         st.store(ctx, id);
         self.compose.mention = None;
         self.compose.mention_rows = 0;
         self.compose.mention_sel = 0;
-        self.compose.focus_composer = true;
+        match self.editing.as_mut().filter(|_| edit.is_some()) {
+            Some(e) => e.focus = true,
+            None => self.compose.focus_composer = true,
+        }
         if let Some(e) = used {
             self.use_emoji(&e);
         }
@@ -1009,7 +1162,7 @@ impl RustCord {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_names, inline_at, pill_spans, query_at, reaction_at, replace_names, user_insert, whole_word};
+    use super::{find_names, inline_at, list_by_edit, name_mentions, pill_spans, query_at, reaction_at, replace_names, user_insert, whole_word};
     use crate::features::PickedMention;
     use discord::model::{Id, User};
 
@@ -1102,6 +1255,42 @@ mod tests {
         assert_eq!(inline_at("@time 5pm @fer x", 16), None);
         assert_eq!(inline_at("@time 5pm\nlater", 15), None);
         assert_eq!(inline_at("@timer", 6), None);
+    }
+
+    /// Editing a message shows "@name" for `<@id>`, and saving turns it back.
+    #[test]
+    fn an_edited_message_shows_its_mentions_by_name() {
+        let names = |sigil: char, id: discord::model::Id| match (sigil, id.0) {
+            ('@', 5) => Some("@Ana Lee".to_string()),
+            ('&', 6) => Some("@Mods".to_string()),
+            ('#', 7) => Some("#général".to_string()),
+            _ => None,
+        };
+        let sent = "hi <@5>, ask <@&6> in <#7> or <@9> <:a:5> 1 < 2 x<@5>";
+        let shown = name_mentions(sent, names);
+        assert_eq!(shown, "hi @Ana Lee, ask @Mods in #général or <@9> <:a:5> 1 < 2 x<@5>");
+        let back = |text: &str| {
+            let text = replace_names(text, '@', &[("Ana Lee".into(), "<@5>".into()), ("Mods".into(), "<@&6>".into())]);
+            replace_names(&text, '#', &[("général".into(), "<#7>".into())])
+        };
+        assert_eq!(back(&shown), sent);
+        assert_eq!(name_mentions("<", names), "<");
+        assert_eq!(name_mentions("a <@5", names), "a <@5");
+    }
+
+    /// The list for a message being edited stays on screen, wherever it is.
+    #[test]
+    fn the_list_beside_an_edit_box_stays_in_the_window() {
+        use eframe::egui::{pos2, vec2, Rect};
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0));
+        let low = Rect::from_min_size(pos2(300.0, 600.0), vec2(600.0, 40.0));
+        assert_eq!(list_by_edit(low, screen, 200.0), Rect::from_min_max(pos2(300.0, 392.0), pos2(900.0, 592.0)));
+        let high = Rect::from_min_size(pos2(300.0, 60.0), vec2(600.0, 40.0));
+        assert_eq!(list_by_edit(high, screen, 200.0), Rect::from_min_max(pos2(300.0, 108.0), pos2(900.0, 308.0)));
+        for y in (40..660).step_by(20) {
+            let r = list_by_edit(Rect::from_min_size(pos2(300.0, y as f32), vec2(600.0, 40.0)), screen, 900.0);
+            assert!(screen.contains_rect(r) && r.height() >= 200.0, "{y}: {r:?}");
+        }
     }
 
     #[test]

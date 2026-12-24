@@ -4891,7 +4891,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Bir eklenti, iki dosya içeren bir klasördür: manifest.json ve plugin.wasm (bir WebAssembly modülü).",
   "Add Media": "Medya Ekle",
   "Blur what is behind": "Arkadakileri bulanıklaştır",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Shift, Ctrl veya Alt tuşunu basılı tutup bir tuşa bas ya da bir F tuşuna, farenin yan düğmesine veya tek başına Shift, Ctrl ya da Alt tuşuna bas.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Discord Obsidian'un arkasındakiler, örneğin duvar kâğıdın, renk temanın içinden görünsün. %0 bunu kapatır.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica, Windows Ayarları'ndaki duvar kâğıdını gösterir; Wallpaper Engine gibi bir uygulamanın hareketli duvar kâğıdını göstermez. Acrylic onu da gösterir.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Duvar kâğıdının renginden daha fazlasını taşıyan Mica, Windows'un sekmeli pencerelerindeki gibi. Başka bir pencere kullanırken Windows onu düz renk yapar.",
@@ -4926,5 +4925,15 @@
   "Screen {n}": "Ekran {n}",
   "Audio Device": "Ses Aygıtı",
   "Hide stream preview": "Yayın ön izlemesini gizle",
-  "Notify my friends in the server": "Sunucudaki arkadaşlarıma bildir"
+  "Notify my friends in the server": "Sunucudaki arkadaşlarıma bildir",
+  "Anonymise file name: off": "Anonim dosya adı: kapalı",
+  "Anonymise file name: on": "Anonim dosya adı: açık",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Bir kısayolun tuşlarını değiştirmek için onlara, kaldırmak için × işaretine tıkla; Sıfırla ilk hâllerini geri getirir.",
+  "Click to change this keybind": "Bu tuş atamasını değiştirmek için tıkla",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord bu sahne için uçtan uca şifrelemeyi açtı; aramaya yeniden katıl",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Bir tuş kombinasyonuna (bir tuşla birlikte Ctrl veya Alt ya da bir F tuşu) bas veya iptal etmek için Esc'e bas. Zaten kullanılan kombinasyonlar yok sayılır.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Shift, Ctrl veya Alt ile birlikte ya da tek başına bir tuşa veya farenin yan düğmesine bas.",
+  "Soundboard Muted": "Ses Paneli Susturuldu",
+  "Stage channels aren't end-to-end encrypted.": "Sahne kanalları uçtan uca şifreli değildir.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Bu tuşla yazı da yazılır: Başka bir uygulamada her bastığında kısayol çalışır."
 }

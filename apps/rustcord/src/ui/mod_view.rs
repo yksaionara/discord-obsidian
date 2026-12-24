@@ -206,6 +206,7 @@ impl RustCord {
             self.select_guild(Some(guild));
         }
         // The panel takes the member list's place; search results would hide it.
+        self.stop_search_players();
         self.search = None;
         let member = self.member_search_hit(guild, user.id).cloned();
         self.moderation.view = Some(ModView {

@@ -8,7 +8,7 @@ use super::guild_menu::{dialog, footer, paint_check, radio_row};
 use crate::app::RustCord;
 use crate::store::{JoinRequest, SendGate, ACCOUNT_AGE_MINUTES, MEMBER_AGE_MINUTES};
 use crate::style::{bold_font, Theme};
-use discord::model::{permissions, Channel, Id, Message};
+use discord::model::{channel_kind, permissions, Channel, Id, Message};
 use eframe::egui::{self, pos2, vec2, Align, Align2, CursorIcon, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Ui};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -243,6 +243,18 @@ impl RustCord {
     /// administrator can't be timed out.
     pub(crate) fn held_by_timeout(&self, g: Id) -> Option<i64> {
         self.store.my_timeout(g).filter(|_| self.store.guild_perms(g) & permissions::ADMINISTRATOR == 0)
+    }
+
+    /// Whether a chat has its message box, with none of the notices that stand
+    /// in its place: a message request, Discord's own DM, someone you blocked,
+    /// or what [`Self::send_blocker`] shows.
+    pub(super) fn has_message_box(&self, channel: &Channel) -> bool {
+        let other = (channel.kind == channel_kind::DM).then(|| channel.recipients.first()).flatten();
+        if channel.is_message_request || other.is_some_and(|u| u.system || self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 2)) {
+            return false;
+        }
+        let held = |g: Id| self.held_by_timeout(g).is_some() || self.store.send_gate(g, now_ms()).is_some();
+        self.store.can_send(channel) && !channel.guild_id.is_some_and(|g| !self.store.lurking.contains(&g) && held(g))
     }
 
     /// Draws what stands in place of the message box where you can't talk: a

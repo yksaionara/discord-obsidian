@@ -4904,7 +4904,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Плагін — це тека з двома файлами: manifest.json і plugin.wasm (модуль WebAssembly).",
   "Add Media": "Додати медіа",
   "Blur what is behind": "Розмивати те, що позаду",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Утримуй Shift, Ctrl або Alt і натисни клавішу, або натисни клавішу F, бічну кнопку миші чи лише Shift, Ctrl або Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Нехай те, що за Discord Obsidian, наприклад твої шпалери, просвічує крізь колірну тему. 0% вимикає це.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica показує шпалери з параметрів Windows, а не живі із застосунку на кшталт Wallpaper Engine. Acrylic показує і їх.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica з насиченішим кольором шпалер, як у вікон із вкладками у Windows. Windows робить його суцільним, поки ви користуєтеся іншим вікном.",
@@ -4939,5 +4938,15 @@
   "Screen {n}": "Екран {n}",
   "Audio Device": "Аудіопристрій",
   "Hide stream preview": "Приховати попередній перегляд стриму",
-  "Notify my friends in the server": "Сповістити моїх друзів на сервері"
+  "Notify my friends in the server": "Сповістити моїх друзів на сервері",
+  "Anonymise file name: off": "Анонімна назва файлу: вимк.",
+  "Anonymise file name: on": "Анонімна назва файлу: увімк.",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Натисни на клавіші сполучення, щоб змінити їх, або на ×, щоб прибрати; «Скинути» поверне початкові.",
+  "Click to change this keybind": "Натисни, щоб змінити це сполучення",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord увімкнув наскрізне шифрування для цієї трибуни; приєднайся до дзвінка ще раз",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Натисни сполучення клавіш (Ctrl або Alt із клавішею чи клавішу F) або Esc, щоб скасувати. Сполучення, які вже використовуються, ігноруються.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Натисни клавішу, із Shift, Ctrl чи Alt або без них, або бічну кнопку миші.",
+  "Soundboard Muted": "Звукову панель вимкнено",
+  "Stage channels aren't end-to-end encrypted.": "Канали трибун не захищені наскрізним шифруванням.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Цією клавішею ще й друкують: сполучення спрацює щоразу, як ти натиснеш її в іншій програмі."
 }

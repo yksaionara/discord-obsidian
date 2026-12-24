@@ -20,7 +20,8 @@ use coreaudio::audio_unit::{
     AudioUnit, Element, SampleFormat as CoreAudioSampleFormat, Scope, StreamFormat,
 };
 use objc2_audio_toolbox::{
-    kAudioOutputUnitProperty_CurrentDevice, kAudioUnitProperty_StreamFormat,
+    kAudioOutputUnitProperty_CurrentDevice, kAudioUnitProperty_MaximumFramesPerSlice,
+    kAudioUnitProperty_StreamFormat,
 };
 use objc2_core_audio::{
     kAudioAggregateDeviceClassID, kAudioDevicePropertyAvailableNominalSampleRates,
@@ -1035,6 +1036,24 @@ fn configure_stream_format_and_buffer(
             Some(&buffer_size),
         )?;
     }
+
+    // RustCord (#600): all of the process's streams on a device share its buffer size. If
+    // another one changes it while this unit is being initialized, the unit keeps the old
+    // size as its maximum and Core Audio refuses every render from then on
+    // (kAudioUnitErr_TooManyFramesToProcess), which no error callback reports: the stream
+    // stays silent. Room for the largest usual buffer keeps the unit out of that.
+    const MAX_FRAMES: u32 = 4096;
+    let max_frames = match config.buffer_size {
+        BufferSize::Fixed(n) => MAX_FRAMES.max(n),
+        BufferSize::Default => MAX_FRAMES,
+    };
+    // (Refused: the unit keeps its own maximum, as before.)
+    let _ = audio_unit.set_property(
+        kAudioUnitProperty_MaximumFramesPerSlice,
+        Scope::Global,
+        Element::Output,
+        Some(&max_frames),
+    );
 
     Ok(())
 }

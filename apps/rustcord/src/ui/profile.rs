@@ -9,6 +9,7 @@ use super::motion::{self, Motion};
 use super::profile_theme as theme;
 use super::{paint_avatar, paint_status_dot, status_label, SizedOffScreen};
 use crate::app::RustCord;
+use crate::store::RoleRank;
 use crate::style::{bold, bold_font, icon, icon_font, overlay, rgb, POPOUT_SHADOW};
 use discord::model::{channel_kind, Id, Message, User};
 use discord::settings_proto::CustomStatus;
@@ -1562,7 +1563,7 @@ impl RustCord {
             let (mut x, y) = (bubble.left() + 13.0, bubble.top() + 9.0);
             if let Some(e) = &emoji {
                 let px = if emoji_w == 32.0 { 32.0 } else { 16.0 };
-                egui::Image::new(e.as_str()).paint_at(ui, Rect::from_min_size(pos2(x, y + (content_h.min(18.0).max(px) - px) / 2.0), vec2(px, px)));
+                super::paint_contained(ui, Rect::from_min_size(pos2(x, y + (content_h.min(18.0).max(px) - px) / 2.0), vec2(px, px)), egui::Image::new(e.as_str()));
                 x += emoji_w;
             }
             ui.painter().galley(pos2(x, y + (content_h - galley.size().y) / 2.0), galley, color);
@@ -2238,10 +2239,10 @@ impl RustCord {
             let roles = live.map(|m| m.roles.clone()).or_else(|| member.as_ref().map(|m| m.roles.clone())).unwrap_or_default();
             let all_roles: Vec<discord::model::Role> = guild.and_then(|g| self.store.guilds.get(&g)).map(|g| g.guild.roles.clone()).unwrap_or_default();
             let mut guild_roles: Vec<_> = all_roles.iter().filter(|r| roles.contains(&r.id)).cloned().collect();
-            guild_roles.sort_by_key(|r| std::cmp::Reverse(r.position));
+            guild_roles.sort_by_key(|r| std::cmp::Reverse(RoleRank::of(r)));
             let manage = guild.filter(|g| self.store.has_perm(*g, discord::model::permissions::MANAGE_ROLES));
-            let top = guild.map(|g| self.store.my_top_role(g)).unwrap_or(0);
-            let can_edit = |r: &discord::model::Role| manage.is_some() && !r.managed && (r.position as i64) < top;
+            let top = guild.map(|g| self.store.my_top_role(g)).unwrap_or(RoleRank::NONE);
+            let can_edit = |r: &discord::model::Role| manage.is_some() && !r.managed && RoleRank::of(r) < top;
             if edit.is_none() && member.is_some() && (!guild_roles.is_empty() || manage.is_some()) {
                 // Discord: a person's popout lists them without a heading;
                 // an app's and the full profile say "Roles".
@@ -2291,17 +2292,36 @@ impl RustCord {
                         ui.painter().text(slot.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(11.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
                         if resp.on_hover_text(crate::i18n::tr("Add Role")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             adding = !adding;
-                            ui.data_mut(|d| d.insert_temp(adding_id, adding));
+                            ui.data_mut(|d| {
+                                d.insert_temp(adding_id, adding);
+                                // (Opened anew: an empty search, with the keyboard.)
+                                d.insert_temp(adding_id.with("search"), (String::new(), adding));
+                            });
                         }
                     }
                 });
                 // Role picker: roles they don't have that you can give.
                 if adding {
-                    let mut options: Vec<&discord::model::Role> =
-                        all_roles.iter().filter(|r| !roles.contains(&r.id) && Some(r.id) != guild && can_edit(r)).collect();
-                    options.sort_by_key(|r| std::cmp::Reverse(r.position));
+                    let (mut query, just_opened) = ui.data(|d| d.get_temp::<(String, bool)>(adding_id.with("search"))).unwrap_or_default();
                     Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(4.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        // A search, and × to close the list.
+                        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                        let field = Rect::from_min_max(head.min, pos2(head.right() - 32.0, head.bottom()));
+                        super::expression::search_field(&mut ui.new_child(egui::UiBuilder::new().max_rect(field)), t, &mut query, "Search Roles", "profile_roles", just_opened);
+                        let shut = Rect::from_min_max(pos2(head.right() - 28.0, head.top() + 2.0), pos2(head.right(), head.bottom() - 2.0));
+                        let resp = ui.interact(shut, adding_id.with("close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().text(shut.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
+                        if resp.on_hover_text(crate::i18n::tr("Close")).clicked() {
+                            ui.data_mut(|d| d.insert_temp(adding_id, false));
+                        }
+                        let wanted = query.trim().to_lowercase();
+                        ui.data_mut(|d| d.insert_temp(adding_id.with("search"), (query, false)));
+                        let mut options: Vec<&discord::model::Role> = all_roles
+                            .iter()
+                            .filter(|r| !roles.contains(&r.id) && Some(r.id) != guild && can_edit(r) && (wanted.is_empty() || r.name.to_lowercase().contains(&wanted)))
+                            .collect();
+                        options.sort_by_key(|r| std::cmp::Reverse(RoleRank::of(r)));
                         crate::ui::scroll::vertical().max_height(160.0).show(ui, |ui| {
                             if options.is_empty() {
                                 ui.label(RichText::new(crate::i18n::tr("No roles you can add.")).size(13.0).color(t.text_muted));
@@ -3449,7 +3469,7 @@ impl RustCord {
                                 let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
                                 match &emoji {
                                     Some(e) => {
-                                        egui::Image::new(e.as_str()).paint_at(ui, r);
+                                        super::paint_contained(ui, r, egui::Image::new(e.as_str()));
                                     }
                                     None => {
                                         ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(18.0), t.interactive_normal);
@@ -3778,7 +3798,7 @@ impl RustCord {
                             if let Some((emoji, text)) = status {
                                 let mut sx = x;
                                 if let Some(e) = emoji {
-                                    egui::Image::new(e).paint_at(ui, Rect::from_min_size(pos2(sx, row.center().y + 3.0), vec2(14.0, 14.0)));
+                                    super::paint_contained(ui, Rect::from_min_size(pos2(sx, row.center().y + 3.0), vec2(14.0, 14.0)), egui::Image::new(e));
                                     sx += 18.0;
                                 }
                                 p.text(pos2(sx, row.center().y + 10.0), Align2::LEFT_CENTER, text, crate::style::medium(12.0), ct.text_normal);
@@ -4295,7 +4315,7 @@ impl RustCord {
                 let roles = live.or_else(|| profile.as_ref().and_then(|p| p.guild_member.as_ref()).map(|m| m.roles.clone())).unwrap_or_default();
                 let mut guild_roles: Vec<discord::model::Role> =
                     guild.and_then(|g| self.store.guilds.get(&g)).map(|g| g.guild.roles.iter().filter(|r| roles.contains(&r.id)).cloned().collect()).unwrap_or_default();
-                guild_roles.sort_by_key(|r| std::cmp::Reverse(r.position));
+                guild_roles.sort_by_key(|r| std::cmp::Reverse(RoleRank::of(r)));
                 if !guild_roles.is_empty() {
                     ui.add_space(14.0);
                     ui.label(bold(crate::i18n::tr("Roles")).size(12.0).color(t.header_secondary));

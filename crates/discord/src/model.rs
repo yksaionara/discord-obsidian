@@ -2027,6 +2027,9 @@ pub struct Upload {
     pub filename: String,
     pub description: Option<String>,
     pub data: UploadData,
+    /// The attachment's own AnonymiseFileNames choice (rename it or keep its
+    /// name); None: the plugin's default.
+    pub anonymise: Option<bool>,
 }
 
 /// Where an upload's bytes are: in memory (a pasted picture, a preview

@@ -4883,7 +4883,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Um plugin é uma pasta com dois arquivos: manifest.json e plugin.wasm (um módulo WebAssembly).",
   "Add Media": "Adicionar mídia",
   "Blur what is behind": "Desfocar o que está atrás",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Segure Shift, Ctrl ou Alt e pressione uma tecla, ou pressione uma tecla F, um botão lateral do mouse, ou só Shift, Ctrl ou Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Deixe o que está atrás do Discord Obsidian, como o seu papel de parede, aparecer através do seu tema de cor. 0% desativa.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "O Mica mostra o papel de parede das Configurações do Windows, não um animado de um app como o Wallpaper Engine. O Acrylic mostra esse também.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica com mais da cor do seu papel de parede, como nas janelas com abas do Windows. O Windows o deixa sólido enquanto você usa outra janela.",
@@ -4918,5 +4917,15 @@
   "Screen {n}": "Tela {n}",
   "Audio Device": "Dispositivo de áudio",
   "Hide stream preview": "Ocultar prévia da transmissão",
-  "Notify my friends in the server": "Notificar meus amigos no servidor"
+  "Notify my friends in the server": "Notificar meus amigos no servidor",
+  "Anonymise file name: off": "Nome de arquivo anônimo: desativado",
+  "Anonymise file name: on": "Nome de arquivo anônimo: ativado",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Clique nas teclas de um atalho para mudá-las, ou em × para removê-las; Redefinir traz as originais de volta.",
+  "Click to change this keybind": "Clique para mudar este atalho",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "O Discord ativou a criptografia de ponta a ponta neste palco; entre na chamada de novo",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Pressione uma combinação de teclas (Ctrl ou Alt com uma tecla, ou uma tecla F), ou Esc para cancelar. Combinações já em uso são ignoradas.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Pressione uma tecla, com ou sem Shift, Ctrl ou Alt, ou um botão lateral do mouse.",
+  "Soundboard Muted": "Efeitos sonoros silenciados",
+  "Stage channels aren't end-to-end encrypted.": "Canais Palco não são criptografados de ponta a ponta.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Esta tecla também digita: o atalho responde sempre que você a pressiona em outro aplicativo."
 }

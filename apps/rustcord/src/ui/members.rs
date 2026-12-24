@@ -730,7 +730,7 @@ impl RustCord {
                             ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
                             crate::ui::scroll::vertical().id_salt("pin_confirm_preview").max_height(240.0).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                self.message_card_body(ui, m, &mut actions);
+                                self.message_card_body(ui, m, false, &mut actions);
                             });
                         });
                     });
@@ -773,7 +773,8 @@ impl RustCord {
         }
     }
 
-    /// Compact message preview used by pins and search results.
+    /// A search result: the message with its attachments and embeds, as in
+    /// the chat.
     fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
         let t = &self.theme;
         Frame::none()
@@ -783,13 +784,14 @@ impl RustCord {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.message_card_body(ui, m, actions);
+                self.message_card_body(ui, m, true, actions);
             })
             .response
     }
 
-    /// What's inside a [`message_card`] (also the pin question's preview).
-    fn message_card_body(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) {
+    /// What's inside a [`message_card`] (also the pin question's preview,
+    /// which counts the attachments instead of showing the `media`).
+    fn message_card_body(&self, ui: &mut Ui, m: &Message, media: bool, actions: &mut Vec<super::chat::UiAction>) {
         let t = &self.theme;
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
@@ -800,10 +802,18 @@ impl RustCord {
                     ui.label(bold(self.author_name(m)).size(15.0).color(t.header_primary));
                     ui.label(RichText::new(&*format_timestamp(&m.timestamp)).size(11.5).color(t.text_muted));
                 });
-                if !m.content.is_empty() {
+                if !m.content.is_empty() && !(media && super::chat::link_only_media(m)) {
                     self.render_markdown_sized(ui, m, &m.content, 14.0, t.text_normal, actions);
                 }
-                if !m.attachments.is_empty() {
+                if media {
+                    // What is wider than the column is cut at the card's
+                    // padding rather than drawn over its edge (as a pin's).
+                    let column = ui.max_rect().x_range();
+                    let clip = ui.clip_rect();
+                    ui.set_clip_rect(Rect::from_x_y_ranges(column, clip.y_range()).intersect(clip));
+                    self.attachments_ui(ui, &m.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
+                    self.embeds_ui(ui, m, actions);
+                } else if !m.attachments.is_empty() {
                     let label = if m.is_voice_message() { crate::i18n::tr("Voice Message").to_string() } else { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) };
                     ui.label(RichText::new(label).size(12.0).color(t.text_muted));
                 }
@@ -933,7 +943,12 @@ impl RustCord {
             ui.add_space(16.0);
             go_page = pager(ui, &t, page, pages, total.is_some_and(|n| n > SEARCH_MAX_RESULTS));
         }
-        for a in actions {
+        for mut a in actions {
+            // A provider's player closes when you leave its channel: a
+            // result's belongs to the one the search is open over.
+            if let (super::chat::UiAction::PlayEmbed { channel, .. }, Some(here)) = (&mut a, self.current_channel) {
+                *channel = here;
+            }
             self.apply_action(a);
         }
         self.dm_search_menu(ui.ctx(), &t, cog, in_dm && !close);
@@ -944,6 +959,7 @@ impl RustCord {
             }
         }
         if close {
+            self.stop_search_players();
             self.search = None;
             self.search_sent = None;
             self.search_filters = None;

@@ -40,7 +40,7 @@ pub enum Event {
 }
 
 /// The screen the overlay is on.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
     /// Its top left corner on the desktop and its size, in pixels (on
     /// macOS the origin is its bottom left corner, in AppKit's points).
@@ -49,6 +49,27 @@ pub struct Screen {
     /// Pixels per point (its scale).
     pub ppp: f32,
 }
+
+impl Screen {
+    /// The part of it a game's window covers (`window`: [left, top, right,
+    /// bottom] on the desktop), so the overlay is on the game and not in the
+    /// screen's corners around it. A window too small for the overlay's
+    /// parts leaves it on the whole screen.
+    pub fn over(self, window: Option<[i32; 4]>) -> Self {
+        const LEAST: [f32; 2] = [480.0, 270.0];
+        let Some([left, top, right, bottom]) = window else { return self };
+        let ([x, y], [w, h]) = (self.origin, self.size);
+        let (left, top, right, bottom) = (left.max(x), top.max(y), right.min(x + w), bottom.min(y + h));
+        let size = [right - left, bottom - top];
+        if size.iter().zip(LEAST).any(|(px, least)| (*px as f32) < least * self.ppp) {
+            return self;
+        }
+        Self { origin: [left, top], size, ppp: self.ppp }
+    }
+}
+
+/// How often a game's window is looked at, to follow it when it moves.
+pub const FOLLOW: Duration = Duration::from_millis(200);
 
 /// One of the system's see-through, always-on-top windows.
 pub trait Layer {
@@ -69,7 +90,8 @@ pub trait Layer {
 pub trait Platform {
     type Layer: Layer;
     fn layer(&mut self) -> Option<Self::Layer>;
-    /// The screen of `game` (0: none), or the one a debug build's test window asks for.
+    /// Where the overlay goes: the window of `game` on its screen (0: none, the
+    /// main screen), or the screen a debug build's test window asks for.
     fn screen(&self, game: isize) -> Option<Screen>;
     /// The game covers its whole screen without a frame (it may be in exclusive fullscreen).
     fn fills_screen(&self, game: isize) -> bool;
@@ -90,6 +112,8 @@ pub trait Platform {
     fn frame_soon(&mut self) {}
     /// egui wants a frame after `delay`; `None` cancels it.
     fn frame_in(&mut self, delay: Option<Duration>);
+    /// Calls [`Core::follow`] every [`FOLLOW`] while `on` (where a game's window is followed).
+    fn follow(&mut self, _on: bool) {}
 }
 
 /// A window and what it shows.
@@ -210,11 +234,8 @@ impl<P: Platform> Core<P> {
                 self.target = game;
                 self.fullscreen = game != 0 && self.platform.fills_screen(game);
                 self.update_shortcut();
-                let screen = self.platform.screen(game);
-                if screen != self.screen {
-                    self.screen = screen;
-                    self.request_frame();
-                }
+                self.follow();
+                self.platform.follow(game != 0);
             }
             Cmd::Model(m) => {
                 self.model = Some(m);
@@ -231,6 +252,16 @@ impl<P: Platform> Core<P> {
                 self.request_frame();
             }
             Cmd::Unlock(on) => self.set_unlocked(on),
+        }
+    }
+
+    /// The game's window may have moved, or gone fullscreen.
+    pub fn follow(&mut self) {
+        let fullscreen = self.target != 0 && self.platform.fills_screen(self.target);
+        let screen = self.platform.screen(self.target);
+        if screen != self.screen || fullscreen != self.fullscreen {
+            (self.screen, self.fullscreen) = (screen, fullscreen);
+            self.request_frame();
         }
     }
 
@@ -473,6 +504,7 @@ impl<P: Platform> Core<P> {
         }
     }
 
+    #[cfg(windows)]
     pub fn layer_mut(&mut self, id: u64) -> Option<&mut P::Layer> {
         self.layers.iter_mut().find(|s| s.layer.id() == id).map(|s| &mut s.layer)
     }
@@ -561,6 +593,22 @@ pub fn dev_screen_point() -> Option<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #improve-rustcord: over a windowed Roblox the overlay went to the
+    /// screen's corners.
+    #[test]
+    fn the_overlay_covers_a_windowed_game_and_not_the_screen() {
+        let screen = Screen { origin: [1920, 0], size: [1920, 1080], ppp: 1.0 };
+        let on = |window| screen.over(window);
+        assert_eq!(on(Some([2000, 100, 2800, 700])), Screen { origin: [2000, 100], size: [800, 600], ppp: 1.0 });
+        // Fullscreen, or partly off the screen.
+        assert_eq!(on(Some([1920, 0, 3840, 1080])), screen);
+        assert_eq!(on(Some([1600, 200, 2800, 1200])), Screen { origin: [1920, 200], size: [880, 880], ppp: 1.0 });
+        // Too small for the overlay, not on this screen, or unknown.
+        assert_eq!(on(Some([2000, 100, 2200, 200])), screen);
+        assert_eq!(on(Some([0, 0, 1000, 1000])), screen);
+        assert_eq!(on(None), screen);
+    }
 
     #[test]
     fn widgets_get_whole_pixels_on_the_screen() {

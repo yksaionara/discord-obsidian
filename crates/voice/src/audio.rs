@@ -30,8 +30,10 @@ pub(crate) const SEND_THRESHOLD_DB: i16 = -55;
 /// so a thread that wakes late under load catches up instead of losing speech.
 pub(crate) const QUEUE: usize = 16;
 /// Speech starts playing once this many frames wait, so the next late frame (up to 20 ms)
-/// does not become a gap.
+/// does not become a gap. A device that asks for more than one frame at once needs more
+/// (`Playback::cushion`), up to `CUSHION_MAX`.
 const CUSHION: usize = 2;
+const CUSHION_MAX: usize = 8;
 /// Above this many waiting frames, quiet frames are skipped to shed the delay a catch-up
 /// left behind; above `TRIM_ALWAYS` any frame is.
 const TRIM_QUIET: usize = 4;
@@ -983,6 +985,7 @@ where
             config,
             move |data: &mut [T], _| {
                 crate::timer::Realtime::for_this_thread("speaker");
+                output.asked(data.len() / channels, Instant::now());
                 output.render(data, channels, &gate);
             },
             move |error| {
@@ -1121,8 +1124,19 @@ struct Playback {
     step: f64,
     /// Speech is playing (the queue has not run dry since it started).
     playing: bool,
-    /// One frame time was already spent waiting for the cushion.
-    waited: bool,
+    /// When the device last asked for sound.
+    asked_at: Option<Instant>,
+    /// Samples (at 48 kHz) asked for at the same moment, before this request and with it.
+    earlier: usize,
+    at_once: usize,
+    /// The largest `at_once` of these two seconds and the two before.
+    largest: [usize; 2],
+    measured: usize,
+    /// Frames that must wait before speech starts: what the device asks for at once,
+    /// rounded up, and one more for a late frame.
+    cushion: usize,
+    /// Frame times already spent waiting for the cushion.
+    waited: usize,
     /// Silent frames since speech last played, to tell a gap from the end of speech.
     silent: u8,
 }
@@ -1142,11 +1156,30 @@ impl Playback {
             self.reset();
             data.fill(T::from_sample(0.0));
         } else {
+            // Rounded to whole samples first: 20 ms at 44.1 kHz is one frame, not a bit more.
+            let request = ((data.len() / channels) as f64 * self.step).round() as usize;
+            self.at_once = std::mem::take(&mut self.earlier) + request;
+            // The largest of the last 2 to 4 seconds: one late wake-up does not count forever.
+            self.largest[0] = self.largest[0].max(self.at_once);
+            self.cushion = (self.largest[0].max(self.largest[1]).div_ceil(960) + 1).clamp(CUSHION, CUSHION_MAX);
+            self.measured += request;
+            if self.measured >= 96_000 {
+                self.measured = 0;
+                self.largest = [0, self.largest[0]];
+            }
             for frame in data.chunks_mut(channels) {
                 let sample = sanitize(self.sample());
                 frame.fill(T::from_sample(sample));
             }
         }
+    }
+    /// The device asks for sound at `now`. PipeWire can ask twice in a row and then not for
+    /// a while, which empties the queue like one large request.
+    fn asked(&mut self, samples: usize, now: Instant) {
+        let length = samples as f64 * self.step / 48_000.0;
+        let again = self.asked_at.is_some_and(|at| now.duration_since(at).as_secs_f64() < length / 4.0);
+        self.earlier = if again { self.at_once } else { 0 };
+        self.asked_at = Some(now);
     }
     fn new(rate: u32, input: rtrb::Consumer<Frame>) -> Self {
         Self {
@@ -1167,7 +1200,13 @@ impl Playback {
             phase: 1.0,
             step: 48_000.0 / f64::from(rate),
             playing: false,
-            waited: false,
+            asked_at: None,
+            earlier: 0,
+            at_once: 0,
+            largest: [0; 2],
+            measured: 0,
+            cushion: CUSHION,
+            waited: 0,
             silent: u8::MAX,
         }
     }
@@ -1178,7 +1217,7 @@ impl Playback {
             }
         }
         self.playing = false;
-        self.waited = false;
+        self.waited = 0;
         self.silent = u8::MAX;
         while self.monitor.pop().is_ok() {}
         self.monitor_frame.fill(0.0);
@@ -1191,24 +1230,27 @@ impl Playback {
         self.phase = 1.0;
     }
     /// The next 20 ms to play. An empty queue plays silence; speech then (re)starts with
-    /// a two-frame cushion, and a queue left long by a catch-up is shortened in the pauses
-    /// between words rather than by cutting speech.
+    /// a cushion of at least two frames, and a queue left long by a catch-up is shortened
+    /// in the pauses between words rather than by cutting speech.
     fn next_frame(&mut self) -> Frame {
         let queued = self.input.slots();
         if queued == 0 {
             self.playing = false;
-            self.waited = false;
+            self.waited = 0;
             self.silent = self.silent.saturating_add(1);
             return [0.0; 960];
         }
         if !self.playing {
-            if queued < CUSHION && !self.waited {
-                self.waited = true;
+            // All frames of one request are taken at the same moment, so the wait has to
+            // outlast the request for new frames to arrive. Then the tail of speech plays.
+            if queued < self.cushion && self.waited + 1 < self.cushion {
+                self.waited += 1;
                 self.silent = self.silent.saturating_add(1);
                 return [0.0; 960];
             }
-            // Speech that stopped for at most 100 ms and came back was interrupted.
-            if self.silent <= 5 {
+            // Speech that stopped for at most 100 ms (and the longer wait for a larger
+            // cushion) and came back was interrupted.
+            if usize::from(self.silent) <= 5 + self.cushion - CUSHION {
                 crate::health::count(&crate::health::PLAYBACK_GAPS);
             }
             self.playing = true;
@@ -1218,7 +1260,7 @@ impl Playback {
         loop {
             let waiting = self.input.slots();
             let quiet = frame.iter().all(|sample| sample.abs() < 0.004);
-            if waiting < TRIM_QUIET || (waiting < TRIM_ALWAYS && !quiet) {
+            if waiting < TRIM_QUIET + self.cushion - CUSHION || (waiting < TRIM_ALWAYS && !quiet) {
                 break;
             }
             let Ok(next) = self.input.pop() else { break };
@@ -1312,7 +1354,9 @@ mod tests {
         let mut playback = Playback::new(44_100, receive);
         playback.monitor = monitor;
         playback.played = played;
+        // It asks for more than 20 ms at once, so speech starts with three frames.
         send.push([0.25; 960]).unwrap();
+        send.push([0.125; 960]).unwrap();
         send.push([0.125; 960]).unwrap();
         own.push([0.5; 960]).unwrap();
         let mut rendered = [0.0_f32; 1_000];
@@ -1323,8 +1367,9 @@ mod tests {
         gate.deafened.store(true, Ordering::Release);
         playback.render(&mut rendered, 1, &gate);
         gate.deafened.store(false, Ordering::Release);
-        send.push([0.25; 960]).unwrap();
-        send.push([0.25; 960]).unwrap();
+        for _ in 0..3 {
+            send.push([0.25; 960]).unwrap();
+        }
         playback.render(&mut rendered, 1, &gate);
         assert_eq!(reference.pop().unwrap(), [0.25; 960]);
     }
@@ -1702,5 +1747,94 @@ mod cushion_tests {
         }
         playback.next_frame();
         assert!(playback.input.slots() < TRIM_ALWAYS);
+    }
+
+    /// Plays three seconds of speech, one frame every 20 ms, on a device that wakes up every
+    /// `block` samples and then asks for as many times `request` samples as fit. It has been
+    /// running for a while, and wakes up `offset` samples after the first frame.
+    /// Returns the interruptions and the delay before speech started, in samples.
+    fn play_speech(rate: u32, request: usize, block: usize, offset: usize) -> (usize, usize) {
+        const FRAMES: usize = 150;
+        let gate = Gate::default();
+        gate.ready.store(true, Ordering::Release);
+        assert!(gate.acknowledge(gate.revision.load(Ordering::Acquire)));
+        let (mut send, receive) = rtrb::RingBuffer::new(QUEUE);
+        let mut playback = Playback::new(rate, receive);
+        let frame = rate as usize / 50;
+        let (mut sent, mut heard) = (0, Vec::new());
+        let mut data = vec![0.0f32; request];
+        let start = Instant::now();
+        let (mut wakes, mut room) = (0, 0);
+        let warm_up = 20 * block;
+        while wakes * block < warm_up + (FRAMES + 20) * frame {
+            let now = wakes * block + offset;
+            while sent < FRAMES && warm_up + sent * frame <= now {
+                send.push([0.5; 960]).unwrap();
+                sent += 1;
+            }
+            room += block;
+            while room >= request {
+                room -= request;
+                playback.asked(request, start + Duration::from_secs_f64(now as f64 / f64::from(rate)));
+                playback.render(&mut data, 1, &gate);
+                heard.extend(data.iter().map(|sample| *sample > 0.1));
+            }
+            wakes += 1;
+        }
+        let first = heard.iter().position(|heard| *heard).unwrap();
+        let last = heard.iter().rposition(|heard| *heard).unwrap();
+        let gaps = heard[first..=last].windows(2).filter(|pair| pair[0] && !pair[1]).count();
+        (gaps, (first + offset).saturating_sub(warm_up))
+    }
+
+    #[test]
+    fn speech_plays_without_gaps_whatever_the_device_asks_for_at_once() {
+        // 1365 and 2048 are what PipeWire's ALSA plug-in asked for in #569.
+        let mut failed = Vec::new();
+        for (rate, request, block) in [
+            (48_000, 480, 480), (48_000, 960, 960), (48_000, 1024, 1024), (48_000, 1365, 1365),
+            (48_000, 2048, 2048), (48_000, 4800, 4800), (48_000, 128, 128), (44_100, 441, 441),
+            (44_100, 1024, 1024), (44_100, 2048, 2048), (48_000, 512, 1024), (48_000, 512, 2048),
+            (48_000, 1024, 2048), (48_000, 1365, 1024), (48_000, 1365, 2048),
+        ] {
+            let frame = rate as usize / 50;
+            let runs: Vec<_> = (0..frame).step_by(35).map(|offset| play_speech(rate, request, block, offset)).collect();
+            let gaps: usize = runs.iter().map(|run| run.0).sum();
+            let delay = runs.iter().map(|run| run.1).max().unwrap() * 1000 / rate as usize;
+            println!("{rate} Hz, {request} at a time every {block}: {gaps} gaps in {} runs, starts within {delay} ms", runs.len());
+            if gaps > 0 {
+                failed.push((rate, request, block, gaps));
+            }
+        }
+        assert!(failed.is_empty(), "speech was interrupted (rate, request, block, gaps): {failed:?}");
+    }
+
+    /// Plays 30 bursts of a quiet tone on the default speaker and counts the interruptions:
+    /// `cargo test -p voice -- --ignored --nocapture speech_reaches_a_real_speaker`.
+    #[test]
+    #[ignore = "needs a speaker"]
+    fn speech_reaches_a_real_speaker_without_gaps() {
+        let gate = Arc::new(Gate::default());
+        gate.ready.store(true, Ordering::Release);
+        let revision = gate.revision.load(Ordering::Acquire);
+        assert!(gate.acknowledge(revision));
+        let device = cpal::default_host().default_output_device().expect("a speaker");
+        let mut speakers = build_output(&device, &gate, revision).unwrap();
+        speakers.stream.play().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let tone: Frame = std::array::from_fn(|i| (i as f32 * std::f32::consts::TAU / 96.0).sin() * 0.05);
+        crate::health::PLAYBACK_GAPS.store(0, Ordering::Relaxed);
+        let mut due = Instant::now();
+        for burst in 0..30 {
+            for _ in 0..40 {
+                let _ = speakers.output.push(tone);
+                due += Duration::from_millis(20);
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            }
+            // A pause that is too long to count, and that starts each burst at another moment.
+            due += Duration::from_millis(300 + burst * 7);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        assert_eq!(crate::health::PLAYBACK_GAPS.load(Ordering::Relaxed), 0, "interruptions in 30 bursts");
     }
 }

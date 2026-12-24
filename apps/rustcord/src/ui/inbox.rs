@@ -759,7 +759,7 @@ impl RustCord {
                         x -= 32.0;
                         let r = Rect::from_min_size(pos2(x, mid - 16.0), vec2(32.0, 32.0));
                         x -= 8.0;
-                        let resp = ui.put(r, |ui: &mut Ui| icon_button(ui, &t, glyph.unwrap_or(""), Size::Sm, tip)).on_hover_text(crate::i18n::tr(tip));
+                        let resp = super::put_over(ui, r, |ui: &mut Ui| icon_button(ui, &t, glyph.unwrap_or(""), Size::Sm, tip)).on_hover_text(crate::i18n::tr(tip));
                         (resp, r)
                     };
                     let (fr, rr) = button(ui, Some(icon::FRIENDS), "View Friend Requests");
@@ -1132,7 +1132,7 @@ impl RustCord {
         }
         for (i, (glyph, tip)) in buttons.iter().enumerate() {
             let r = Rect::from_min_size(pos2(h.right() - 12.0 - (buttons.len() - i) as f32 * 40.0 + 8.0, h.center().y - 16.0), vec2(32.0, 32.0));
-            let resp = ui.put(r, |ui: &mut Ui| card_button(ui, t, glyph, tip));
+            let resp = super::put_over(ui, r, |ui: &mut Ui| card_button(ui, t, glyph, tip));
             if glyph.is_empty() {
                 paint_double_check(ui.painter(), r.center(), if resp.hovered() { t.interactive_hover } else { t.interactive_normal });
             }
@@ -1370,7 +1370,7 @@ impl RustCord {
                     let text = if reminder { "A message you set a reminder for could not be found." } else { "A message you bookmarked could not be found." };
                     ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(text), bold_font(14.0), t.header_primary);
                     let b = Rect::from_min_size(pos2(r.right() - 44.0, r.center().y - 16.0), vec2(32.0, 32.0));
-                    if ui.put(b, |ui: &mut Ui| card_button(ui, t, icon::CLOSE, if reminder { "Remove Reminder" } else { "Remove Bookmark" })).clicked() {
+                    if super::put_over(ui, b, |ui: &mut Ui| card_button(ui, t, icon::CLOSE, if reminder { "Remove Reminder" } else { "Remove Bookmark" })).clicked() {
                         todo.push(Do::Unsave(s.channel_id, s.message_id));
                     }
                 }

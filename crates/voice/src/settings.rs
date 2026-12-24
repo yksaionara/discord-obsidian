@@ -412,7 +412,7 @@ impl Processing {
 /// Energy in the strongest 2.5 ms, low-frequency fraction and pitch evidence.
 /// Average groups of twelve samples for a 4 kHz pitch search. Compare both
 /// halves' energy together so a dying resonance scores below a steady vowel.
-fn voice_features(frame: &Frame) -> (f32, f32, bool) {
+pub(crate) fn voice_features(frame: &Frame) -> (f32, f32, bool) {
     let mut signal = [0.0; 80];
     let mut energy = 0.0;
     let mut strongest = 0.0f32;
@@ -443,7 +443,34 @@ fn voice_features(frame: &Frame) -> (f32, f32, bool) {
         }
         2.0 * cross > 0.6 * power
     });
-    (strongest / energy, low / (12.0 * energy), periodic)
+    // A thump rings at a pitch, but not a voice's.
+    (strongest / energy, low / (12.0 * energy), periodic && !rumble(&signal))
+}
+
+/// Whether a frame (at 4 kHz) has more than three times as much energy below some 175 Hz as
+/// above. Typing shakes a microphone that stands on the desk, and each thump rings at 60 to
+/// 120 Hz: pitched and low like a vowel, and RNNoise calls it speech too. A voice, a deep
+/// one as well, has more of its energy in the overtones than that leaves.
+fn rumble(signal: &[f32; 80]) -> bool {
+    use std::f32::consts::TAU;
+    let offset = signal.iter().sum::<f32>() / 80.0;
+    // A Hann window, so that a loud 100 Hz doesn't spill over into the rest.
+    let windowed: [f32; 80] = std::array::from_fn(|i| (signal[i] - offset) * (0.5 - 0.5 * (TAU * (i as f32 + 0.5) / 80.0).cos()));
+    // The energy at 0, 50, 100 and 150 Hz. All but 0 Hz have a mirror image above 2 kHz that
+    // the energy of the whole frame includes (Parseval), so they count double.
+    let below: f32 = (0..4u8)
+        .map(|bin| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, value) in windowed.iter().enumerate() {
+                let (sin, cos) = (TAU * f32::from(bin) * i as f32 / 80.0).sin_cos();
+                re += value * cos;
+                im += value * sin;
+            }
+            (re * re + im * im) * if bin == 0 { 1.0 } else { 2.0 }
+        })
+        .sum();
+    let all = 80.0 * windowed.iter().map(|value| value * value).sum::<f32>();
+    below > 0.75 * all
 }
 
 /// Fraction of the energy left after predicting each sample from the previous
@@ -684,6 +711,61 @@ mod tests {
         }
         ISOLATION.store(false, Ordering::Release);
         assert!(sent && voiced >= 9, "onset sent: {sent}, voiced frames: {voiced}");
+    }
+
+    /// Frames of three seconds the gate would open on (Voice Isolation's verdict).
+    fn speech_frames(mut sample: impl FnMut(usize) -> f32) -> usize {
+        let _serial = test_serial();
+        ISOLATION.store(true, Ordering::Release);
+        let mut processing = Processing::default();
+        let mut seed = 1u32;
+        let count = (0..150)
+            .filter(|n| {
+                let mut frame: Frame = std::array::from_fn(|i| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    // A quiet room, at about -65 dBFS.
+                    sample(n * 960 + i) + seed as i32 as f32 / i32::MAX as f32 * 0.001
+                });
+                processing.apply(&mut frame);
+                processing.isolation_speech() == Some(true)
+            })
+            .count();
+        ISOLATION.store(false, Ordering::Release);
+        count
+    }
+
+    /// Typing on a desk the microphone stands on: each stroke is a thump at some 90 Hz that
+    /// rings for a while, pitched and low like a voice, but with next to nothing above it.
+    #[test]
+    fn typing_that_shakes_the_desk_is_not_speech() {
+        let frames = speech_frames(|i| {
+            let t = (i % 8_160) as f32 / 48_000.0;
+            let phase = t * std::f32::consts::TAU;
+            0.08 * (92.0 * phase).sin() * (-t / 0.06).exp() + 0.004 * (184.0 * phase).sin() * (-t / 0.03).exp()
+        });
+        assert!(frames <= 3, "thumps taken for a voice in {frames} of 150 frames");
+    }
+
+    /// Vowels of 240 ms with pauses of 60 ms, by a deep voice (90 Hz, its strongest part).
+    fn deep_voice(i: usize) -> f32 {
+        let t = i as f32 / 48_000.0;
+        let phase = t * std::f32::consts::TAU * 90.0;
+        let vowel = if t % 0.3 < 0.24 { 1.0 } else { 0.0 };
+        let overtones = [1.0, 0.7, 0.6, 0.5, 0.5, 0.4, 0.3, 0.2, 0.1, 0.1];
+        0.05 * vowel * overtones.iter().zip(1u8..).map(|(level, n)| level * (f32::from(n) * phase).sin()).sum::<f32>()
+    }
+
+    #[test]
+    fn a_deep_voice_is_speech() {
+        let frames = speech_frames(deep_voice);
+        assert!(frames >= 100, "a voice in only {frames} of 150 frames");
+    }
+
+    /// Some sound cards add a constant offset. It is no sound, so it doesn't make a voice a thump.
+    #[test]
+    fn a_voice_on_an_offset_is_speech() {
+        let frames = speech_frames(|i| deep_voice(i) + 0.1);
+        assert!(frames >= 100, "a voice in only {frames} of 150 frames");
     }
 
     #[test]

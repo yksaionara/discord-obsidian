@@ -54,6 +54,8 @@ pub enum Command {
     /// Manage Accounts while not the active one).
     EndSession { token: String, done: Option<std::sync::mpsc::Sender<()>> },
     FetchMessages { channel: Id, page: crate::store::Page },
+    /// Read a channel's saved history from disk for the UI (off its thread).
+    LoadCachedMessages { account: Id, channel: Id },
     /// Messages around one (paced like history), answered as `Event::Api`.
     FetchAround { tag: String, channel: Id, around: Id, limit: u8 },
     Send(OutgoingMessage),
@@ -178,7 +180,7 @@ pub enum Command {
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
     /// `gen` tags the call's events, so a replaced call's late events are ignored.
-    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id },
+    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id, stage: bool, encrypted_before: bool },
     /// End the call (the op 4 to leave is sent separately).
     VoiceDisconnect,
     /// Mute / deafen changed: applied to the running call and sent as one voice state.
@@ -187,8 +189,8 @@ pub enum Command {
     /// mic, whatever your own mute says. Not a voice state: Discord sets it.
     VoiceSuppress(bool),
     /// A soundboard sound for your outgoing voice (the MicSoundboard plugin):
-    /// mono 48 kHz samples, volume applied.
-    VoiceMicSound(std::sync::Arc<[f32]>),
+    /// mono 48 kHz samples, volume applied, for the call `gen` in `channel` only.
+    VoiceMicSound { gen: u64, channel: Id, sound: std::sync::Arc<[f32]> },
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
     SpotifyPoll { user: Id, fresh: bool },
@@ -303,6 +305,8 @@ pub enum Event {
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
     Messages { channel: Id, page: crate::store::Page, result: Result<Vec<Message>, String> },
+    /// A channel's saved history read from disk (`None` if there is none).
+    CachedMessages { channel: Id, list: Option<Vec<Message>> },
     /// A message Discord didn't take; its files come back to be sent again.
     SendFailed { channel: Id, nonce: String, error: String, uploads: Vec<discord::model::Upload> },
     /// Discord wants a captcha solved before it takes this friend request.
@@ -950,6 +954,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut registry_hello: Option<Id> = None;
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
+    // Which call that is, as the app counts them.
+    let mut call_gen = 0;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
     let mut suppressed = false;
     // Your camera is on in the call (voice states say so: `self_video`).
@@ -1400,8 +1406,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 }
             }
-            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel } => {
-                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0 };
+            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel, stage, encrypted_before } => {
+                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0, stage, encrypted_before };
                 let em2 = em.clone();
                 let on_event = move |e| em2.emit(Event::Voice(gen, e));
                 let rt = tokio::runtime::Handle::current();
@@ -1436,6 +1442,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 feeds.set_wake(em.waker());
                 em.emit(Event::CameraFeeds(feeds));
                 call = Some(handle);
+                call_gen = gen;
             }
             Command::RpcUser(user) => {
                 if let Ok(mut u) = rpc_user.lock() {
@@ -1715,9 +1722,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     c.set_self_mute(voice_where.is_some_and(|w| w.2) || on);
                 }
             }
-            Command::VoiceMicSound(sound) => {
-                if !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
-                    log::info!("voice: a soundboard sound for the mic was dropped (no call audio, or too many waiting)");
+            Command::VoiceMicSound { gen, channel, sound } => {
+                let there = gen == call_gen && voice_where.is_some_and(|w| w.1 == channel);
+                if !there || !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
+                    log::info!("voice: a soundboard sound for the mic was dropped (another call, no call audio, or too many waiting)");
                 }
             }
             Command::VoiceSelfState { mute, deaf } => {
@@ -2109,6 +2117,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         Page::Around(m) => http.messages_around(channel, m, JUMP_PAGE as u8).await.and_then(|v| Ok(serde_json::from_value(v)?)),
                     };
                     em.emit(Event::Messages { channel, page, result: result.map_err(|e| format!("{e:#}")) });
+                });
+            }
+            Command::LoadCachedMessages { account, channel } => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    let list = tokio::task::spawn_blocking(move || crate::cache::load_messages(account, channel)).await.ok().flatten();
+                    em.emit(Event::CachedMessages { channel, list });
                 });
             }
             Command::Send(msg) if !msg.uploads.is_empty() => {

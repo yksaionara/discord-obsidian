@@ -1320,7 +1320,7 @@ impl RustCord {
                             let (er, eresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                             let eresp = eresp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             match emoji.as_ref() {
-                                Some(e) => egui::Image::new(emoji_image(e)).paint_at(ui, er.shrink(2.0)),
+                                Some(e) => super::paint_contained(ui, er.shrink(2.0), egui::Image::new(emoji_image(e))),
                                 None => {
                                     let c = if eresp.hovered() { t.interactive_hover } else { t.interactive_normal };
                                     ui.painter().text(er.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(17.0), c);
@@ -1536,7 +1536,7 @@ impl RustCord {
                     }
                     let mut x = row.left() + 14.0;
                     if let Some(url) = a.poll_media.emoji.as_ref().and_then(reaction_image) {
-                        egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, row.center().y), vec2(22.0, 22.0)));
+                        super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, row.center().y), vec2(22.0, 22.0)), egui::Image::new(url));
                         x += 32.0;
                     }
                     let right_w = if results { 120.0 } else { 36.0 };
@@ -2156,7 +2156,7 @@ impl RustCord {
                 if size > limit {
                     return Err(crate::i18n::trf("Your files are too powerful. Max file size is {size} please.", &[("size", &crate::compress::limit_label(limit))]));
                 }
-                uploads.push(discord::model::Upload { filename, description: None, data: discord::model::UploadData::Disk(path) });
+                uploads.push(discord::model::Upload { filename, description: None, data: discord::model::UploadData::Disk(path), anonymise: None });
                 json!(uploads.len() - 1)
             } else {
                 value.clone()
@@ -2181,6 +2181,7 @@ impl RustCord {
         if uploads.is_empty() {
             self.api("cmd:run", Method::POST, "/interactions", Some(body));
         } else {
+            self.rencord.name_uploads(&mut uploads);
             let tag = format!("cmd:files:{}", body["nonce"].as_str().unwrap_or_default());
             self.api_results.remove(&tag);
             self.api_pending.insert(tag.clone());

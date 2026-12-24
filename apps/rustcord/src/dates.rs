@@ -14,7 +14,7 @@
 //! [`cached`] instead: made once, then shared until the language, the clock
 //! or the day changes.
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, TimeZone, Timelike};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -268,6 +268,56 @@ pub fn local(unix: i64) -> Option<DateTime<Local>> {
     DateTime::from_timestamp(unix, 0).map(|d| d.with_timezone(&Local))
 }
 
+/// One UTC day's local offset, cached. On Windows chrono's `Local` asks the
+/// system's timezone API on every conversion; message rows and their dates
+/// would otherwise call it for every message laid out, every frame.
+struct OffsetCache {
+    at: std::time::Instant,
+    /// UTC day (`unix / 86_400`) → offset; `None` for a day whose offset
+    /// changes (a daylight-saving change), which falls back to `Local`.
+    days: HashMap<i32, Option<FixedOffset>>,
+}
+
+thread_local! {
+    static OFFSETS: RefCell<Option<OffsetCache>> = const { RefCell::new(None) };
+}
+
+/// A Unix time in local time, without a system timezone lookup per call.
+/// Within a UTC day whose offset didn't change it is the same instant a
+/// [`Local`] conversion would give; on a daylight-saving day it converts
+/// exactly through `Local`. The hour-long cache picks up timezone changes.
+fn local_fixed(unix: i64) -> Option<DateTime<FixedOffset>> {
+    let day = unix.div_euclid(86_400) as i32;
+    let offset = OFFSETS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if cell.as_ref().is_none_or(|c| c.at.elapsed() >= std::time::Duration::from_secs(3600)) {
+            *cell = Some(OffsetCache { at: std::time::Instant::now(), days: HashMap::new() });
+        }
+        let c = cell.as_mut().expect("filled above");
+        if let Some(offset) = c.days.get(&day) {
+            return *offset;
+        }
+        let at = |unix: i64| DateTime::from_timestamp(unix, 0).map(|t| *t.with_timezone(&Local).offset());
+        let start = i64::from(day) * 86_400;
+        let offset = match (at(start), at(start + 43_200), at(start + 86_399)) {
+            (Some(a), Some(b), Some(c)) if a == b && b == c => Some(a),
+            _ => None,
+        };
+        c.days.insert(day, offset);
+        offset
+    });
+    let utc = DateTime::from_timestamp(unix, 0)?;
+    Some(match offset {
+        Some(offset) => utc.with_timezone(&offset),
+        None => utc.with_timezone(&Local).fixed_offset(),
+    })
+}
+
+/// The local calendar day of a Unix time.
+pub fn local_date(unix: i64) -> Option<NaiveDate> {
+    Some(local_fixed(unix)?.date_naive())
+}
+
 // ---- Discord's words for the days around today --------------------------------
 
 /// A word of the calendar lines that changes with the hour.
@@ -486,7 +536,7 @@ pub fn cached(unix: i64, how: Shown) -> Rc<str> {
         if let Some(s) = c.strings.get(&(unix, how)) {
             return s.clone();
         }
-        let s: Rc<str> = match local(unix) {
+        let s: Rc<str> = match local_fixed(unix) {
             Some(t) => {
                 let (loc, m) = (locale_of(lang), Moment::of(&t));
                 match how {
@@ -669,5 +719,16 @@ mod tests {
         assert!(cached_iso("not a time", Shown::Format(Format::Time)).is_empty());
         let iso = cached_iso("2025-12-06T05:46:40+00:00", Shown::Format(Format::LongDate));
         assert!(Rc::ptr_eq(&iso, &a));
+    }
+
+    #[test]
+    fn the_fast_local_time_agrees_with_the_system_timezone() {
+        for unix in [0, 951_782_400, 1_700_000_000, 1_709_164_800, 1_765_000_000, Local::now().timestamp()] {
+            let system = DateTime::from_timestamp(unix, 0).unwrap().with_timezone(&Local);
+            let fast = local_fixed(unix).unwrap();
+            assert_eq!(fast.naive_local(), system.naive_local(), "{unix}");
+            assert_eq!(fast.timestamp(), unix);
+            assert_eq!(local_date(unix), Some(system.date_naive()), "{unix}");
+        }
     }
 }

@@ -469,6 +469,12 @@ pub(crate) struct Dave {
     epochs: u16,
     identity: Arc<Identity>,
     pending_commit: Option<Vec<u8>>,
+    /// The channel is a Stage: Discord may run it without DAVE, and its audience is not
+    /// held to the group's size.
+    stage: bool,
+    /// This Stage runs without DAVE: media carries only the transport encryption. Kept
+    /// apart from the MLS state, so an empty session can never pass for a secured one.
+    transport_only: bool,
 }
 impl Dave {
     /// `peer` restricts a one-to-one DM to exactly two members; `None` follows the
@@ -499,10 +505,63 @@ impl Dave {
             epochs: 0,
             identity,
             pending_commit: None,
+            stage: false,
+            transport_only: false,
         })
     }
+    pub fn for_stage(mut self, stage: bool) -> Self {
+        self.stage = stage;
+        self
+    }
+    /// Discord chose DAVE version 0 for this connection. Stages are the only channels
+    /// that may run without end-to-end encryption, as in Discord's own client; everywhere
+    /// else this ends the call.
+    pub fn enter_transport_only(&mut self) -> Result<(), &'static str> {
+        if !self.stage {
+            return Err("Required DAVE version 1 encryption was not negotiated");
+        }
+        self.transport_only = true;
+        self.ready = true;
+        self.waiting = false;
+        Ok(())
+    }
+    pub fn transport_only(&self) -> bool {
+        self.transport_only
+    }
+    /// Without DAVE there is no group to check a speaker against: the voice server's
+    /// SSRC announcements alone say who is talking.
     pub fn contains(&self, user: u64) -> bool {
-        self.participants.contains(&user)
+        self.transport_only || self.participants.contains(&user)
+    }
+    /// Media may be sent: the keys are there and are not about to change.
+    pub fn can_send(&self) -> bool {
+        self.ready && !self.transitioning() && (self.transport_only || self.session.is_ready())
+    }
+    pub fn encrypt_opus(&mut self, opus: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if self.transport_only {
+            return Ok(opus.to_vec());
+        }
+        Ok(self
+            .session
+            .encrypt_opus(opus)
+            .map_err(|_| "DAVE audio encryption failed")?
+            .into_owned())
+    }
+    pub fn encrypt_h264(&mut self, picture: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if self.transport_only {
+            return Ok(picture.to_vec());
+        }
+        Ok(self
+            .session
+            .encrypt(davey::MediaType::VIDEO, davey::Codec::H264, picture)
+            .map_err(|_| "DAVE H264 encryption failed")?
+            .into_owned())
+    }
+    pub fn decrypt(&mut self, user: u64, media: davey::MediaType, data: &[u8]) -> Option<Vec<u8>> {
+        if self.transport_only {
+            return Some(data.to_vec());
+        }
+        self.session.decrypt(user, media, data).ok()
     }
     /// Only this device remains announced in the call.
     pub fn alone(&self) -> bool {
@@ -524,7 +583,12 @@ impl Dave {
             .is_some_and(|ids| ids.contains(&user))
     }
     pub fn connect(&mut self, users: &[u64]) -> Result<bool, &'static str> {
-        if users.len() > MAX_PARTICIPANTS
+        if self.transport_only {
+            return Ok(false);
+        }
+        // `validate_group` still bounds the MLS group itself.
+        let limit = if self.stage { usize::MAX } else { MAX_PARTICIPANTS };
+        if users.len() > limit
             || users.iter().any(|user| {
                 *user == 0
                     || self
@@ -537,7 +601,7 @@ impl Dave {
         let mut next = self.participants.clone();
         for user in users {
             if !next.contains(user) {
-                if next.len() == MAX_PARTICIPANTS {
+                if next.len() == limit {
                     return Err("Voice channel exceeds the participant limit");
                 }
                 next.push(*user);
@@ -562,6 +626,9 @@ impl Dave {
     pub fn disconnect(&mut self, user: u64) -> Result<bool, &'static str> {
         if user == self.own {
             return Err("Discord removed this device from the call");
+        }
+        if self.transport_only {
+            return Ok(false);
         }
         let before = self.participants.len() + self.announced.len();
         // The MLS group keeps them until Discord's removal commit; pruned afterwards.
@@ -858,6 +925,38 @@ mod tests {
             alice.session.voice_privacy_code(),
             bob.session.voice_privacy_code()
         );
+    }
+    #[test]
+    fn only_a_stage_may_go_without_dave() {
+        let opus = b"synthetic opus";
+        let mut call = Dave::new(1, None, 3).unwrap();
+        assert!(call.enter_transport_only().is_err());
+        assert!(!call.ready && !call.can_send() && !call.contains(9));
+        assert!(call.encrypt_opus(opus).is_err());
+        assert!(call.decrypt(9, davey::MediaType::AUDIO, opus).is_none());
+
+        // A Stage that has not been told so still needs its group.
+        let mut stage = Dave::new(1, None, 3).unwrap().for_stage(true);
+        assert!(!stage.can_send() && !stage.contains(9));
+        assert!(stage.encrypt_opus(opus).is_err());
+        assert!(stage.encrypt_h264(opus).is_err());
+
+        stage.enter_transport_only().unwrap();
+        assert!(stage.can_send() && stage.contains(9));
+        assert_eq!(stage.encrypt_opus(opus).unwrap(), opus);
+        assert_eq!(stage.encrypt_h264(opus).unwrap(), opus);
+        assert_eq!(stage.decrypt(9, davey::MediaType::VIDEO, opus).unwrap(), opus);
+        // The audience coming and going never interrupts it.
+        assert!(!stage.connect(&[1, 9]).unwrap());
+        assert!(!stage.disconnect(9).unwrap());
+        assert!(stage.can_send() && !stage.should_wait_for_peer());
+        assert!(stage.disconnect(1).is_err());
+    }
+    #[test]
+    fn a_stage_audience_is_not_held_to_the_group_size() {
+        let crowd: Vec<u64> = (1..=300).collect();
+        assert!(Dave::new(1, None, 3).unwrap().connect(&crowd).is_err());
+        assert!(Dave::new(1, None, 3).unwrap().for_stage(true).connect(&crowd).unwrap());
     }
     #[test]
     fn rtp_authentication_bounds_and_nonce_exhaustion() {

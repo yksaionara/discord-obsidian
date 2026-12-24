@@ -4900,7 +4900,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "प्लगइन एक फ़ोल्डर है जिसमें दो फ़ाइलें होती हैं: manifest.json और plugin.wasm (एक WebAssembly मॉड्यूल)।",
   "Add Media": "मीडिया जोड़ें",
   "Blur what is behind": "पीछे की चीज़ें धुंधली करें",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Shift, Ctrl या Alt दबाए रखें और कोई कुंजी दबाएँ, या कोई F कुंजी, माउस का साइड बटन, या सिर्फ़ Shift, Ctrl या Alt दबाएँ।",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Discord Obsidian के पीछे जो है, जैसे आपका वॉलपेपर, उसे अपनी रंग थीम के पार दिखने दें। 0% इसे बंद कर देता है।",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica Windows सेटिंग्स में चुना गया वॉलपेपर दिखाता है, Wallpaper Engine जैसे ऐप का लाइव वॉलपेपर नहीं। Acrylic वह भी दिखाता है।",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica, आपके वॉलपेपर के ज़्यादा रंग के साथ, जैसा Windows की टैब वाली विंडो में होता है। जब आप दूसरी विंडो इस्तेमाल करते हैं, तब Windows इसे सादा कर देता है।",
@@ -4935,5 +4934,15 @@
   "Screen {n}": "स्क्रीन {n}",
   "Audio Device": "ऑडियो डिवाइस",
   "Hide stream preview": "स्ट्रीम प्रीव्यू छिपाएँ",
-  "Notify my friends in the server": "सर्वर में मेरे दोस्तों को सूचित करें"
+  "Notify my friends in the server": "सर्वर में मेरे दोस्तों को सूचित करें",
+  "Anonymise file name: off": "फ़ाइल का नाम गुमनाम करें: बंद",
+  "Anonymise file name: on": "फ़ाइल का नाम गुमनाम करें: चालू",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "किसी शॉर्टकट की कुंजियाँ बदलने के लिए उन पर क्लिक करें, या हटाने के लिए × पर; रिसेट करें से मूल कुंजियाँ वापस आ जाती हैं।",
+  "Click to change this keybind": "यह कीबाइंड बदलने के लिए क्लिक करें",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord ने इस स्टेज के लिए एंड-टू-एंड एन्क्रिप्शन चालू कर दिया है; कॉल में दोबारा शामिल हों",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "कोई कुंजी संयोजन दबाएँ (Ctrl या Alt के साथ कोई कुंजी, या कोई F कुंजी), या रद्द करने के लिए Esc। पहले से इस्तेमाल हो रहे संयोजन अनदेखे किए जाते हैं।",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "कोई कुंजी दबाएँ, Shift, Ctrl या Alt के साथ या उसके बिना, या माउस का साइड बटन।",
+  "Soundboard Muted": "साउंडबोर्ड म्यूट है",
+  "Stage channels aren't end-to-end encrypted.": "स्टेज चैनल एंड-टू-एंड एन्क्रिप्टेड नहीं होते।",
+  "This key types too: the shortcut answers whenever you press it in another app.": "यह कुंजी टाइप भी करती है: किसी और ऐप में इसे दबाने पर हर बार शॉर्टकट चलेगा।"
 }

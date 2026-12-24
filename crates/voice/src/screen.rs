@@ -132,6 +132,10 @@ pub(crate) struct Settings {
     pub cursor: bool,
     /// Share system audio with the screen; call microphone settings are independent.
     pub audio: bool,
+    /// The window is a game's: when the game replaces it, its new one is shared
+    /// ([`crate::ScreenSource::game`]).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub follow: bool,
 }
 impl Settings {
     /// The encoded size for a source and a quality: at most `max_height` tall (0 keeps the
@@ -169,6 +173,7 @@ impl Settings {
             fps: stream_fps(quality.fps),
             cursor: true,
             audio,
+            follow: false,
         };
         if !settings.valid() {
             return Err("Screen sharing is unavailable for these settings");
@@ -374,6 +379,7 @@ pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
 pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
+    followed: Arc<AtomicU64>,
 }
 
 impl Worker {
@@ -399,6 +405,7 @@ impl Worker {
         let bitrate = Arc::new(AtomicU32::new(settings.bit_rate()));
         let av1 = Arc::new(AtomicBool::new(false));
         let failure = Arc::new(std::sync::OnceLock::new());
+        let followed = Arc::new(AtomicU64::new(0));
         let stats = preview.stats.clone();
         stats.set_size(settings.width as usize, settings.height as usize);
         let (send, frames) = tokio::sync::mpsc::channel(send_queue_pictures(settings.fps));
@@ -419,6 +426,7 @@ impl Worker {
             microphone,
             preview,
             preview_wanted,
+            followed: followed.clone(),
         };
         let worker_failure = failure.clone();
         std::thread::Builder::new()
@@ -443,6 +451,7 @@ impl Worker {
             Self {
                 stop,
                 ready: ready.clone(),
+                followed,
             },
             Video {
                 settings,
@@ -457,6 +466,12 @@ impl Worker {
                 stats,
             },
         ))
+    }
+
+    /// The window the share goes on in, once its game has replaced the one that was picked
+    /// (else 0).
+    pub fn followed(&self) -> u64 {
+        self.followed.load(Ordering::Acquire)
     }
 
     pub fn stop(&self) {
@@ -485,6 +500,8 @@ struct Shared {
     microphone: Option<String>,
     preview: VideoSink,
     preview_wanted: Arc<AtomicBool>,
+    /// The window a share of a game went on in (see [`Worker::followed`]).
+    followed: Arc<AtomicU64>,
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -515,6 +532,7 @@ fn encode_loop(
         microphone,
         preview,
         preview_wanted,
+        followed,
     } = shared;
     let settings = *settings;
     if stop.load(Ordering::Acquire) || send.is_closed() {
@@ -559,11 +577,12 @@ fn encode_loop(
                 audio_epoch: audio_epoch.clone(),
                 pending: raw_pending.clone(),
                 cancel: stop.clone(),
+                followed: followed.clone(),
             },
         )?),
         #[cfg(not(target_os = "windows"))]
         _ => {
-            let _ = (audio, audio_epoch, microphone);
+            let _ = (audio, audio_epoch, microphone, followed);
             return Err("Screen sharing is available on Windows only");
         }
     };
@@ -643,6 +662,10 @@ fn encode_loop(
                 Some(frame)
             }
             Err(_) if stop.load(Ordering::Acquire) || send.is_closed() => break,
+            // The capture has just ended by itself: seen to above.
+            Err(mpsc::RecvTimeoutError::Disconnected) if capture_stop.load(Ordering::Acquire) => {
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Timeout)
                 if first_frame_deadline.is_none_or(|deadline| Instant::now() < deadline) =>
             {

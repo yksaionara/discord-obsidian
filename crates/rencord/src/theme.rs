@@ -8,11 +8,14 @@
 //! looked up among the PC's fonts by the app, and so is the wallpaper
 //! (`--background-image`, or a picture on the page's root), which the app
 //! lays behind see-through panels. What a theme paints on Discord's own
-//! elements through their class names is read too (see `surfaces`).
+//! elements through their class names is read too (see `surfaces`), and
+//! the colours of a theme that has nothing else are told by what it paints
+//! most (see `palette`).
 //! Layout rules (sizes, positions) can't be translated.
 
 use std::collections::{BTreeMap, HashMap};
 
+mod palette;
 mod surfaces;
 
 pub type Rgba = [u8; 4];
@@ -24,13 +27,14 @@ pub type Rgba = [u8; 4];
 /// names; `--text-brand`, Discord's brand-coloured text, is the accent's last
 /// resort (Translucence's accent is only there). The message and card slots
 /// have no variable of Discord's: only a theme's rules for Discord's classes
-/// set them.
+/// set them. A theme that sets no colour for cards gives them its menus'.
 pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("bg_primary", "Chat background", &["--background-primary", "--background-base-lower", "--bg-base-primary"]),
     ("bg_secondary", "Channel list", &["--background-secondary", "--background-base-lowest", "--bg-base-secondary"]),
     ("bg_secondary_alt", "User panel", &["--background-secondary-alt", "--bg-base-tertiary"]),
     ("bg_tertiary", "Server list", &["--background-tertiary", "--background-base-lowest", "--bg-base-tertiary"]),
     ("bg_floating", "Menus & popups", &["--background-floating", "--background-surface-high", "--bg-surface-overlay"]),
+    ("surface_high", "Cards & profiles", &["--background-surface-high"]),
     ("bg_hover", "Hovered item", &["--background-modifier-hover", "--bg-mod-faint"]),
     ("bg_selected", "Selected item", &["--background-modifier-selected", "--bg-mod-strong"]),
     ("bg_message_hover", "Hovered message", &["--background-message-hover"]),
@@ -230,6 +234,7 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
         }
     }
     surfaces::translate(&css, class, &vars, &mut t);
+    palette::infer(&css, class, &vars, &mut t);
     layout_warnings(&vars, &mut t.warnings);
     t
 }

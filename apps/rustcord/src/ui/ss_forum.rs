@@ -83,7 +83,7 @@ fn tag_pill(ui: &mut Ui, t: &Theme, tag: &ForumTag) -> Response {
     let fill = overlay(if resp.hovered() { 0.2 } else { 0.12 });
     ui.painter().rect(r, 16.0, fill, Stroke::new(1.0_f32, t.border_subtle));
     if let Some(url) = emoji {
-        egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0)));
+        super::super::paint_contained(ui, Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0)), egui::Image::new(url));
     }
     ui.painter().galley(pos2(r.left() + 12.0 + lead, r.center().y - text.size().y / 2.0), text, t.header_primary);
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -154,21 +154,6 @@ fn small_help(ui: &mut Ui, t: &Theme, text: &str) {
     ui.label(RichText::new(crate::i18n::tr(text)).size(12.0).color(t.text_muted));
 }
 
-/// Puts `insert` at the guidelines' caret.
-fn insert_at_caret(ctx: &egui::Context, text: &mut String, insert: &str, limit: usize) {
-    if text.chars().count() + insert.chars().count() > limit {
-        return;
-    }
-    let id = egui::Id::new(GUIDELINES_ID);
-    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-    let len = text.chars().count();
-    let at = state.cursor.char_range().map_or(len, |r| r.primary.index.max(r.secondary.index).min(len));
-    let byte = text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
-    text.insert_str(byte, insert);
-    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + insert.chars().count()))));
-    state.store(ctx, id);
-}
-
 /// Discord's Default Reaction preview: a post card in outline with the
 /// reaction on it.
 fn reaction_preview(ui: &mut Ui, t: &Theme, emoji: Option<&ForumEmoji>, w: f32) {
@@ -186,7 +171,7 @@ fn reaction_preview(ui: &mut Ui, t: &Theme, emoji: Option<&ForumEmoji>, w: f32) 
     let chip = Rect::from_min_size(pos2(r.left() + 13.0, r.top() + 94.0), vec2(45.0, 26.0));
     p.rect_filled(chip, 8.0, t.bg_secondary);
     match emoji.and_then(emoji_url) {
-        Some(url) => egui::Image::new(url).paint_at(ui, Rect::from_min_size(pos2(chip.left() + 6.0, chip.center().y - 8.0), vec2(16.0, 16.0))),
+        Some(url) => super::super::paint_contained(ui, Rect::from_min_size(pos2(chip.left() + 6.0, chip.center().y - 8.0), vec2(16.0, 16.0)), egui::Image::new(url)),
         None => super::super::paint_icon(p, Rect::from_min_size(pos2(chip.left() + 6.0, chip.center().y - 8.0), vec2(16.0, 16.0)), icon::EMOJI, t.text_muted),
     }
     p.text(pos2(chip.left() + 27.0, chip.center().y), Align2::LEFT_CENTER, "17", bold_font(14.0), t.text_muted);
@@ -475,7 +460,7 @@ impl RustCord {
                         ui.painter().rect_filled(eb, 4.0, overlay(0.12));
                     }
                     match form.emoji.as_ref().and_then(emoji_url) {
-                        Some(url) => egui::Image::new(url).paint_at(ui, Rect::from_center_size(eb.center(), vec2(18.0, 18.0))),
+                        Some(url) => super::super::paint_contained(ui, Rect::from_center_size(eb.center(), vec2(18.0, 18.0)), egui::Image::new(url)),
                         None => super::super::paint_icon(ui.painter(), Rect::from_center_size(eb.center(), vec2(18.0, 18.0)), icon::EMOJI, if er.hovered() { t.header_primary } else { t.text_muted }),
                     }
                     if er.clicked() {
@@ -622,7 +607,14 @@ pub(super) fn take_emoji(ctx: &egui::Context, st: &mut Ss) {
         }
         EmojiSlot::Guidelines => {
             if let Some(e) = st.chan.as_mut() {
-                insert_at_caret(ctx, &mut e.cur.topic, &picked_text(&pick), 4096);
+                crate::ui::insert_at_caret(ctx, egui::Id::new(GUIDELINES_ID), &mut e.cur.topic, &picked_text(&pick), 4096);
+            }
+        }
+        EmojiSlot::ChannelName => {
+            if let Some(e) = st.chan.as_mut() {
+                let id = egui::Id::new("ss_channel_name");
+                crate::ui::insert_at_caret(ctx, id, &mut e.cur.name, &picked_text(&pick), 100);
+                ctx.memory_mut(|m| m.request_focus(id));
             }
         }
         EmojiSlot::Trait(i) => {

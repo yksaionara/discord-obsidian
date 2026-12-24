@@ -46,7 +46,7 @@ impl Plugin for MessageLogger {
             SettingDef::bool("logEdits", "Log edits", "Remember the previous versions of edited messages.", true),
             SettingDef::bool("inlineEdits", "Show edits inline", "Show old versions above the message. When off, hover \"(edited)\" to see them.", true),
             SettingDef::bool("ignoreBots", "Ignore bots", "Don't log messages from bots.", false),
-            SettingDef::bool("ignoreSelf", "Ignore yourself", "Don't log your own messages.", false),
+            SettingDef::bool("ignoreSelf", "Ignore yourself", "Don't log your own messages.", true),
             SettingDef::text("ignoreUsers", "Ignored users", "User IDs to ignore, comma separated.", "123456789012345678, …", false),
             SettingDef::text("ignoreChannels", "Ignored channels", "Channel IDs to ignore, comma separated.", "", false),
             SettingDef::text("ignoreGuilds", "Ignored servers", "Server IDs to ignore, comma separated.", "", false),
@@ -134,6 +134,21 @@ mod tests {
         MessageLogger.message_update(&cx, &old, &mut new);
         assert_eq!(new.meta.edit_history.len(), 1);
         assert_eq!(new.meta.edit_history[0].content, "teh");
+    }
+
+    /// #498: your own edit looked like the message sent twice.
+    #[test]
+    fn your_own_edits_leave_no_old_version_unless_you_ask() {
+        let mut s = settings();
+        let edit = |s: &PluginSettings| {
+            let old = msg(9, "teh");
+            let mut new = Message { content: "the".into(), ..old.clone() };
+            MessageLogger.message_update(&Cx { me: Some(Id(9)), settings: s }, &old, &mut new);
+            new.meta.edit_history.len()
+        };
+        assert_eq!(edit(&s), 0);
+        s.set("ignoreSelf", SettingValue::Bool(false));
+        assert_eq!(edit(&s), 1);
     }
 
     #[test]

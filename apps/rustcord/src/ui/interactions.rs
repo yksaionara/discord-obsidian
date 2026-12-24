@@ -462,6 +462,7 @@ impl RustCord {
                         description: None,
                         filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into()),
                         data: UploadData::Disk(p.clone()),
+                        anonymise: None,
                     }));
                     let values: Vec<usize> = (first..uploads.len()).collect();
                     Some(json!({ "type": 18, "component": with_id(json!({ "type": 19, "custom_id": f.custom_id, "values": values }), &f.id) }))
@@ -477,6 +478,7 @@ impl RustCord {
             self.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
             return;
         }
+        self.rencord.name_uploads(&mut uploads);
         let tag = format!("formfiles:{nonce}");
         self.api_results.remove(&tag);
         self.api_pending.insert(tag.clone());

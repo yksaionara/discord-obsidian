@@ -4895,7 +4895,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Lisäosa on kansio, jossa on kaksi tiedostoa: manifest.json ja plugin.wasm (WebAssembly-moduuli).",
   "Add Media": "Lisää mediaa",
   "Blur what is behind": "Sumenna takana oleva",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Pidä Shift, Ctrl tai Alt painettuna ja paina näppäintä, tai paina F-näppäintä, hiiren sivupainiketta tai pelkkää Shift-, Ctrl- tai Alt-näppäintä.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Anna Discord Obsidianin takana olevan, kuten taustakuvasi, näkyä väriteemasi läpi. 0 % poistaa sen käytöstä.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica näyttää Windowsin asetuksissa valitun taustakuvan, ei esimerkiksi Wallpaper Enginen elävää taustaa. Acrylic näyttää senkin.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica, jossa on enemmän taustakuvasi väriä, kuten Windowsin välilehdellisissä ikkunoissa. Windows tekee siitä yksivärisen, kun käytät toista ikkunaa.",
@@ -4930,5 +4929,15 @@
   "Screen {n}": "Näyttö {n}",
   "Audio Device": "Äänilaite",
   "Hide stream preview": "Piilota striimin esikatselu",
-  "Notify my friends in the server": "Ilmoita kavereilleni palvelimella"
+  "Notify my friends in the server": "Ilmoita kavereilleni palvelimella",
+  "Anonymise file name: off": "Nimetön tiedostonimi: pois",
+  "Anonymise file name: on": "Nimetön tiedostonimi: päällä",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Vaihda pikanäppäin napsauttamalla sen näppäimiä tai poista se painamalla ×; Palauta tuo alkuperäiset takaisin.",
+  "Click to change this keybind": "Vaihda tämä näppäinkomento napsauttamalla",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord otti päästä päähän -salauksen käyttöön tällä esityskanavalla; liity puheluun uudelleen",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Paina näppäinyhdistelmää (Ctrl tai Alt ja jokin näppäin, tai F-näppäin) tai peruuta painamalla Esc. Jo käytössä olevat yhdistelmät ohitetaan.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Paina näppäintä yksin tai yhdessä Shift-, Ctrl- tai Alt-näppäimen kanssa, tai hiiren sivupainiketta.",
+  "Soundboard Muted": "Äänitaulu mykistetty",
+  "Stage channels aren't end-to-end encrypted.": "Esityskanavat eivät ole päästä päähän -salattuja.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Tällä näppäimellä myös kirjoitetaan: komento toimii aina, kun painat sitä toisessa sovelluksessa."
 }

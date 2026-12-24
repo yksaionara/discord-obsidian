@@ -4898,7 +4898,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "ปลั๊กอินคือโฟลเดอร์ที่มีสองไฟล์: manifest.json และ plugin.wasm (โมดูล WebAssembly)",
   "Add Media": "เพิ่มสื่อ",
   "Blur what is behind": "เบลอสิ่งที่อยู่ด้านหลัง",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "กด Shift, Ctrl หรือ Alt ค้างไว้แล้วกดปุ่ม หรือกดปุ่ม F ปุ่มด้านข้างของเมาส์ หรือกดแค่ Shift, Ctrl หรือ Alt",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "ให้สิ่งที่อยู่หลัง Discord Obsidian เช่น วอลเปเปอร์ของคุณ มองทะลุธีมสีได้ 0% คือปิด",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica แสดงวอลเปเปอร์ที่ตั้งไว้ในการตั้งค่า Windows ไม่ใช่วอลเปเปอร์เคลื่อนไหวจากแอปอย่าง Wallpaper Engine ส่วน Acrylic แสดงแบบนั้นด้วย",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica ที่มีสีจากวอลเปเปอร์มากขึ้น เหมือนหน้าต่างแบบแท็บของ Windows และ Windows จะทำให้เป็นสีทึบขณะที่คุณใช้หน้าต่างอื่น",
@@ -4933,5 +4932,15 @@
   "Screen {n}": "หน้าจอ {n}",
   "Audio Device": "อุปกรณ์เสียง",
   "Hide stream preview": "ซ่อนตัวอย่างสตรีม",
-  "Notify my friends in the server": "แจ้งเตือนเพื่อนของฉันในเซิร์ฟเวอร์"
+  "Notify my friends in the server": "แจ้งเตือนเพื่อนของฉันในเซิร์ฟเวอร์",
+  "Anonymise file name: off": "ซ่อนชื่อไฟล์: ปิด",
+  "Anonymise file name: on": "ซ่อนชื่อไฟล์: เปิด",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "คลิกปุ่มของทางลัดเพื่อเปลี่ยน หรือคลิก × เพื่อลบ ปุ่มรีเซ็ตจะคืนค่าเดิม",
+  "Click to change this keybind": "คลิกเพื่อเปลี่ยนปุ่มลัดนี้",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord เปิดการเข้ารหัสจากต้นทางถึงปลายทางสำหรับเวทีนี้แล้ว โปรดเข้าร่วมการโทรอีกครั้ง",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "กดปุ่มผสม (Ctrl หรือ Alt กับปุ่มอื่น หรือปุ่ม F) หรือกด Esc เพื่อยกเลิก ปุ่มผสมที่ใช้อยู่แล้วจะถูกข้าม",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "กดปุ่มใดก็ได้ จะกดพร้อม Shift, Ctrl หรือ Alt หรือไม่ก็ได้ หรือกดปุ่มด้านข้างของเมาส์",
+  "Soundboard Muted": "ปิดเสียงซาวด์บอร์ดแล้ว",
+  "Stage channels aren't end-to-end encrypted.": "ช่องเวที ไม่ได้เข้ารหัสจากต้นทางถึงปลายทาง",
+  "This key types too: the shortcut answers whenever you press it in another app.": "ปุ่มนี้ใช้พิมพ์ด้วย: ปุ่มลัดจะทำงานทุกครั้งที่คุณกดในแอปอื่น"
 }

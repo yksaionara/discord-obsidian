@@ -295,7 +295,7 @@ impl RustCord {
             return;
         }
         log::info!("voice message: sending {} bytes, {:.2} s, {} waveform values", rec.ogg.len(), rec.duration_secs, rec.waveform.len());
-        let file = Upload { filename: FILE_NAME.into(), description: None, data: UploadData::Memory(rec.ogg.into()) };
+        let file = Upload { filename: FILE_NAME.into(), description: None, data: UploadData::Memory(rec.ogg.into()), anonymise: Some(false) };
         self.send_prepared_with(ch, String::new(), Some(vec![file]), None, Some(meta(rec.duration_secs, &rec.waveform)));
     }
 }

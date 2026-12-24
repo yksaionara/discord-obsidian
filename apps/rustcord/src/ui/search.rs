@@ -9,7 +9,7 @@ pub use filters::SearchFilters;
 
 use crate::app::RustCord;
 use discord::http::{SearchQuery, SearchSort};
-use discord::model::{Id, User, DISCORD_EPOCH};
+use discord::model::{Id, Message, User, DISCORD_EPOCH};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Modifiers, Order, Rect, Sense, Stroke};
 
 /// A search as it was sent, so a page or another order can ask again.
@@ -46,6 +46,11 @@ impl SearchSuggest {
     }
 }
 
+/// Is `url` a video or audio file of this message's (attached, or an embed's file)?
+fn plays(m: &Message, url: &str) -> bool {
+    m.attachments.iter().any(|a| a.url == url) || m.embeds.iter().filter_map(|e| e.video.as_ref()).any(|v| v.proxy_url.as_deref() == Some(url))
+}
+
 impl RustCord {
     /// Sends a search from its first page, in the order picked last (Discord
     /// web keeps it from one search to the next).
@@ -67,7 +72,36 @@ impl RustCord {
         self.send_search(sent, query);
     }
 
+    /// Stops a video, audio file or voice message playing in a result, before
+    /// the results go, unless the open channel's chat has the message too:
+    /// nothing else could stop it.
+    pub(crate) fn stop_search_players(&mut self) {
+        let Some((_, Some(Ok((_, hits))))) = &self.search else { return };
+        let playing = self.embed_view.as_ref().and_then(|v| v.playing).map(|((msg, _), _)| msg);
+        let url = self.video_player.as_ref().map(|p| p.url.as_str());
+        let chat = self.current_channel.and_then(|c| self.store.messages.get(&c)).map_or(&[][..], |c| &c.list[..]);
+        let only_here = |plays: &dyn Fn(&Message) -> bool| hits.iter().any(plays) && !chat.iter().any(plays);
+        let embed = playing.is_some_and(|id| only_here(&|m| m.id == id));
+        let video = url.is_some_and(|url| only_here(&|m| plays(m, url)));
+        let audio = self.audio.current.as_ref().is_some_and(|p| only_here(&|m| plays(m, &p.url)));
+        // (Clicked, still downloading: it would start with nothing to stop it.)
+        let audio_soon = self.audio.waiting_for.as_ref().is_some_and(|url| only_here(&|m| plays(m, url)));
+        if let Some(v) = self.embed_view.as_mut().filter(|_| embed) {
+            v.stop();
+        }
+        if video {
+            self.video_player = None;
+        }
+        if audio {
+            self.audio.current = None;
+        }
+        if audio_soon {
+            self.audio.waiting_for = None;
+        }
+    }
+
     fn send_search(&mut self, sent: SearchSent, query: String) {
+        self.stop_search_players();
         self.search = Some((query.clone(), None));
         self.backend.send(crate::backend::Command::Search { guild: sent.guild, channel: sent.channel, dms: sent.dms, query, filters: sent.filters.clone() });
         self.search_sent = Some(sent);
@@ -759,6 +793,19 @@ fn paint_row(ui: &egui::Ui, t: &crate::style::Theme, r: Rect, row: &Row) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_results_video_is_found_by_its_address() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "id": "1", "channel_id": "2", "author": { "id": "3", "username": "a" }, "content": "", "timestamp": "2026-01-01T00:00:00+00:00",
+            "attachments": [{ "id": "4", "filename": "a.mp4", "size": 1, "url": "https://x/a.mp4", "proxy_url": "https://p/a.mp4" }],
+            "embeds": [{ "type": "video", "video": { "url": "https://x/b.mp4", "proxy_url": "https://p/b.mp4" } }],
+        }))
+        .unwrap();
+        // An attachment plays from its own address, an embed's from Discord's copy.
+        assert!(plays(&m, "https://x/a.mp4") && plays(&m, "https://p/b.mp4"));
+        assert!(!plays(&m, "https://p/a.mp4") && !plays(&m, "https://x/b.mp4"));
+    }
 
     #[test]
     fn search_history_is_kept_like_discords() {

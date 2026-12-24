@@ -73,6 +73,7 @@ const SURFACES: &[(&str, &[&[Class]], bool)] = &[
     ("bg_message", MESSAGE, false),
     ("bg_message_hover", MESSAGE, true),
     ("bg_card", &[&[class("embedFull")]], false),
+    ("surface_high", &[&[Class { base: "user-profile-popout", companions: &[], preferred: false, hashed: false }]], false),
 ];
 
 /// The surfaces that lie on the page itself in RustCord, so over a theme's
@@ -329,7 +330,7 @@ fn targets<'a>(selector: &'a str, theme: &str, modules: &Modules) -> Vec<Target<
 /// last `.theme-…` it names, if any, is the light one for the light base, a
 /// dark one for a dark base (every dark theme's rules count for the others,
 /// as with variables).
-fn for_theme(selector: &str, class: &str) -> bool {
+pub(super) fn for_theme(selector: &str, class: &str) -> bool {
     let lower = selector.to_ascii_lowercase();
     let Some(i) = lower.rfind(".theme-") else { return true };
     let name = &lower[i + 1..];

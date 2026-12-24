@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -54,6 +54,8 @@ const WM_FRAME: u32 = WM_APP + 3;
 const WM_QUIT_OVERLAY: u32 = WM_APP + 4;
 /// egui asked for a frame later (a tooltip, a notification running out).
 const FRAME_TIMER: usize = 1;
+/// The game's window may have moved.
+const FOLLOW_TIMER: usize = 2;
 /// The Toggle Overlay Lock shortcut, while registered.
 const HOTKEY_ID: i32 = 1;
 const EX_STYLE: u32 = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
@@ -232,7 +234,9 @@ impl Platform for Win {
         let r = monitor_rect(monitor)?;
         let (mut dx, mut dy) = (96u32, 96u32);
         let ppp = if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0 { dx as f32 / 96.0 } else { 1.0 };
-        Some(Screen { origin: [r.left, r.top], size: [r.right - r.left, r.bottom - r.top], ppp })
+        let screen = Screen { origin: [r.left, r.top], size: [r.right - r.left, r.bottom - r.top], ppp };
+        let over_game = game != 0 && super::thread::dev_screen_point().is_none();
+        Some(if over_game { screen.over(client_rect(game as HWND)) } else { screen })
     }
 
     fn fills_screen(&self, game: isize) -> bool {
@@ -297,6 +301,16 @@ impl Platform for Win {
                 Some(d) => SetTimer(self.host, FRAME_TIMER, (d.as_millis() as u32).max(1), None),
                 None => KillTimer(self.host, FRAME_TIMER) as usize,
             };
+        }
+    }
+
+    fn follow(&mut self, on: bool) {
+        unsafe {
+            if on {
+                SetTimer(self.host, FOLLOW_TIMER, super::thread::FOLLOW.as_millis() as u32, None);
+            } else {
+                KillTimer(self.host, FOLLOW_TIMER);
+            }
         }
     }
 }
@@ -487,6 +501,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         })
         .is_some(),
         WM_TIMER if wp == FRAME_TIMER => with(|t| t.core.frame()).is_some(),
+        WM_TIMER if wp == FOLLOW_TIMER => with(|t| t.core.follow()).is_some(),
         WM_QUIT_OVERLAY => {
             with(|t| t.core.close());
             unsafe { DestroyWindow(hwnd) };
@@ -612,6 +627,15 @@ fn monitor_rect(monitor: HMONITOR) -> Option<RECT> {
     }
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..unsafe { zeroed() } };
     (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.rcMonitor)
+}
+
+/// A window's picture without its frame and title bar, as [left, top, right,
+/// bottom] on the desktop.
+fn client_rect(window: HWND) -> Option<[i32; 4]> {
+    let mut r: RECT = unsafe { zeroed() };
+    let mut at = POINT { x: 0, y: 0 };
+    let ok = unsafe { IsIconic(window) == 0 && GetClientRect(window, &mut r) != 0 && ClientToScreen(window, &mut at) != 0 };
+    ok.then_some([at.x, at.y, at.x + r.right, at.y + r.bottom])
 }
 
 fn window_class(window: HWND) -> String {
@@ -747,6 +771,20 @@ fn is_game(window: HWND) -> bool {
     // A game engine's window, else a game's folder or program, or a window
     // filling the screen without a frame.
     GAME_CLASSES.contains(&class.as_str()) || detect::classify(path.as_deref(), fills_screen(window))
+}
+
+/// Whether a window (in front or not) is a game's for certain (see
+/// [`detect::surely`]). `games`: the registered ones and the one detected now.
+pub fn is_game_window(window: isize, games: &[String]) -> bool {
+    let window = window as HWND;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+        return false;
+    }
+    let path = program(window, pid);
+    let exe = path.as_deref().map(detect::file_name).unwrap_or("");
+    detect::surely(path.as_deref(), games.iter().any(|g| g == exe), GAME_CLASSES.contains(&window_class(window).as_str()))
 }
 
 /// The program behind a window, looked up once per window.

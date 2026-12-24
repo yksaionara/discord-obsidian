@@ -4904,7 +4904,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Плъгинът е папка с два файла: manifest.json и plugin.wasm (модул WebAssembly).",
   "Add Media": "Добавяне на медия",
   "Blur what is behind": "Размиване на това отзад",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Задръж Shift, Ctrl или Alt и натисни клавиш, или натисни F клавиш, страничен бутон на мишката или само Shift, Ctrl или Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Нека това зад Discord Obsidian, например тапетът ти, прозира през цветовата ти тема. 0% го изключва.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica показва тапета от настройките на Windows, а не анимиран от приложение като Wallpaper Engine. Acrylic показва и него.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica с повече от цвета на тапета ви, както при прозорците с раздели на Windows. Windows го прави плътен, докато използвате друг прозорец.",
@@ -4939,5 +4938,15 @@
   "Screen {n}": "Екран {n}",
   "Audio Device": "Аудио устройство",
   "Hide stream preview": "Скриване на визуализацията на стрийма",
-  "Notify my friends in the server": "Извести приятелите ми в сървъра"
+  "Notify my friends in the server": "Извести приятелите ми в сървъра",
+  "Anonymise file name: off": "Анонимно име на файла: изключено",
+  "Anonymise file name: on": "Анонимно име на файла: включено",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Щракни върху клавишите на комбинация, за да ги смениш, или върху ×, за да ги премахнеш; „Нулиране“ връща вградените.",
+  "Click to change this keybind": "Щракни, за да смениш тази комбинация",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord включи криптиране от край до край за тази сцена; влез отново в разговора",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Натисни клавишна комбинация (Ctrl или Alt с клавиш или F клавиш) или Esc за отказ. Вече използваните комбинации се пренебрегват.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Натисни клавиш, със или без Shift, Ctrl или Alt, или страничен бутон на мишката.",
+  "Soundboard Muted": "Звуковото табло е заглушено",
+  "Stage channels aren't end-to-end encrypted.": "Каналите на сцена не са криптирани от край до край.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "С този клавиш се и пише: комбинацията се задейства при всяко негово натискане в друго приложение."
 }

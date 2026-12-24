@@ -11,7 +11,7 @@ use crate::style::{bold, bold_font, icon, icon_font, overlay, POPOUT_SHADOW};
 use discord::model::{channel_kind, permissions, Id};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense,
-    Stroke, TextEdit, Ui,
+    Stroke, Ui,
 };
 use serde_json::json;
 
@@ -302,7 +302,18 @@ impl RustCord {
                 let source = clone.and_then(|c| self.store.channels.get(&c)).cloned();
                 let mut create = false;
                 let duplicate = source.as_ref().map(crate::store::Store::channel_label);
-                done |= create_channel_dialog(ctx, &t, category, parent_name.as_deref(), duplicate.as_deref(), name, kind, private, &mut create);
+                // (The emoji picker over it takes the clicks and the cursor, and
+                // the click that closed the picker isn't the dialog's.)
+                let picking = self.emoji_picker.as_ref().is_some_and(|p| matches!(p.target, crate::features::PickerTarget::NewChannelName))
+                    || ctx.data(|d| d.get_temp::<u64>(super::popups::dismissed_id())) == Some(ctx.cumulative_pass_nr());
+                let mut emoji_at = None;
+                done |= create_channel_dialog(ctx, &t, category, parent_name.as_deref(), duplicate.as_deref(), name, kind, private, &mut create, picking, &mut emoji_at);
+                if let Some(at) = emoji_at {
+                    self.open_emoji_picker(crate::features::PickerTarget::NewChannelName, at);
+                }
+                if picking {
+                    ctx.set_sublayer(egui::LayerId::new(Order::Tooltip, egui::Id::new("create_channel_dialog")), egui::LayerId::new(Order::Tooltip, egui::Id::new("emoji_picker")));
+                }
                 if create {
                     let k = if category { 4 } else { *kind };
                     let mut body = json!({ "name": name.trim(), "type": k });
@@ -366,6 +377,11 @@ impl RustCord {
     }
 }
 
+/// The name field in Create Channel.
+pub fn new_channel_name_id() -> egui::Id {
+    egui::Id::new("create_channel_name")
+}
+
 /// Discord's Create Channel / Create Category dialog. Returns true to close;
 /// sets `create` when "Create Channel" is pressed.
 #[allow(clippy::too_many_arguments)]
@@ -379,6 +395,8 @@ fn create_channel_dialog(
     kind: &mut u8,
     private: &mut bool,
     create: &mut bool,
+    picking: bool,
+    emoji_at: &mut Option<egui::Pos2>,
 ) -> bool {
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     dim(ctx, 170);
@@ -449,7 +467,7 @@ fn create_channel_dialog(
 
                 ui.label(RichText::new(if category { tr("Category Name") } else { tr("Channel Name") }).font(bold_font(16.0)).color(t.header_primary));
                 ui.add_space(10.0);
-                let id = egui::Id::new("create_channel_name");
+                let id = new_channel_name_id();
                 let focused = ui.memory(|m| m.has_focus(id));
                 Frame::none()
                     .fill(Color32::from_black_alpha(46))
@@ -466,16 +484,17 @@ fn create_channel_dialog(
                                 }
                                 ui.add_space(6.0);
                             }
-                            let r = ui.add(
-                                TextEdit::singleline(name)
-                                    .id(id)
-                                    .frame(false)
-                                    .desired_width(ui.available_width())
-                                    .font(FontId::proportional(16.0))
-                                    .hint_text(if category { tr("New Category") } else if *kind == 2 { tr("New Voice Channel") } else { tr("new-channel") }),
-                            );
-                            if !focused && name.is_empty() {
+                            // (Emoji in it show as pictures; Discord's button for
+                            // them is at the end.)
+                            let hint = if category { tr("New Category") } else if *kind == 2 { tr("New Voice Channel") } else { tr("new-channel") };
+                            let w = ui.available_width() - 28.0;
+                            let r = super::emoji_text_edit(ui, name, false, FontId::proportional(16.0), t.text_normal, |edit| edit.id(id).frame(false).desired_width(w).char_limit(100).hint_text(hint)).response;
+                            if !focused && name.is_empty() && !picking {
                                 r.request_focus();
+                            }
+                            let emoji = super::emoji_button(ui, t, id.with("emoji"), 24.0);
+                            if emoji.clicked() && !picking {
+                                *emoji_at = Some(emoji.rect.right_top() + vec2(20.0, -200.0));
                             }
                             // Text and forum names are lowercase-with-dashes, like Discord does as you type.
                             if r.changed() && !category && *kind != 2 {
@@ -522,7 +541,7 @@ fn create_channel_dialog(
                 });
             });
     });
-    close || (unnamed && super::pressed_outside(ctx, area.response.rect))
+    close || (unnamed && !picking && super::pressed_outside(ctx, area.response.rect))
 }
 
 /// Small section label above a field.

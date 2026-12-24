@@ -4902,7 +4902,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "外掛程式是一個包含兩個檔案的資料夾：manifest.json 和 plugin.wasm（WebAssembly 模組）。",
   "Add Media": "新增媒體",
   "Blur what is behind": "模糊後方內容",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "按住 Shift、Ctrl 或 Alt 再按一個鍵，或按 F 鍵、滑鼠側鍵，或單獨按 Shift、Ctrl 或 Alt。",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "讓 Discord Obsidian 後方的內容（例如你的桌布）透過色彩主題顯示出來。0% 為關閉。",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica 顯示 Windows 設定中的桌布，而不是 Wallpaper Engine 等應用程式的動態桌布。Acrylic 也會顯示動態桌布。",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "帶有更多桌布顏色的 Mica，與 Windows 的索引標籤視窗相同。使用其他視窗時，Windows 會將其變為純色。",
@@ -4937,5 +4936,15 @@
   "Screen {n}": "螢幕 {n}",
   "Audio Device": "音訊裝置",
   "Hide stream preview": "隱藏直播預覽",
-  "Notify my friends in the server": "通知伺服器中的好友"
+  "Notify my friends in the server": "通知伺服器中的好友",
+  "Anonymise file name: off": "匿名檔案名稱：關",
+  "Anonymise file name: on": "匿名檔案名稱：開",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "點擊快捷鍵的按鍵即可變更，點擊 × 可移除；「重置」會恢復預設按鍵。",
+  "Click to change this keybind": "點擊以變更此快捷鍵",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord 已為此舞台開啟端對端加密，請重新加入通話",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "請按下組合鍵（Ctrl 或 Alt 加一個按鍵，或一個 F 鍵），或按 Esc 取消。已在使用的組合鍵會被忽略。",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "按一個鍵（可同時按住 Shift、Ctrl 或 Alt），或按滑鼠側鍵。",
+  "Soundboard Muted": "音效板已靜音",
+  "Stage channels aren't end-to-end encrypted.": "舞台頻道未進行端對端加密。",
+  "This key types too: the shortcut answers whenever you press it in another app.": "這個鍵也用來打字：在其他應用程式中每次按下它，快捷鍵都會生效。"
 }

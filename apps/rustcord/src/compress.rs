@@ -554,6 +554,7 @@ mod tests {
             name: "f".into(),
             description: String::new(),
             spoiler: false,
+            anonymise: None,
             size: 0,
             data,
             is_image,

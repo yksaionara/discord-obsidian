@@ -1409,6 +1409,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dm_call_shows_who_is_in_it_and_who_is_rung_not_the_rest() {
+        let (me, ferris, corro, clippy, bot, gone) = (Id(1), Id(2), Id(3), Id(4), Id(5), Id(9));
+        let group = [ferris, corro, clippy, bot];
+        // #382: you, Ferris and Corro in it, the bot rung; Clippy isn't shown.
+        let people = dm_call_people(Some(me), true, &group, &[ferris, corro], &[bot]);
+        assert_eq!(people, [(me, Presence::InCall), (ferris, Presence::InCall), (corro, Presence::InCall), (bot, Presence::Ringing)]);
+        // Not in it yourself: the others, and you only while it rings you.
+        assert_eq!(dm_call_people(Some(me), false, &group, &[ferris], &[]), [(ferris, Presence::InCall)]);
+        assert_eq!(dm_call_people(Some(me), false, &group, &[ferris], &[me]), [(me, Presence::Ringing), (ferris, Presence::InCall)]);
+        // Someone in the call who has left the group still shows.
+        assert_eq!(dm_call_people(Some(me), true, &group, &[gone], &[]), [(me, Presence::InCall), (gone, Presence::InCall)]);
+    }
+
+    #[test]
+    fn the_dm_call_area_keeps_the_height_it_was_dragged_to_within_reason() {
+        assert_eq!(dm_call_height(None, 250.0, 900.0), 250.0);
+        assert_eq!(dm_call_height(Some(420.0), 250.0, 900.0), 420.0);
+        // Room is left for the messages, and it never gets smaller than Discord's.
+        assert_eq!(dm_call_height(Some(880.0), 250.0, 900.0), 900.0 - DM_CALL_LEAVES);
+        assert_eq!(dm_call_height(Some(20.0), 250.0, 900.0), DM_CALL_MIN);
+        assert_eq!(dm_call_height(Some(420.0), 250.0, 200.0), DM_CALL_MIN);
+    }
+
+    #[test]
     fn dm_avatars_fit_narrow_calls() {
         let (size, gap) = dm_avatar_layout(500.0, 200.0, 4);
         assert_eq!(size, 80.0);
@@ -1476,11 +1500,42 @@ fn dm_avatar_layout(avail_w: f32, height: f32, count: usize) -> (f32, f32) {
 }
 
 /// How a DM participant shows in the call area.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Presence {
     InCall,
     Ringing,
-    Absent,
+}
+
+/// The DM call area is never dragged smaller than this, and leaves the
+/// messages at least [`DM_CALL_LEAVES`] under it.
+pub(crate) const DM_CALL_MIN: f32 = 200.0;
+pub(crate) const DM_CALL_LEAVES: f32 = 150.0;
+
+/// Who a DM call shows, in order (you, then the DM's members, then anyone in
+/// the call who has left it): those in the call and those being rung. The
+/// DM's other members aren't shown (#382), as in Discord.
+fn dm_call_people(me: Option<Id>, in_call: bool, recipients: &[Id], there: &[Id], ringing: &[Id]) -> Vec<(Id, Presence)> {
+    let mut people: Vec<Id> = me.into_iter().chain(recipients.iter().copied().filter(|id| Some(*id) != me)).collect();
+    people.extend(there.iter().copied().filter(|id| Some(*id) != me && !recipients.contains(id)));
+    people
+        .into_iter()
+        .filter_map(|id| {
+            let presence = if (Some(id) == me && in_call) || (Some(id) != me && there.contains(&id)) {
+                Presence::InCall
+            } else if ringing.contains(&id) {
+                Presence::Ringing
+            } else {
+                return None;
+            };
+            Some((id, presence))
+        })
+        .collect()
+}
+
+/// The DM call area's height: the one you dragged it to (`saved`), else
+/// `default`, kept between [`DM_CALL_MIN`] and what leaves the messages room.
+pub(crate) fn dm_call_height(saved: Option<f32>, default: f32, available: f32) -> f32 {
+    saved.unwrap_or(default).clamp(DM_CALL_MIN, (available - DM_CALL_LEAVES).max(DM_CALL_MIN))
 }
 
 /// Discord's ringing animation: two rings growing out of the avatar and fading.
@@ -1513,8 +1568,8 @@ impl RustCord {
         })
     }
 
-    /// Discord's call area above a DM's messages: everyone in the DM (in the call, being
-    /// rung, or not there), switching to video tiles / stage when someone streams or uses
+    /// Discord's call area above a DM's messages: those in the call and those being
+    /// rung, switching to video tiles / stage when someone streams or uses
     /// camera, then the call controls, or "Join Call" while you're not in it.
     pub fn dm_call_panel(&mut self, ui: &mut Ui, channel: Id) {
         let t = self.theme.clone();
@@ -1539,36 +1594,25 @@ impl RustCord {
                 self.stage_and_tiles(ui, &t, stage.shrink2(vec2(12.0, 8.0)), channel, None, false, false);
             }
         } else {
-            // Voice-only call: centred circular avatars, speaking rings and status text.
-            let mut people: Vec<(Id, Option<User>)> = Vec::new();
-            if let Some(me) = me {
-                people.push((me, self.store.me.clone()));
-            }
-            for user in self.store.channels.get(&channel).map(|c| c.recipients.clone()).unwrap_or_default() {
-                if Some(user.id) != me {
-                    people.push((user.id, Some(user)));
-                }
-            }
-            for uid in &there {
-                if !people.iter().any(|(id, _)| id == uid) {
-                    people.push((*uid, self.store.users.get(uid).cloned()));
-                }
-            }
+            // Voice-only call: centred circular avatars, speaking rings and status text,
+            // for those in the call and those being rung.
+            let recipients: Vec<User> = self.store.channels.get(&channel).map(|c| c.recipients.clone()).unwrap_or_default();
+            let ids: Vec<Id> = recipients.iter().map(|u| u.id).collect();
+            let people: Vec<(Id, Option<User>, Presence)> = dm_call_people(me, in_call, &ids, &there, &ringing)
+                .into_iter()
+                .map(|(id, presence)| {
+                    let user = if Some(id) == me { self.store.me.clone() } else { recipients.iter().find(|u| u.id == id).cloned().or_else(|| self.store.users.get(&id).cloned()) };
+                    (id, user, presence)
+                })
+                .collect();
             let (size, gap) = dm_avatar_layout(stage.width(), stage.height(), people.len());
             let row_w = people.len() as f32 * size + people.len().saturating_sub(1) as f32 * gap;
             let mut x = stage.center().x - row_w / 2.0;
             let p = ui.painter_at(area);
             let mut open: Option<(User, egui::Pos2)> = None;
             let mut menu: Option<(Id, egui::Pos2)> = None;
-            for (id, user) in &people {
+            for &(ref id, ref user, presence) in &people {
                 let is_me = Some(*id) == me;
-                let presence = if (is_me && in_call) || there.contains(id) {
-                    Presence::InCall
-                } else if ringing.contains(id) {
-                    Presence::Ringing
-                } else {
-                    Presence::Absent
-                };
                 let av = Rect::from_min_size(pos2(x, stage.center().y - size / 2.0), vec2(size, size));
                 x += size + gap;
                 let name = user.as_ref().map_or_else(|| "?".to_string(), |u| crate::streamer::name(u).into_owned());
@@ -1576,9 +1620,9 @@ impl RustCord {
                     paint_ringing(ui, &p, av.center(), size / 2.0);
                 }
                 paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(256)), &name);
-                if presence != Presence::InCall {
-                    // Not in the call (yet): dimmed, as in Discord.
-                    p.circle_filled(av.center(), size / 2.0 + 0.5, Color32::from_black_alpha(if presence == Presence::Ringing { 110 } else { 170 }));
+                if presence == Presence::Ringing {
+                    // Not in the call yet: dimmed, as in Discord.
+                    p.circle_filled(av.center(), size / 2.0 + 0.5, Color32::from_black_alpha(110));
                 }
                 let speaking = presence == Presence::InCall && self.is_speaking(*id);
                 let s = if super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1610,7 +1654,6 @@ impl RustCord {
                 resp.on_hover_text(match presence {
                     Presence::InCall => name,
                     Presence::Ringing => crate::i18n::trf("{name} (ringing…)", &[("name", &name)]),
-                    Presence::Absent => crate::i18n::trf("{name} (not in the call)", &[("name", &name)]),
                 });
             }
             // What the call is doing, under the faces.

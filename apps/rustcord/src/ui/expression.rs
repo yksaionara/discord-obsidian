@@ -172,7 +172,7 @@ fn super_reaction_toggle(ui: &mut Ui, t: &Theme, rect: Rect, on: &mut bool, nitr
 /// while typing. It keeps the cursor while the picker is open. Returns
 /// whether the text changed (typed or cleared) and whether Enter was pressed
 /// in it.
-fn search_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, salt: &str, focus: bool) -> (bool, bool) {
+pub(super) fn search_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, salt: &str, focus: bool) -> (bool, bool) {
     let rect = ui.max_rect();
     let id = egui::Id::new(("expr_search", salt));
     let focused = ui.memory(|m| m.has_focus(id));
@@ -254,7 +254,7 @@ fn paint_badge(ui: &Ui, t: &Theme, r: Rect, b: &Badge, color: Color32) {
             ui.painter().rect_filled(r, r.width() * 0.3, overlay(0.16));
             ui.painter().with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, s, bold_font((r.height() * 0.34).max(7.0)), t.header_primary);
         }
-        Badge::Emoji(u) => egui::Image::new(u.as_str()).show_loading_spinner(false).paint_at(ui, r),
+        Badge::Emoji(u) => super::paint_contained(ui, r, egui::Image::new(u.as_str()).show_loading_spinner(false)),
         Badge::Nitro => {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::NITRO, icon_font(r.height() * 0.72), color);
         }
@@ -524,7 +524,7 @@ fn footer(ui: &Ui, t: &Theme, rect: Rect, picture: Option<&str>, title: &str, su
     let mut x = rect.left() + RAIL + 16.0;
     if let Some(u) = picture {
         let r = Rect::from_center_size(pos2(x + 14.0, rect.center().y), vec2(28.0, 28.0));
-        egui::Image::new(u).show_loading_spinner(false).paint_at(ui, r);
+        super::paint_contained(ui, r, egui::Image::new(u).show_loading_spinner(false));
         x += 36.0;
     }
     let right = if badge.is_some() { rect.right() - 48.0 } else { rect.right() - 12.0 };
@@ -571,7 +571,7 @@ pub(super) fn sticker_uri(ctx: &egui::Context, id: discord::model::Id, format: u
     let ppp = ctx.pixels_per_point();
     // Discord asks for 160 px, or 320 on high-density screens.
     let fetch = if ppp > 1.0 { 320 } else { 160 };
-    let play = play && animating();
+    let play = play && super::sticker_plays();
     if format == 3 {
         let json = Sticker::animated_url(id, 3, fetch)?;
         let px = (size * ppp).round().clamp(16.0, 512.0) as u32;
@@ -2024,7 +2024,7 @@ impl RustCord {
                 }
                 let size = (cell.width() - 8.0).clamp(20.0, 40.0);
                 let pic = Rect::from_center_size(cell.center(), vec2(size, size));
-                egui::Image::new(uri).show_loading_spinner(false).paint_at(ui, pic);
+                super::paint_contained(ui, pic, egui::Image::new(uri).show_loading_spinner(false));
                 if lock {
                     // Discord's locked emoji: 60 % black over it, a 16 px lock.
                     ui.painter().rect_filled(pic, 2.0, Color32::from_black_alpha(153));

@@ -63,6 +63,8 @@ fn local_credentials(server: u64) -> Credentials {
         user: 1,
         server,
         channel: 3,
+        stage: false,
+        encrypted_before: false,
         session: Zeroizing::new("synthetic-session".into()),
         token: Zeroizing::new("synthetic-token".into()),
     }
@@ -337,7 +339,8 @@ async fn local_voice_exchange(guild: bool) {
                 status = status_rx.recv() => {
                     let status = status.unwrap();
                     match &status {
-                        Status::Ready => {
+                        Status::Ready { encrypted } => {
+                            assert!(encrypted);
                             ready += 1;
                             if ready == 2 {
                                 // Discard first-session playback before allowing the peer's new frame.
@@ -410,7 +413,7 @@ async fn local_voice_exchange(guild: bool) {
         .filter(|s| {
             matches!(
                 s,
-                Status::Connecting | Status::Discovering | Status::Securing | Status::Ready
+                Status::Connecting | Status::Discovering | Status::Securing | Status::Ready { .. }
             )
         })
         .take(4)
@@ -541,7 +544,7 @@ async fn local_voice_peer_disconnect_enters_waiting_without_timeout() {
         let mut waiting_peer_tx = Some(waiting_peer_tx);
         while let Some(status) = status_rx.recv().await {
             match status {
-                Status::Ready => {
+                Status::Ready { .. } => {
                     if let Some(tx) = ready_tx.take() {
                         tx.send(()).unwrap();
                     }
@@ -1012,6 +1015,7 @@ async fn our_camera_is_announced_encrypted_and_sent() {
         fps: 30,
         cursor: false,
         audio: false,
+        follow: false,
     };
     let video = crate::screen::Video {
         settings,
@@ -1256,4 +1260,177 @@ async fn a_resumed_call_whose_audio_path_died_ends_so_it_can_rejoin() {
 #[tokio::test]
 async fn a_resumed_call_whose_audio_path_still_answers_goes_on() {
     assert_eq!(call_after_resume(AfterResume::Same).await, None);
+}
+
+#[test]
+fn ping_is_the_round_trip_of_a_udp_keepalive() {
+    let reply = |sequence: u8| [0x13, 0x37, 0xf0, 0x0d, sequence, 0, 0, 0];
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut ping = UdpPing::default();
+    assert_eq!(ping.arrived(at(0), &reply(1)), None, "nothing was sent");
+    ping.sent(at(0), 1);
+    ping.sent(at(5_000), 2);
+    assert_eq!(ping.arrived(at(5_010), &reply(1)), None, "a late answer to an earlier keepalive");
+    assert_eq!(ping.arrived(at(5_012), &[0x80; 60]), None, "media");
+    assert!(!ping.fresh(at(5_012)));
+    assert_eq!(ping.arrived(at(5_021), &reply(2)), Some(21));
+    assert_eq!(ping.arrived(at(5_022), &reply(2)), None, "a duplicate answer");
+    assert!(ping.fresh(at(20_000)));
+    assert!(!ping.fresh(at(20_021)), "unanswered keepalives fall back to the heartbeat");
+}
+
+/// Play the voice server up to the session description with DAVE `version`, then send
+/// `next`; returns how the client's call ended.
+async fn call_ends_with(stage: bool, version: Value, next: Option<Value>) -> Result<(), &'static str> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        handshake(&mut ws, &udp).await;
+        text(&mut ws, json!({"op":4,"d":{"mode":MODE,"secret_key":vec![7;32],"dave_protocol_version":version}})).await;
+        if let Some(next) = next {
+            text(&mut ws, next).await;
+        }
+        while let Some(Ok(_)) = ws.next().await {}
+    });
+    let (_capture, capture) = std::sync::mpsc::sync_channel(8);
+    let (playback, _playback) = std::sync::mpsc::sync_channel(8);
+    let (_controls, controls) = watch::channel(Controls::default());
+    let result = timeout(
+        Duration::from_secs(10),
+        run(
+            Credentials { stage, ..local_credentials(30) },
+            format!("ws://{address}"),
+            capture,
+            playback,
+            controls,
+            |_| {},
+            crate::crypto::Identity::generate(),
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+            Arc::default(),
+            true,
+        ),
+    )
+    .await
+    .unwrap();
+    server.abort();
+    result
+}
+
+#[tokio::test]
+async fn dave_is_only_optional_when_joining_a_stage() {
+    let change = |op: u64, version: u64| Some(json!({"op":op,"d":{"protocol_version":version,"transition_id":0,"epoch":1}}));
+    let refused = Err("Required DAVE version 1 encryption was not negotiated");
+    assert_eq!(call_ends_with(false, json!(0), None).await, refused);
+    assert_eq!(call_ends_with(true, json!(2), None).await, refused);
+    assert_eq!(call_ends_with(true, Value::Null, None).await, refused);
+    // An encrypted Stage stays encrypted.
+    assert_eq!(
+        call_ends_with(true, json!(1), change(21, 0)).await,
+        Err("Discord requested a voice encryption downgrade; call stopped")
+    );
+    assert_eq!(
+        call_ends_with(true, json!(1), change(24, 0)).await,
+        Err("Unsupported DAVE protocol version; call stopped")
+    );
+    // One that turns encryption on is joined again.
+    assert_eq!(call_ends_with(true, json!(0), change(21, 1)).await, Err(STAGE_UPGRADE));
+    assert_eq!(call_ends_with(true, json!(0), change(24, 1)).await, Err(STAGE_UPGRADE));
+}
+
+#[tokio::test]
+async fn a_crowded_stage_without_dave_carries_audio_both_ways() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        ws.next().await.unwrap().unwrap();
+        let client = handshake(&mut ws, &udp).await;
+        text(&mut ws, json!({"op":4,"d":{"mode":MODE,"secret_key":vec![7;32],"dave_protocol_version":0}})).await;
+        let crowd: Vec<String> = (1..=4_000).map(|id: u64| (id + 100_000_000_000_000_000).to_string()).collect();
+        text(&mut ws, json!({"op":11,"d":{"user_ids":crowd}})).await;
+        // More audience sources than there are decoders, then the speaker's.
+        for n in 0..300u64 {
+            text(&mut ws, json!({"op":12,"d":{"user_id":crowd[n as usize],"audio_ssrc":1_000 + n}})).await;
+        }
+        text(&mut ws, json!({"op":5,"d":{"user_id":"2","ssrc":43,"speaking":1}})).await;
+        text(&mut ws, json!({"op":13,"d":{"user_id":crowd[0]}})).await;
+
+        // The microphone arrives as plain Opus under the transport encryption.
+        let mut probe = [0; 4096];
+        let (length, _) = timeout(Duration::from_secs(5), receive_media(&udp, &mut probe)).await.unwrap();
+        let mut transport = Encryption::new(&[7; 32]);
+        let opened = transport.open(&probe[..length]).unwrap();
+        assert_eq!(opened.ssrc, 42);
+        let mut out = [0.0; 960];
+        let mut decoder = Decoder::new(48_000, Channels::Mono).unwrap();
+        assert_eq!(decoder.decode_float(&opened.payload, &mut out, false).unwrap(), 960);
+        assert!(out.iter().any(|s| s.abs() > 0.01));
+
+        // The speaker, until the client has played them.
+        let mut encoder = Encoder::new(48_000, Channels::Mono, Application::Voip).unwrap();
+        let mut encoded = [0; 1275];
+        let tone: [f32; 960] = std::array::from_fn(|i| (i as f32 * 0.05).sin() * 0.3);
+        for sequence in 1u8.. {
+            let length = encoder.encode_float(&tone, &mut encoded).unwrap();
+            let header = [0x80, 120, 0, sequence, 0, 0, 0, sequence, 0, 0, 0, 43];
+            udp.send_to(&transport.seal(&header, &encoded[..length]).unwrap(), client).await.unwrap();
+            if timeout(Duration::from_millis(20), &mut done_rx).await.is_ok() {
+                break;
+            }
+        }
+        // Until the client hangs up. There was no group to offer a key package to.
+        while let Some(Ok(message)) = ws.next().await {
+            assert!(!message.is_binary(), "no DAVE signalling in a Stage without it");
+        }
+    });
+    let (capture_tx, capture) = std::sync::mpsc::sync_channel(8);
+    let (playback, playback_rx) = std::sync::mpsc::sync_channel(8);
+    let (controls_tx, controls) = watch::channel(Controls::default());
+    let (status_tx, mut status_rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(run(
+        Credentials { stage: true, ..local_credentials(30) },
+        format!("ws://{address}"),
+        capture,
+        playback,
+        controls,
+        move |status| {
+            let _ = status_tx.send(status);
+        },
+        crate::crypto::Identity::generate(),
+        Arc::default(),
+        std::sync::mpsc::channel().1,
+        Arc::default(),
+        true,
+    ));
+    let mut seen = Vec::new();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let _ = capture_tx.try_send(std::array::from_fn(|i| (i as f32 * 0.06).sin() * 0.3));
+            while let Ok(status) = status_rx.try_recv() {
+                seen.push(status);
+            }
+            if seen.contains(&Status::RemoteAudio) && playback_rx.try_iter().any(|pcm| pcm.iter().any(|s| s.abs() > 0.01)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    done_tx.send(()).unwrap();
+    drop(controls_tx);
+    assert_eq!(task.await.unwrap(), Ok(()));
+    server.await.unwrap();
+    assert!(seen.contains(&Status::Ready { encrypted: false }), "{:?}", seen.iter().filter(|s| !matches!(s, Status::UserJoined(_))).collect::<Vec<_>>());
+    assert!(!seen.contains(&Status::Ready { encrypted: true }));
+    assert!(!seen.contains(&Status::WaitingForPeer));
 }

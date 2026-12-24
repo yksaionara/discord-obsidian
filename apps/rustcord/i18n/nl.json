@@ -4842,7 +4842,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Een plug-in is een map met twee bestanden: manifest.json en plugin.wasm (een WebAssembly-module).",
   "Add Media": "Media toevoegen",
   "Blur what is behind": "Vervaag wat erachter zit",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Houd Shift, Ctrl of Alt ingedrukt en druk op een toets, of druk op een F-toets, een zijknop van de muis of alleen Shift, Ctrl of Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Laat wat achter Discord Obsidian zit, zoals je bureaubladachtergrond, door je kleurthema heen schijnen. 0% zet het uit.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica toont de achtergrond uit de Windows-instellingen, geen bewegende van een app zoals Wallpaper Engine. Acrylic toont die ook.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica met meer van de kleur van je achtergrond, zoals de vensters met tabbladen van Windows. Windows maakt het effen terwijl je een ander venster gebruikt.",
@@ -4876,5 +4875,15 @@
   "Screen {n}": "Scherm {n}",
   "Audio Device": "Audioapparaat",
   "Hide stream preview": "Streamvoorbeeld verbergen",
-  "Notify my friends in the server": "Mijn vrienden in de server een melding sturen"
+  "Notify my friends in the server": "Mijn vrienden in de server een melding sturen",
+  "Anonymise file name: off": "Anonieme bestandsnaam: uit",
+  "Anonymise file name: on": "Anonieme bestandsnaam: aan",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Klik op de toetsen van een sneltoets om ze te wijzigen, of op × om ze te verwijderen; Resetten zet de standaardtoetsen terug.",
+  "Click to change this keybind": "Klik om deze toetsencombinatie te wijzigen",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord heeft end-to-end-versleuteling aangezet voor dit podium; neem opnieuw deel aan het gesprek",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Druk op een toetsencombinatie (Ctrl of Alt met een toets, of een F-toets), of op Esc om te annuleren. Combinaties die al in gebruik zijn, worden genegeerd.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Druk op een toets, met of zonder Shift, Ctrl of Alt, of op een zijknop van de muis.",
+  "Soundboard Muted": "Soundboard gedempt",
+  "Stage channels aren't end-to-end encrypted.": "Podiumkanalen zijn niet end-to-end versleuteld.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Met deze toets typ je ook: de sneltoets reageert telkens als je hem in een andere app indrukt."
 }

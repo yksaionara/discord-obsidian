@@ -26,6 +26,8 @@ mod audio;
 mod cursor;
 #[path = "duplication_windows.rs"]
 mod duplication;
+#[path = "follow_windows.rs"]
+mod follow;
 #[path = "gdi_windows.rs"]
 mod gdi;
 #[path = "gpu_windows.rs"]
@@ -463,6 +465,8 @@ pub(crate) struct Outputs {
     pub pending: Arc<AtomicBool>,
     /// The worker's cancellation: a stopped share gives up a pending consent wait.
     pub cancel: Arc<AtomicBool>,
+    /// Given the window the share goes on in when a game replaces its own.
+    pub followed: Arc<AtomicU64>,
 }
 
 impl Capture {
@@ -484,6 +488,7 @@ impl Capture {
             audio_epoch,
             pending,
             cancel,
+            followed,
         } = outputs;
         let parts = Parts {
             frames,
@@ -502,7 +507,7 @@ impl Capture {
             SourceId::Window(id) => {
                 let window = find_window(id)?;
                 app = audio::app_of(HWND(window.as_raw_hwnd()));
-                start_window(window, parts, cancel)
+                start_window(window, parts, cancel, settings.follow.then_some(followed))
             }
             SourceId::Camera(_) => Err("A camera is not a screen source"),
         }?;
@@ -719,22 +724,44 @@ fn start_display(
 /// Otherwise the window itself is, so nothing in front of it shows. A watcher moves between
 /// the two every [`FRONT_CHECK`]. A game minimized while another app has the focus keeps its
 /// last picture until it's back, and the share only fails at the start for an ordinary window
-/// that can't be captured.
+/// that can't be captured. With `followed` (a game's window) a window the game opens in place of
+/// this one is shared from then on, and named there; meanwhile the last picture stays.
 fn start_window(
     window: Window,
     parts: Parts,
     cancel: Arc<AtomicBool>,
+    followed: Option<Arc<AtomicU64>>,
 ) -> Result<Watcher, &'static str> {
-    let hwnd = window.as_raw_hwnd() as usize;
+    let mut hwnd = window.as_raw_hwnd() as usize;
     watch("obsidian-window-share", move |quit, opened| {
+        let mut game = followed.and_then(|followed| Some((follow::Followed::new(hwnd as u64)?, followed)));
+        let mut gone: Option<Instant> = None;
         let stop = parts.stop.clone();
         let mut route = Route::new(parts, cancel);
         let mut opened = Some(opened);
         let mut was_hidden = false;
         while !quit.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
-            if !window_exists(hwnd) {
-                stop.store(true, Ordering::Release);
-                break;
+            if window_exists(hwnd) {
+                gone = None;
+                if let Some((window, _)) = &mut game {
+                    window.tick();
+                }
+            } else {
+                let since = *gone.get_or_insert_with(Instant::now);
+                let Some((window, followed)) = game.as_mut().filter(|_| since.elapsed() < REPLACED_WITHIN) else {
+                    stop.store(true, Ordering::Release);
+                    break;
+                };
+                if let Some((id, now)) = window.successor().and_then(|id| Some((id, follow::Followed::new(id)?))) {
+                    log::info!("Go Live: the game opened another window after {} ms; sharing that one", since.elapsed().as_millis());
+                    (hwnd, *window) = (id as usize, now);
+                    followed.store(id, Ordering::Release);
+                    // What the old window refused says nothing about this one.
+                    route.window = Ways::window(Instant::now());
+                } else {
+                    std::thread::sleep(FRONT_CHECK);
+                }
+                continue;
             }
             // (A window that hid itself from capture since the share started keeps its last
             // picture: its screen would show the desktop behind it.)
@@ -820,6 +847,8 @@ impl Parts {
 
 /// How often a share is checked for needing another way of capturing.
 const FRONT_CHECK: Duration = Duration::from_millis(250);
+/// How long a game has to open another window in place of the one it closed.
+const REPLACED_WITHIN: Duration = Duration::from_secs(6);
 /// A capture that ends by itself this soon after it started doesn't work.
 const SOON: Duration = Duration::from_secs(5);
 
@@ -1178,6 +1207,56 @@ pub(crate) mod tests {
         assert!(hidden_from_capture(id));
         assert_eq!(source_size(SourceId::Window(id as u64)), Err(HIDDEN));
         assert!(!hidden_from_capture(0), "no window");
+    }
+
+    /// A shared game that closes its window and opens another goes on in that one; a share of
+    /// anything else ends. (The windows are another program's: one's own are never listed.)
+    #[test]
+    #[ignore = "opens windows on the screen for a few seconds"]
+    fn a_share_goes_on_in_the_window_a_game_opens_in_place_of_its_own() {
+        const GAME: &str = "Add-Type -AssemblyName System.Windows.Forms
+            function Open-Game { $f = New-Object Windows.Forms.Form; $f.Text = 'Obsidian follow test'; $f.Show(); $f }
+            function Wait-Game($ms) { $w = [Diagnostics.Stopwatch]::StartNew(); while ($w.ElapsedMilliseconds -lt $ms) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 20 } }
+            $f = Open-Game; Wait-Game 5000; $f.Close(); $f.Dispose(); Wait-Game 1000; $f = Open-Game; Wait-Game 6000";
+        let find = || {
+            let window = Window::enumerate().ok()?.into_iter().find(|w| w.title().is_ok_and(|t| t == "Obsidian follow test"))?;
+            Some(window_id(&window))
+        };
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let since = Instant::now();
+            while !done() {
+                assert!(since.elapsed() < Duration::from_secs(15), "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        for game in [true, false] {
+            let mut program = std::process::Command::new("powershell").args(["-NoProfile", "-Command", GAME]).spawn().unwrap();
+            wait("the first window opens", &|| find().is_some());
+            let first = find().unwrap();
+            let (parts, received) = test_parts(30, None);
+            let (stop, pending) = (parts.stop.clone(), parts.pending.clone());
+            let followed = Arc::new(AtomicU64::new(0));
+            let share = start_window(find_window(first).unwrap(), parts, Arc::default(), game.then(|| followed.clone())).unwrap();
+            if game {
+                wait("the share moves to the new window", &|| {
+                    pending.store(false, Ordering::Release);
+                    let _ = received.try_recv();
+                    followed.load(Ordering::Acquire) != 0
+                });
+                let second = followed.load(Ordering::Acquire);
+                assert!(second != first && find() == Some(second));
+                while received.try_recv().is_ok() {}
+                pending.store(false, Ordering::Release);
+                assert!(received.recv_timeout(Duration::from_secs(3)).is_ok(), "pictures of the new window");
+                assert!(!stop.load(Ordering::Acquire));
+            } else {
+                wait("the share ends", &|| stop.load(Ordering::Acquire));
+                assert_eq!(followed.load(Ordering::Acquire), 0);
+            }
+            drop(share);
+            let _ = program.kill();
+            let _ = program.wait();
+        }
     }
 
     fn test_parts(fps: u32, fit: Option<(u32, u32)>) -> (Parts, Receiver<RawFrame>) {

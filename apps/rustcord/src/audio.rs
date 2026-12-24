@@ -281,7 +281,7 @@ pub struct AudioPlayer {
     failed: Option<(Instant, String)>,
     /// Sounds started and left to play out (cues, the soundboard): kept to
     /// know when the output falls quiet.
-    effects: Vec<Sink>,
+    effects: Vec<(Option<u64>, Sink)>,
     /// Since when nothing has played (see [`OUTPUT_IDLE`]).
     quiet_since: Option<Instant>,
     /// A track that sat paused when the speakers were closed: (url, where it
@@ -684,19 +684,36 @@ impl AudioPlayer {
 
     /// Play a soundboard sound (fire and forget; several may overlap).
     pub fn play_effect(&mut self, bytes: Arc<[u8]>, volume: f32) {
+        self.play_user_effect(bytes, volume, None);
+    }
+
+    /// Keep a soundboard sound's sender so muting them stops it immediately.
+    pub fn play_user_effect(&mut self, bytes: Arc<[u8]>, volume: f32, user: Option<u64>) {
         let Ok(mixer) = self.open_output() else { return };
         match open(bytes.clone()) {
             Ok(source) => {
                 let sink = Sink::connect_new(&mixer);
                 sink.set_volume(volume.clamp(0.0, 2.0));
                 sink.append(source);
-                self.effects.push(sink);
+                self.effects.push((user, sink));
             }
             Err(e) => {
                 let magic: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
                 log::warn!("soundboard: can't decode the sound ({} bytes, starts {magic:?}): {e}", bytes.len());
             }
         }
+    }
+
+    /// Stop only this person's soundboard effects, preserving cues and other users.
+    pub fn stop_user_effects(&mut self, user: u64) {
+        self.effects.retain(|(sender, sink)| {
+            if *sender == Some(user) {
+                sink.stop();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// Load Discord's cached sounds; returns the URLs of those still to download.
@@ -811,7 +828,7 @@ impl AudioPlayer {
         let sink = Sink::connect_new(&mixer);
         sink.set_volume(cue.gain(volume));
         sink.append(decoder);
-        self.effects.push(sink);
+        self.effects.push((None, sink));
     }
 
     /// The looping call sound that should be playing now (`None`: silence). Cheap to call
@@ -851,7 +868,7 @@ impl AudioPlayer {
         if !others {
             self.replaced = None;
         }
-        self.effects.retain(|s| !s.empty());
+        self.effects.retain(|(_, s)| !s.empty());
         if self.play_on.as_ref().is_some_and(|(_, since)| since.elapsed() >= PLAY_ON_WITHIN) {
             self.play_on = None;
         }
@@ -947,6 +964,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn soundboard_mute_stops_only_the_selected_users_effects() {
+        let (mixer, _source) = rodio::mixer::mixer(ChannelCount::new(2).unwrap(), SampleRate::new(48_000).unwrap());
+        let mut audio = AudioPlayer::default();
+        for user in [Some(7), Some(8), None, Some(7)] {
+            audio.effects.push((user, Sink::connect_new(&mixer)));
+        }
+        audio.stop_user_effects(7);
+        assert_eq!(audio.effects.iter().map(|(user, _)| *user).collect::<Vec<_>>(), [Some(8), None]);
+    }
+
+
+    #[test]
     fn a_waveform_is_drawn_with_as_many_bars_as_fit() {
         // base64 of [0, 255, 51, 102]
         assert_eq!(waveform_bars("AP8zZg==", 4), [0.0, 1.0, 0.2, 0.4]);
@@ -1016,7 +1045,7 @@ mod tests {
     fn lost_speakers_are_replaced_for_the_next_sound() {
         let ended = |a: &AudioPlayer| {
             let start = Instant::now();
-            while !a.effects.iter().all(|s| s.empty()) {
+            while !a.effects.iter().all(|(_, s)| s.empty()) {
                 if start.elapsed() > Duration::from_secs(5) {
                     return false;
                 }
@@ -1067,12 +1096,12 @@ mod tests {
             choose(Some(&speakers.id));
             a.play_effect(sound.clone(), 1.0);
             for _ in 0..100 {
-                if a.effects.iter().all(|s| s.empty()) {
+                if a.effects.iter().all(|(_, s)| s.empty()) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            assert!(a.effects.iter().all(|s| s.empty()), "{} plays", speakers.name);
+            assert!(a.effects.iter().all(|(_, s)| s.empty()), "{} plays", speakers.name);
             let Some(output) = &a.output else { continue };
             assert_eq!(output.wanted.as_deref(), Some(speakers.id.as_str()));
             let chosen = Output::open_chosen(&speakers.id, &Arc::default()).is_ok();

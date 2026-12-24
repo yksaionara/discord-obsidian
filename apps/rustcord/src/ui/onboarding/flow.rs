@@ -1029,7 +1029,7 @@ fn options(ui: &mut Ui, t: &Theme, pi: usize, p: &Prompt, flow: &Flow, counts: O
         p.rect_stroke(r.shrink(0.5), 12.0, Stroke::new(1.0_f32, edge));
         let mut x = r.left() + 17.0;
         if let Some(src) = &o.image {
-            egui::Image::new(src.as_str()).show_loading_spinner(false).paint_at(ui, Rect::from_min_size(pos2(x, r.center().y - 11.0), vec2(22.0, 22.0)));
+            super::super::paint_contained(ui, Rect::from_min_size(pos2(x, r.center().y - 11.0), vec2(22.0, 22.0)), egui::Image::new(src.as_str()).show_loading_spinner(false));
             x += 34.0;
         }
         let words = title.size().y + detail.as_ref().map_or(0.0, |d| 4.0 + d.size().y);

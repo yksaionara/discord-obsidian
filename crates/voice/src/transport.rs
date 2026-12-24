@@ -104,6 +104,10 @@ pub(crate) struct Credentials {
     pub server: u64,
     /// DAVE MLS group ID: always the voice channel ID.
     pub channel: u64,
+    /// The channel is a Stage, the one kind Discord may run without DAVE.
+    pub stage: bool,
+    /// ...but this one's call was end-to-end encrypted before, so it has to be again.
+    pub encrypted_before: bool,
     pub session: Zeroizing<String>,
     pub token: Zeroizing<String>,
 }
@@ -116,8 +120,10 @@ pub(crate) enum Status {
     Securing,
     /// Joined and secured, but alone: nobody to share media keys with yet.
     WaitingForPeer,
-    /// DAVE is ready; audio flows both ways.
-    Ready,
+    /// Audio flows both ways. `encrypted`: end-to-end (DAVE); only a Stage can lack it.
+    Ready {
+        encrypted: bool,
+    },
     /// First decoded remote audio of this call.
     RemoteAudio,
     Speaking {
@@ -408,10 +414,13 @@ fn invalid_commit_welcome(id: u16) -> Value {
     json!({"op":31,"d":{"transition_id":id}})
 }
 
-fn websocket_config() -> WebSocketConfig {
+/// `stage`: a Stage's audience of thousands can arrive as one participant list. (DAVE
+/// payloads keep their own `MAX_SIGNAL` check.)
+fn websocket_config(stage: bool) -> WebSocketConfig {
+    let limit = if stage { MAX_SIGNAL * 16 } else { MAX_SIGNAL };
     WebSocketConfig::default()
-        .max_message_size(Some(MAX_SIGNAL))
-        .max_frame_size(Some(MAX_SIGNAL))
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit))
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SIGNAL * 2)
 }
@@ -437,6 +446,7 @@ pub(crate) static USER_AGENT: std::sync::OnceLock<String> = std::sync::OnceLock:
 pub(crate) async fn open_socket(
     url: &str,
     tls: &Connector,
+    stage: bool,
 ) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -448,7 +458,7 @@ pub(crate) async fn open_socket(
     }
     tokio_tungstenite::connect_async_tls_with_config(
         request,
-        Some(websocket_config()),
+        Some(websocket_config(stage)),
         false,
         Some(tls.clone()),
     )
@@ -460,13 +470,14 @@ pub(crate) async fn open_socket(
 pub(crate) async fn connect(
     url: &str,
     tls: &Connector,
+    stage: bool,
     failed: &'static str,
     timed_out: &'static str,
 ) -> Result<Socket, &'static str> {
     let mut outcome = failed;
     for wait in std::iter::once(Duration::ZERO).chain(RECONNECT_BACKOFF) {
         tokio::time::sleep(wait).await;
-        match timeout(CONNECT_TIMEOUT, open_socket(url, tls)).await {
+        match timeout(CONNECT_TIMEOUT, open_socket(url, tls, stage)).await {
             Ok(Ok(socket)) => return Ok(socket),
             Ok(Err(_)) => outcome = failed,
             Err(_) => outcome = timed_out,
@@ -542,16 +553,6 @@ pub(crate) fn udp_keepalive(
 ) -> Result<(), &'static str> {
     *sequence = sequence.wrapping_add(1);
     failures.send(socket, &crate::regions::ping_request(*sequence), "Voice UDP keepalive failed")
-}
-/// The voice server's answer to the last UDP ping, as its round trip in ms: the
-/// call's ping, as Discord's desktop client shows it (its native engine's UDP
-/// ping; the gateway heartbeat's round trip only stands in until one answers).
-/// An answer to an older ping, or a second one, is ignored.
-pub(crate) fn udp_pong(packet: &[u8], pending: &mut Option<(u32, Instant)>) -> Option<u32> {
-    let sequence = crate::regions::ping_answer(packet)?;
-    let (_, at) = (*pending).filter(|(sent, _)| *sent == sequence)?;
-    *pending = None;
-    Some(u32::try_from(Instant::now().saturating_duration_since(at).as_millis()).unwrap_or(u32::MAX))
 }
 pub(crate) fn number(data: &Value, key: &str) -> Result<u64, &'static str> {
     data[key].as_u64().ok_or("Malformed voice signaling field")
@@ -664,6 +665,38 @@ impl PathCheck {
         Ok(())
     }
 }
+/// The media path's round trip, as Discord's own clients show it: a UDP keepalive timed until
+/// the voice server's answer, which carries the same sequence number. The signaling heartbeat
+/// can take a much slower route, so it is shown only while keepalives go unanswered.
+#[derive(Default)]
+struct UdpPing {
+    sent: Option<(u32, Instant)>,
+    answered: Option<Instant>,
+}
+impl UdpPing {
+    fn sent(&mut self, now: Instant, sequence: u32) {
+        self.sent = Some((sequence, now));
+    }
+    /// The round trip in milliseconds, when `packet` answers the latest keepalive.
+    fn arrived(&mut self, now: Instant, packet: &[u8]) -> Option<u32> {
+        let (sequence, sent) = self.sent?;
+        if packet.len() != 8 || packet[..4] != [0x13, 0x37, 0xf0, 0x0d] || packet[4..] != sequence.to_le_bytes() {
+            return None;
+        }
+        let rtt = now.saturating_duration_since(sent).as_millis();
+        if self.answered.is_none() {
+            log::info!("voice: UDP ping {rtt} ms");
+        }
+        self.sent = None;
+        self.answered = Some(now);
+        Some(u32::try_from(rtt).unwrap_or(u32::MAX))
+    }
+    fn fresh(&self, now: Instant) -> bool {
+        self.answered.is_some_and(|at| now.saturating_duration_since(at) < UDP_PING_FRESH)
+    }
+}
+/// How long an answered keepalive is shown before the heartbeat's round trip is (three keepalives).
+const UDP_PING_FRESH: Duration = Duration::from_secs(15);
 /// Whether a heartbeat acknowledgement names the latest outstanding nonce or one of the
 /// `missed` heartbeats sent before it; a late acknowledgement still proves liveness.
 /// Others are stale duplicates of an already answered heartbeat and are ignored.
@@ -679,7 +712,7 @@ pub(crate) fn resumable_close(code: u16) -> bool {
     code == 4015 || code < 4000
 }
 /// Terminal voice WebSocket close codes, named for the `Disconnected` reason.
-fn close_reason(code: u16) -> &'static str {
+pub(crate) fn close_reason(code: u16) -> &'static str {
     match code {
         4014 => DISCONNECTED_BY_DISCORD,
         4001 => "Discord voice rejected an unknown opcode (4001)",
@@ -756,6 +789,19 @@ const EXPECTED_LOSS_PERCENT: i32 = 10;
 /// A gap between media ticks from which the call starts over instead of catching up.
 const STALL: Duration = Duration::from_millis(300);
 
+/// Joining again negotiates DAVE from the start, so the call never mixes both kinds of
+/// media. (The app rejoins by itself on a reason it doesn't know as permanent.)
+const STAGE_UPGRADE: &str = "Discord turned on end-to-end encryption for this Stage; rejoin the call";
+
+/// Someone's audio source. A Stage's audience can outnumber the decoders, so there one
+/// that isn't talking makes room.
+fn announce(mixer: &mut crate::mixer::Mixer, user: u64, ssrc: u32, stage: bool) -> Result<(), &'static str> {
+    if stage {
+        mixer.make_room(user);
+    }
+    mixer.announce(user, ssrc)
+}
+
 /// One datagram from the voice server: authenticate, decrypt (transport, then DAVE) and
 /// queue its Opus for the speaker it belongs to. Anything else is dropped.
 fn receive_audio(
@@ -784,7 +830,7 @@ fn receive_audio(
     if !dave.ready || !dave.contains(user) || deafened {
         return None;
     }
-    let opus = dave.session.decrypt(user, davey::MediaType::AUDIO, &rtp.payload).ok()?;
+    let opus = dave.decrypt(user, davey::MediaType::AUDIO, &rtp.payload)?;
     crate::health::count(&crate::health::PACKETS);
     mixer.push(rtp.ssrc, rtp.sequence, opus);
     None
@@ -853,13 +899,14 @@ pub(crate) async fn run(
     let mut ws = connect(
         &url,
         &tls,
+        credentials.stage,
         "Voice connection failed",
         "Voice connection timed out",
     )
     .await?;
     // Only voice-scoped credentials go to this validated endpoint; no account Authorization header.
     json_send(&mut ws, identify(&credentials)).await?;
-    let mut dave = Dave::with_identity(credentials.user, None, credentials.channel, identity)?;
+    let mut dave = Dave::with_identity(credentials.user, None, credentials.channel, identity)?.for_stage(credentials.stage);
     let mut encryption: Option<Encryption> = None;
     // The roster message normally follows the session key within milliseconds; only after
     // this grace does a sole member conclude nobody else is in the call.
@@ -867,10 +914,8 @@ pub(crate) async fn run(
     let mut udp: Option<UdpSocket> = None;
     let mut next_udp_ping = Instant::now();
     let mut udp_ping_sequence = 0;
-    // The UDP ping awaiting its answer, and whether one ever came (see `udp_pong`).
-    let mut udp_ping: Option<(u32, Instant)> = None;
-    let mut udp_ping_heard = false;
     let mut udp_failures = UdpFailures::default();
+    let mut udp_ping = UdpPing::default();
     let mut path = PathCheck { external: None, until: None, next_probe: Instant::now() };
     let mut discovering = false;
     let mut discovery_deadline = Instant::now();
@@ -911,6 +956,8 @@ pub(crate) async fn run(
     let mut health = crate::health::Reporter::default();
     let mut signal_window = Instant::now();
     let mut signal_count = 0u16;
+    // Joining a Stage can announce its whole audience, several messages a person.
+    let signal_limit = if credentials.stage { 16_384 } else { 256 };
     let mut capture_pacer = crate::capture::CapturePacer::default();
     let mut capture_at = Instant::now();
     let mut capture_enabled = false;
@@ -939,6 +986,7 @@ pub(crate) async fn run(
             ws = connect(
                 &url,
                 &tls,
+                credentials.stage,
                 "Voice resume failed; rejoin the call",
                 "Voice resume timed out; rejoin the call",
             )
@@ -946,7 +994,7 @@ pub(crate) async fn run(
             json_send(&mut ws, resume(&credentials, seq_ack)).await?;
         }
         // The rest of a picture encrypted before an encryption change is never sent.
-        if !video_announced || !dave.ready || dave.transitioning() || !dave.session.is_ready() {
+        if !video_announced || !dave.can_send() {
             outgoing.clear();
             history.clear();
             outgoing_keyframe = false;
@@ -1044,7 +1092,7 @@ pub(crate) async fn run(
                     continue;
                 };
                 let Some(source) = video.as_mut() else { continue };
-                let secure = video_announced && dave.ready && dave.session.is_ready() && !dave.transitioning() && encryption.is_some() && !discovering && !resuming && source.ready.load(Atomic::Acquire);
+                let secure = video_announced && dave.can_send() && encryption.is_some() && !discovering && !resuming && source.ready.load(Atomic::Acquire);
                 if !secure || frame.data.len() > 2 * 1024 * 1024 {
                     source.stats.dropped(1);
                     awaiting_keyframe = true;
@@ -1056,7 +1104,7 @@ pub(crate) async fn run(
                     continue;
                 }
                 let normalized = crate::video_sps::normalize(&frame.data)?;
-                let encrypted = dave.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &normalized).map_err(|_| "DAVE H264 encryption failed")?;
+                let encrypted = dave.encrypt_h264(&normalized)?;
                 let packets = crate::video::packetize(&encrypted, &mut video_sequence, frame.timestamp, video_ssrc)?;
                 video_timestamp = frame.timestamp;
                 outgoing.queue(packets, Instant::now());
@@ -1079,8 +1127,7 @@ pub(crate) async fn run(
                     for _ in 0..256 {
                         let Ok(length) = socket.try_recv(&mut packet) else { break };
                         path.arrived(&packet[..length], ssrc, crypto)?;
-                        if let Some(ms) = udp_pong(&packet[..length], &mut udp_ping) {
-                            udp_ping_heard = true;
+                        if let Some(ms) = udp_ping.arrived(Instant::now(), &packet[..length]) {
                             emit(Status::Ping(ms));
                             continue;
                         }
@@ -1117,7 +1164,7 @@ pub(crate) async fn run(
                 }
                 if !discovering && now >= next_udp_ping && let Some(socket) = &udp {
                     udp_keepalive(socket, &mut udp_failures, &mut udp_ping_sequence)?;
-                    udp_ping = Some((udp_ping_sequence, Instant::now()));
+                    udp_ping.sent(Instant::now(), udp_ping_sequence);
                     next_udp_ping = now + Duration::from_secs(5);
                 }
                 if let Some(interval) = heartbeat_ms && now >= heartbeat_at {
@@ -1157,7 +1204,7 @@ pub(crate) async fn run(
                 if enabled && !ready_announced {
                     deadline = None;
                     ready_announced = true;
-                    emit(Status::Ready);
+                    emit(Status::Ready { encrypted: !dave.transport_only() });
                 }
                 // ---- other people's cameras ----
                 if enabled != cameras_enabled {
@@ -1254,7 +1301,7 @@ pub(crate) async fn run(
                         json_send(&mut ws, json!({"op":12,"d":{"audio_ssrc":ssrc,"video_ssrc":0,"rtx_ssrc":0,"streams":[]}})).await?;
                     }
                 }
-                let video_secure = enabled && video_ssrc != 0 && dave.session.is_ready() && !dave.transitioning();
+                let video_secure = enabled && video_ssrc != 0 && dave.can_send();
                 if let Some(source) = &mut video {
                     if video_secure {
                         bwe.tick(now);
@@ -1344,7 +1391,7 @@ pub(crate) async fn run(
                             }
                             soft_clip.apply(&mut mono);
                             let length = encoder.encode_float(&mono, &mut encoded).map_err(|_| "Opus encoding failed")?;
-                            dave.session.encrypt_opus(&encoded[..length]).map_err(|_| "DAVE audio encryption failed")?.into_owned()
+                            dave.encrypt_opus(&encoded[..length])?
                         }
                         _ => {
                             silence -= 1;
@@ -1427,8 +1474,7 @@ pub(crate) async fn run(
                     discovering = false;
                     continue;
                 }
-                if let Some(ms) = udp_pong(&packet[..length], &mut udp_ping) {
-                    udp_ping_heard = true;
+                if let Some(ms) = udp_ping.arrived(Instant::now(), &packet[..length]) {
                     emit(Status::Ping(ms));
                     continue;
                 }
@@ -1468,7 +1514,7 @@ pub(crate) async fn run(
                     signal_count = 0;
                 }
                 signal_count += 1;
-                if signal_count > 256 {
+                if signal_count > signal_limit {
                     return Err("Voice signaling exceeded the bounded processing rate");
                 }
                 match event {
@@ -1493,7 +1539,7 @@ pub(crate) async fn run(
                             6 => {
                                 let nonce = data["t"].as_u64();
                                 if acknowledges(awaiting_ack, missed_acks, nonce) {
-                                    if nonce == awaiting_ack && !udp_ping_heard {
+                                    if nonce == awaiting_ack && !udp_ping.fresh(Instant::now()) {
                                         let rtt = Instant::now().saturating_duration_since(heartbeat_sent);
                                         emit(Status::Ping(u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)));
                                     }
@@ -1544,8 +1590,17 @@ pub(crate) async fn run(
                                 if encryption.is_some() || udp.is_none() || discovering {
                                     return Err("Unexpected voice session description");
                                 }
-                                if data["mode"].as_str() != Some(MODE) || data["dave_protocol_version"].as_u64() != Some(1) {
-                                    return Err("Required DAVE version 1 encryption was not negotiated");
+                                if data["mode"].as_str() != Some(MODE) {
+                                    return Err("Required voice transport encryption is unavailable");
+                                }
+                                match data["dave_protocol_version"].as_u64() {
+                                    Some(1) => {}
+                                    // Only here, as the connection starts, and only for a Stage: a
+                                    // later change to version 0 (opcodes 21 and 24) is refused.
+                                    // (So is one that comes with a new connection.)
+                                    Some(0) if credentials.encrypted_before => return Err("DAVE encryption downgrade was rejected"),
+                                    Some(0) => dave.enter_transport_only()?,
+                                    _ => return Err("Required DAVE version 1 encryption was not negotiated"),
                                 }
                                 let values = data["secret_key"].take();
                                 let values = values.as_array().ok_or("Missing voice transport key")?;
@@ -1560,7 +1615,9 @@ pub(crate) async fn run(
                                 secured_at = Some(Instant::now());
                                 // Register the audio SSRC without sending media.
                                 json_send(&mut ws, speaking(false, ssrc)).await?;
-                                send(&mut ws, Message::Binary(dave.key_package()?.into())).await?;
+                                if !dave.transport_only() {
+                                    send(&mut ws, Message::Binary(dave.key_package()?.into())).await?;
+                                }
                                 emit(Status::Securing);
                             }
                             // Speaking: maps another user's SSRC.
@@ -1568,13 +1625,13 @@ pub(crate) async fn run(
                                 let user = id(data, "user_id")?;
                                 if user != credentials.user && dave.contains(user) {
                                     let value = u32::try_from(number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
-                                    mixer.announce(user, value)?;
+                                    announce(&mut mixer, user, value, credentials.stage)?;
                                 }
                             }
                             // Clients Connect
                             11 => {
                                 let ids = data["user_ids"].as_array().ok_or("Missing voice participants")?;
-                                if ids.len() > MAX_PARTICIPANTS {
+                                if ids.len() > MAX_PARTICIPANTS && !credentials.stage {
                                     return Err("Voice channel exceeds the participant limit");
                                 }
                                 let ids = ids.iter().map(|v| v.as_str().and_then(|v| v.parse::<u64>().ok()).filter(|v| *v != 0).ok_or("Malformed voice participant")).collect::<Result<Vec<_>, _>>()?;
@@ -1633,6 +1690,9 @@ pub(crate) async fn run(
                                 if number(data, "protocol_version")? != 1 {
                                     return Err("Discord requested a voice encryption downgrade; call stopped");
                                 }
+                                if dave.transport_only() {
+                                    return Err(STAGE_UPGRADE);
+                                }
                                 capture_reset = true;
                                 let id = transition(data)?;
                                 dave.prepare_protocol(id);
@@ -1659,6 +1719,9 @@ pub(crate) async fn run(
                             24 => {
                                 if number(data, "protocol_version")? != 1 {
                                     return Err("Unsupported DAVE protocol version; call stopped");
+                                }
+                                if dave.transport_only() {
+                                    return Err(STAGE_UPGRADE);
                                 }
                                 if number(data, "epoch")? == 1 {
                                     capture_reset = true;
@@ -1689,7 +1752,7 @@ pub(crate) async fn run(
                                     && let Some(value) = data["audio_ssrc"].as_u64().and_then(|v| u32::try_from(v).ok())
                                     && value != 0
                                 {
-                                    mixer.announce(user, value)?;
+                                    announce(&mut mixer, user, value, credentials.stage)?;
                                 }
                                 // Their camera. (Nothing here may end the call: a camera that
                                 // cannot be shown is simply not shown.)
@@ -1731,10 +1794,15 @@ pub(crate) async fn run(
                             return Err("Truncated DAVE signaling");
                         }
                         seq_ack = i64::from(u16::from_be_bytes([bytes[0], bytes[1]]));
+                        // Group messages mean nothing without a group.
+                        if dave.transport_only() {
+                            continue;
+                        }
                         let opcode = bytes[2];
                         let data = &bytes[3..];
                         match opcode {
                             // External sender package
+                            25 if data.len() > MAX_SIGNAL => return Err("DAVE external sender validation failed"),
                             25 => dave.session.set_external_sender(data).map_err(|_| "DAVE external sender validation failed")?,
                             // Proposals
                             27 => {
@@ -1803,6 +1871,8 @@ mod tests {
             user: 1,
             server,
             channel: 3,
+            stage: false,
+            encrypted_before: false,
             session: Zeroizing::new("synthetic-session".into()),
             token: Zeroizing::new("synthetic-token".into()),
         }
@@ -1919,18 +1989,6 @@ mod tests {
             discovery(&ipv6, 42).unwrap().0,
             "2001:db8::7".parse::<IpAddr>().unwrap()
         );
-    }
-    #[test]
-    fn udp_ping_answers_are_the_calls_ping() {
-        let mut pending = Some((5, Instant::now()));
-        // Media, an answer to an older ping, and a request are not the answer.
-        assert_eq!(udp_pong(&[0x80, 120, 0, 0, 0, 0, 0, 0], &mut pending), None);
-        assert_eq!(udp_pong(&[0x13, 0x37, 0xf0, 0x0d, 4, 0, 0, 0], &mut pending), None);
-        assert_eq!(udp_pong(&[0x13, 0x37, 0xca, 0xfe, 5, 0, 0, 0], &mut pending), None);
-        assert!(udp_pong(&[0x13, 0x37, 0xf0, 0x0d, 5, 0, 0, 0], &mut pending).is_some_and(|ms| ms < 1000));
-        // Counted once.
-        assert_eq!(pending, None);
-        assert_eq!(udp_pong(&[0x13, 0x37, 0xf0, 0x0d, 5, 0, 0, 0], &mut pending), None);
     }
     #[test]
     fn gateway_messages_serialize_as_discord_expects() {
@@ -2070,7 +2128,7 @@ mod tests {
         });
         let result = timeout(
             Duration::from_secs(10),
-            open_socket(&format!("wss://{address}/?v=8"), &tls),
+            open_socket(&format!("wss://{address}/?v=8"), &tls, false),
         )
         .await
         .unwrap();

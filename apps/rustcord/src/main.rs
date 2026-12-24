@@ -7,6 +7,7 @@ mod app_links;
 mod cache;
 mod clipboard;
 mod i18n;
+mod keybinds;
 mod quest_video;
 mod registry;
 mod rgb;

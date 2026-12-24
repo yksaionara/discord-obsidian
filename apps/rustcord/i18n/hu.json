@@ -4896,7 +4896,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "A bővítmény egy mappa két fájllal: manifest.json és plugin.wasm (egy WebAssembly-modul).",
   "Add Media": "Média hozzáadása",
   "Blur what is behind": "A mögötte lévők elmosása",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Tartsd lenyomva a Shift, Ctrl vagy Alt billentyűt, és nyomj meg egy billentyűt, vagy nyomj meg egy F billentyűt, egy oldalsó egérgombot, vagy csak a Shift, Ctrl vagy Alt billentyűt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Ami a Discord Obsidian mögött van, például a háttérképed, átlátszik a színtémádon. A 0% kikapcsolja.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "A Mica a Windows gépházában beállított háttérképet mutatja, nem egy olyan alkalmazás élő háttérképét, mint a Wallpaper Engine. Az Acrylic azt is mutatja.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica, több színnel a háttérképedből, mint a Windows füles ablakain. A Windows egyszínűvé teszi, amíg másik ablakot használsz.",
@@ -4931,5 +4930,15 @@
   "Screen {n}": "{n}. képernyő",
   "Audio Device": "Hangeszköz",
   "Hide stream preview": "Közvetítés előnézetének elrejtése",
-  "Notify my friends in the server": "Barátaim értesítése a szerveren"
+  "Notify my friends in the server": "Barátaim értesítése a szerveren",
+  "Anonymise file name: off": "Névtelen fájlnév: ki",
+  "Anonymise file name: on": "Névtelen fájlnév: be",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Kattints egy gyorsbillentyű gombjaira a módosításhoz, vagy a × jelre az eltávolításhoz; a Visszaállítás visszahozza az eredetieket.",
+  "Click to change this keybind": "Kattints a gyorsbillentyű módosításához",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "A Discord bekapcsolta a végpontok közötti titkosítást ezen a pódiumon; csatlakozz újra a híváshoz",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Nyomj meg egy billentyűkombinációt (Ctrl vagy Alt egy billentyűvel, vagy egy F billentyű), vagy az Esc-et a megszakításhoz. A már használt kombinációkat a program figyelmen kívül hagyja.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Nyomj meg egy billentyűt, Shift, Ctrl vagy Alt billentyűvel vagy anélkül, vagy egy oldalsó egérgombot.",
+  "Soundboard Muted": "Hangtábla némítva",
+  "Stage channels aren't end-to-end encrypted.": "A pódiumcsatornák nem végpontok között titkosítottak.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Ezzel a billentyűvel írni is szokás: a gyorsbillentyű minden alkalommal reagál, amikor egy másik alkalmazásban megnyomod."
 }

@@ -120,6 +120,10 @@ fn emoji_image(e: &ReactionEmoji) -> Option<String> {
 }
 
 impl RustCord {
+    pub(super) fn can_reply(&self, channel: Id) -> bool {
+        self.store.channels.get(&channel).is_none_or(|c| self.has_message_box(c))
+    }
+
     pub(super) fn can_manage_messages(&self, channel: Id) -> bool {
         const MANAGE_MESSAGES: u64 = 1 << 13;
         self.store.channels.get(&channel).and_then(|c| Some((c.guild_id?, self.store.channel_perms(c))))
@@ -305,7 +309,7 @@ impl RustCord {
                                         let Some(a) = m.poll.as_ref().and_then(|p| p.answers.iter().find(|a| a.answer_id == *id)) else { continue };
                                         let mut x = pill.left() + 10.0;
                                         if let Some(url) = a.poll_media.emoji.as_ref().and_then(emoji_image) {
-                                            egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(x + 10.0, cy), vec2(20.0, 20.0)));
+                                            super::paint_contained(ui, Rect::from_center_size(pos2(x + 10.0, cy), vec2(20.0, 20.0)), egui::Image::new(url));
                                             x += 26.0;
                                         }
                                         let right = ui.painter().text(pos2(pill.right() - 10.0, cy), Align2::RIGHT_CENTER, count.to_string(), bold_font(14.0), color);
@@ -318,7 +322,7 @@ impl RustCord {
                                     }
                                     Target::Reaction { emoji, burst } => {
                                         if let Some(url) = emoji_image(emoji) {
-                                            egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(pill.left() + 18.0, cy), vec2(20.0, 20.0)));
+                                            super::paint_contained(ui, Rect::from_center_size(pos2(pill.left() + 18.0, cy), vec2(20.0, 20.0)), egui::Image::new(url));
                                         }
                                         if *burst {
                                             ui.painter().text(pos2(pill.left() + 33.0, cy), Align2::CENTER_CENTER, icon::BOLT, icon_font(12.0), t.accent);

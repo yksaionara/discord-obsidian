@@ -344,7 +344,7 @@ impl RustCord {
                                         for e in more {
                                             let (Some(eid), name) = (e.id, e.name.as_deref().unwrap_or_default()) else { continue };
                                             let (r, resp) = ui.allocate_exact_size(vec2(36.0, 32.0), Sense::hover());
-                                            egui::Image::new(super::emoji_img(eid, e.animated, 64)).paint_at(ui, Rect::from_center_size(r.center(), vec2(32.0, 32.0)));
+                                            super::paint_contained(ui, Rect::from_center_size(r.center(), vec2(32.0, 32.0)), egui::Image::new(super::emoji_img(eid, e.animated, 64)));
                                             resp.on_hover_text(format!(":{name}:"));
                                         }
                                     });
@@ -411,7 +411,7 @@ fn top_row(ui: &mut Ui, t: &Theme, url: &str, name: &str, text: &str) {
 
 fn emoji_48(ui: &mut Ui, url: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(48.0, 52.0), Sense::hover());
-    egui::Image::new(url).paint_at(ui, Rect::from_min_size(pos2(r.left(), r.top() + 4.0), vec2(48.0, 48.0)));
+    super::paint_contained(ui, Rect::from_min_size(pos2(r.left(), r.top() + 4.0), vec2(48.0, 48.0)), egui::Image::new(url));
 }
 
 /// The top row for an emoji from a server that's private or gone: "…

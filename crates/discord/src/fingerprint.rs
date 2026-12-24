@@ -21,7 +21,9 @@
 //! requests without it read as a script borrowing a browser's name: the
 //! client hints ([`client_hints`], which only restate the user agent's
 //! browser and version), the fetch metadata of a page calling its own API,
-//! and HTTP/2, which browsers use wherever the server offers it.
+//! and, on macOS, HTTP/2, which browsers use wherever the server offers it.
+//! (On Windows and Linux the API is spoken to over HTTP/1.1: see
+//! `http::discord_client` for why.)
 //!
 //! So is the connection itself, for Discord's API: the TLS handshake and
 //! HTTP/2 settings of the browser named ([`browser_emulation`]). Fresh logins
@@ -69,8 +71,8 @@ const CHROME_MAJOR: u32 = 156;
 /// [`browser_emulation`] uses there: change both together).
 const SAFARI_VERSION: &str = "18.5";
 /// Build number of the official web client when no newer one has been
-/// looked up (the stable web client's on 2026-12-20).
-pub const CLIENT_BUILD_NUMBER: u64 = 698_700;
+/// looked up (the stable web client's on 2026-12-23).
+pub const CLIENT_BUILD_NUMBER: u64 = 700_817;
 /// What IDENTIFY says this client can read (`capabilities`), as the web
 /// client sends it (2026-11-27). What each bit asks for, and what RustCord
 /// does with it, is listed in [`crate::gateway`].

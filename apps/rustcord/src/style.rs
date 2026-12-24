@@ -96,6 +96,12 @@ fn laid_over(below: Color32, c: [u8; 4]) -> Color32 {
     Color32::from_rgb(mix(below.r(), c[0]), mix(below.g(), c[1]), mix(below.b(), c[2]))
 }
 
+/// A CSS theme's colour for cards (profiles, invites, embeds): its own for
+/// them, or its menus'.
+fn card_surface(p: &Palette) -> Option<[u8; 4]> {
+    p.get("surface_high").or_else(|| p.get("bg_floating"))
+}
+
 /// A see-through CSS theme's surfaces (straight alpha), as its rules paint
 /// them over its wallpaper (`rencord::theme::Translation::see_through`) or
 /// over the see-through window (`clear_window`).
@@ -840,6 +846,9 @@ impl Theme {
             header_primary, header_secondary, interactive_normal, interactive_hover,
             interactive_active, interactive_muted, text_link, accent, danger, bg_message
         );
+        if let Some(c) = card_surface(p) {
+            t.surface_high = laid_over(t.surface_high, c);
+        }
         t.card = get("bg_card");
         t
     }
@@ -869,7 +878,9 @@ impl Theme {
         self.input_bg = laid_over(self.bg_primary, g.input);
         if let Some(c) = p.get("bg_floating") {
             self.bg_floating = laid_over(self.bg_primary, c);
-            self.surface_high = self.bg_floating;
+        }
+        if let Some(c) = card_surface(p) {
+            self.surface_high = laid_over(self.bg_primary, c);
         }
         self.theme_glass = Some(g);
         self
@@ -1510,8 +1521,10 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
         ("apple-symbols", "/System/Library/Fonts/Apple Symbols.ttf", false),
         ("hiragino-sans-gb", "/System/Library/Fonts/Hiragino Sans GB.ttc", false),
         ("apple-sd-gothic-neo", "/System/Library/Fonts/AppleSDGothicNeo.ttc", false),
-        // Thai.
-        ("thonburi", "/System/Library/Fonts/Thonburi.ttc", false),
+        // Thai: among the supplemental fonts on current macOS (#566), next to
+        // the others on some older ones.
+        ("thonburi", "/System/Library/Fonts/Supplemental/Thonburi.ttc", false),
+        ("thonburi-older", "/System/Library/Fonts/Thonburi.ttc", false),
     ]
 } else {
     &[]
@@ -2128,6 +2141,27 @@ mod tests {
         assert_eq!(g.bg_primary, super::rgb(0x202020));
     }
 
+    /// Cards (the profile popout, the account card, the DM profile) follow a
+    /// CSS theme, see-through or not (#564): its colour for them, else its
+    /// menus', else the base's own.
+    #[test]
+    fn cards_follow_the_css_theme() {
+        use super::{rgb, Theme};
+        let cards = |css: &str| {
+            let p = rencord::theme::translate(css).palette;
+            let solid = Theme::from_palette("dark", &p);
+            let glass = solid.clone().with_theme_glass(&p, [32, 32, 32]);
+            (solid.surface_high, glass.surface_high, solid.bg_floating)
+        };
+        let (menus, both) = (rgb(0x1e1e2e), rgb(0x313244));
+        assert_eq!(cards(":root { --background-floating: #1e1e2e; }"), (menus, menus, menus));
+        assert_eq!(cards(":root { --background-surface-high: #1e1e2e; }"), (menus, menus, menus));
+        assert_eq!(cards(":root { --background-floating: #1e1e2e; --background-surface-high: #313244; }"), (both, both, menus));
+        assert_eq!(cards(".menu_M3qk4j { background: #1e1e2e } .user-profile-popout { background: #313244 }").0, both, "the popout's class rule");
+        let own = Theme::preset("dark").surface_high;
+        assert_eq!(cards(":root { --background-primary: #101010; }").0, own, "left alone");
+    }
+
     /// A theme's own accent gets shades of itself: a red accent hovers a
     /// darker red and its brand text is a lighter red.
     #[test]
@@ -2155,6 +2189,18 @@ mod tests {
             chars.push_str("𐙚᭡ꪆᰔᯓ");
         }
         let missing: String = chars.chars().filter(|c| !ctx.fonts(|f| f.has_glyph(&FontId::proportional(16.0), *c))).collect();
+        assert!(missing.is_empty(), "no font for {missing}");
+    }
+
+    /// Thai letters, vowels, tone marks and digits have a font on a Mac,
+    /// where Thonburi isn't in the same folder on every version (#566).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn thai_has_a_font() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(super::font_definitions(&Default::default(), None));
+        let _ = ctx.run(Default::default(), |_| {});
+        let missing: String = "สวัสดีครับน้ำที่๑๒๓".chars().filter(|c| !ctx.fonts(|f| f.has_glyph(&FontId::proportional(16.0), *c))).collect();
         assert!(missing.is_empty(), "no font for {missing}");
     }
 

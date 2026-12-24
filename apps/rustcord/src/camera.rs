@@ -390,7 +390,9 @@ impl RustCord {
         }
         if let (true, Some(channel)) = (resp.secondary_clicked(), self.viewport_channel()) {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
-            self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
+            use crate::ui::voice_menu::VoiceMenuKind;
+            let kind = if own { VoiceMenuKind::GoLive } else { VoiceMenuKind::User(user, channel) };
+            self.toggle_voice_menu(kind, egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         rest
     }

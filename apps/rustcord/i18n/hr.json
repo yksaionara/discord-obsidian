@@ -4873,7 +4873,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Dodatak je mapa s dvije datoteke: manifest.json i plugin.wasm (WebAssembly modul).",
   "Add Media": "Dodaj medije",
   "Blur what is behind": "Zamuti ono iza",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Drži Shift, Ctrl ili Alt i pritisni tipku, ili pritisni tipku F, bočnu tipku miša ili samo Shift, Ctrl ili Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Neka se ono iza Discord Obsidiana, primjerice tvoja pozadina, vidi kroz tvoju temu boja. 0 % to isključuje.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica prikazuje pozadinu iz postavki sustava Windows, a ne živu iz aplikacije kao što je Wallpaper Engine. Acrylic prikazuje i nju.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica s više boje tvoje pozadine, kao kod Windowsovih prozora s karticama. Windows je čini jednobojnom dok koristiš drugi prozor.",
@@ -4908,5 +4907,15 @@
   "Screen {n}": "Zaslon {n}",
   "Audio Device": "Audiouređaj",
   "Hide stream preview": "Sakrij pretpregled streama",
-  "Notify my friends in the server": "Obavijesti moje prijatelje na poslužitelju"
+  "Notify my friends in the server": "Obavijesti moje prijatelje na poslužitelju",
+  "Anonymise file name: off": "Anonimni naziv datoteke: isključeno",
+  "Anonymise file name: on": "Anonimni naziv datoteke: uključeno",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Klikni tipke prečaca da ih promijeniš ili × da ih ukloniš; „Vrati izvorno“ vraća ugrađene.",
+  "Click to change this keybind": "Klikni za promjenu ovog prečaca",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord je uključio šifriranje s kraja na kraj za ovu pozornicu; ponovno se pridruži pozivu",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Pritisni kombinaciju tipki (Ctrl ili Alt s tipkom ili tipku F) ili Esc za odustajanje. Kombinacije koje se već koriste zanemaruju se.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Pritisni tipku, sa Shiftom, Ctrlom ili Altom ili bez njih, ili bočnu tipku miša.",
+  "Soundboard Muted": "Zvučna ploča je utišana",
+  "Stage channels aren't end-to-end encrypted.": "Kanali s pozornicom nisu šifrirani s kraja na kraj.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Ovom se tipkom i piše: prečac reagira svaki put kad je pritisneš u drugoj aplikaciji."
 }

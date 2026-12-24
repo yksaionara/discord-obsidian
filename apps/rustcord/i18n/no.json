@@ -4872,7 +4872,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Et programtillegg er en mappe med to filer: manifest.json og plugin.wasm (en WebAssembly-modul).",
   "Add Media": "Legg til medier",
   "Blur what is behind": "Gjør det bak uskarpt",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Hold Shift, Ctrl eller Alt og trykk på en tast, eller trykk på en F-tast, en sideknapp på musen eller bare Shift, Ctrl eller Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "La det som er bak Discord Obsidian, som bakgrunnsbildet ditt, skinne gjennom fargetemaet ditt. 0 % slår det av.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica viser bakgrunnsbildet fra Windows-innstillingene, ikke et levende fra en app som Wallpaper Engine. Det viser Acrylic også.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica med mer av fargen fra bakgrunnen din, slik Windows' vinduer med faner har det. Windows gjør den ensfarget mens du bruker et annet vindu.",
@@ -4907,5 +4906,15 @@
   "Screen {n}": "Skjerm {n}",
   "Audio Device": "Lydenhet",
   "Hide stream preview": "Skjul forhåndsvisning av strømmen",
-  "Notify my friends in the server": "Varsle vennene mine på serveren"
+  "Notify my friends in the server": "Varsle vennene mine på serveren",
+  "Anonymise file name: off": "Anonymt filnavn: av",
+  "Anonymise file name: on": "Anonymt filnavn: på",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Klikk på tastene til en snarvei for å endre dem, eller på × for å fjerne dem; Tilbakestill henter tilbake de innebygde.",
+  "Click to change this keybind": "Klikk for å endre denne hurtigtasten",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord slo på ende-til-ende-kryptering for denne scenen; bli med i samtalen på nytt",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Trykk en tastekombinasjon (Ctrl eller Alt med en tast, eller en F-tast), eller Esc for å avbryte. Kombinasjoner som allerede er i bruk, ignoreres.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Trykk på en tast, med eller uten Shift, Ctrl eller Alt, eller på en sideknapp på musen.",
+  "Soundboard Muted": "Lydpanelet er dempet",
+  "Stage channels aren't end-to-end encrypted.": "Scenekanaler er ikke ende-til-ende-krypterte.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Denne tasten skriver også: snarveien reagerer hver gang du trykker på den i en annen app."
 }

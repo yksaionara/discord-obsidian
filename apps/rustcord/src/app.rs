@@ -86,6 +86,10 @@ pub struct EditState {
     pub channel: Id,
     pub msg: Id,
     pub text: String,
+    /// `text` as the box opened with it: saving that changes nothing.
+    pub before: String,
+    /// Where the edit box is this frame (the "@" list goes beside it).
+    pub rect: Option<egui::Rect>,
     /// Focus the edit box on the next frame it's drawn.
     pub focus: bool,
 }
@@ -738,6 +742,8 @@ pub struct RustCord {
     /// see-through unfocused, material), so the system is asked again only
     /// when one of them changes.
     backdrop_asked: Option<(bool, bool, bool, crate::backdrop::Material)>,
+    /// When its tint was last checked (`backdrop::keep_tint`).
+    backdrop_checked: Option<Instant>,
     /// The window is see-through now (the macOS UI theme, or a theme made
     /// for a see-through window, where the system can).
     see_through: bool,
@@ -1201,6 +1207,7 @@ impl RustCord {
             update_confirm: false,
             corners_rounded: false,
             backdrop_asked: None,
+            backdrop_checked: None,
             see_through: false,
             native_frame,
             frame_check,
@@ -2017,6 +2024,23 @@ impl RustCord {
                 // which would only be refused too.)
                 self.backend.send(Command::Logout { done: None });
                 self.login_ended("http: Discord refused the session's login");
+            }
+            Event::CachedMessages { channel, list } => {
+                let mut applied = false;
+                if let Some(list) = list {
+                    if let Some(cm) = self.store.messages.get_mut(&channel) {
+                        if !cm.loaded && cm.list.is_empty() {
+                            cm.list = list;
+                            cm.loaded = true;
+                            cm.from_cache = true;
+                            cm.has_more = true;
+                            applied = true;
+                        }
+                    }
+                }
+                if applied && self.scans_here(channel) {
+                    self.ask_loaded_scans(channel);
+                }
             }
             Event::Messages { channel, page, result } => match result {
                 Ok(msgs) => {
@@ -4379,17 +4403,15 @@ impl RustCord {
             return;
         }
         if !cm.loaded || cm.stale {
-            // Show the page you saw last time straight away (from disk) while
-            // the fresh one loads; the fresh page then replaces it.
+            // Show the page you saw last time (read from disk in the
+            // background, never on this thread) while the fresh one loads;
+            // the fresh page then replaces it.
+            cm.loading = true;
             if !cm.loaded && cm.list.is_empty() && !self.demo {
-                if let Some(cached) = self.account.and_then(|a| crate::cache::load_messages(a, channel)) {
-                    cm.list = cached;
-                    cm.loaded = true;
-                    cm.from_cache = true;
-                    cm.has_more = true;
+                if let Some(account) = self.account {
+                    self.backend.send(Command::LoadCachedMessages { account, channel });
                 }
             }
-            cm.loading = true;
             self.backend.send(Command::FetchMessages { channel, page: Page::Latest });
         }
     }
@@ -4575,21 +4597,21 @@ impl RustCord {
             out.voice = Some(voice);
         }
 
-        // (The files are in place first: a plugin may rename them.)
-        let pending = if uploads.is_none() { self.uploads.remove(&channel).unwrap_or_default() } else { Vec::new() };
+        // The files go in before the plugins look (AnonymiseFileNames renames
+        // them); the message box keeps its own until nothing blocks the message.
+        let from_box = uploads.is_none();
         out.uploads = match uploads {
             Some(files) => files,
-            None => pending.iter().map(crate::features::PendingUpload::to_upload).collect(),
+            None => self.uploads.get(&channel).map(|list| list.iter().map(crate::features::PendingUpload::to_upload).collect()).unwrap_or_default(),
         };
         if !self.rencord.before_send(&mut out) {
-            if !pending.is_empty() {
-                self.uploads.insert(channel, pending);
-            }
             self.toast(crate::i18n::tr("A Rencord plugin blocked this message."), false);
             return;
         }
-        drop(pending);
         self.notify_plugin_failure();
+        if from_box {
+            self.uploads.remove(&channel);
+        }
         // (Discord refuses text on a voice message, whatever a plugin added.)
         if out.voice.is_some() {
             out.content.clear();
@@ -4731,11 +4753,19 @@ impl RustCord {
         if m.meta.failed || m.meta.pending || m.meta.deleted || Some(m.author.id) != self.store.me_id() {
             return;
         }
-        self.editing = Some(EditState { channel, msg, text: m.content.clone(), focus: true });
+        let content = m.content.clone();
+        let text = self.mentions_by_name(&content, channel);
+        self.editing = Some(EditState { channel, msg, before: text.clone(), text, rect: None, focus: true });
     }
 
     pub fn save_edit(&mut self) {
         let Some(mut e) = self.editing.take() else { return };
+        if e.text == e.before {
+            return;
+        }
+        let typed = e.text.clone();
+        // Emoji and mentions typed by name, as when sending.
+        e.text = self.resolve_mentions(&self.expand_shortcodes(&typed, e.channel), e.channel);
         let unchanged = self.store.message(e.channel, e.msg).is_some_and(|m| m.content == e.text);
         if unchanged {
             return;
@@ -4748,7 +4778,7 @@ impl RustCord {
             return;
         }
         if let Some(faked) = self.fake_nitro_emojis(&e.text, e.channel) {
-            let typed = std::mem::replace(&mut e.text, faked);
+            e.text = faked;
             if self.fake_nitro_asks(e.channel) {
                 self.fake_nitro_ask = Some(crate::ui::fake_nitro::Ask::Edit { edit: e, typed });
                 return;
@@ -5323,6 +5353,11 @@ impl RustCord {
             } else if on && before.is_some_and(|b| b.3 != material) {
                 // (Another material: the theme's solid colours lie over its plain colour.)
                 self.apply_theme();
+            }
+        } else if self.see_through && self.backdrop_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            self.backdrop_checked = Some(Instant::now());
+            if crate::backdrop::keep_tint(self.hwnd, asked.1) {
+                log::info!("see-through window: its {} tint was switched off by something else, set again", if asked.1 { "dark" } else { "light" });
             }
         }
         // Windows' own window buttons would show through RustCord's title
@@ -6209,6 +6244,10 @@ impl eframe::App for RustCord {
         let pressed = crate::hotkey::take_toggles();
         if pressed.any() && self.screen == Screen::Main && !self.recording_toggle_key() {
             use crate::hotkey::Toggle;
+            // A shortcut on a key that types (M on its own) is typing while
+            // you write in RustCord.
+            let writing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
+            let pressed = pressed.without(|which| writing && self.voice_ui.prefs.toggle_key(which).is_some_and(|(key, mods)| mods == 0 && crate::hotkey::types_text(key)));
             if pressed.has(Toggle::Mute) {
                 self.toggle_self_mute();
             }

@@ -235,7 +235,7 @@ impl RustCord {
         if file.is_none() {
             actions.push(UiAction::FetchTextPreview(a.url.clone()));
         }
-        let view_id = egui::Id::new(("text_preview", a.id));
+        let view_id = ui.id().with(("text_preview", a.id));
         let mut view: View = ui.ctx().data(|d| d.get_temp(view_id)).unwrap_or_else(|| View::new(a));
         let before = view.clone();
         let ready = match file {

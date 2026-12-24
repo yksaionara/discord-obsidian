@@ -4699,7 +4699,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Plugin adalah folder berisi dua file: manifest.json dan plugin.wasm (modul WebAssembly).",
   "Add Media": "Tambah Media",
   "Blur what is behind": "Buramkan yang di belakang",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Tahan Shift, Ctrl, atau Alt lalu tekan sebuah tombol, atau tekan tombol F, tombol samping mouse, atau hanya Shift, Ctrl, atau Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Biarkan yang ada di belakang Discord Obsidian, seperti wallpaper-mu, terlihat melalui tema warnamu. 0% mematikannya.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica menampilkan wallpaper dari Pengaturan Windows, bukan wallpaper hidup dari aplikasi seperti Wallpaper Engine. Acrylic menampilkan itu juga.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica dengan lebih banyak warna wallpaper kamu, seperti jendela bertab di Windows. Windows membuatnya polos saat kamu memakai jendela lain.",
@@ -4734,5 +4733,15 @@
   "Screen {n}": "Layar {n}",
   "Audio Device": "Perangkat Audio",
   "Hide stream preview": "Sembunyikan pratinjau stream",
-  "Notify my friends in the server": "Beri tahu temanku di server"
+  "Notify my friends in the server": "Beri tahu temanku di server",
+  "Anonymise file name: off": "Nama file anonim: nonaktif",
+  "Anonymise file name: on": "Nama file anonim: aktif",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Klik tombol pintasan untuk mengubahnya, atau × untuk menghapusnya; Atur Ulang mengembalikan bawaannya.",
+  "Click to change this keybind": "Klik untuk mengubah pintasan ini",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord mengaktifkan enkripsi end-to-end untuk Stage ini; gabung kembali ke panggilan",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Tekan kombinasi tombol (Ctrl atau Alt dengan sebuah tombol, atau tombol F), atau Esc untuk membatalkan. Kombinasi yang sudah dipakai diabaikan.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Tekan sebuah tombol, dengan atau tanpa Shift, Ctrl, atau Alt, atau tombol samping mouse.",
+  "Soundboard Muted": "Soundboard Dibisukan",
+  "Stage channels aren't end-to-end encrypted.": "Saluran Stage tidak dienkripsi secara end-to-end.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Tombol ini juga untuk mengetik: pintasan akan aktif setiap kali kamu menekannya di aplikasi lain."
 }

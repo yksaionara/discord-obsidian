@@ -407,7 +407,7 @@ pub(crate) fn decrypt_video(
     if !dave.contains(user) {
         return None;
     }
-    let Ok(data) = dave.session.decrypt(user, davey::MediaType::VIDEO, &received.data) else {
+    let Some(data) = dave.decrypt(user, davey::MediaType::VIDEO, &received.data) else {
         receivers.require_keyframe(user);
         return None;
     };
@@ -606,7 +606,7 @@ pub(crate) async fn run_stream(
         .map(|video| StreamReady::new(video.ready.clone()));
     let tls = tls_connector()?;
     emit(StreamStatus::Connecting);
-    let mut ws = connect(&url, &tls, "Stream connection failed", "Stream connection timed out").await?;
+    let mut ws = connect(&url, &tls, false, "Stream connection failed", "Stream connection timed out").await?;
     // Only stream-scoped credentials go to this validated endpoint.
     json_send(
         &mut ws,
@@ -697,7 +697,7 @@ pub(crate) async fn run_stream(
             heartbeat_ms = None;
             awaiting_ack = None;
             missed_acks = 0;
-            ws = connect(&url, &tls, "Stream resume failed", "Stream resume timed out").await?;
+            ws = connect(&url, &tls, false, "Stream resume failed", "Stream resume timed out").await?;
             json_send(
                 &mut ws,
                 json!({"op":7,"d":{
@@ -1500,6 +1500,10 @@ pub(crate) async fn run_stream(
                         }
                     }
                     Message::Ping(data) => send(&mut ws, Message::Pong(data)).await?,
+                    // (Codes a new connection would only get again are named.)
+                    Message::Close(Some(frame)) if matches!(u16::from(frame.code), 4004 | 4012 | 4016 | 4017 | 4020) => {
+                        return Err(crate::transport::close_reason(u16::from(frame.code)));
+                    }
                     Message::Close(_) => return Err("Discord stream connection closed"),
                     _ => {}
                 }

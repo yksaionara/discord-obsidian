@@ -6,7 +6,7 @@ members = ["crates/discord", "crates/nowplaying", "crates/nowplaying-mac-helper"
 default-members = ["crates/discord", "crates/nowplaying", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
-version = "0.6.23"
+version = "0.6.24"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
@@ -35,8 +35,11 @@ egui_glow = { path = "crates/vendor/egui_glow" }
 # egui-winit 0.29.1 that keeps text typed with AltGr as Ctrl + Alt on Windows,
 # off Windows reports a paste with no text on the clipboard (a picture) as an
 # empty paste (see on_keyboard_input in crates/vendor/egui-winit/src/lib.rs),
-# and processes Linux IME Preedit/Commit events for Wayland dead keys without
-# keeping IME enabled across normal key presses (see WindowEvent::Ime there).
+# processes Linux IME Preedit/Commit events for Wayland dead keys without
+# keeping IME enabled across normal key presses, on Windows and macOS takes
+# out unconfirmed IME text that was deleted (see WindowEvent::Ime there), and
+# keeps an AccessKit update's focus on a node the update has (see
+# focus_a_node_in_the_tree there).
 egui-winit = { path = "crates/vendor/egui-winit" }
 # epaint 0.29.1 with text laid out like a browser: sizes and glyph advances not
 # rounded to whole pixels, GPOS kerning, and shaped, right-to-left Arabic and

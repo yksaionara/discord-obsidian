@@ -819,6 +819,31 @@ fn mute_ran_out(end: Option<&String>) -> bool {
     end.and_then(|e| chrono::DateTime::parse_from_rfc3339(e).ok()).is_some_and(|t| t < chrono::Utc::now())
 }
 
+/// How high a role stands in its server: by position, and of roles that
+/// share one (bots leave many like that) the older is higher, as on Discord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RoleRank(pub i64, std::cmp::Reverse<Id>);
+
+impl RoleRank {
+    /// Above every role.
+    pub const OWNER: Self = Self(i64::MAX, std::cmp::Reverse(Id(0)));
+    /// No role: above none.
+    pub const NONE: Self = Self(0, std::cmp::Reverse(Id(u64::MAX)));
+
+    pub fn new(position: i64, id: Id) -> Self {
+        Self(position, std::cmp::Reverse(id))
+    }
+
+    pub fn of(role: &discord::model::Role) -> Self {
+        Self::new(role.position as i64, role.id)
+    }
+
+    /// The highest of the roles in `ids`.
+    pub fn highest(roles: &[discord::model::Role], ids: &[Id]) -> Self {
+        roles.iter().filter(|r| ids.contains(&r.id)).map(Self::of).max().unwrap_or(Self::NONE)
+    }
+}
+
 impl Store {
     pub fn me_id(&self) -> Option<Id> {
         self.me.as_ref().map(|u| u.id)
@@ -1562,14 +1587,13 @@ impl Store {
         g.guild.owner_id.filter(|_| !hoisted_admin)
     }
 
-    /// Position of your highest role (roles below it are ones you can manage).
-    pub fn my_top_role(&self, gid: Id) -> i64 {
-        let Some(g) = self.guilds.get(&gid) else { return 0 };
+    /// Where your highest role stands (roles below it are ones you can manage).
+    pub fn my_top_role(&self, gid: Id) -> RoleRank {
+        let Some(g) = self.guilds.get(&gid) else { return RoleRank::NONE };
         if g.guild.owner_id.is_some() && g.guild.owner_id == self.me_id() {
-            return i64::MAX;
+            return RoleRank::OWNER;
         }
-        let mine = self.my_roles.get(&gid);
-        g.guild.roles.iter().filter(|r| mine.is_some_and(|m| m.contains(&r.id))).map(|r| r.position as i64).max().unwrap_or(0)
+        self.my_roles.get(&gid).map_or(RoleRank::NONE, |mine| RoleRank::highest(&g.guild.roles, mine))
     }
 
     /// Hidden from @everyone (Discord draws a lock on its #).
@@ -3482,6 +3506,19 @@ mod tests {
         assert_eq!(m.reactions[0].count, 1);
         apply_reaction_event(&mut m, "MESSAGE_REACTION_REMOVE_ALL", &json!({}), false);
         assert!(m.reactions.is_empty());
+    }
+
+    #[test]
+    fn roles_that_share_a_position_rank_by_age() {
+        let gid = Id(500);
+        let role = |id: &str, name: &str, position: u32| json!({ "id": id, "name": name, "permissions": "0", "position": position });
+        let roles = json!([role("500", "@everyone", 0), role("600", "Admin", 1), role("601", "Newer", 1), role("599", "Older", 1), role("602", "Higher", 2)]);
+        let roles: Vec<discord::model::Role> = serde_json::from_value(roles).unwrap();
+        let top = RoleRank::highest(&roles, &[Id(600)]);
+        let below: Vec<&str> = roles.iter().filter(|r| r.id != gid && RoleRank::of(r) < top).map(|r| r.name.as_str()).collect();
+        assert_eq!(below, ["Newer"]);
+        assert!(roles.iter().all(|r| RoleRank::of(r) < RoleRank::OWNER && RoleRank::of(r) > RoleRank::NONE));
+        assert_eq!(RoleRank::highest(&roles, &[]), RoleRank::NONE);
     }
 
     #[test]

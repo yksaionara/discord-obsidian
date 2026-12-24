@@ -1234,7 +1234,7 @@ impl RustCord {
         if r.managed || self.store.guild_perms(g) & MANAGE_ROLES == 0 {
             return false;
         }
-        r.id == g || r.position < self.store.my_top_role(g)
+        r.id == g || crate::store::RoleRank::new(r.position, r.id) < self.store.my_top_role(g)
     }
 
     /// Start a Discord call; `ss_poll` handles its answer.
@@ -2458,7 +2458,7 @@ impl RustCord {
         ui.painter().text(hr.left_center(), Align2::LEFT_CENTER, trf("ROLES — {n}", &[("n", &total)]), bold_font(12.0), t.header_secondary);
         ui.painter().text(pos2(hr.right() - 170.0, hr.center().y), Align2::LEFT_CENTER, tr("MEMBERS"), bold_font(12.0), t.header_secondary);
         if self.api_busy(&tag_counts(g)) {
-            ui.put(Rect::from_center_size(pos2(hr.right() - 92.0, hr.center().y), vec2(12.0, 12.0)), egui::Spinner::new().size(12.0));
+            super::put_over(ui, Rect::from_center_size(pos2(hr.right() - 92.0, hr.center().y), vec2(12.0, 12.0)), egui::Spinner::new().size(12.0));
         }
         ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         if list.is_empty() {
@@ -2674,7 +2674,7 @@ impl RustCord {
                     ui.painter().rect_filled(row.shrink2(vec2(0.0, 2.0)), 6.0, overlay(0.06));
                 }
                 let img = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), vec2(32.0, 32.0));
-                egui::Image::new(super::emoji_img(id, animated, 64)).paint_at(ui, img);
+                super::paint_contained(ui, img, egui::Image::new(super::emoji_img(id, animated, 64)));
 
                 // Name: click to rename (Enter or click away saves, Esc cancels).
                 let name_rect = Rect::from_min_max(pos2(name_x - 8.0, row.top() + 10.0), pos2(user_x - 16.0, row.bottom() - 10.0));
@@ -2730,7 +2730,7 @@ impl RustCord {
                 let xr = ui.interact(x, egui::Id::new(("ss_emoji_delete", id.0)), if can { Sense::click() } else { Sense::hover() }).on_hover_cursor(if can { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
                 let deleting = st.busy(|p| matches!(p, Pending::DeleteEmoji(d) if *d == id));
                 if deleting {
-                    ui.put(x, egui::Spinner::new().size(14.0));
+                    super::put_over(ui, x, egui::Spinner::new().size(14.0));
                 } else if can && (hovered || xr.hovered()) {
                     ui.painter().circle_filled(x.center(), 12.0, if xr.hovered() { t.danger } else { overlay(0.12) });
                     ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if xr.hovered() { Color32::WHITE } else { t.danger });
@@ -2803,7 +2803,7 @@ impl RustCord {
             let xr = ui.interact(x, egui::Id::new(("ss_revoke", code)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let revoking = st.busy(|p| matches!(p, Pending::RevokeInvite { code: c, .. } if c == code));
             if revoking {
-                ui.put(x, egui::Spinner::new().size(14.0));
+                super::put_over(ui, x, egui::Spinner::new().size(14.0));
             } else if hovered || xr.hovered() {
                 ui.painter().circle_filled(x.center(), 12.0, if xr.hovered() { t.danger } else { overlay(0.12) });
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if xr.hovered() { Color32::WHITE } else { t.danger });
@@ -2862,7 +2862,7 @@ impl RustCord {
             p.text(pos2(av.right() + 12.0, row.center().y - 9.0), Align2::LEFT_CENTER, crate::streamer::name(&user), bold_font(15.0), t.header_primary);
             p.text(pos2(av.right() + 12.0, row.center().y + 10.0), Align2::LEFT_CENTER, crate::streamer::username(&user), FontId::proportional(13.0), t.text_muted);
             if st.busy(|p| matches!(p, Pending::Unban(u) if *u == user.id)) {
-                ui.put(Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), vec2(16.0, 16.0)), egui::Spinner::new().size(14.0));
+                super::put_over(ui, Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), vec2(16.0, 16.0)), egui::Spinner::new().size(14.0));
             }
             if resp.clicked() {
                 st.modal = Some(Modal::Unban { user: user.id, name: user.display_name().to_string(), reason: vstr(b, "reason").to_string() });
@@ -2896,9 +2896,18 @@ impl RustCord {
 
         section(ui, t, if category { "CATEGORY NAME" } else if thread { "THREAD NAME" } else { "CHANNEL NAME" });
         let w = ui.available_width();
-        if input(ui, t, egui::Id::new("ss_channel_name"), &mut d.name, "", 1, 100, w).changed() && (text || forum) {
-            d.name = channel_slug(&d.name);
-        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if input(ui, t, egui::Id::new("ss_channel_name"), &mut d.name, "", 1, 100, w - 40.0).changed() && (text || forum) {
+                d.name = channel_slug(&d.name);
+            }
+            let emoji = super::emoji_button(ui, t, egui::Id::new("ss_channel_name_emoji"), 32.0);
+            if emoji.clicked() {
+                let at = emoji.rect.left_bottom() + vec2(0.0, 8.0);
+                let target = crate::features::PickerTarget::Settings { channel: c, slot: crate::features::EmojiSlot::ChannelName };
+                acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.open_emoji_picker(target, at))));
+            }
+        });
         if forum {
             divider(ui, t);
             self.ss_forum_overview(ui, t, st, acts, ch);

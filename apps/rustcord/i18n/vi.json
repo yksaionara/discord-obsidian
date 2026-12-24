@@ -4891,7 +4891,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Plugin là một thư mục chứa hai tệp: manifest.json và plugin.wasm (một mô-đun WebAssembly).",
   "Add Media": "Thêm phương tiện",
   "Blur what is behind": "Làm mờ phía sau",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Giữ Shift, Ctrl hoặc Alt rồi nhấn một phím, hoặc nhấn phím F, nút bên của chuột, hay chỉ Shift, Ctrl hoặc Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Để những gì phía sau Discord Obsidian, như hình nền của bạn, hiện qua chủ đề màu. 0% sẽ tắt tính năng này.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica hiện hình nền trong Cài đặt Windows, không phải hình nền động từ ứng dụng như Wallpaper Engine. Acrylic hiện cả hình nền đó.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica với nhiều màu hình nền hơn, giống các cửa sổ có thẻ của Windows. Windows làm nó thành màu trơn khi bạn dùng cửa sổ khác.",
@@ -4926,5 +4925,15 @@
   "Screen {n}": "Màn hình {n}",
   "Audio Device": "Thiết bị âm thanh",
   "Hide stream preview": "Ẩn bản xem trước luồng phát",
-  "Notify my friends in the server": "Thông báo cho bạn bè của tôi trong máy chủ"
+  "Notify my friends in the server": "Thông báo cho bạn bè của tôi trong máy chủ",
+  "Anonymise file name: off": "Ẩn danh tên tệp: tắt",
+  "Anonymise file name: on": "Ẩn danh tên tệp: bật",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Nhấp vào các phím của một phím tắt để đổi, hoặc × để xóa; Đặt lại sẽ khôi phục phím mặc định.",
+  "Click to change this keybind": "Nhấp để đổi phím tắt này",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord đã bật mã hóa đầu cuối cho sân khấu này; hãy tham gia lại cuộc gọi",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Nhấn một tổ hợp phím (Ctrl hoặc Alt với một phím, hoặc một phím F), hoặc Esc để hủy. Những tổ hợp đang được dùng sẽ bị bỏ qua.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Nhấn một phím, có hoặc không kèm Shift, Ctrl hay Alt, hoặc nút bên của chuột.",
+  "Soundboard Muted": "Đã tắt âm Soundboard",
+  "Stage channels aren't end-to-end encrypted.": "Kênh sân khấu không được mã hóa đầu cuối.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Phím này cũng dùng để gõ chữ: phím tắt sẽ chạy mỗi khi bạn nhấn nó trong ứng dụng khác."
 }

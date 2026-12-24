@@ -404,15 +404,16 @@ impl RustCord {
             // to fetch and decode, for a picture the clip replaces a moment
             // later. It plays only if the clip can't.
             let video = e.video_url();
+            let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
             let url = match video.as_deref() {
-                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::animating()).unwrap_or_else(|| still.clone()),
-                _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h)),
+                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
+                _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
             };
-            let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
+            egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
             // Tenor's page is what a favourite sends; the clip is what it plays.
             let src = video.clone().or_else(|| e.gif_url()).unwrap_or_else(|| media.url.clone());
-            self.favorite_star(ui, r.rect, e.url.as_deref().unwrap_or(&media.url), &src, video.is_some(), (dw, dh), actions);
+            self.favorite_star(ui, rect, e.url.as_deref().unwrap_or(&media.url), &src, video.is_some(), (dw, dh), actions);
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 let image = e.gif_url().unwrap_or_else(|| still.clone());
                 let link = e.url.clone().unwrap_or_else(|| media.url.clone());
@@ -433,7 +434,7 @@ impl RustCord {
         let (w, h) = fit(dw, dh, max_w.min(ui.available_width()), max_h);
         let url = media_url(img);
         let shown = media_sized(ui, img, w, h);
-        let r = super::media_image(ui, super::anim(&shown), vec2(w, h), rounding, img.placeholder.as_deref());
+        let r = super::media_image(ui, &shown, vec2(w, h), rounding, img.placeholder.as_deref());
         super::note_media(ui, &r, &url, &img.url);
         self.favorite_star(ui, r.rect, &img.url, &url, false, (dw, dh), actions);
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -489,7 +490,14 @@ impl RustCord {
             .iter()
             .all(|p| !ui.clip_rect().contains(*p) || ui.ctx().layer_id_at(*p).map_or(true, |l| l == ui.layer_id()));
         let place = crate::app::PlayerPlace { key, rect, clip: ui.clip_rect(), on_top, rounding, pass: ui.ctx().cumulative_pass_nr() };
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("embed_view_place"), place));
+        let id = egui::Id::new("embed_view_place");
+        // The same message can be in the search results and the chat: the box
+        // that shows keeps the player from one scrolled out of view.
+        let seen = |p: &crate::app::PlayerPlace| p.on_top && crate::embed_view::EmbedView::in_view(p.rect, p.clip);
+        let kept = ui.ctx().data(|d| d.get_temp::<crate::app::PlayerPlace>(id)).is_some_and(|p| p.pass == place.pass && p.key == key && seen(&p));
+        if !kept || seen(&place) {
+            ui.ctx().data_mut(|d| d.insert_temp(id, place));
+        }
     }
 
     /// A Spotify / Apple Music link: a card the size of the service's player
@@ -846,7 +854,7 @@ impl RustCord {
                             }
                             let url = media_url(th);
                             let shown = media_sized(ui, th, w, h);
-                            let r = super::media_image(ui, super::anim(&shown), vec2(w, h), 4.0, th.placeholder.as_deref());
+                            let r = super::media_image(ui, &shown, vec2(w, h), 4.0, th.placeholder.as_deref());
                             super::note_media(ui, &r, &url, &th.url);
                             let rect = r.rect;
                             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1103,7 +1111,7 @@ impl RustCord {
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
             let shown = media_sized(ui, img, nw * cover, nh * cover);
-            super::paint_cover(ui, r, &super::anim(&shown), rounding);
+            super::paint_cover(ui, r, &super::chat_anim(ui, r, &shown), rounding);
             let resp = ui.interact(r, ui.id().with(("gallery", i, &img.url)), Sense::click());
             super::note_media(ui, &resp, &url, &img.url);
             self.favorite_star(ui, r, &img.url, &url, false, dims(img, (400.0, 300.0)), actions);
@@ -1232,9 +1240,9 @@ impl RustCord {
                         return;
                     }
                     let url = media.best_url();
-                    let r = ui.add(egui::Image::new(super::anim(&url)).fit_to_exact_size(vec2(85.0, 85.0)).rounding(8.0).sense(Sense::click()));
+                    let (rect, r) = ui.allocate_exact_size(vec2(85.0, 85.0), Sense::click());
+                    egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(8.0).paint_at(ui, rect);
                     super::note_media(ui, &r, &url, &media.url);
-                    let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         let size = media.width.zip(media.height).map(|(w, h)| (w as f32, h as f32));
                         actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: media.url.clone(), size, file: None }));
@@ -1261,7 +1269,7 @@ impl RustCord {
                     }
                     let url = media_url(img);
                     let shown = media_sized(ui, img, iw, ih);
-                    let r = super::media_image(ui, super::anim(&shown), vec2(iw, ih), 8.0, img.placeholder.as_deref());
+                    let r = super::media_image(ui, &shown, vec2(iw, ih), 8.0, img.placeholder.as_deref());
                     super::note_media(ui, &r, &url, &img.url);
                     let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1348,7 +1356,7 @@ impl RustCord {
         } else if choices.is_none() {
             let mut x = rect.left() + 12.0;
             if let Some(url) = current.and_then(|o| o.emoji.as_ref()).and_then(emoji_url) {
-                egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)));
+                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)), egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)));
                 x += 30.0;
             }
             let fg = if current.is_some() { t.text_normal } else { t.text_muted };
@@ -1395,7 +1403,7 @@ impl RustCord {
                             }
                             let mut x = r.left() + 8.0;
                             if let Some(url) = o.emoji.as_ref().and_then(emoji_url) {
-                                egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)));
+                                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)), egui::Image::new(url));
                                 x += 30.0;
                             }
                             let p = ui.painter_at(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - if o.default { 36.0 } else { 8.0 }, r.bottom())));

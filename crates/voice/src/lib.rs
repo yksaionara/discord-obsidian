@@ -26,6 +26,8 @@
 //!         endpoint: "c-ams05-1a2b3c4d.discord.media:443".into(),
 //!         server_id: 2, // guild_id, or the channel id for DM calls
 //!         channel_id: 3,
+//!         stage: false,
+//!         encrypted_before: false,
 //!     },
 //!     rt,
 //!     |event| println!("{event:?}"),
@@ -125,6 +127,12 @@ pub struct VoiceConfig {
     pub server_id: u64,
     /// The voice channel ID (also the DAVE group ID).
     pub channel_id: u64,
+    /// The channel is a Stage: Discord may run it without end-to-end encryption, which is
+    /// refused everywhere else.
+    pub stage: bool,
+    /// This call was end-to-end encrypted on an earlier connection: one without is then
+    /// refused, on a Stage too.
+    pub encrypted_before: bool,
 }
 impl fmt::Debug for VoiceConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -135,6 +143,7 @@ impl fmt::Debug for VoiceConfig {
             .field("endpoint", &self.endpoint)
             .field("server_id", &self.server_id)
             .field("channel_id", &self.channel_id)
+            .field("stage", &self.stage)
             .finish()
     }
 }
@@ -142,10 +151,10 @@ impl fmt::Debug for VoiceConfig {
 /// Events of one call, delivered from background threads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiceEvent {
-    /// Joined and end-to-end encrypted (DAVE); audio flows. Sent once per connection. When
-    /// you are alone in the channel this comes as soon as the empty group is set up; audio
-    /// starts flowing when somebody joins.
-    Connected,
+    /// Joined; audio flows. Sent once per connection. When you are alone in the channel
+    /// this comes as soon as the empty group is set up; audio starts flowing when somebody
+    /// joins. `encrypted`: end-to-end (DAVE); only a Stage can lack it.
+    Connected { encrypted: bool },
     /// Someone (including you) started or stopped producing audible sound.
     Speaking { user_id: u64, speaking: bool },
     /// A user connected to the voice server (opcode 11), including those already present
@@ -383,6 +392,8 @@ impl VoiceHandle {
             user: cfg.user_id,
             server: cfg.server_id,
             channel: cfg.channel_id,
+            stage: cfg.stage,
+            encrypted_before: cfg.encrypted_before,
             session: Zeroizing::new(cfg.session_id),
             token: Zeroizing::new(cfg.token),
         };
@@ -469,14 +480,15 @@ fn forward(
     connected: &std::cell::Cell<bool>,
 ) {
     match status {
-        // Devices open (and capture may leave) only once DAVE secured the call, as in Serein.
-        Status::Ready | Status::WaitingForPeer => {
+        // Devices open (and capture may leave) only once the call is secured, as in Serein:
+        // by DAVE, or in a Stage without it by the transport encryption.
+        Status::Ready { .. } | Status::WaitingForPeer => {
             shared.set_media_ready(true);
             if status == Status::WaitingForPeer {
                 events.emit(VoiceEvent::Progress("waiting for a peer"));
             }
             if !connected.replace(true) {
-                events.emit(VoiceEvent::Connected);
+                events.emit(VoiceEvent::Connected { encrypted: status != (Status::Ready { encrypted: false }) });
             }
         }
         Status::Connecting | Status::Discovering | Status::Securing => {
@@ -739,6 +751,11 @@ pub struct ScreenSource {
     /// A camera shared with audio brings this microphone's sound ([`AudioDevice::id`];
     /// `None`: the system's default). A screen or window brings its own.
     pub microphone: Option<String>,
+    /// The window is a game's (the application knows; [`screen_sources`] says no). Games
+    /// close their window and open another on the way in and out of fullscreen: the share
+    /// goes on in that one (Windows; see [`StreamHandle::followed`]). For anything else a new
+    /// window may be another document, and the share ends.
+    pub game: bool,
 }
 impl ScreenSource {
     pub fn is_camera(&self) -> bool {
@@ -757,6 +774,7 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
             name: source.name,
             is_window: matches!(source.id, screen::SourceId::Window(_)),
             microphone: None,
+            game: false,
         })
         .collect())
 }
@@ -865,9 +883,14 @@ pub struct StreamStats {
 /// Events of one Go Live connection, delivered from background threads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
-    /// Joined the stream server and encrypted; media flows (for a stream nobody watches yet:
-    /// ready, video starts when the first viewer joins).
+    /// Joined the stream server (once media can start or the stream is waiting for someone
+    /// else to join). Setup timeouts stop here.
     Connected,
+    /// Nobody else is in the stream yet, so DAVE has no key to encrypt media with: RustCord
+    /// sends no frames until someone joins or watches (the preview and capture keep running).
+    WaitingForPeer,
+    /// Media flows: a sender's first keyframe went out, or a viewer subscribed.
+    Ready,
     /// Stream gateway heartbeat round trip (ms).
     Ping(u32),
     /// Ended. `None` after stop()/drop; otherwise a short user-facing reason. Always last.
@@ -911,10 +934,17 @@ fn forward_stream(
     connected: &AtomicBool,
 ) {
     match status {
-        stream::StreamStatus::Ready | stream::StreamStatus::WaitingForPeer => {
+        stream::StreamStatus::Ready => {
             if !connected.swap(true, Ordering::AcqRel) {
                 events.emit(StreamEvent::Connected);
             }
+            events.emit(StreamEvent::Ready);
+        }
+        stream::StreamStatus::WaitingForPeer => {
+            if !connected.swap(true, Ordering::AcqRel) {
+                events.emit(StreamEvent::Connected);
+            }
+            events.emit(StreamEvent::WaitingForPeer);
         }
         stream::StreamStatus::Ping(ms) => events.emit(StreamEvent::Ping(ms)),
         stream::StreamStatus::Connecting
@@ -953,6 +983,14 @@ impl StreamHandle {
         self.inner.stopper.stop();
         self.inner.stop_worker();
     }
+    /// The id of the window that is shared now, once the share has followed a game
+    /// ([`ScreenSource::game`]) to a new one: what a reconnection or a change of quality has
+    /// to start from.
+    pub fn followed(&self) -> Option<String> {
+        let worker = self.inner.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = worker.as_ref()?.followed();
+        (id != 0).then(|| screen::SourceId::Window(id).encode())
+    }
     /// The latest captured frame, downscaled to at most 1280 wide (cheap: a shared picture).
     /// Previews are rendered only while this is being read, at most 15 per second.
     pub fn preview(&self) -> Option<VideoFrame> {
@@ -972,7 +1010,8 @@ impl StreamHandle {
     pub fn change(&self, source: &ScreenSource, quality: StreamQuality, with_audio: bool) -> Result<(), &'static str> {
         let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
         let size = screen::share_size(id, quality)?;
-        let settings = screen::Settings::new(id, size, quality, with_audio)?;
+        let mut settings = screen::Settings::new(id, size, quality, with_audio)?;
+        settings.follow = source.game;
         let inner = &self.inner;
         let (worker, video) = screen::Worker::start(settings, source.microphone.clone(), inner.preview.clone(), inner.preview_wanted.clone())?;
         let mut slot = inner.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1079,7 +1118,8 @@ impl VoiceHandle {
                 // Source lookup and capture start enumerate windows: keep them off the runtime.
                 let (worker, video) = tokio::task::spawn_blocking(move || {
                     let size = screen::share_size(id, quality)?;
-                    let settings = screen::Settings::new(id, size, quality, with_audio)?;
+                    let mut settings = screen::Settings::new(id, size, quality, with_audio)?;
+                    settings.follow = source.game;
                     screen::Worker::start(settings, source.microphone, preview, preview_wanted)
                 })
                 .await
@@ -1235,6 +1275,8 @@ mod tests {
             endpoint: endpoint.into(),
             server_id: 30,
             channel_id: 3,
+            stage: false,
+            encrypted_before: false,
         }
     }
     fn stream_config(endpoint: &str) -> StreamConfig {
@@ -1454,6 +1496,28 @@ mod tests {
     }
 
     #[test]
+    fn stream_waiting_state_and_media_start_are_reported_separately() {
+        let (callback, events) = collector::<StreamEvent>();
+        let emitter = Events::new(move |event| callback(event));
+        let connected = AtomicBool::new(false);
+        forward_stream(
+            stream::StreamStatus::WaitingForPeer,
+            &emitter,
+            &connected,
+        );
+        forward_stream(stream::StreamStatus::Securing, &emitter, &connected);
+        forward_stream(stream::StreamStatus::Ready, &emitter, &connected);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                StreamEvent::Connected,
+                StreamEvent::WaitingForPeer,
+                StreamEvent::Ready,
+            ]
+        );
+    }
+
+    #[test]
     fn events_after_the_final_batch_are_dropped() {
         let (callback, events) = collector::<u32>();
         let emitter = Events::new(move |event| callback(event));
@@ -1473,6 +1537,7 @@ mod tests {
             name: "Display".into(),
             is_window: false,
             microphone: None,
+            game: false,
         };
         for (endpoint, source) in [
             ("127.0.0.1:9", source.clone()),
@@ -1603,6 +1668,7 @@ mod tests {
             name: "gone".into(),
             is_window: true,
             microphone: None,
+            game: false,
         };
         assert!(screen_thumbnail(&source, 160).is_none());
         let garbage = ScreenSource {

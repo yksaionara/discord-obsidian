@@ -4896,7 +4896,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Papildinys yra aplankas su dviem failais: manifest.json ir plugin.wasm (WebAssembly modulis).",
   "Add Media": "Pridėti mediją",
   "Blur what is behind": "Sulieti tai, kas už lango",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Laikyk Shift, Ctrl arba Alt ir paspausk klavišą, arba paspausk F klavišą, šoninį pelės mygtuką arba vien Shift, Ctrl ar Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Leisk tam, kas yra už „Discord Obsidian“, pavyzdžiui, darbalaukio fonui, persišviesti pro spalvų temą. 0 % tai išjungia.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica rodo darbalaukio foną iš „Windows“ nustatymų, o ne gyvą iš tokios programos kaip „Wallpaper Engine“. Acrylic rodo ir jį.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica su daugiau tavo fono spalvos, kaip Windows languose su skirtukais. Windows padaro jį vientisą, kol naudoji kitą langą.",
@@ -4931,5 +4930,15 @@
   "Screen {n}": "Ekranas {n}",
   "Audio Device": "Garso įrenginys",
   "Hide stream preview": "Slėpti transliacijos peržiūrą",
-  "Notify my friends in the server": "Pranešti mano draugams serveryje"
+  "Notify my friends in the server": "Pranešti mano draugams serveryje",
+  "Anonymise file name: off": "Anoniminis failo pavadinimas: išjungta",
+  "Anonymise file name: on": "Anoniminis failo pavadinimas: įjungta",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Spustelėk trumpinio klavišus, kad juos pakeistum, arba ×, kad pašalintum; „Atstatyti“ grąžina numatytuosius.",
+  "Click to change this keybind": "Spustelėk, kad pakeistum šį trumpinį",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "„Discord“ įjungė visapusį šifravimą šiai scenai; prisijunk prie skambučio iš naujo",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Paspausk klavišų derinį (Ctrl arba Alt su klavišu arba F klavišą) arba Esc, kad atšauktum. Jau naudojami deriniai ignoruojami.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Paspausk klavišą, su Shift, Ctrl ar Alt arba be jų, arba šoninį pelės mygtuką.",
+  "Soundboard Muted": "Garsų skydelis nutildytas",
+  "Stage channels aren't end-to-end encrypted.": "Scenos kanalai nėra visapusiškai užšifruoti.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Šiuo klavišu ir rašoma: trumpinys suveikia kaskart, kai jį paspaudi kitoje programoje."
 }

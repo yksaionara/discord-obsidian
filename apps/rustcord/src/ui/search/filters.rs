@@ -323,6 +323,7 @@ impl RustCord {
             Done::Apply(query) => {
                 if query.is_empty() {
                     // Nothing left to look for: the results close, as on Discord.
+                    self.stop_search_players();
                     self.search_input.clear();
                     self.search = None;
                     self.search_sent = None;

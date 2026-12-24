@@ -297,6 +297,10 @@ fn run(main: egui::Context, commands: Receiver<Cmd>, events: Sender<Event>, shar
         while let Ok(cmd) = commands.try_recv() {
             core.command(cmd);
         }
+        if core.platform.follow_at.is_some_and(|t| t <= Instant::now()) {
+            core.platform.follow(true);
+            core.follow();
+        }
         if core.frame_due() || core.platform.timer.is_some_and(|t| t <= Instant::now()) {
             core.frame();
         }
@@ -312,8 +316,10 @@ fn run(main: egui::Context, commands: Receiver<Cmd>, events: Sender<Event>, shar
         if core.frame_due() {
             continue;
         }
-        // Asleep until the X server or RustCord says something, or egui's time comes.
-        let timeout = core.platform.timer.map_or(-1, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as i32);
+        // Asleep until the X server or RustCord says something, egui's time
+        // comes or the game's window is due a look.
+        let next = [core.platform.timer, core.platform.follow_at].into_iter().flatten().min();
+        let timeout = next.map_or(-1, |t| t.saturating_duration_since(Instant::now()).as_millis().min(60_000) as i32);
         let mut fd = libc::pollfd { fd: conn.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: one pollfd, for a socket the connection keeps open.
         unsafe { libc::poll(&mut fd, 1, timeout) };
@@ -432,6 +438,8 @@ struct X11 {
     keyboard: Option<(Window, Window)>,
     /// When egui wants its next frame.
     timer: Option<Instant>,
+    /// When the game's window is looked at next (while there is one).
+    follow_at: Option<Instant>,
     cursor_font: Option<xp::Font>,
     cursors: HashMap<u16, xp::Cursor>,
 }
@@ -457,7 +465,7 @@ impl X11 {
         let ppp = xft_dpi(conn, screen.root).map_or(1.0, |dpi| (dpi / 96.0).clamp(0.5, 4.0));
         let msb = setup.image_byte_order == xp::ImageOrder::MSB_FIRST;
         let keymap = Keymap::load(conn)?;
-        Some(Self { link, visual, colormap, ppp, msb, keymap, state: 0, released: None, hotkey: None, keyboard: None, timer: None, cursor_font: None, cursors: HashMap::new() })
+        Some(Self { link, visual, colormap, ppp, msb, keymap, state: 0, released: None, hotkey: None, keyboard: None, timer: None, follow_at: None, cursor_font: None, cursors: HashMap::new() })
     }
 
     /// One of the cursor font's glyphs, made once.
@@ -520,7 +528,11 @@ impl Platform for X11 {
                 [0, 0, s.width_in_pixels.into(), s.height_in_pixels.into()]
             }
         };
-        Some(Screen { origin: [x, y], size: [w, h], ppp: self.ppp })
+        let screen = Screen { origin: [x, y], size: [w, h], ppp: self.ppp };
+        // (A windowed game: over its window, not the whole monitor.)
+        let window = Window::try_from(game).ok().filter(|w| *w != NONE && super::thread::dev_screen_point().is_none());
+        let window = window.and_then(|w| window_rect(conn, w, self.link.root)).map(|r| [r[0], r[1], r[0] + r[2], r[1] + r[3]]);
+        Some(screen.over(window))
     }
 
     fn fills_screen(&self, game: isize) -> bool {
@@ -598,6 +610,10 @@ impl Platform for X11 {
 
     fn frame_in(&mut self, delay: Option<Duration>) {
         self.timer = delay.map(|d| Instant::now() + d);
+    }
+
+    fn follow(&mut self, on: bool) {
+        self.follow_at = on.then(|| Instant::now() + super::thread::FOLLOW);
     }
 }
 

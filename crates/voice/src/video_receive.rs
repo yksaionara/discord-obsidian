@@ -1753,13 +1753,14 @@ mod tests {
     fn decoder_turns_pictures_the_way_the_camera_is_held() {
         let sink = Output::new(|| {});
         let (queue, _lost) = spawn_decoder(sink.clone()).unwrap();
-        let data = keyframe(64, 48);
-        for (rotation, size) in [(1, (48, 64)), (2, (64, 48)), (3, (48, 64)), (0, (64, 48))] {
+        // (Not 64x48: some GPUs release a picture that small only with the next one.)
+        let data = keyframe(96, 64);
+        for (rotation, size) in [(1, (64, 96)), (2, (96, 64)), (3, (64, 96)), (0, (96, 64))] {
             assert!(offer(&queue, Encoded { user: 1, codec: Codec::H264, data: data.clone(), keyframe: true, rotation }).unwrap());
             sync(&queue);
             let frame = sink.latest().unwrap();
             assert_eq!((frame.width, frame.height), size, "{rotation} quarter turns");
-            assert_eq!(frame.rgba.len(), 64 * 48 * 4);
+            assert_eq!(frame.rgba.len(), 96 * 64 * 4);
         }
     }
 

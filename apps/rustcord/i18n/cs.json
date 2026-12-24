@@ -4888,7 +4888,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "Plugin je složka se dvěma soubory: manifest.json a plugin.wasm (modul WebAssembly).",
   "Add Media": "Přidat média",
   "Blur what is behind": "Rozmazat pozadí za oknem",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Podrž Shift, Ctrl nebo Alt a stiskni klávesu, nebo stiskni klávesu F, boční tlačítko myši nebo samotný Shift, Ctrl či Alt.",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Nech to, co je za Discord Obsidianem, třeba tapetu, prosvítat skrz tvůj barevný motiv. 0 % to vypne.",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "Mica ukazuje tapetu z nastavení Windows, ne živou z aplikace, jako je Wallpaper Engine. Acrylic ukazuje i tu.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica s více barvy tvé tapety, jakou mají okna s kartami ve Windows. Windows ji zobrazí jednolitě, když používáš jiné okno.",
@@ -4923,5 +4922,15 @@
   "Screen {n}": "Obrazovka {n}",
   "Audio Device": "Zvukové zařízení",
   "Hide stream preview": "Skrýt náhled streamu",
-  "Notify my friends in the server": "Upozornit mé přátele na serveru"
+  "Notify my friends in the server": "Upozornit mé přátele na serveru",
+  "Anonymise file name: off": "Anonymní název souboru: vypnuto",
+  "Anonymise file name: on": "Anonymní název souboru: zapnuto",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "Kliknutím na klávesy zkratky je změníš, kliknutím na × je odebereš; Obnovit vrátí výchozí zkratky.",
+  "Click to change this keybind": "Kliknutím změníš tuto zkratku",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord zapnul pro toto pódium koncové šifrování; připoj se k hovoru znovu",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "Stiskni klávesovou zkratku (Ctrl nebo Alt s klávesou, nebo klávesu F), nebo zruš klávesou Esc. Už používané zkratky se ignorují.",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "Stiskni klávesu, se Shiftem, Ctrl nebo Altem i bez nich, nebo boční tlačítko myši.",
+  "Soundboard Muted": "Zvukový panel ztlumen",
+  "Stage channels aren't end-to-end encrypted.": "Řečnické kanály nejsou koncově šifrované.",
+  "This key types too: the shortcut answers whenever you press it in another app.": "Touto klávesou se i píše: zkratka zareaguje při každém jejím stisknutí v jiné aplikaci."
 }

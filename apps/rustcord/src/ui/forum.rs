@@ -278,7 +278,7 @@ fn pill(ui: &mut Ui, t: &Theme, label: &str, emoji: Option<&str>, selected: bool
     };
     ui.painter().rect(rect, h / 2.0, fill, Stroke::new(1.0_f32, border));
     if let Some(url) = emoji {
-        egui::Image::new(url.to_string()).paint_at(ui, Rect::from_center_size(pos2(rect.left() + pad + 8.0, rect.center().y), vec2(16.0, 16.0)));
+        super::paint_contained(ui, Rect::from_center_size(pos2(rect.left() + pad + 8.0, rect.center().y), vec2(16.0, 16.0)), egui::Image::new(url.to_string()));
     }
     ui.painter().galley(pos2(rect.left() + pad + lead, rect.center().y - text.size().y / 2.0), text, fg);
     if sense == Sense::hover() {
@@ -393,7 +393,7 @@ pub(super) fn paint_card_tags(ui: &Ui, clip: &egui::Painter, t: &Theme, tags: &[
             clip.rect(r, 12.0, overlay(0.12), Stroke::new(1.0_f32, t.border_subtle));
         }
         if let Some(url) = emoji {
-            egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), vec2(14.0, 14.0)));
+            super::paint_contained(ui, Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), vec2(14.0, 14.0)), egui::Image::new(url));
         }
         clip.galley(pos2(r.left() + 8.0 + lead, r.center().y - text.size().y / 2.0), text, t.header_primary);
         x = r.right() + 8.0;
@@ -412,7 +412,7 @@ fn paint_reaction(ui: &Ui, clip: &egui::Painter, t: &Theme, reaction: &(Option<S
     let (fill, border) = if *mine { (crate::style::rgba(a.r(), a.g(), a.b(), 38), a) } else { (overlay(0.12), Color32::TRANSPARENT) };
     clip.rect(r, 8.0, fill, Stroke::new(1.0_f32, border));
     if let Some(url) = image {
-        egui::Image::new(url.clone()).paint_at(ui, Rect::from_center_size(pos2(r.left() + 16.0, mid), vec2(20.0, 20.0)));
+        super::paint_contained(ui, Rect::from_center_size(pos2(r.left() + 16.0, mid), vec2(20.0, 20.0)), egui::Image::new(url.clone()));
     }
     clip.galley(pos2(r.left() + 33.0, mid - text.size().y / 2.0), text, t.interactive_normal);
     r.right()
@@ -1656,7 +1656,8 @@ impl RustCord {
                     "applied_tags": d.tags.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
                     "message": { "content": d.message.trim() },
                 });
-                let uploads: Vec<_> = self.uploads.get(&ch).into_iter().flatten().map(crate::features::PendingUpload::to_upload).collect();
+                let mut uploads: Vec<_> = self.uploads.get(&ch).into_iter().flatten().map(crate::features::PendingUpload::to_upload).collect();
+                self.rencord.name_uploads(&mut uploads);
                 self.forum.media_open = false;
                 if uploads.is_empty() {
                     self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads"), Some(body));

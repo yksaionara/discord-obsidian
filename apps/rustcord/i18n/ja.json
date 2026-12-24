@@ -4903,7 +4903,6 @@
   "A plugin is a folder with two files: manifest.json and plugin.wasm (a WebAssembly module).": "プラグインは、manifest.json と plugin.wasm（WebAssembly モジュール）の 2 つのファイルが入ったフォルダーです。",
   "Add Media": "メディアを追加",
   "Blur what is behind": "後ろをぼかす",
-  "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.": "Shift、Ctrl、Altのいずれかを押しながらキーを押すか、Fキー、マウスのサイドボタン、またはShift、Ctrl、Altを単独で押してください。",
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "壁紙など、Discord Obsidianの後ろにあるものをカラーテーマ越しに見せます。0%でオフになります。",
   "Mica shows the wallpaper set in Windows Settings, not a live one from an app such as Wallpaper Engine. Acrylic shows that too.": "MicaはWindowsの設定で選んだ壁紙を表示します。Wallpaper Engineなどのアプリの動く壁紙は表示しません。Acrylicならそれも表示されます。",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "壁紙の色をより強く出したMica（Windowsのタブ付きウィンドウと同じ）。ほかのウィンドウを使っている間、Windowsは単色にします。",
@@ -4938,5 +4937,15 @@
   "Screen {n}": "画面 {n}",
   "Audio Device": "オーディオデバイス",
   "Hide stream preview": "配信プレビューを非表示",
-  "Notify my friends in the server": "サーバー内のフレンドに通知"
+  "Notify my friends in the server": "サーバー内のフレンドに通知",
+  "Anonymise file name: off": "ファイル名の匿名化：オフ",
+  "Anonymise file name: on": "ファイル名の匿名化：オン",
+  "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.": "ショートカットのキーをクリックすると変更、×で削除できます。「リセット」で元に戻ります。",
+  "Click to change this keybind": "クリックしてこのキー割り当てを変更",
+  "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discordがこのステージでエンドツーエンド暗号化を有効にしました。通話に再参加してください",
+  "Press a key combination (Ctrl or Alt with a key, or an F key), or Esc to cancel. Combinations already in use are ignored.": "キーの組み合わせ（CtrlまたはAltとキー、もしくはFキー）を押してください。Escでキャンセルします。使用中の組み合わせは無視されます。",
+  "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.": "キーを押してください（Shift、Ctrl、Altは任意）。マウスのサイドボタンも使えます。",
+  "Soundboard Muted": "サウンドボードはミュート中",
+  "Stage channels aren't end-to-end encrypted.": "ステージチャンネルはエンドツーエンドで暗号化されていません。",
+  "This key types too: the shortcut answers whenever you press it in another app.": "このキーは文字入力にも使われます。ほかのアプリで押すたびにショートカットが反応します。"
 }
