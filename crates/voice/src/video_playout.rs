@@ -12,7 +12,9 @@ use crate::{
     video_receive::Encoded,
 };
 use std::{collections::VecDeque, time::Instant};
-const MAX_FRAMES: usize = 64;
+/// More than the fastest stream (360 fps) has waiting with its pictures `MAX_AHEAD` of their
+/// time and the speakers up to a second behind; `MAX_BYTES` bounds the memory.
+const MAX_FRAMES: usize = 640;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) struct Timed {
     pub frame: Encoded,
@@ -234,6 +236,28 @@ mod tests {
             let (_, tag) = queue.pop_timed(due).unwrap().unwrap();
             assert_eq!(tag.unwrap().at, due + DECODE_LEAD);
         }
+    }
+    /// The fastest stream there is, with its pictures timed as far ahead as they may be: the
+    /// queue holds them all. Were it too short, it would empty itself again before the
+    /// keyframe asked for came up, and nothing would show for as long as that lasted.
+    #[test]
+    fn the_fastest_stream_fits_as_far_ahead_as_pictures_may_be_timed() {
+        let start = Instant::now();
+        let clock = std::sync::Arc::new(crate::presentation::Clock::default());
+        let fps = *crate::STREAM_FPS.last().unwrap();
+        let mut queue = Playout::default();
+        let mut shown = 0;
+        for n in 0..fps * 2 {
+            let now = start + Duration::from_secs(1) * n / fps;
+            let mut picture = frame(0);
+            picture.frame.keyframe = n == 0;
+            assert!(queue.push_presented(picture, now, clock.stamp(now + MAX_AHEAD)).is_ok(), "picture {n} emptied the queue");
+            while queue.pop_timed(now).unwrap().is_some() {
+                shown += 1;
+            }
+        }
+        assert!(shown > fps, "{shown} pictures shown");
+        assert_eq!(queue.take_discarded(), 0);
     }
     #[test]
     fn queued_decode_deadlines_follow_device_playback_feedback() {

@@ -111,7 +111,7 @@ When sharing, other graphics cards, or an NVIDIA driver older than 522, use the 
 through Media Foundation, whose rate-control buffer holds four frames: it overshoots a larger
 one. Either way packets leave at no more than one and a half times the target. The GPU encoder
 spends its bitrate per picture, so when the screen or game delivers fewer pictures than the
-share's frame rate (a 240 fps share of a 144 Hz screen) it's given more, up to three times,
+share's frame rate (a 240 fps share of a 144 Hz screen) it's given more, up to three times (in AV1 down to 60 pictures a second),
 to send what the stream aims for. A viewer joining or leaving keeps the encoder running.
 
 <a id="highlights"></a>

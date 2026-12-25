@@ -658,7 +658,7 @@ fn nvidia_device() -> Option<ID3D11Device> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// How fast NVIDIA's AV1 encoder runs Discord's setup (and above 60 fps the low-latency
@@ -796,6 +796,126 @@ mod tests {
                     largest / 1024,
                     longest * 1000.0,
                 );
+            }
+        }
+    }
+
+    /// `count` pictures of moving detail, as the encoder makes them for a share at `fps` given
+    /// `bit_rate`: with their keyframe flags.
+    pub(crate) fn moving_pictures(av1: bool, (width, height): (u32, u32), fps: u32, bit_rate: u32, buffer_bits: u32, count: u32) -> Vec<(Vec<u8>, bool)> {
+        let config = Config {
+            width,
+            height,
+            fps,
+            bit_rate,
+            max_bytes: crate::screen::MAX_ENCODED_BYTES,
+            keyframe_interval: fps * 60,
+            buffer_bits,
+            tuned: true,
+        };
+        let mut encoder = Encoder::new(config, av1, None).unwrap();
+        let length = (width * height * 3 / 2) as usize;
+        let mut pictures = Vec::with_capacity(count as usize);
+        let mut keep = |output: Option<Output>| {
+            if let Some(Output::Picture(data, keyframe)) = output {
+                pictures.push((data, keyframe));
+            }
+        };
+        for frame in 0..count {
+            encoder
+                .submit(length, frame == 0, |nv12| {
+                    let (luma, chroma) = nv12.split_at_mut((width * height) as usize);
+                    for (y, row) in luma.chunks_exact_mut(width as usize).enumerate() {
+                        let base = y as u32 / 6 + frame * 6 / 8;
+                        for (x, value) in row.iter_mut().enumerate() {
+                            let detail = ((x as u32 * 7 + y as u32 * 13 + frame * 5) % 23) as u8;
+                            *value = ((base + x as u32 / 8) % 180) as u8 + 16 + detail;
+                        }
+                    }
+                    chroma.fill(128);
+                    Ok(())
+                })
+                .unwrap();
+            let wait = encoder.in_flight() > 1;
+            keep(encoder.take(wait).unwrap());
+        }
+        while encoder.in_flight() > 0 {
+            keep(encoder.take(true).unwrap());
+        }
+        pictures
+    }
+
+    /// What a 360 fps share sends when the screen delivers fewer pictures, given its target
+    /// and several times that:
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture nvenc_fewer_pictures`.
+    #[test]
+    #[ignore = "needs an NVIDIA graphics card"]
+    fn nvenc_fewer_pictures() {
+        for av1 in [true, false] {
+            for target in [4_000_000u32, 9_000_000] {
+                for (delivered, times) in [(120u32, 3u32), (60, 3), (60, 6), (30, 3), (30, 12)] {
+                    let sizes: Vec<f64> = moving_pictures(av1, (2560, 1440), 360, target * times, target / 4, delivered * 2)
+                        .iter()
+                        .map(|(data, _)| data.len() as f64 * 8.0)
+                        .collect();
+                    let settled = &sizes[delivered as usize..];
+                    eprintln!(
+                        "{} target {:.0} Mbit/s, {delivered} delivered, given x{times}: {:.2} Mbit/s sent, largest {:.0} kbit of {:.0} on average",
+                        if av1 { "AV1" } else { "H.264" },
+                        f64::from(target) / 1e6,
+                        settled.iter().sum::<f64>() / 1e6,
+                        settled.iter().copied().fold(0.0, f64::max) / 1e3,
+                        settled.iter().sum::<f64>() / settled.len() as f64 / 1e3,
+                    );
+                }
+            }
+        }
+    }
+
+    /// A 360 fps share whose screen delivers 60 pictures a second, then all of them, its
+    /// bitrate following as the share's does: the encoder takes each new one, and how long the
+    /// pictures wait for the pacer:
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture nvenc_speeding_up`.
+    #[test]
+    #[ignore = "needs an NVIDIA graphics card"]
+    fn nvenc_speeding_up() {
+        let (width, height, fps) = (2560u32, 1440u32, 360u32);
+        for av1 in [true, false] {
+            for target in [4_000_000u32, 9_000_000] {
+                for times in [3u32, 6] {
+                    let config = Config {
+                        width, height, fps,
+                        bit_rate: target,
+                        max_bytes: crate::screen::MAX_ENCODED_BYTES,
+                        keyframe_interval: fps * 60,
+                        buffer_bits: target / 4,
+                        tuned: true,
+                    };
+                    let mut encoder = Encoder::new(config, av1, None).unwrap();
+                    let (mut backlog, mut longest) = (0.0f64, 0.0f64);
+                    for frame in 0..240u32 {
+                        // The rate is noticed eight pictures after the screen speeds up.
+                        let slow = frame < 60;
+                        let given = if (30..68).contains(&frame) { target * times } else { target };
+                        encoder.set_rate(given, target / 4).unwrap();
+                        encoder
+                            .submit((width * height * 3 / 2) as usize, frame == 0, |nv12| {
+                                for (at, value) in nv12[..(width * height) as usize].iter_mut().enumerate() {
+                                    *value = ((at as u32 / 8 + frame * 6) % 180) as u8 + 16 + ((at as u32 * 7 + frame * 5) % 23) as u8;
+                                }
+                                nv12[(width * height) as usize..].fill(128);
+                                Ok(())
+                            })
+                            .unwrap();
+                        let Some(Output::Picture(data, _)) = encoder.take(true).unwrap() else { continue };
+                        let drained = f64::from(target) * 1.5 / if slow { 60.0 } else { f64::from(fps) };
+                        backlog = (backlog + data.len() as f64 * 8.0 - drained).max(0.0);
+                        if frame >= 60 {
+                            longest = longest.max(backlog / (f64::from(target) * 1.5));
+                        }
+                    }
+                    eprintln!("{} {:.0} Mbit/s, x{times}: taken; pictures wait up to {:.0} ms after speeding up", if av1 { "AV1" } else { "H.264" }, f64::from(target) / 1e6, longest * 1000.0);
+                }
             }
         }
     }

@@ -40,6 +40,10 @@ const START_CODE: [u8; 4] = [0, 0, 0, 1];
 /// A prediction that waited this long for the decoder is skipped, and the rest until a
 /// keyframe: the decoder cannot keep up. Shorter backlogs are decoded but not shown.
 const FAR_BEHIND: Duration = Duration::from_millis(300);
+/// Pictures that may wait for the decoder: more than the fastest stream (360 fps) sends in
+/// `FAR_BEHIND`, which is what bounds how old they get. Opening a decoder takes a few tens of
+/// milliseconds, and a picture that doesn't fit costs everything up to the next keyframe.
+const DECODER_QUEUE: usize = 128;
 /// While catching up on a backlog, still show a picture at least this often.
 const MAX_UNSHOWN: Duration = Duration::from_millis(100);
 /// Keyframe requests (PLI) per source are at least this far apart. Each one costs the
@@ -729,8 +733,7 @@ impl Receivers {
 /// Decoder thread: cleartext access units in, bounded RGBA frames out through `sink`.
 /// Dropping the returned queue ends the thread and releases every decoder.
 pub(crate) fn spawn_decoder(sink: VideoSink) -> Result<(DecoderQueue, Lost), &'static str> {
-    // Keep short bursts, but recover from a fresh keyframe instead of replaying stale video.
-    let (send, receive) = sync_channel(16);
+    let (send, receive) = sync_channel(DECODER_QUEUE);
     let lost: Lost = Arc::new(Mutex::new(Vec::new()));
     let report = lost.clone();
     let counters = Arc::new(DecoderCounters::default());
@@ -1861,5 +1864,51 @@ mod tests {
         publisher.publish(2, 2, |out| out.fill(5)).unwrap();
         assert_eq!(held.rgba[0], 3);
         assert_eq!(sink.latest().unwrap().rgba[0], 5);
+    }
+
+    /// How many pictures of a fast 1440p AV1 stream are shown, and how evenly, arriving at
+    /// their rate and in clumps of four:
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture fast_stream_shown`.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "needs an NVIDIA RTX 40 or later"]
+    fn fast_stream_shown() {
+        for size in [(1568, 1080), (2560, 1440)] {
+            let pictures = crate::screen::nvenc::tests::moving_pictures(true, size, 360, 4_000_000, 1_000_000, 500);
+            for (fps, clump) in [(60u32, 1u32), (120, 1), (250, 1), (250, 4), (340, 1), (340, 4)] {
+                let shown = Arc::new(Mutex::new(Vec::new()));
+                let sink = Output::new({
+                    let shown = shown.clone();
+                    move || shown.lock().unwrap().push(Instant::now())
+                });
+                let (queue, lost) = spawn_decoder(sink).unwrap();
+                let count = (fps * 3 / 2).min(500);
+                let started = Instant::now();
+                let mut full = 0;
+                for (n, (data, keyframe)) in pictures.iter().take(count as usize).enumerate() {
+                    let at = started + Duration::from_secs(1) * (n as u32 / clump * clump) / fps;
+                    while Instant::now() < at {
+                        std::hint::spin_loop();
+                    }
+                    let data = crate::video_av1::for_decoder(data).unwrap();
+                    full += u32::from(!offer(&queue, Encoded { user: 7, codec: Codec::Av1, data, keyframe: *keyframe, rotation: 0 }).unwrap());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                let shown = shown.lock().unwrap();
+                let mut gaps: Vec<_> = shown.windows(2).skip(shown.len() / 4).map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1000.0).collect();
+                gaps.sort_by(f64::total_cmp);
+                eprintln!(
+                    "{}x{} {fps} fps in clumps of {clump}: {count} sent, {full} refused, {} decoded, {} shown; gaps median {:.1} ms, 99% {:.1}, longest {:.1}; decode up to {:.1} ms, lost {}",
+                    size.0, size.1,
+                    queue.counters.pictures.load(Ordering::Relaxed),
+                    shown.len(),
+                    gaps[gaps.len() / 2],
+                    gaps[gaps.len() * 99 / 100],
+                    gaps[gaps.len() - 1],
+                    queue.counters.decode_us.load(Ordering::Relaxed) as f64 / 1000.0,
+                    lost.lock().unwrap().len(),
+                );
+            }
+        }
     }
 }

@@ -252,12 +252,19 @@ fn rtp_timestamp(captured: std::time::Instant) -> u32 {
 /// `bitrate / fps` whatever the pictures' times say, so a screen that delivers fewer pictures
 /// than the share asks for (a 240 fps share of a 144 Hz screen, a game running slower) would
 /// send that much less, and the rate control, which only grows while it's used, never climbs.
-/// `delivered` is the pictures a second lately; at most three times the target (a 360 fps
-/// share of a 144 Hz screen is 2.5).
-fn compensated_bitrate(target: u32, fps: u32, delivered: u32) -> u32 {
-    let delivered = delivered.clamp(fps.div_ceil(3).max(1), fps.max(1));
+/// `delivered` is the pictures a second lately, counted as no fewer than a third of the
+/// share's (in AV1 [`FEWEST_DELIVERED`], if that's less): a still screen's few pictures
+/// don't get a second's bits each.
+fn compensated_bitrate(target: u32, fps: u32, delivered: u32, av1: bool) -> u32 {
+    let fewest = fps.div_ceil(3).clamp(1, if av1 { FEWEST_DELIVERED } else { u32::MAX });
+    let delivered = delivered.clamp(fewest, fps.max(1));
     u32::try_from(u64::from(target) * u64::from(fps) / u64::from(delivered)).unwrap_or(u32::MAX)
 }
+
+/// A game in a 360 fps share may run at 60: in AV1 it still gets the whole target. Not fewer,
+/// nor in H.264: the first pictures of a screen speeding up are made for the slower rate, and
+/// would wait up to a third of a second to be sent (`nvenc_speeding_up` measures it).
+const FEWEST_DELIVERED: u32 = 60;
 
 /// The pictures a second lately, from when the pictures over the last `DELIVERED_WINDOW`
 /// were encoded, oldest first: over the whole window, or over the last
@@ -783,7 +790,7 @@ fn encode_loop(
         let wanted = if matches!(encoder.engine(), Engine::MediaFoundationHardware | Engine::Nvenc) && span >= DELIVERED_WINDOW / 2 {
             // Over the last second, or the last quarter if it's faster: a still screen that
             // starts moving gets its per-picture share back within a quarter second.
-            compensated_bitrate(target, settings.fps, delivered_rate(&encoded_at).round() as u32)
+            compensated_bitrate(target, settings.fps, delivered_rate(&encoded_at).round() as u32, encoder.av1_asked())
         } else {
             target
         };
@@ -1661,13 +1668,19 @@ mod tests {
     #[test]
     fn a_screen_slower_than_the_share_still_gets_the_bitrate() {
         // A 360 fps share of a 144 Hz screen: each picture gets 2.5 times the share.
-        assert_eq!(compensated_bitrate(4_000_000, 360, 144), 10_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 360, 144, true), 10_000_000);
         // Delivering what it asks for, or more, changes nothing.
-        assert_eq!(compensated_bitrate(4_000_000, 240, 240), 4_000_000);
-        assert_eq!(compensated_bitrate(4_000_000, 240, 300), 4_000_000);
-        // A still screen delivering a few pictures doesn't get more than three times.
-        assert_eq!(compensated_bitrate(4_000_000, 240, 2), 12_000_000);
-        assert_eq!(compensated_bitrate(u32::MAX, 240, 80), u32::MAX);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 240, true), 4_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 300, true), 4_000_000);
+        // A game at 60 in a 360 fps share gets the whole target too.
+        assert_eq!(compensated_bitrate(4_000_000, 360, 60, true), 24_000_000);
+        // In H.264 no more than three times.
+        assert_eq!(compensated_bitrate(4_000_000, 360, 60, false), 12_000_000);
+        // A still screen delivering a few pictures counts as 60, or a third of a slower share's.
+        assert_eq!(compensated_bitrate(4_000_000, 360, 2, true), 24_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 240, 2, true), 16_000_000);
+        assert_eq!(compensated_bitrate(4_000_000, 60, 2, true), 12_000_000);
+        assert_eq!(compensated_bitrate(u32::MAX, 240, 80, true), u32::MAX);
     }
 
     /// The rate picked is the rate sent, at every size: the bitrate makes the pictures softer,
