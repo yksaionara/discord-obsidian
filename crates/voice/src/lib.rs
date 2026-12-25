@@ -293,13 +293,13 @@ impl VoiceHandle {
         on_event: impl Fn(VoiceEvent) + Send + Sync + 'static,
     ) -> VoiceHandle {
         let url = transport::endpoint(&cfg.endpoint);
-        Self::start(cfg, url, &rt, Arc::new(on_event), Arc::default())
+        Self::start(cfg, url, &rt, Arc::new(on_event), Arc::default(), crypto::Identity::generate())
     }
 
     /// `connect` in place of this call, which is disconnected first: Discord moved the
-    /// call to another voice server (a failover, or a new region for the channel).
-    /// Streams watched through this call keep running, so their audio plays through the
-    /// new call.
+    /// call to another voice server (a failover, or a new region for the channel), or the
+    /// connection failed. Streams started or watched through this call keep running: their
+    /// audio plays through the new call, which shares their encryption identity.
     pub fn reconnect(
         &self,
         cfg: VoiceConfig,
@@ -308,7 +308,7 @@ impl VoiceHandle {
     ) -> VoiceHandle {
         self.disconnect();
         let url = transport::endpoint(&cfg.endpoint);
-        Self::start(cfg, url, &rt, Arc::new(on_event), self.shared.streams.clone())
+        Self::start(cfg, url, &rt, Arc::new(on_event), self.shared.streams.clone(), self.shared.identity.clone())
     }
 
     /// Stop sending (the media loop sends trailing silence and `speaking: 0`).
@@ -370,6 +370,7 @@ impl VoiceHandle {
         rt: &tokio::runtime::Handle,
         on_event: Callback,
         streams: Arc<stream_mix::StreamMix>,
+        identity: Arc<crypto::Identity>,
     ) -> VoiceHandle {
         // Sixteen frames (320 ms) each way: a media thread that wakes late (a game using
         // every core) catches up from these queues instead of losing speech.
@@ -388,7 +389,7 @@ impl VoiceHandle {
             controls: Mutex::new(audio.is_some().then_some(controls)),
             audio: Mutex::new(audio),
             failure,
-            identity: crypto::Identity::generate(),
+            identity,
             streams,
             camera: Mutex::new(camera_send),
             feeds: Arc::default(),
@@ -1378,6 +1379,7 @@ mod tests {
             runtime.handle(),
             callback,
             Arc::default(),
+            crypto::Identity::generate(),
         );
         assert_eq!(
             next_outcome(&events, Duration::from_secs(20)),
@@ -1402,6 +1404,7 @@ mod tests {
             runtime.handle(),
             callback,
             Arc::default(),
+            crypto::Identity::generate(),
         );
         let _socket = listener.accept().unwrap();
         handle.disconnect();
@@ -1426,6 +1429,7 @@ mod tests {
             runtime.handle(),
             callback,
             Arc::default(),
+            crypto::Identity::generate(),
         );
         let _socket = listener.accept().unwrap();
         drop(handle);

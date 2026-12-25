@@ -603,6 +603,14 @@ impl Receivers {
         self.require_keyframe(user);
         true
     }
+    /// Whether the packet about to be queued is newer than all its source sent before.
+    pub fn advances(&self, ssrc: u32, sequence: u16) -> bool {
+        let source = self.sources.iter().find(|(s, _, _)| *s == ssrc);
+        source.and_then(|(_, _, source)| source.activity).is_none_or(|(last, _)| {
+            let distance = sequence.wrapping_sub(last);
+            distance != 0 && distance < 32768
+        })
+    }
     /// Queue RTP and return the first ready access unit. Call `pop` afterwards: filling
     /// one hole can release several pictures, including later RTP timestamps.
     #[cfg(test)]

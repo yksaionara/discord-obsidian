@@ -44,6 +44,9 @@ pub const LOCK: &str = "\u{E72E}";
 
 /// Joining: how long Discord gets to give you a working call.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(20);
+/// The same once the voice server is setting up encryption: it can take over 15 s when it's
+/// busy, and the call itself gives up after 30.
+const SECURE_TIMEOUT: Duration = Duration::from_secs(40);
 /// Waits before each automatic rejoin after a call dropped (like Discord's client).
 const REJOIN_BACKOFF: [Duration; 5] =
     [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(15)];
@@ -130,6 +133,9 @@ pub struct VoiceSession {
     /// Rejoins since the call last stayed up for `STABLE_AFTER`.
     pub attempt: usize,
     pub rejoin: Option<Rejoin>,
+    /// Connected again in place since the call last stayed up for `STABLE_AFTER`
+    /// (`reconnect_in_place`).
+    pub retried: bool,
     /// A leave RustCord sent itself (rejoin): its "left the channel" update isn't the end.
     pub leave_pending: bool,
     /// When the current connection came up (the call timer keeps `connected_at`).
@@ -215,6 +221,11 @@ fn permanent_failure(reason: &str) -> bool {
         || reason.contains("Invalid Discord voice endpoint")
         || reason.contains("outside Discord media")
         || reason.contains("transport encryption is unavailable")
+}
+
+/// Discord ended the voice session itself: only joining the channel again gets a new one.
+fn session_over(reason: &str) -> bool {
+    ["(4006)", "(4009)", "(4011)", "removed this device"].iter().any(|over| reason.contains(over))
 }
 
 /// A permanent failure, said the way a person reads it.
@@ -1088,6 +1099,7 @@ impl RustCord {
                 joined_at: now,
                 attempt: 0,
                 rejoin: None,
+                retried: false,
                 leave_pending: false,
                 up_since: Some(now),
                 session_id: None,
@@ -1442,6 +1454,7 @@ impl RustCord {
             joined_at: Instant::now(),
             attempt: 0,
             rejoin: None,
+            retried: false,
             leave_pending: false,
             up_since: None,
             session_id: None,
@@ -1772,6 +1785,7 @@ impl RustCord {
         v.started = true;
         v.connected = false;
         v.dropped = false;
+        v.phase = "";
         // The join timeout counts from this connection attempt (a voice server move
         // mid-call starts a new one).
         v.joined_at = Instant::now();
@@ -1782,6 +1796,23 @@ impl RustCord {
         let server = v.guild.unwrap_or(v.channel);
         log::info!("voice: connecting to {} (call {}, {} ms after the join)", endpoint_name(&endpoint), v.gen, v.joined_at.elapsed().as_millis());
         self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel, stage, encrypted_before: v.secured });
+    }
+
+    /// The call's connection failed after it had been up: connect again to the same voice
+    /// server without leaving the channel, so streams go on and nobody sees you go. False when
+    /// that can't help or was just tried: the call has to be rejoined.
+    fn reconnect_in_place(&mut self, why: &str) -> bool {
+        let Some(v) = self.voice.as_mut() else { return false };
+        if v.retried || v.up_since.is_none() || v.session_id.is_none() || v.server.is_none() || session_over(why) {
+            return false;
+        }
+        log::info!("voice: connecting again in place: {why}");
+        v.retried = true;
+        v.started = false;
+        v.connected = false;
+        v.speaking.clear();
+        self.maybe_start_call();
+        true
     }
 
     /// The call dropped (or never came up): rejoin automatically, waiting a little longer
@@ -1882,13 +1913,15 @@ impl RustCord {
                     wake = Some(v.joined_at + MOVE_WAIT - now);
                 }
             } else if !v.connected {
-                if now >= v.joined_at + JOIN_TIMEOUT {
+                let timeout = if v.started && v.phase == "securing" { SECURE_TIMEOUT } else { JOIN_TIMEOUT };
+                if now >= v.joined_at + timeout {
                     timed_out = true;
                 } else {
-                    wake = Some(v.joined_at + JOIN_TIMEOUT - now);
+                    wake = Some(v.joined_at + timeout - now);
                 }
-            } else if v.attempt > 0 && v.up_since.is_some_and(|at| now >= at + STABLE_AFTER) {
+            } else if (v.attempt > 0 || v.retried) && v.up_since.is_some_and(|at| now >= at + STABLE_AFTER) {
                 v.attempt = 0;
+                v.retried = false;
             }
         }
         if unheard {
@@ -1997,7 +2030,11 @@ impl RustCord {
                         self.leave_voice();
                     }
                     // Everything else (server restart, timeouts, network change…): rejoin.
-                    Some(r) => self.schedule_rejoin(r),
+                    Some(r) => {
+                        if !self.reconnect_in_place(&r) {
+                            self.schedule_rejoin(r);
+                        }
+                    }
                 }
             }
         }
@@ -2118,7 +2155,7 @@ impl RustCord {
         let Some(v) = self.voice.as_ref() else { return false };
         ui.spacing_mut().item_spacing.y = 0.0;
         let (connected, ping, stats_open) = (v.connected, v.ping, v.stats_open);
-        let rejoining = v.rejoin.is_some() || v.attempt > 0 && !connected;
+        let rejoining = v.rejoin.is_some() || (v.attempt > 0 || v.retried) && !connected;
         let channel = self.store.channels.get(&v.channel).map(crate::store::Store::channel_label).unwrap_or_default();
         // Discord: "channel / server", and for a DM call just "@name".
         let place_line = match v.guild.and_then(|g| self.store.guilds.get(&g)) {
@@ -2485,6 +2522,14 @@ mod tests {
         assert_eq!(prefs.stream_attenuation_strength, 50.0);
         assert!(prefs.local_soundboard_mutes.contains(&2) && prefs.disabled_videos.contains(&3));
         assert!(prefs.stream_mutes.contains(&4) && prefs.message_previews_off.contains(&5));
+    }
+
+    #[test]
+    fn a_failed_connection_is_retried_in_place_unless_discord_ended_the_session() {
+        assert!(!session_over("Discord DAVE group negotiation timed out; no accepted commit or welcome was received"));
+        assert!(!session_over("Discord voice connection closed; rejoin the call"));
+        assert!(session_over("Discord voice session is no longer valid; rejoin the call (4006)"));
+        assert!(session_over("Discord removed this device from the call"));
     }
 
     #[test]

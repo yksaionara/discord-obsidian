@@ -341,13 +341,18 @@ pub(crate) fn isolation_delay() -> std::time::Duration {
 const _: () = assert!((size_of::<Frame>() / size_of::<f32>()).is_multiple_of(dfn3_rs::FRAME_SIZE) && dfn3_rs::ALGORITHM_DELAY == 1440);
 
 /// The most DeepFilterNet takes noise down by, in dB. Left to take it all out it takes a
-/// little of the voice along: with this it scores best for quality (PESQ) over fans, hum
-/// and typing, and at 40 dB down nothing of a room is heard.
-const NOISE_CUT_DB: f32 = 40.0;
+/// little of the voice along, and at 30 dB down a room is no longer noticed.
+const NOISE_CUT_DB: f32 = 30.0;
+/// A voice this far (dB) above the noise is let through as it is: it hides the noise, and
+/// filtered it loses its overtones and sounds muffled.
+const CLEAR_VOICE_DB: f32 = 18.0;
+/// Below this there is no voice, and the sound is muted (DeepFilterNet's own setting).
+const NO_VOICE_DB: f32 = -10.0;
 
 fn denoiser() -> Box<dfn3_rs::Denoiser> {
     let mut denoiser = Box::new(dfn3_rs::Denoiser::new());
     denoiser.set_attenuation_limit(NOISE_CUT_DB);
+    denoiser.set_thresholds(NO_VOICE_DB, CLEAR_VOICE_DB, CLEAR_VOICE_DB);
     denoiser
 }
 
@@ -887,6 +892,33 @@ mod tests {
         ISOLATION.store(false, Ordering::Release);
         assert!(off.abs() < 0.5, "Studio leaves the microphone as it is ({off:.1} dB)");
         assert!(on > 20.0, "Voice Isolation should take the noise out ({on:.1} dB down)");
+    }
+
+    /// A voice over a microphone's own hiss keeps its overtones: filtering them away with the
+    /// noise is what makes someone sound muffled.
+    #[test]
+    fn voice_isolation_keeps_a_voice_clear() {
+        let _serial = test_serial();
+        ISOLATION.store(true, Ordering::Release);
+        let mut processing = Processing::default();
+        let mut seed = 1u32;
+        let (mut clean, mut sent) = (Vec::new(), Vec::new());
+        for n in 0..100 {
+            let voice: Frame = std::array::from_fn(|i| deep_voice(i + n * 960));
+            let mut frame = voice.map(|sample| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                sample + seed as i32 as f32 / i32::MAX as f32 * 0.005
+            });
+            processing.apply(&mut frame);
+            clean.extend(voice);
+            sent.extend(frame);
+        }
+        ISOLATION.store(false, Ordering::Release);
+        // How much of the voice's overtones (its steep parts) is in what is sent, 30 ms later.
+        let steep = |samples: &[f32]| samples.windows(3).map(|w| f64::from(w[0] - 2.0 * w[1] + w[2])).collect::<Vec<_>>();
+        let (clean, sent) = (steep(&clean[24_000..90_000]), steep(&sent[24_000 + 1440..90_000 + 1440]));
+        let kept = clean.iter().zip(&sent).map(|(a, b)| a * b).sum::<f64>() / clean.iter().map(|a| a * a).sum::<f64>();
+        assert!((0.8..1.2).contains(&kept), "{kept:.2} of the overtones are left");
     }
 
     /// The gate's verdict and the sound it is about come out of the denoiser together.

@@ -80,6 +80,10 @@ pub(crate) fn dave_group(rtc_server: u64) -> Result<u64, &'static str> {
 /// Video stops that no loss explains still need a keyframe request, so recovery cannot depend
 /// on the depacketizer noticing a gap. Ask again after this long without a decoded picture.
 const VIDEO_STALL: Duration = Duration::from_secs(1);
+/// A stream that has played is asked for a keyframe only after this long, as Discord's client
+/// does (loss is noticed at once by the depacketizer): a still screen sends few pictures, and
+/// a keyframe of it is blurred again.
+const KEYFRAME_STALL: Duration = Duration::from_secs(3);
 /// Packets without pictures for this long end the connection, for the application to ask
 /// for the stream again.
 const VIDEO_LOST: Duration = Duration::from_secs(8);
@@ -543,7 +547,12 @@ impl VideoWatch {
             unseen: None,
         }
     }
-    fn packet(&mut self, now: Instant) {
+    /// A media packet came, about to be queued in `receivers`. Repeats of what was already
+    /// received don't count: a paused sender probes the network with them.
+    fn packet(&mut self, receivers: &Receivers, rtp: &crate::crypto::Rtp, now: Instant) {
+        if rtp.payload.is_empty() || !receivers.advances(rtp.ssrc, rtp.sequence) {
+            return;
+        }
         let (count, first, _) = self.unseen.unwrap_or((0, now, now));
         self.unseen = Some((count + 1, first, now));
     }
@@ -557,8 +566,8 @@ impl VideoWatch {
             })
     }
     /// Returns true while video is stalled: no picture arrived recently, or none was ever
-    /// announced. Every announced sender is asked for a keyframe (at most one a second) for
-    /// as long as that holds; pictures that do arrive meanwhile are still decoded.
+    /// announced. Every announced sender is asked for a keyframe (at most one a second) until
+    /// the first picture and after `KEYFRAME_STALL` without one; pictures that do arrive meanwhile are still decoded.
     fn tick(
         &mut self,
         receivers: &mut Receivers,
@@ -573,8 +582,9 @@ impl VideoWatch {
             self.unseen = None;
         }
         // A clean stop leaves nothing marked lost, so only elapsed time can reveal it.
-        let stalled = now.saturating_duration_since(self.last_picture_at) >= VIDEO_STALL;
-        if stalled {
+        let since = now.saturating_duration_since(self.last_picture_at);
+        let stalled = since >= VIDEO_STALL;
+        if stalled && (self.pictures == 0 || since >= KEYFRAME_STALL) {
             receivers.request_refresh_all();
         }
         stalled
@@ -1282,9 +1292,7 @@ pub(crate) async fn run_stream(
                 }
                 let Some(rtp) = stream_video_packet(&mut receivers, rtp) else { continue };
                 routed_video += 1;
-                if !rtp.payload.is_empty() {
-                    watch.packet(Instant::now());
-                }
+                watch.packet(&receivers, &rtp, Instant::now());
                 if video.is_none() && receivers.has_source(rtp.ssrc) {
                     stats.bytes(length);
                     receive_reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, received_at);

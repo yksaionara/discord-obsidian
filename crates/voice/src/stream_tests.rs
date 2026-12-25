@@ -166,16 +166,29 @@ fn packets_without_pictures_are_noticed() {
     let start = Instant::now();
     let at = |ms: u64| start + Duration::from_millis(ms);
     let mut watch = VideoWatch::new();
-    for ms in (0..10_000).step_by(20) {
-        watch.packet(at(ms));
+    let mut receivers = Receivers::default();
+    receivers.announce(7, 700).unwrap();
+    let mut arrive = |watch: &mut VideoWatch, sequence: u16, now: Instant| {
+        let rtp = crate::crypto::Rtp { ssrc: 700, sequence, timestamp: 900, marker: false, payload_type: 0, transport_sequence: None, rotation: None, payload: vec![0x65, 1] };
+        watch.packet(&receivers, &rtp, now);
+        receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload);
+    };
+    for (sequence, ms) in (0..10_000).step_by(20).enumerate() {
+        arrive(&mut watch, sequence as u16, at(ms));
     }
     assert!(!watch.lost(at(10_000)), "no picture yet: the application's call");
     watch.pictures = 1;
     assert!(watch.lost(at(10_000)));
     assert!(!watch.lost(at(12_000)), "nothing arrives any more: paused");
     watch.unseen = None;
-    watch.packet(at(12_000));
+    arrive(&mut watch, 500, at(12_000));
     assert!(!watch.lost(at(12_000)));
+    // A paused sender repeats old packets to keep its bandwidth estimate: still paused.
+    watch.unseen = None;
+    for ms in (12_000..30_000).step_by(100) {
+        arrive(&mut watch, 490 + (ms / 100 % 10) as u16, at(ms));
+    }
+    assert!(!watch.lost(at(30_000)), "only repeats arrive: paused");
 }
 
 #[test]

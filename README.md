@@ -94,7 +94,8 @@ The frame rate picked is the one sent, at every resolution: the bitrate is share
 many pictures, so 240 fps of 1080p is softer in motion than 60 at the same 9 Mbit/s, and a
 smaller resolution makes it sharper. Lost packets are resent; a
 viewer's request for a keyframe, or a packet lost since the last keyframe that can't be resent,
-gets at most one keyframe a second.
+gets at most one keyframe a second. A picture that stops changing is sent again ten times a
+second for two seconds, then twice a second, each time sharper, so small text becomes readable.
 On an NVIDIA graphics card the stream is encoded the way Discord's client encodes it: NVIDIA's
 encoder is called directly (not through Media Foundation), H.264 at preset P4 with low-latency
 tuning and a constant bitrate, and a rate-control buffer of a quarter second of the bitrate,
@@ -357,10 +358,11 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 <details>
 <summary><b>🎙️ Voice and video</b></summary>
 
-- Voice channels and calls: mute, deafen, devices, volumes, ping stats and automatic rejoin. The
+- Voice channels and calls: mute, deafen, devices, volumes, ping stats and automatic rejoin (first
+  in place, so streams go on). The
   microphone goes out as Discord's own client sends it: WebRTC's echo cancellation (AEC3) and
   automatic gain control (AGC2) around Voice Isolation's noise suppression (DeepFilterNet 3,
-  where Discord uses Krisp), which also keeps typing and breathing out, a speech detector
+  where Discord uses Krisp), which also keeps typing and breathing out and leaves a clear voice as it is, a speech detector
   (RNNoise's) for "Automatically determine input sensitivity" (on, as in Discord), and mono
   Opus with forward error correction
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions

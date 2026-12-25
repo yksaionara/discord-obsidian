@@ -282,6 +282,25 @@ fn delivered_rate(encoded_at: &std::collections::VecDeque<std::time::Instant>) -
     long.max(recent)
 }
 
+/// A screen that stops changing is sent again as small additions to its last picture, which
+/// come out sharper each time (`nvenc_still_text` measures it): small text is readable within
+/// half a second. Without them viewers see no picture coming, ask for keyframes, and each one
+/// starts over blurred. This many a second at first.
+const REFINES_PER_SECOND: u32 = 10;
+/// How many go out at that rate before only enough to show the stream is alive.
+const REFINES: u32 = 20;
+
+/// How long after the last picture a still screen is sent again, `refined` times already.
+fn refine_wait(refined: u32) -> std::time::Duration {
+    if refined < REFINES { std::time::Duration::from_secs(1) / REFINES_PER_SECOND } else { std::time::Duration::from_millis(500) }
+}
+
+/// The bitrate to give NVIDIA's encoder for a still screen's pictures: each may take its part
+/// of a second in which only [`REFINES_PER_SECOND`] are sent.
+pub(crate) fn refining_bitrate(target: u32, fps: u32) -> u32 {
+    u32::try_from(u64::from(target) * u64::from(fps.max(REFINES_PER_SECOND)) / u64::from(REFINES_PER_SECOND)).unwrap_or(u32::MAX)
+}
+
 /// How many of the latest pictures [`delivered_rate`] looks at for a screen speeding up.
 const RECENT_PICTURES: usize = 8;
 
@@ -611,6 +630,8 @@ fn encode_loop(
     let mut given = 0u32;
     // And the rate-control buffer, for NVIDIA's encoder called directly.
     let mut buffer_bits = 0u32;
+    // When the unchanged picture is due to be sent again, and how often it has been.
+    let (mut refine_at, mut refined) = (None::<Instant>, 0u32);
     // When the last picture encoded was captured.
     let mut last_captured = Instant::now();
     // A game minimized while the share starts draws nothing until it's back in front.
@@ -666,6 +687,9 @@ fn encode_loop(
         if unsent {
             wait = wait.min(next_frame.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
         }
+        if let Some(at) = refine_at {
+            wait = wait.min(at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+        }
         let frame = match raw.recv_timeout(wait) {
             Ok(frame) => {
                 raw_pending.store(false, Ordering::Release);
@@ -720,6 +744,7 @@ fn encode_loop(
             }
         }
         let previous = latest_frame.take();
+        let fresh = frame.is_some();
         let encode = retain_screen_frame(
             &mut latest_frame,
             previous,
@@ -741,12 +766,16 @@ fn encode_loop(
             }
             keyframe.store(true, Ordering::Release);
             unsent = latest_frame.is_some();
+            refine_at = None;
             continue;
         }
         not_ready_since = None;
-        if !encode && !(unsent && latest_frame.is_some()) {
+        let refine = refine_at.is_some_and(|at| now >= at);
+        if !encode && !((unsent || refine) && latest_frame.is_some()) {
             continue;
         }
+        // Nothing new to show: the picture sent before, again.
+        let still = !fresh && !unsent;
         let target = bitrate
             .load(Ordering::Acquire)
             .clamp(250_000, settings.bit_rate());
@@ -762,6 +791,7 @@ fn encode_loop(
         if send.capacity() == 0 {
             preview.stats.dropped(1);
             unsent = true;
+            refine_at = None;
             continue;
         }
         unsent = false;
@@ -787,7 +817,9 @@ fn encode_loop(
         }
         encoded_at.push_back(now);
         let span = now.duration_since(*encoded_at.front().expect("just pushed"));
-        let wanted = if matches!(encoder.engine(), Engine::MediaFoundationHardware | Engine::Nvenc) && span >= DELIVERED_WINDOW / 2 {
+        let wanted = if still && encoder.engine() == Engine::Nvenc {
+            refining_bitrate(target, settings.fps)
+        } else if matches!(encoder.engine(), Engine::MediaFoundationHardware | Engine::Nvenc) && span >= DELIVERED_WINDOW / 2 {
             // Over the last second, or the last quarter if it's faster: a still screen that
             // starts moving gets its per-picture share back within a quarter second.
             compensated_bitrate(target, settings.fps, delivered_rate(&encoded_at).round() as u32, encoder.av1_asked())
@@ -805,6 +837,8 @@ fn encode_loop(
         // Retain one current source snapshot, never encoded media, for a viewer's keyframe
         // request on an unchanged desktop.
         let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
+        refined = if still && !force_keyframe { refined.saturating_add(1) } else { 0 };
+        refine_at = Some(now + refine_wait(refined));
         // A picture sent before and encoded again (a keyframe for a viewer) is stamped now.
         let captured = if latest_at > last_captured { latest_at } else { now };
         last_captured = captured;
@@ -1609,6 +1643,17 @@ mod tests {
         crate::StreamQuality { max_height, fps }
     }
 
+    /// Watchers of a still screen get pictures often enough not to ask for keyframes (after a
+    /// second in earlier versions), and its pictures share the stream's bitrate.
+    #[test]
+    fn a_still_screen_is_refined_then_kept_alive() {
+        let first: std::time::Duration = (0..REFINES).map(refine_wait).sum();
+        assert_eq!(first, std::time::Duration::from_secs(2));
+        assert!((0..1000).all(|n| refine_wait(n) < std::time::Duration::from_secs(1)));
+        assert_eq!(refining_bitrate(9_000_000, 120) / 120 * REFINES_PER_SECOND, 9_000_000);
+        assert_eq!(refining_bitrate(9_000_000, 5), 9_000_000);
+    }
+
     #[test]
     fn streams_run_up_to_360_fps() {
         let source = SourceId::Display(7);
@@ -2354,6 +2399,49 @@ mod tests {
             println!("{}: {}x{}, {pictures} pictures, {samples} samples a side, {:?}", device.name, settings.width, settings.height, video.failure.get());
             assert!(pictures > 20 && samples > 48_000);
         }
+    }
+
+    /// A window that never changes is still sent, refined at first, and only the first picture
+    /// is a keyframe.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "needs a desktop session and a graphics card"]
+    fn a_still_window_is_shared_without_new_keyframes() {
+        use std::time::{Duration, Instant};
+        // Another program's: one's own are never shared.
+        const STILL: &str = "Add-Type -AssemblyName System.Windows.Forms
+            $f = New-Object Windows.Forms.Form; $f.Text = 'Obsidian still test'; $f.ShowInTaskbar = $false
+            $l = New-Object Windows.Forms.Label; $l.Dock = 'Fill'; $l.Text = 'Small text that stays as it is. ' * 40; $f.Controls.Add($l); $f.ShowDialog()";
+        let mut program = std::process::Command::new("powershell").args(["-NoProfile", "-Command", STILL]).spawn().unwrap();
+        let opened = Instant::now();
+        let id = loop {
+            if let Some(source) = sources().unwrap().into_iter().find(|source| source.name.contains("Obsidian still test")) {
+                break source.id;
+            }
+            assert!(opened.elapsed() < Duration::from_secs(15), "the window opens");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        std::thread::sleep(Duration::from_secs(1));
+        let settings = Settings::new(id, source_size(id).unwrap(), quality(1080, 120), false).unwrap();
+        let preview = crate::video_receive::Output::new(|| {});
+        let (worker, mut video) = Worker::start(settings, None, preview, Arc::new(AtomicBool::new(false))).unwrap();
+        video.ready.store(true, Ordering::Release);
+        let started = Instant::now();
+        let (mut at, mut keyframes) = (Vec::new(), 0);
+        while started.elapsed() < Duration::from_secs(5) {
+            while let Ok(frame) = video.frames.try_recv() {
+                at.push(Instant::now());
+                keyframes += u32::from(frame.keyframe);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let longest = at.windows(2).map(|pair| pair[1] - pair[0]).max().unwrap();
+        println!("{} pictures, {keyframes} keyframe(s), at most {longest:?} apart", at.len());
+        drop(worker);
+        let _ = program.kill();
+        let _ = program.wait();
+        assert_eq!((keyframes, video.failure.get()), (1, None));
+        assert!(at.len() >= 15 && longest < Duration::from_millis(800));
     }
 
     #[cfg(target_os = "windows")]

@@ -800,6 +800,78 @@ pub(crate) mod tests {
         }
     }
 
+    /// How sharp small text gets on a screen that stops scrolling, when every later picture is
+    /// a keyframe (viewers asking for one) and when only the first is, then refined: its PSNR and size, picture
+    /// by picture:
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture nvenc_still_text`.
+    #[test]
+    #[ignore = "needs an NVIDIA RTX 40 or later and Windows' AV1 extension"]
+    fn nvenc_still_text() {
+        use crate::video_codec::Codec;
+        let (width, height, fps, target) = (1920u32, 1080u32, 120u32, 9_000_000u32);
+        // Lines of 8x16 letters made of one-pixel strokes, light on dark, a few rows further
+        // down with each `scrolled`.
+        let text = |x: u32, y: u32| -> u8 {
+            let letter = (x / 8).wrapping_mul(2_654_435_761) ^ (y / 20).wrapping_mul(1_597_334_677);
+            let (column, row) = (x % 8, y % 20);
+            let stroke = (1..7).contains(&column) && (3..15).contains(&row) && letter >> 28 != 0
+                && (letter.rotate_left(7) >> (column + row / 4 * 6)) & 3 == 0;
+            if stroke { 220 } else { 40 }
+        };
+        for av1 in [true, false] {
+            for (refined, rate) in [(false, target * 2), (true, target * 2), (true, crate::screen::refining_bitrate(target, fps))] {
+                let config = Config {
+                    width, height, fps,
+                    bit_rate: target * 2,
+                    max_bytes: crate::screen::MAX_ENCODED_BYTES,
+                    keyframe_interval: fps * 60,
+                    buffer_bits: target / 4,
+                    tuned: true,
+                };
+                let mut encoder = Encoder::new(config, av1, None).unwrap();
+                let codec = if av1 { Codec::Av1 } else { Codec::H264 };
+                let mut decoder = crate::video_decode_windows::Decoder::new(codec, false).unwrap();
+                let scrolling = 60;
+                let mut report = String::new();
+                for frame in 0..scrolling + 12 {
+                    if frame == scrolling {
+                        encoder.set_rate(rate, target / 4).unwrap();
+                    }
+                    let scrolled = frame.min(scrolling - 1) * 12;
+                    encoder
+                        .submit((width * height * 3 / 2) as usize, frame == 0 || frame == scrolling || (frame > scrolling && !refined), |nv12| {
+                            let (luma, chroma) = nv12.split_at_mut((width * height) as usize);
+                            for (at, value) in luma.iter_mut().enumerate() {
+                                *value = text(at as u32 % width, at as u32 / width + scrolled);
+                            }
+                            chroma.fill(128);
+                            Ok(())
+                        })
+                        .unwrap();
+                    let Some(Output::Picture(data, keyframe)) = encoder.take(true).unwrap() else { panic!("no picture") };
+                    let mut psnr = f64::NAN;
+                    decoder
+                        .decode(&data, keyframe, &mut |planes| {
+                            let mut error = 0f64;
+                            for y in 0..height {
+                                let row = &planes.y[y as usize * planes.y_stride..][..width as usize];
+                                for (x, value) in row.iter().enumerate() {
+                                    error += (f64::from(*value) - f64::from(text(x as u32, y + scrolled))).powi(2);
+                                }
+                            }
+                            psnr = 10.0 * (255.0f64.powi(2) / (error / f64::from(width * height))).log10();
+                            Ok(())
+                        })
+                        .unwrap();
+                    if frame + 1 >= scrolling {
+                        report += &format!(" {psnr:.1} dB/{} KB", data.len() / 1024);
+                    }
+                }
+                eprintln!("{} {}, given {} Mbit/s:{report}", if av1 { "AV1" } else { "H.264" }, if refined { "refined" } else { "keyframes" }, rate / 1_000_000);
+            }
+        }
+    }
+
     /// `count` pictures of moving detail, as the encoder makes them for a share at `fps` given
     /// `bit_rate`: with their keyframe flags.
     pub(crate) fn moving_pictures(av1: bool, (width, height): (u32, u32), fps: u32, bit_rate: u32, buffer_bits: u32, count: u32) -> Vec<(Vec<u8>, bool)> {

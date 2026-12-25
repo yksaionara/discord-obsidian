@@ -1747,6 +1747,7 @@ pub(crate) async fn run(
                                     return Err(STAGE_UPGRADE);
                                 }
                                 if number(data, "epoch")? == 1 {
+                                    log::info!("voice: Discord started a new encryption group");
                                     capture_reset = true;
                                     dave.reinitialize()?;
                                     deadline = Some(Instant::now() + Duration::from_secs(30));
@@ -1843,7 +1844,8 @@ pub(crate) async fn run(
                                             json_send(&mut ws, ready_for_transition(id)).await?;
                                         }
                                     }
-                                    Err(_) => {
+                                    Err(error) => {
+                                        log::warn!("voice: encryption group change refused (opcode {opcode}): {error}");
                                         if data.len() < 2 {
                                             return Err("Truncated DAVE transition");
                                         }

@@ -465,6 +465,7 @@ pub(crate) struct Dave {
     pub pending: Option<u16>,
     pub pending_protocol: Option<u16>,
     pub ready: bool,
+    /// Recoveries since the group last worked.
     pub resets: u8,
     epochs: u16,
     identity: Arc<Identity>,
@@ -886,6 +887,7 @@ impl Dave {
         self.validate_group()?;
         self.pending = None;
         self.ready = true;
+        self.resets = 0;
         Ok(())
     }
 }
