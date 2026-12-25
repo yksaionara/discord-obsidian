@@ -525,7 +525,7 @@ async fn exchange(early: bool) {
     assert!(audio_packets > 0 && video_packets > 0);
     let picture = sink.latest().unwrap();
     assert_eq!(
-        (picture.width, picture.height, picture.rgba.len()),
+        (picture.width, picture.height, picture.bytes.len()),
         (320, 240, 320 * 240 * 4)
     );
     // Changing what's shared mid-stream (another source, quality or audio): the
@@ -933,7 +933,7 @@ fn every_codec_is_watched_from_the_encoder_to_the_picture() {
         assert_eq!((picture.width, picture.height), (width, height));
         let at = ((height / 2 * width + width * 3 / 4) * 4) as usize;
         let expected = (f32::from(40u8 + 19 * 8 - 16) * 255.0 / 219.0) as i32;
-        let shown = i32::from(picture.rgba[at]);
+        let shown = i32::from(picture.bytes[at]);
         let stats = sink.stats.snapshot();
         eprintln!("{codec:?}: {} {} brightness {shown}, expected {expected}", stats.codec, stats.engine);
         assert!((shown - expected).abs() <= 4);

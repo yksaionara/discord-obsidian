@@ -464,6 +464,11 @@ fn gradient(item: &Value, t: f64, opacity: f32, tf: Transform) -> Option<Shader<
     }
 }
 
+/// A group's items.
+fn inside(group: &Value) -> &[Value] {
+    group["it"].as_array().map_or(&[], Vec::as_slice)
+}
+
 /// Draw a shape group's items. Returns the group's geometry (with transforms)
 /// for styles further out. `trim` is a trim-paths range applying from outside.
 fn draw_items(items: &[Value], t: f64, tf: Transform, opacity: f32, px: &mut Pixmap, mask: Option<&Mask>, outer_trim: Option<(f64, f64)>) {
@@ -527,8 +532,7 @@ fn draw_items(items: &[Value], t: f64, tf: Transform, opacity: f32, px: &mut Pix
     // geometry only).
     for (j, g) in groups.iter().enumerate() {
         if let Some(gi) = g {
-            let sub = items[*gi]["it"].as_array().cloned().unwrap_or_default();
-            collected[j] = Some(group_geometry(&sub, t, tf, trim_here));
+            collected[j] = Some(group_geometry(inside(&items[*gi]), t, tf, trim_here));
         }
     }
     for idx in (0..items.len()).rev() {
@@ -538,8 +542,7 @@ fn draw_items(items: &[Value], t: f64, tf: Transform, opacity: f32, px: &mut Pix
         }
         match item["ty"].as_str().unwrap_or("") {
             "gr" => {
-                let sub = item["it"].as_array().cloned().unwrap_or_default();
-                draw_items(&sub, t, tf, opacity, px, mask, trim_here);
+                draw_items(inside(item), t, tf, opacity, px, mask, trim_here);
             }
             "fl" | "st" | "gf" | "gs" => {
                 let geom = geometry_before(idx, &per_item, &collected);
@@ -610,7 +613,7 @@ fn group_geometry(items: &[Value], t: f64, tf: Transform, outer_trim: Option<(f6
             continue;
         }
         match item["ty"].as_str().unwrap_or("") {
-            "gr" => out.extend(group_geometry(item["it"].as_array().map(|v| v.as_slice()).unwrap_or(&[]), t, tf, outer_trim)),
+            "gr" => out.extend(group_geometry(inside(item), t, tf, outer_trim)),
             _ => out.extend(item_geom(item, t).into_iter().map(|g| (g, tf))),
         }
     }

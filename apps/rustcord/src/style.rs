@@ -140,6 +140,8 @@ pub struct Controls {
     pub border: Color32,
     /// The red label of a grey "critical" button (Disable Account).
     pub critical_text: Color32,
+    /// --text-brand, for Discord's own brand colour (see `brand_shade`).
+    pub brand_text: Color32,
 }
 
 /// Discord's code-block colours (its highlight.js theme, --text-code-*).
@@ -473,6 +475,7 @@ struct Tokens {
     notice_text: u32,
     control_border: f32,
     critical_text: u32,
+    brand_text: u32,
     /// --background-surface-highest, --border-normal's opacity,
     /// --icon-feedback-positive and the toasts' tint opacity.
     surface_highest: u32,
@@ -488,28 +491,28 @@ fn tokens(name: &str) -> Tokens {
             lowest: 0xf3f3f4, lower: 0xfbfbfb, low: 0xfbfbfb, surface_high: 0xffffff, surface_higher: 0xffffff,
             chat_input: 0xf7f7f8, text_default: 0x2e2e34, text_muted: 0x6d6f78, text_strong: 0x28282d,
             channels: 0x666872, interactive: 0x595a63, link: 0x006dd4, mod_normal: 0.16, mod_strong: 0.24, notice_bg: 0xc8ffd8, notice_text: 0x00461f,
-            control_border: 0.2, critical_text: 0xb92733,
+            control_border: 0.2, critical_text: 0xb92733, brand_text: 0x525fe0,
             surface_highest: 0xffffff, border_normal: 0.4, positive_icon: 0x01713a, toast_tint: 0.12,
         },
         "ash" => Tokens {
             lowest: 0x2c2d32, lower: 0x323339, low: 0x36373e, surface_high: 0x393a41, surface_higher: 0x3c3d45,
             chat_input: 0x393a41, text_default: 0xf3f3f4, text_muted: 0xabacb2, text_strong: 0xffffff,
             channels: 0x999aa1, interactive: 0xc5c6ca, link: 0x76aff6, mod_normal: 0.16, mod_strong: 0.2, notice_bg: 0x00431e, notice_text: 0xc1fcd1,
-            control_border: 0.04, critical_text: 0xffa09b,
+            control_border: 0.04, critical_text: 0xffa09b, brand_text: 0x94a8ff,
             surface_highest: 0x3f4048, border_normal: 0.2, positive_icon: 0x7ecb94, toast_tint: 0.2,
         },
         "onyx" => Tokens {
             lowest: 0x000000, lower: 0x000000, low: 0x000000, surface_high: 0x0a0a0c, surface_higher: 0x121214,
             chat_input: 0x101013, text_default: 0xd4d5d8, text_muted: 0x81828a, text_strong: 0xdcdcdf,
             channels: 0x7a7b83, interactive: 0x96979e, link: 0x2781e7, mod_normal: 0.2, mod_strong: 0.24, notice_bg: 0x001002, notice_text: 0x7ecb94,
-            control_border: 0.16, critical_text: 0xeb5f5e,
+            control_border: 0.16, critical_text: 0xeb5f5e, brand_text: 0x6374f4,
             surface_highest: 0x17181b, border_normal: 0.24, positive_icon: 0x41a063, toast_tint: 0.12,
         },
         _ => Tokens {
             lowest: 0x121214, lower: 0x1a1a1e, low: 0x202024, surface_high: 0x242429, surface_higher: 0x28282d,
             chat_input: 0x222327, text_default: 0xefeff1, text_muted: 0x96979e, text_strong: 0xfbfbfb,
             channels: 0x81828a, interactive: 0xabacb2, link: 0x4d96ee, mod_normal: 0.16, mod_strong: 0.2, notice_bg: 0x002b0e, notice_text: 0x99e0ad,
-            control_border: 0.04, critical_text: 0xf87e7a,
+            control_border: 0.04, critical_text: 0xf87e7a, brand_text: 0x798df9,
             surface_highest: 0x2c2d32, border_normal: 0.2, positive_icon: 0x5eb479, toast_tint: 0.12,
         },
     }
@@ -560,7 +563,7 @@ impl Theme {
             bg_message: Color32::TRANSPARENT,
             card: None,
             syntax: Syntax::for_theme(name),
-            controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: rgb(k.critical_text) },
+            controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: rgb(k.critical_text), brand_text: rgb(k.brand_text) },
             toast: ToastColors {
                 surface: rgb(k.surface_highest),
                 border: modc(k.border_normal),

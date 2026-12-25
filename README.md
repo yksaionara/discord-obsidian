@@ -16,7 +16,7 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 <a href="#faq">❓ FAQ</a>
 
 ![Rust](https://img.shields.io/badge/rust-1.98%2B-dea584?logo=rust)
-![UI](https://img.shields.io/badge/ui-egui%20%2F%20OpenGL-e67e22)
+![UI](https://img.shields.io/badge/ui-egui%20%2F%20Direct3D%20%26%20OpenGL-e67e22)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-ed4245)](LICENSE)
 
 <img src="docs/screenshots/chat.png" width="900" alt="Discord Obsidian showing a server's chat, channel list and member list">
@@ -159,6 +159,17 @@ Measured with Discord Obsidian 0.4.36 (release build) on Windows 11, logged in t
 | CPU, idle | **0.2–1 %** of one core |
 | Account on screen after start | **~0.35 s** |
 | Installer download | **~18 MB** |
+
+What 0.4.59 changed, measured in demo mode with 130 servers and messages arriving all the time
+(Windows 11, i5-8400, GTX 1060; CPU in percent of one core, memory as reserved):
+
+| | 0.4.58 | 0.4.59 |
+| --- | --: | --: |
+| Looking at a busy chat | 10.0 %, 223 MB | **2.5 %, 177 MB** |
+| Scrolling the chat | 20.9 % | **12.2 %** |
+| GIFs playing | 8.9 % | **2.7 %** |
+| Watching a 1080p stream at 60 fps | 60 %, 264 MB | **7.5 %, 182 MB** |
+| Playing a 1080p video at 60 fps | 184 %, 359 MB | **18.5 %, 340 MB** |
 
 The official app and Electron-based clients run a full Chromium browser with several processes.
 Compare them yourself in Task Manager, or open Discord Obsidian's **Settings → Process Viewer**, which
@@ -434,6 +445,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - UI Themes (Settings → Appearance): Classic, Discord's look; macOS, with a see-through window
   (Windows 11), a Dock-like server list and rounder controls; or Horizontal, with the server list
   along the top, so the channels and chat get the full width
+- App Icon (Settings → Appearance): five icons for the window, the tray, the taskbar or Dock, and
+  Discord Obsidian's shortcuts
 - Discord's font (gg sans, downloaded from Discord at the first start), icons and layout sizes, including a resizable sidebar
 - Discord Obsidian's menus and settings in all 32 of Discord's languages, following your account's
   language (Settings → Language & Time)
@@ -461,11 +474,13 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
 | TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
 | SendTimestamps | SendTimestamps | Write `HH:MM` in a message and it becomes a live Discord timestamp for today, or tomorrow if the time has passed. |
+| MicSoundboard | (none) | Where Discord's soundboard can't be used, sounds play through your mic. Also plays another application's live audio through your mic (Windows and Linux), with its own volume. |
 | MemberCount | MemberCount | How many people a server has, and how many are online, in its server-list tooltip and at the top of the member list. |
 | PlatformIndicators | PlatformIndicators | Which devices people are on (desktop, mobile, web or console), beside their names in the member list, DMs and chat. |
 | AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. A button on each attachment renames it or keeps its name. |
 | Unindent | Unindent | Code blocks you send or edit lose the indentation every line shares. |
 | ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
+| FakeMessage | FakeMessage | Fake messages, call logs and incoming-call screens drawn only on this PC: ghost/phone/incoming buttons in the message box, `/fakemessage` and `/fakecall`, and a right-click Fake Message on people. Nothing is sent to Discord. |
 | Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). It is translated on your PC with Firefox's offline models: no message goes to a translation service. Each language is downloaded once (about 25 MB). A setting picks MyMemory and Google Translate instead, which know more slang; the texts you translate are then sent to them. |
 | SilentMessageToggle | SilentMessageToggle | While it's on, your messages go out silently, like `@silent`. |
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
@@ -490,6 +505,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
 | ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
 | ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
+| USRBG | USRBG | Custom profile banners from the USRBG database for anyone, without Nitro, on profiles and in voice calls (off by default; asks usrbg.is-hardly.online for its public banner list while enabled). |
 | CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
 | CopyFileContents | CopyFileContents | A button on text file previews copies the file's contents (the first 50 KB of a bigger one). |
 | FriendsSince | FriendsSince | When you became friends, in a friend's small profile and beside their DM too. |
@@ -521,6 +537,9 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | OnePingPerDM | OnePingPerDM | Play only one notification sound per unread DM or group DM, with optional mention exceptions. |
 | StreamerModeOnStream | StreamerModeOnStream | Automatically enable Streamer Mode while sharing your own screen in a Discord call. |
 | DoNotTrack | (none) | One switch for no activity at all: no game detection, no local Rich Presence connections, nothing shared about what you play or listen to, and no Discord Obsidian badge. |
+| BetterSessions | BetterSessions | Enhances the sessions (devices) menu: exact last-used timestamps, custom names saved on your PC, NEW badges for sessions first seen, and optional background checks with a desktop notification for new sessions. |
+| CustomRPC | CustomRPC | A Rich Presence you write yourself: type, application name and ID, lines and links, images, buttons, party size and timestamps, in a grouped settings form. |
+| MusicRichPresence | MusicRichPresence | Shows what you are listening to from Last.fm, ListenBrainz or a self-hosted ListenBrainz-compatible server as your Discord status (Playing or Listening to), with cover art, links and an optional profile button. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
 of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,
@@ -677,6 +696,12 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   title and artist) to find its page and cover. A song is searched for only when its tab's
   title or address shows it's SoundCloud's, so songs from other sites are never sent. No
   account data goes with it
+- Last.fm or ListenBrainz, **only if you turn on** the MusicRichPresence plugin and enter a
+  username: Last.fm needs your own API key, and Discord Obsidian then asks ws.audioscrobbler.com what
+  is playing now. ListenBrainz asks api.listenbrainz.org, or the API and instance URLs you set
+  for a self-hosted server, and may ask coverartarchive.org and musicbrainz.org for cover art
+  and links. The service sees your IP address and username, and the plugin's Last.fm API key
+  stays on your PC and is never written to the logs
 - the Discord Obsidian registry, **unless you turn off** Settings → Data & Privacy → **Show that I use
   Discord Obsidian** (on by default). Discord Obsidian says hello every few minutes with a SHA-256 of
   your user ID, which is what the Discord Obsidian badge is made from, says it's away when you quit,
@@ -692,6 +717,10 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   model), which Discord Obsidian checks against the SHA-256 built into it.
   The server sees your IP address and which language; messages are translated on your PC and
   never sent.
+- USRBG (usrbg.is-hardly.online), **only while** the USRBG plugin is on: Discord Obsidian downloads
+  the public list of USRBG user banners when the plugin starts (and again if it is switched off
+  and on), then loads the banners it shows from the same host. The requests carry no Discord
+  token or account data, but the host sees your IP address and which banners are drawn.
 
 </details>
 
@@ -705,8 +734,8 @@ desktop shortcut, an optional start at sign-in (into the notification area) and 
 **Settings → Apps → Installed apps**. Running a newer one updates Discord Obsidian in place and
 keeps your choices, settings and login.
 
-An installed Discord Obsidian looks for a new release on GitHub a minute after it starts and every
-minute after that, downloads `Discord-Setup.exe`, checks it against the SHA-256 GitHub lists for it,
+An installed Discord Obsidian looks for a new release on GitHub a minute after it starts and every 5
+minutes after that, downloads `Discord-Setup.exe`, checks it against the SHA-256 GitHub lists for it,
 and runs it silently from the **Update Ready!** card's Restart, the green button at the top of the
 server list or in the title bar, or at the next start: it
 closes the app, installs over it and starts it again. **Settings → About** turns that off.
@@ -728,6 +757,7 @@ login stay. For scripts: `Discord-Setup.exe /VERYSILENT` installs silently.
 | `crates/discord` | Discord's data models, REST client with rate-limit pacing, gateway |
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
+| `crates/egui-d3d11` | Draws the windows with Direct3D 11 on Windows (Linux and macOS draw them with OpenGL) |
 | `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with a fix for virtual microphones |
 | `server` | The optional registry behind the Discord Obsidian badge (a Cloudflare Worker) |
 
@@ -769,6 +799,19 @@ experiment (Settings → Experimental → Cameras on macOS).
 Some older graphics drivers (often Intel HD Graphics on Windows) draw a window without Windows'
 frame in the wrong place. Discord Obsidian checks for this when it starts and switches to Windows' own
 title bar by itself; you can also switch it in Settings → System → Use Windows' Title Bar.
+
+</details>
+
+<details>
+<summary><b>The window stays empty or looks wrong on Windows</b></summary>
+
+Discord Obsidian draws its windows with Direct3D 11 there, and with OpenGL where that isn't to be had. If
+your graphics driver gets it wrong, start Discord Obsidian with OpenGL and
+[tell which graphics card you have](https://github.com/VRonGitHub/RustCord/issues):
+
+```sh
+& "$env:LOCALAPPDATA\Programs\Discord Obsidian\Discord Obsidian.exe" --opengl
+```
 
 </details>
 

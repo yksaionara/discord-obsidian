@@ -358,14 +358,50 @@ async fn update(client: &reqwest::Client, installed: &str, set: &impl Fn(Status)
     Ok(Some(version))
 }
 
-/// Is version `a` newer than `b`? ("0.10.0" is newer than "0.9.2".)
-fn newer(a: &str, b: &str) -> bool {
+/// A version's own release page.
+pub fn release_page(version: &str) -> String {
+    format!("{RELEASES_PAGE}/tag/v{version}")
+}
+
+/// Is version `a` newer than `b`? ("0.10.0" is newer than "0.9.2".) A
+/// pre-release comes before its version, as semver orders them:
+/// "0.4.49" < "0.4.50-beta.1" < "0.4.50-beta.2" < "0.4.50". So a pre-release
+/// install isn't "updated" back to the last release, and does update to the
+/// release it was a preview of.
+pub fn newer(a: &str, b: &str) -> bool {
+    compare_versions(a, b) == std::cmp::Ordering::Greater
+}
+
+fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    // "1.2.3-beta.1+build" → ("1.2.3", Some("beta.1")); the build part doesn't count.
+    let split = |v: &str| {
+        let v = v.trim().trim_start_matches('v');
+        let v = v.split('+').next().unwrap_or(v);
+        match v.split_once('-') {
+            Some((core, pre)) => (core.to_string(), Some(pre.to_string())),
+            None => (v.to_string(), None),
+        }
+    };
+    let ((a_core, a_pre), (b_core, b_pre)) = (split(a), split(b));
     let parts = |v: &str| v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let (mut a, mut b) = (parts(a), parts(b));
-    let len = a.len().max(b.len());
-    a.resize(len, 0);
-    b.resize(len, 0);
-    a > b
+    let (mut a_num, mut b_num) = (parts(&a_core), parts(&b_core));
+    let len = a_num.len().max(b_num.len());
+    a_num.resize(len, 0);
+    b_num.resize(len, 0);
+    a_num.cmp(&b_num).then_with(|| match (&a_pre, &b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        // Numbers by value, below words; words by their letters; more parts wins.
+        (Some(a), Some(b)) => {
+            let ident = |s: &str| match s.parse::<u64>() {
+                Ok(n) => (0, n, String::new()),
+                Err(_) => (1, 0, s.to_string()),
+            };
+            a.split('.').map(ident).cmp(b.split('.').map(ident))
+        }
+    })
 }
 
 #[cfg(windows)]
@@ -449,5 +485,6 @@ mod tests {
         assert!(!newer("0.4.38", "0.4.38"));
         assert!(!newer("0.4.38", "0.4.39"));
         assert!(!newer("0.4", "0.4.0"));
+        assert!(newer("0.4.50", "0.4.50-beta.2") && newer("0.4.50-beta.2", "0.4.50-beta.1"));
     }
 }

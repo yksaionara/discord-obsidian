@@ -37,10 +37,10 @@ Elsewhere:
 ## Known limitations
 
 - **Screen readers can't read most of RustCord yet.** RustCord draws its own interface (egui on
-  OpenGL) instead of using the system's controls or a browser, and its controls aren't labelled
-  for assistive technology yet. Narrator, NVDA, JAWS, Orca and VoiceOver therefore see little
-  beyond the window. This is the biggest gap. Speak Message can read single messages aloud in the
-  meantime.
+  Direct3D or OpenGL) instead of using the system's controls or a browser, and its controls
+  aren't labelled for assistive technology yet. Narrator, NVDA, JAWS, Orca and VoiceOver
+  therefore see little beyond the window. This is the biggest gap. Speak Message can read single
+  messages aloud in the meantime.
 - **Keyboard navigation is incomplete.** The shortcuts above work, and in the chat, Tab in the
   message box starts Discord's message navigation (↑ / ↓, E edit, R reply, + react…), but moving
   through every button, list and menu with Tab and the arrow keys doesn't yet, so some things

@@ -812,7 +812,7 @@ fn file_chip(ui: &mut Ui, t: &Theme, r: Rect, id: egui::Id, path: &std::path::Pa
     super::paint_text_emoji(ui, &ui.painter_at(r), pos2(x, r.center().y), &name, font, t.header_primary);
     // Discord's mini popover: a trash button, 6 px out past the corner.
     let pop = Rect::from_min_size(pos2(r.right() - 22.0, r.top() - 6.0), vec2(28.0, 28.0));
-    if busy || !ui.rect_contains_pointer(r.union(pop)) {
+    if busy || !eframe::pointer_over(ui, r.union(pop)) {
         return false;
     }
     let b = ui.interact(pop, id, Sense::click());

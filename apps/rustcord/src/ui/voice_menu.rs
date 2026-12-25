@@ -626,7 +626,7 @@ impl RustCord {
                                 }
                             }
                             let sliders = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-                            if ui.rect_contains_pointer(sliders) {
+                            if eframe::pointer_over(ui, sliders) {
                                 clear_sub = true;
                             }
                             separator(ui, &t);
@@ -852,7 +852,7 @@ impl RustCord {
                             if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() && item_row(ui, &t, Some(icon::LINK), "Copy User URL", false).clicked() {
                                 acts.push(Act::CopyUrl(uid));
                             }
-                            if !on_move_to && ui.rect_contains_pointer(ui.min_rect()) {
+                            if !on_move_to && eframe::pointer_over(ui, ui.min_rect()) {
                                 clear_sub = true;
                             }
                         }

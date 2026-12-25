@@ -32,6 +32,9 @@ pub enum SettingKind {
         default: &'static str,
         options: &'static [(&'static str, &'static str)],
     },
+    /// A button that does something when clicked; the stored value is
+    /// `Bool(true)` once clicked (plugins handle it in `setting_changed`).
+    Button,
 }
 
 impl SettingKind {
@@ -41,6 +44,7 @@ impl SettingKind {
             SettingKind::Text { default, .. } => SettingValue::Text(default.to_string()),
             SettingKind::Number { default, .. } => SettingValue::Number(*default),
             SettingKind::Select { default, .. } => SettingValue::Text(default.to_string()),
+            SettingKind::Button => SettingValue::Bool(false),
         }
     }
 }
@@ -59,11 +63,15 @@ impl SettingDef {
     }
 
     pub fn text(key: &'static str, label: &'static str, description: &'static str, placeholder: &'static str, multiline: bool) -> Self {
+        Self::text_with_default(key, label, description, "", placeholder, multiline)
+    }
+
+    pub fn text_with_default(key: &'static str, label: &'static str, description: &'static str, default: &'static str, placeholder: &'static str, multiline: bool) -> Self {
         Self {
             key,
             label,
             description,
-            kind: SettingKind::Text { default: "", multiline, placeholder },
+            kind: SettingKind::Text { default, multiline, placeholder },
         }
     }
 
@@ -79,6 +87,10 @@ impl SettingDef {
         options: &'static [(&'static str, &'static str)],
     ) -> Self {
         Self { key, label, description, kind: SettingKind::Select { default, options } }
+    }
+
+    pub fn button(key: &'static str, label: &'static str, description: &'static str) -> Self {
+        Self { key, label, description, kind: SettingKind::Button }
     }
 }
 

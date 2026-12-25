@@ -155,8 +155,23 @@ pub fn set_video_hardware_acceleration(on: bool) {
     VIDEO_HARDWARE.store(on, Ordering::Release);
 }
 
-pub(crate) fn video_hardware_acceleration() -> bool {
+/// Whether "Video Hardware Acceleration" is on.
+pub fn video_hardware_acceleration() -> bool {
     VIDEO_HARDWARE.load(Ordering::Acquire)
+}
+
+/// Whether the application takes [`crate::PixelLayout::Nv12`].
+static NV12: AtomicBool = AtomicBool::new(false);
+
+/// Whether the application shows [`crate::PixelLayout::Nv12`] pictures. Decoded ones are then
+/// handed over as they are: turning them into RGBA is most of the work of a watched stream
+/// that is decoded on the GPU, and takes nearly three times the memory. Off unless asked for.
+pub fn set_takes_nv12(takes: bool) {
+    NV12.store(takes, Ordering::Release);
+}
+
+pub(crate) fn takes_nv12() -> bool {
+    NV12.load(Ordering::Acquire)
 }
 
 /// Cameras on macOS, which are experimental (off unless turned on).

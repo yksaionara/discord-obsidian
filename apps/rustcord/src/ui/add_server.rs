@@ -310,6 +310,10 @@ impl RustCord {
 
     /// The answer to a create / join: open the server, or say why not.
     pub fn add_server_done(&mut self, request: AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>, code: Option<u64>) {
+        let stopped = code == Some(crate::invites::UNKNOWN_MESSAGE) && !matches!(request, AddServerRequest::Create(_));
+        if stopped {
+            self.invites.stopped_at = Some(std::time::Instant::now());
+        }
         if let (AddServerRequest::Accept { key, .. }, None) = (&request, &captcha) {
             // From an invite card or the invite window.
             let key = key.clone();
@@ -344,6 +348,7 @@ impl RustCord {
             }
             (Err(e), None) => {
                 log::warn!("add server: {e}");
+                let e = if stopped { super::invite_card::stopped_join().to_string() } else { e };
                 if let Some(a) = self.add_server.as_mut() {
                     a.busy = false;
                     a.error = Some(e);

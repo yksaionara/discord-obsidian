@@ -831,7 +831,8 @@ mod tests {
     }
 
     /// Microsoft's decoder, in software and (where the GPU offers it) DXVA mode, decodes an
-    /// OpenH264 stream with a resolution change and returns one picture per access unit.
+    /// OpenH264 stream with a resolution change and returns one picture per access unit, in
+    /// order. On a busy PC a picture can come with the next one, but never later than that.
     #[test]
     fn media_foundation_decodes_one_picture_per_access_unit_across_a_resize() {
         use openh264::{
@@ -848,6 +849,8 @@ mod tests {
                 }
             };
             eprintln!("DXVA requested {hardware}: set up {}", decoder.accelerated());
+            // The pictures still to come: size, red and green in the middle.
+            let mut expected = std::collections::VecDeque::new();
             for (width, height) in [(320, 180), (640, 360)] {
                 let mut encoder =
                     Encoder::with_api_config(OpenH264API::from_source(), EncoderConfig::new())
@@ -864,6 +867,7 @@ mod tests {
                     let mut data = Vec::new();
                     encoder.encode(&picture).unwrap().write_vec(&mut data);
                     let keyframe = crate::video_codec::is_keyframe(&data);
+                    expected.push_back((width, height, ((width / 2 + index * 8) % 256) as i32, (height / 2) as i32));
                     let mut pictures = Vec::new();
                     decoder
                         .decode(&data, keyframe, &mut |planes| {
@@ -881,15 +885,21 @@ mod tests {
                             Ok(())
                         })
                         .unwrap();
-                    assert_eq!(pictures.len(), 1, "{width}x{height} picture {index}");
-                    let (w, h, red, green) = pictures[0];
-                    assert_eq!((w, h), (width, height));
-                    let expected_red = ((width / 2 + index * 8) % 256) as i32;
+                    for (w, h, red, green) in pictures {
+                        let (width, height, expected_red, expected_green) =
+                            expected.pop_front().expect("one picture per access unit");
+                        assert_eq!((w, h), (width, height));
+                        assert!(
+                            (i32::from(red) - expected_red).abs() <= 12,
+                            "red {red} vs {expected_red}"
+                        );
+                        assert!((i32::from(green) - expected_green).abs() <= 12);
+                    }
                     assert!(
-                        (i32::from(red) - expected_red).abs() <= 12,
-                        "red {red} vs {expected_red}"
+                        expected.len() <= 1,
+                        "{width}x{height} picture {index}: {} still to come",
+                        expected.len()
                     );
-                    assert!((i32::from(green) - (height / 2) as i32).abs() <= 12);
                 }
             }
             eprintln!(

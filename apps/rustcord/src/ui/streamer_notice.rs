@@ -30,7 +30,7 @@ impl RustCord {
             return false;
         }
         let t = self.theme.clone();
-        let answer = super::voice_notice::nagbar(ctx, &t, "streamer_notice", (TWITCH, Color32::WHITE), Color32::from_white_alpha(30), crate::i18n::tr(MESSAGE), crate::i18n::tr("Disable"));
+        let answer = super::voice_notice::nagbar(ctx, &t, "streamer_notice", (TWITCH, Color32::WHITE), Color32::from_white_alpha(30), crate::i18n::tr(MESSAGE), Some(crate::i18n::tr("Disable")));
         if answer.action {
             self.set_streamer_mode(false);
         } else if answer.dismiss {

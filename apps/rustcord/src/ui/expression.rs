@@ -931,7 +931,7 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Fre
             if let Some(f) = favs {
                 let fav = f.is_favorite_gif(&tile.fav.url);
                 let sr = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 6.0), vec2(28.0, 28.0));
-                on_star = ui.rect_contains_pointer(sr);
+                on_star = eframe::pointer_over(ui, sr);
                 ui.painter().rect_filled(sr, 6.0, Color32::from_black_alpha(if on_star { 210 } else { 150 }));
                 let (glyph, c) = if fav { (GLYPH_STAR_FILLED, GOLD) } else { (GLYPH_STAR, if on_star { GOLD } else { Color32::WHITE }) };
                 ui.painter().text(sr.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), c);

@@ -712,6 +712,11 @@ impl Watch {
         pretend.or(Some(FRONT_GAME.load(SeqCst)).filter(|w| *w != 0))
     }
 
+    /// Whether the window of a game seen before is still there.
+    pub fn running(&self, game: isize) -> bool {
+        unsafe { IsWindow(game as HWND) != 0 }
+    }
+
     /// Registered Games or the detected game changed: the window in front is looked at again.
     pub fn set_rules(&self, rules: Rules) {
         if let Ok(mut r) = RULES.lock() {

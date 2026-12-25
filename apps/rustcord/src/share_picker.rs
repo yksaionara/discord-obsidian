@@ -4,7 +4,8 @@
 //! camera is selected first, then streamed.
 
 use crate::app::RustCord;
-use crate::golive::{fit, upload, SCREEN};
+use crate::golive::{fit, SCREEN};
+use crate::live_picture::LivePicture;
 use crate::style::{bold_font, icon, icon_font, medium, overlay, Theme};
 use discord::settings_proto::Leaf;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Order, Pos2, Rect, Rounding, Sense, Stroke, Ui};
@@ -96,7 +97,7 @@ pub struct SharePicker {
     default_microphone: Option<String>,
     rx: Receiver<Msg>,
     /// Each source's picture, and each window's program's icon, by source id.
-    stills: HashMap<String, Option<egui::TextureHandle>>,
+    stills: HashMap<String, LivePicture>,
     icons: HashMap<String, egui::TextureHandle>,
     tab: Tab,
     /// The tab, for the thread that takes the pictures: it ends once this is gone.
@@ -172,8 +173,7 @@ impl SharePicker {
                     self.default_microphone = audio.default_input;
                 }
                 Msg::Still(id, f) => {
-                    let name = format!("share-still-{id}");
-                    upload(ctx, self.stills.entry(id).or_default(), &name, &f);
+                    self.stills.entry(id).or_default().show(ctx, "share-still", &f, false);
                 }
                 Msg::Icon(id, image) => {
                     let texture = ctx.load_texture(format!("share-icon-{id}"), image, egui::TextureOptions::LINEAR);
@@ -249,8 +249,8 @@ fn blurred(f: &voice::VideoFrame) -> voice::VideoFrame {
     const W: usize = 16;
     const H: usize = 9;
     let (w, h) = (f.width as usize, f.height as usize);
-    if w < W || h < H || f.rgba.len() < w * h * 4 {
-        return voice::VideoFrame { width: 1, height: 1, rgba: Arc::new(vec![0, 0, 0, 255]), seq: f.seq };
+    if w < W || h < H || f.bytes.len() < w * h * 4 {
+        return voice::VideoFrame { width: 1, height: 1, layout: voice::PixelLayout::Rgba, bytes: Arc::new(vec![0, 0, 0, 255]), seq: f.seq };
     }
     let mut out = Vec::with_capacity(W * H * 4);
     for y in 0..H {
@@ -260,7 +260,7 @@ fn blurred(f: &voice::VideoFrame) -> voice::VideoFrame {
             for py in (y * h / H..(y + 1) * h / H).step_by(4) {
                 for px in (x * w / W..(x + 1) * w / W).step_by(4) {
                     let at = (py * w + px) * 4;
-                    for (sum, value) in sum.iter_mut().zip(&f.rgba[at..at + 3]) {
+                    for (sum, value) in sum.iter_mut().zip(&f.bytes[at..at + 3]) {
                         *sum += u32::from(*value);
                     }
                     n += 1;
@@ -270,7 +270,7 @@ fn blurred(f: &voice::VideoFrame) -> voice::VideoFrame {
             out.push(255);
         }
     }
-    voice::VideoFrame { width: W as u32, height: H as u32, rgba: Arc::new(out), seq: f.seq }
+    voice::VideoFrame { width: W as u32, height: H as u32, layout: voice::PixelLayout::Rgba, bytes: Arc::new(out), seq: f.seq }
 }
 
 /// "720p", or "Source".
@@ -718,7 +718,7 @@ fn tiles(ui: &mut Ui, t: &Theme, pk: &mut SharePicker, card: Rect) -> Option<voi
             let resp = ui.interact(r, ui.id().with(("share-tile", &source.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             crate::ui::a11y(&resp, egui::WidgetType::Button, &name);
             ui.painter().rect_filled(r, 8.0, Color32::BLACK);
-            match pk.stills.get(&source.id).and_then(Option::as_ref) {
+            match pk.stills.get(&source.id).and_then(|s| s.drawn(ui.ctx())).as_ref() {
                 Some(still) => {
                     let whole = still.size_vec2();
                     let shown = if pk.tab == Tab::Devices { r } else { fit(r, whole.x, whole.y) };
@@ -839,10 +839,10 @@ mod tests {
     fn a_cameras_picture_keeps_only_its_colours() {
         let half = |x: usize| if x < 64 { [200, 0, 0, 255] } else { [0, 0, 200, 255] };
         let rgba: Vec<u8> = (0..72).flat_map(|_| (0..128).flat_map(half)).collect();
-        let f = blurred(&voice::VideoFrame { width: 128, height: 72, rgba: Arc::new(rgba), seq: 1 });
-        assert_eq!((f.width, f.height, f.rgba.len()), (16, 9, 16 * 9 * 4));
-        assert_eq!((&f.rgba[..4], &f.rgba[60..64]), (&[200, 0, 0, 255][..], &[0, 0, 200, 255][..]));
+        let f = blurred(&voice::VideoFrame { width: 128, height: 72, layout: voice::PixelLayout::Rgba, bytes: Arc::new(rgba), seq: 1 });
+        assert_eq!((f.width, f.height, f.bytes.len()), (16, 9, 16 * 9 * 4));
+        assert_eq!((&f.bytes[..4], &f.bytes[60..64]), (&[200, 0, 0, 255][..], &[0, 0, 200, 255][..]));
         // An odd little picture is a black one, not a crash.
-        assert_eq!(blurred(&voice::VideoFrame { width: 2, height: 2, rgba: Arc::new(vec![9; 16]), seq: 1 }).rgba.len(), 4);
+        assert_eq!(blurred(&voice::VideoFrame { width: 2, height: 2, layout: voice::PixelLayout::Rgba, bytes: Arc::new(vec![9; 16]), seq: 1 }).bytes.len(), 4);
     }
 }

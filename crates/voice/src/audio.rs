@@ -227,6 +227,18 @@ impl Audio {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .play(sound)
     }
+    /// Queue live application audio (mono 48 kHz, volume applied) for the outgoing voice.
+    /// While the call isn't capturing (not ready, muted or deafened) the samples are dropped
+    /// rather than queued stale. Returns how many samples were queued.
+    pub fn push_mic_samples(&self, samples: &[f32]) -> usize {
+        if samples.is_empty() || !self.gate.capture() {
+            return 0;
+        }
+        self.sounds
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_live(samples)
+    }
     /// Idempotent. Each gate invalidates only its own direction, so a burst of mute clicks
     /// never drops what you hear. Deafening implies muting.
     pub fn set_controls(&self, muted: bool, deafened: bool) {

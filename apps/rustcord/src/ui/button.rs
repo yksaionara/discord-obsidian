@@ -523,24 +523,7 @@ impl<'a> Alert<'a> {
         let mut answer = Answer { cancel: ctx.input(|i| i.key_pressed(Key::Escape)), confirm: self.enter && ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter)) };
         let inner = ALERT_W - 2.0 * ALERT_PAD;
         answer.cancel |= super::guild_pages::modal_frame_on(ctx, t, self.id, self.order, ALERT_W, |ui| {
-            // The title keeps clear of the close button.
-            let title = wrapped(ui, self.title, bold_font(20.0), 24.0, t.header_primary, inner - 36.0);
-            let sub = self.subtitle.map(|s| wrapped(ui, s, FontId::proportional(16.0), 20.0, t.header_secondary, inner));
-            let head_h = ALERT_PAD + title.size().y + sub.as_ref().map_or(0.0, |g| 8.0 + g.size().y);
-            let (head, _) = ui.allocate_exact_size(vec2(ALERT_W, head_h), Sense::hover());
-            let x = Rect::from_min_size(pos2(head.right() - 8.0 - 40.0, head.top() + 8.0), vec2(40.0, 40.0));
-            let title_h = title.size().y;
-            ui.painter().galley(pos2(head.left() + ALERT_PAD, head.top() + ALERT_PAD), title, t.header_primary);
-            if let Some(g) = sub {
-                ui.painter().galley(pos2(head.left() + ALERT_PAD, head.top() + ALERT_PAD + title_h + 8.0), g, t.header_secondary);
-            }
-            let xr = ui.interact(x, Id::new((self.id, "close")), Sense::click());
-            super::a11y(&xr, egui::WidgetType::Button, crate::i18n::tr("Close"));
-            if xr.hovered() {
-                ui.painter().rect_filled(x, 8.0, t.bg_hover);
-            }
-            ui.painter().text(x.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, crate::style::icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
-            answer.cancel |= xr.on_hover_cursor(CursorIcon::PointingHand).clicked();
+            answer.cancel |= modal_head(ui, t, self.id, ALERT_W, self.title, self.subtitle);
             ui.add_space(24.0);
             let shown = Frame::none().inner_margin(Margin::symmetric(ALERT_PAD, 0.0)).show(ui, |ui| {
                 ui.set_width(inner);
@@ -569,6 +552,31 @@ impl<'a> Alert<'a> {
         }
         answer
     }
+}
+
+/// The top of one of Discord's modals, `width` wide: the title, the subtitle
+/// 8 px under it, and the close button in the corner. True when that was
+/// clicked.
+pub(super) fn modal_head(ui: &mut Ui, t: &Theme, id: &str, width: f32, title: &str, subtitle: Option<&str>) -> bool {
+    let inner = width - 2.0 * ALERT_PAD;
+    // The title keeps clear of the close button.
+    let title = wrapped(ui, title, bold_font(20.0), 24.0, t.header_primary, inner - 36.0);
+    let sub = subtitle.map(|s| wrapped(ui, s, FontId::proportional(16.0), 20.0, t.header_secondary, inner));
+    let head_h = ALERT_PAD + title.size().y + sub.as_ref().map_or(0.0, |g| 8.0 + g.size().y);
+    let (head, _) = ui.allocate_exact_size(vec2(width, head_h), Sense::hover());
+    let x = Rect::from_min_size(pos2(head.right() - 8.0 - 40.0, head.top() + 8.0), vec2(40.0, 40.0));
+    let title_h = title.size().y;
+    ui.painter().galley(pos2(head.left() + ALERT_PAD, head.top() + ALERT_PAD), title, t.header_primary);
+    if let Some(g) = sub {
+        ui.painter().galley(pos2(head.left() + ALERT_PAD, head.top() + ALERT_PAD + title_h + 8.0), g, t.header_secondary);
+    }
+    let xr = ui.interact(x, Id::new((id, "close")), Sense::click());
+    super::a11y(&xr, egui::WidgetType::Button, crate::i18n::tr("Close"));
+    if xr.hovered() {
+        ui.painter().rect_filled(x, 8.0, t.bg_hover);
+    }
+    ui.painter().text(x.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, crate::style::icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
+    xr.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 /// `text` wrapped at `width`, lines `line_h` apart.

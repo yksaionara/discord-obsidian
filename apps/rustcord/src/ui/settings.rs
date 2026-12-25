@@ -14,6 +14,7 @@ use super::plugin_search;
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
+use crate::hibernate::GameMode;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
@@ -120,6 +121,11 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
                     }
                 });
             });
+        }
+        SettingKind::Button => {
+            if Button::critical(def.label).size(Size::Sm).show(ui, t).clicked() {
+                out = Some(SettingValue::Bool(true));
+            }
         }
     }
     if !def.description.is_empty() {
@@ -642,9 +648,10 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 /// The sidebar, as Discord's (2026): group, pages, each page's sections.
 /// System's sections. Discord's General (what the title bar's X does) is
 /// left out on macOS, which has no tray icon (see `RustCord::tray_available`).
-const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Custom Keybinds", "Default Keybinds"] } else { &["Custom Keybinds", "Default Keybinds"] };
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
+
+const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Game Mode", "Custom Keybinds", "Default Keybinds"] } else { &["Game Mode", "Custom Keybinds", "Default Keybinds"] };
 
 /// Voice & Video's sections.
 const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"];
@@ -810,6 +817,7 @@ impl RustCord {
         // "Share my activity" may have changed (or just become known): games
         // and the detected one come or go with it (only sent when changed).
         self.sync_rpc_presence();
+        self.custom_rpc_publish();
     }
 
     /// "Play sticker animations" (0 always, 1 on interaction, 2 never), as
@@ -864,6 +872,7 @@ impl RustCord {
                 self.api("us:proto-get", reqwest::Method::GET, "/users/@me/settings-proto/1", None);
             }
         }
+        self.better_sessions_view_tick(ctx);
         if !self.settings_open {
             return;
         }
@@ -877,7 +886,7 @@ impl RustCord {
         let screen = ctx.screen_rect();
         // (A Connections or Keyboard Shortcuts dialog takes Escape and outside clicks itself.)
         // (So do the popups of Settings → Profiles, and the invite window.)
-        let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some();
+        let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some() || self.whats_new;
         // (And the soundboard picker Entrance Sounds opens.)
         // (And "Briefly leave voice?" when restarting into an update from About,
         // and a plugin's window on Rencord Plugins.)
@@ -1404,31 +1413,104 @@ impl RustCord {
     /// One logged-in device in Settings → Devices, with its Log Out.
     fn device_card(&mut self, ui: &mut Ui, t: &Theme, dev: &Value, can_log_out: bool) {
         let info = &dev["client_info"];
-        let os = info["os"].as_str().unwrap_or(crate::i18n::tr("Unknown device"));
-        let platform = info["platform"].as_str().unwrap_or("");
-        let place = info["location"].as_str().unwrap_or("");
+        let os = info["os"].as_str().unwrap_or(crate::i18n::tr("Unknown device")).to_string();
+        let platform = info["platform"].as_str().unwrap_or("").to_string();
+        let place = info["location"].as_str().unwrap_or("").to_string();
         let hash = dev["id_hash"].as_str().unwrap_or("").to_string();
-        let name = if platform.is_empty() { os.to_string() } else { format!("{os} · {platform}") };
+        let better = self.rencord.enabled(rencord::plugins::better_sessions::ID).is_some();
+        if better {
+            self.better_sessions_ensure_loaded();
+        }
+        let session = rencord::plugins::better_sessions::Session {
+            id_hash: hash.clone(),
+            client_info: rencord::plugins::better_sessions::ClientInfo { os, platform, location: place.clone() },
+        };
+        let default_name = rencord::plugins::better_sessions::default_name(&session.client_info);
+        let (display_name, is_new, saved_name, editing) = if better {
+            let saved = self.better_sessions.saved();
+            (saved.display_name(&session), saved.is_new(&hash), saved.get(&hash).map(|s| s.name.clone()), self.better_sessions.editing.as_deref() == Some(hash.as_str()))
+        } else {
+            (default_name.clone(), false, None, false)
+        };
+        let timestamp = crate::better_sessions::format_timestamp(dev);
         let mut log_out = false;
+        let mut rename = false;
+        let mut save_rename = false;
+        let mut cancel_rename = false;
+        let mut reset_name = false;
+        let mut rename_value = self.better_sessions.rename.clone();
         Frame::none().fill(overlay(0.04)).rounding(8.0).inner_margin(Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(&name).font(crate::style::medium(15.0)).color(t.header_primary));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(&display_name).font(crate::style::medium(15.0)).color(t.header_primary));
+                        if is_new {
+                            Frame::none().fill(t.danger).rounding(4.0).inner_margin(Margin::symmetric(5.0, 1.0)).show(ui, |ui| {
+                                ui.label(RichText::new(crate::i18n::tr("NEW")).size(11.0).color(Color32::WHITE));
+                            });
+                        }
+                    });
                     if !place.is_empty() {
-                        ui.label(RichText::new(place).size(13.0).color(t.text_muted));
+                        ui.label(RichText::new(&place).size(13.0).color(t.text_muted));
+                    }
+                    if better {
+                        if let Some(time) = &timestamp {
+                            ui.label(RichText::new(crate::i18n::trf("Last used: {time}", &[("time", time)])).size(13.0).color(t.text_muted));
+                        }
                     }
                 });
-                if can_log_out && !hash.is_empty() {
+                if (can_log_out && !hash.is_empty()) || (better && !hash.is_empty()) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        log_out = secondary_button(ui, t, "Log Out").clicked();
+                        if can_log_out && !hash.is_empty() {
+                            log_out = secondary_button(ui, t, "Log Out").clicked();
+                        }
+                        if better && !hash.is_empty() {
+                            rename = Button::secondary("Rename").size(Size::Sm).show(ui, t).clicked();
+                        }
                     });
                 }
             });
+            if editing {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let field = ui.add(TextEdit::singleline(&mut rename_value).hint_text(&default_name).desired_width(220.0));
+                    if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        save_rename = true;
+                    }
+                    if Button::primary("Save").size(Size::Sm).show(ui, t).clicked() {
+                        save_rename = true;
+                    }
+                    if Button::secondary("Cancel").size(Size::Sm).show(ui, t).clicked() {
+                        cancel_rename = true;
+                    }
+                    if super::button::text_button(ui, "Reset Name", 12.0, t.text_link).clicked() {
+                        reset_name = true;
+                    }
+                });
+            }
         });
+        if editing {
+            if reset_name {
+                rename_value.clear();
+            }
+            self.better_sessions.rename = rename_value;
+        }
+        if cancel_rename {
+            self.better_sessions.editing = None;
+            self.better_sessions.rename.clear();
+        } else if save_rename {
+            let name = self.better_sessions.rename.clone();
+            self.better_sessions_rename(&hash, &name);
+        }
+        if rename {
+            self.better_sessions.rename = saved_name.clone().unwrap_or_default();
+            self.better_sessions.editing = Some(hash.clone());
+        }
         ui.add_space(6.0);
         if log_out {
-            self.account_edit = crate::features::AccountEdit { kind: 4, device: hash.clone(), device_name: name, ..Default::default() };
+            self.account_edit = crate::features::AccountEdit { kind: 4, device: hash.clone(), device_name: display_name, ..Default::default() };
         }
         if self.account_edit.kind == 4 && self.account_edit.device == hash {
             self.account_editor(ui, t, 4);
@@ -2615,7 +2697,12 @@ impl RustCord {
         }
 
         section(ui, t, 2, "App Icon");
-        note(ui, t, "Discord Obsidian has one app icon.");
+        note(ui, t, "Choose which icon Discord Obsidian uses.");
+        if let Some(icon) = super::app_icon::picker(ui, t, &self.prefs.app_icon) {
+            self.prefs.app_icon = icon;
+            self.save_prefs();
+            self.apply_app_icon();
+        }
 
         section(ui, t, 3, "Messages");
         subheading(ui, t, "Show images, videos and lolcats...");
@@ -3039,7 +3126,20 @@ impl RustCord {
                 }
             }
         }
-        section(ui, t, general, "Custom Keybinds");
+        section(ui, t, general, "Game Mode");
+        const MODES: [GameMode; 3] = [GameMode::Off, GameMode::Blank, GameMode::Text];
+        let current = MODES.iter().position(|m| *m == self.prefs.game_mode).unwrap_or(0);
+        let desc = "What Discord Obsidian shows while a game is open, so that it leaves more of your PC to the game. Blank is an empty window until you click it. One chat shows names and messages only, without pictures or effects; pick the chat at its top. Calls, sounds and notifications keep working.";
+        if let Some(i) = choice_row(ui, t, "game_mode", "While a game is open", desc, &["Change nothing", "Blank window", "One chat, text only"], current) {
+            self.prefs.game_mode = MODES[i];
+            self.save_prefs();
+        }
+        if let Some(v) = toggle_row(ui, t, "Save memory in the tray", "15 seconds after Discord Obsidian is minimized or hidden in the tray, let go of the pictures and videos it holds. They load again when you open it.", self.prefs.tray_saves_memory) {
+            self.prefs.tray_saves_memory = v;
+            self.save_prefs();
+        }
+
+        section(ui, t, general + 1, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. They work in any app, games included.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
@@ -3054,7 +3154,7 @@ impl RustCord {
             note(ui, t, "These shortcuts work in any app.");
         }
 
-        section(ui, t, general + 1, "Default Keybinds");
+        section(ui, t, general + 2, "Default Keybinds");
         use super::shortcuts::{group_note, groups, hint, key_text, shortcut_combos, COMBOS_TOGGLE, MAC};
         note(ui, t, &crate::i18n::trf("Discord Obsidian's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
         note(ui, t, "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.");
@@ -3144,7 +3244,7 @@ impl RustCord {
                 // Under the pointer, a × on the last key's corner takes
                 // the shortcut away.
                 let at = Rect::from_center_size(area.right_top(), egui::Vec2::splat(16.0));
-                if ui.rect_contains_pointer(area.union(at)) {
+                if eframe::pointer_over(ui, area.union(at)) {
                     let r = ui.interact(at, ui.id().with(("keybind_remove", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove Keybind"));
                     ui.painter().circle_filled(at.center(), 8.0, if r.hovered() { t.danger } else { t.interactive_normal });
                     let c = if r.hovered() { Color32::WHITE } else { t.bg_primary };
@@ -4456,6 +4556,13 @@ impl RustCord {
         );
         divider(ui, t);
         subheading(ui, t, "Updates");
+        let title = crate::i18n::trf("What's new in Discord Obsidian {version}", &[("version", &super::whats_new::VERSION)]);
+        self.whats_new |= button_row(ui, t, &title, "", "View", ButtonKind::Secondary);
+        let desc = "A short list of the most important changes, once, the first time a new version starts.";
+        if let Some(on) = toggle_row(ui, t, "Show what's new after an update", desc, self.prefs.show_whats_new) {
+            self.prefs.show_whats_new = on;
+            self.save_prefs();
+        }
         let Some(updater) = &mut self.updater else {
             note(ui, t, "This copy of Discord Obsidian wasn't installed with Discord-Setup.exe, so it doesn't update itself. New versions are on GitHub.");
             if secondary_button(ui, t, "Open Releases").clicked() {
@@ -4463,7 +4570,7 @@ impl RustCord {
             }
             return;
         };
-        let desc = "New versions are downloaded in the background and installed for the next time Discord Obsidian starts. Discord Obsidian looks for them on GitHub a minute after it starts and every 6 hours.";
+        let desc = "New versions are downloaded in the background and installed for the next time Discord Obsidian starts. Discord Obsidian looks for them every 5 minutes.";
         if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
             updater.set_enabled(on);
         }

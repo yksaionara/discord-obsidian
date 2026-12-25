@@ -26,11 +26,13 @@ const FRAG_SRC: &str = include_str!("shader/fragment.glsl");
 /// LCD needs OpenGL 3.3 (dual-source blending); without it text is grayscale.
 pub static TEXT_LCD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// RustCord: while set, glyphs are drawn with grayscale antialiasing whatever
-/// [`TEXT_LCD`] says. Paint callbacks switch it on and off around the parts of
-/// the window where Discord's own app draws text that way; every frame starts
-/// with it off.
-pub static TEXT_GRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// RustCord: a paint callback after which glyphs are drawn with grayscale
+/// antialiasing whatever [`TEXT_LCD`] says (or no longer). They go around the
+/// parts of the window where Discord's own app draws text that way; every
+/// frame starts without. Nothing is run or drawn for it, so it costs next to
+/// nothing, and it is for any painter (see `egui_d3d11`).
+#[derive(Clone, Copy, Debug)]
+pub struct TextGray(pub bool);
 
 /// RustCord: while set when the painter is made, every shape's edges are built
 /// on the CPU, as egui does, instead of in the fragment shader (see
@@ -44,6 +46,8 @@ pub static PAINTED: PaintCounts = PaintCounts::new();
 pub struct PaintCounts {
     /// Frames painted.
     pub frames: std::sync::atomic::AtomicU64,
+    /// Frames painted again with other pictures in their textures.
+    pub again: std::sync::atomic::AtomicU64,
     /// Draw calls made.
     pub draws: std::sync::atomic::AtomicU64,
     /// Vertices sent to the GPU.
@@ -61,6 +65,7 @@ impl PaintCounts {
         use std::sync::atomic::AtomicU64;
         Self {
             frames: AtomicU64::new(0),
+            again: AtomicU64::new(0),
             draws: AtomicU64::new(0),
             vertices: AtomicU64::new(0),
             check_us: AtomicU64::new(0),
@@ -531,7 +536,8 @@ impl Painter {
         self.assert_not_destroyed();
 
         unsafe { self.prepare_painting(screen_size_px, pixels_per_point) };
-        TEXT_GRAY.store(false, std::sync::atomic::Ordering::Relaxed);
+        // RustCord: see [`TextGray`].
+        let mut gray = false;
         {
             use std::sync::atomic::Ordering::Relaxed;
             PAINTED.frames.fetch_add(1, Relaxed);
@@ -556,10 +562,14 @@ impl Painter {
                         set_clip_rect(&self.gl, screen_size_px, pixels_per_point, *clip_rect);
                         state.clip_rect = Some(*clip_rect);
                     }
-                    self.paint_mesh(mesh, first_index, &mut state);
+                    self.paint_mesh(mesh, first_index, gray, &mut state);
                     first_index += mesh.indices.len();
                 }
                 Primitive::Callback(callback) => {
+                    if let Some(TextGray(on)) = callback.callback.downcast_ref::<TextGray>() {
+                        gray = *on;
+                        continue;
+                    }
                     set_clip_rect(&self.gl, screen_size_px, pixels_per_point, *clip_rect);
                     state = DrawState::default();
                     if callback.rect.is_positive() {
@@ -645,7 +655,7 @@ impl Painter {
     }
 
     #[inline(never)] // Easier profiling
-    fn paint_mesh(&mut self, mesh: &Mesh, first_index: usize, state: &mut DrawState) {
+    fn paint_mesh(&mut self, mesh: &Mesh, first_index: usize, gray: bool, state: &mut DrawState) {
         debug_assert!(mesh.is_valid());
         if mesh.indices.is_empty() {
             return;
@@ -660,7 +670,6 @@ impl Painter {
                 // RustCord: glyphs are drawn from the font texture.
                 let font = if mesh.texture_id == egui::TextureId::default() {
                     let lcd = TEXT_LCD.load(std::sync::atomic::Ordering::Relaxed).min(2);
-                    let gray = TEXT_GRAY.load(std::sync::atomic::Ordering::Relaxed);
                     1.0 + if self.dual_source && !gray { lcd as f32 } else { 0.0 }
                 } else {
                     0.0
@@ -739,6 +748,18 @@ impl Painter {
 
                 self.upload_texture_srgb(delta.pos, image.size, delta.options, &data);
             }
+            // RustCord: a frame of a video. (Nobody should bring one that has
+            // yet to be turned into colors, see `VideoFormat::Nv12`.)
+            egui::ImageData::Video(image) => match image.format {
+                egui::epaint::VideoFormat::Rgba => {
+                    self.upload_texture_srgb(delta.pos, image.size, delta.options, &image.bytes);
+                }
+                egui::epaint::VideoFormat::Nv12(_) => {
+                    let image = image.to_color_image();
+                    let data: &[u8] = bytemuck::cast_slice(image.pixels.as_ref());
+                    self.upload_texture_srgb(delta.pos, image.size, delta.options, data);
+                }
+            },
         };
     }
 

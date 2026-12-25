@@ -97,9 +97,9 @@ pub fn pump_text_emoji(ctx: &eframe::egui::Context) {
     // Only a drawn frame asks for pictures, and a frame that would look like
     // the one on screen isn't drawn (see eframe's `OnScreen`): after one of
     // those, an empty list says nothing about what is on screen.
-    static PAINTED_BEFORE: AtomicU64 = AtomicU64::new(0);
-    let painted = eframe::egui_glow::painter::PAINTED.frames.load(Relaxed);
-    let drawn = PAINTED_BEFORE.swap(painted, Relaxed) != painted;
+    static ASKED_BEFORE: AtomicU64 = AtomicU64::new(0);
+    let asked = eframe::egui::epaint::emoji::frames_that_asked();
+    let drawn = ASKED_BEFORE.swap(asked, Relaxed) != asked;
     let wanted = match TEXT_EMOJI.lock() {
         Ok(mut g) => std::mem::take(&mut g.get_or_insert_with(Default::default).wanted),
         Err(_) => return,

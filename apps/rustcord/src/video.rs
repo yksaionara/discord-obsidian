@@ -6,10 +6,13 @@
 //!
 //! All animations share one clock that redraws at most [`TICK_MS`] apart:
 //! letting each GIF ask for redraws at its own frame times made the window
-//! redraw 100+ times a second with a few on screen.
+//! redraw 100+ times a second with a few on screen. And between two frames
+//! that anything else needs, only their pictures change: see
+//! [`show_pictures`].
 
 use eframe::egui::{
     self,
+    epaint::{VideoColors, VideoFormat, VideoImage},
     load::{BytesPoll, ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint},
     ColorImage,
 };
@@ -446,36 +449,26 @@ impl Packed {
     fn pack(img: &ColorImage) -> Self {
         let [w, h] = img.size;
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        let alpha = img.pixels.iter().any(|p| p.a() < 255);
+        let alpha = img.pixels.chunks(64).any(|some| some.iter().fold(255, |least, p| p.a().min(least)) < 255);
         let mut data = vec![0u8; w * h + 2 * cw * ch + if alpha { w * h } else { 0 }];
         let (ys, rest) = data.split_at_mut(w * h);
         let (us, rest) = rest.split_at_mut(cw * ch);
         let (vs, alphas) = rest.split_at_mut(cw * ch);
-        for (y, px) in ys.iter_mut().zip(&img.pixels) {
-            *y = ((77 * px.r() as u32 + 150 * px.g() as u32 + 29 * px.b() as u32) >> 8) as u8;
-        }
+        brightness(&img.pixels, ys);
         if alpha {
             for (a, px) in alphas.iter_mut().zip(&img.pixels) {
                 *a = px.a();
             }
         }
-        for cy in 0..ch {
-            for cx in 0..cw {
-                // Average the (up to) four pixels this colour sample covers.
-                let (mut r, mut g, mut b, mut n) = (0i32, 0i32, 0i32, 0i32);
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let (x, y) = (cx * 2 + dx, cy * 2 + dy);
-                    if x < w && y < h {
-                        let p = img.pixels[y * w + x];
-                        r += p.r() as i32;
-                        g += p.g() as i32;
-                        b += p.b() as i32;
-                        n += 1;
-                    }
-                }
-                let (r, g, b) = (r / n, g / n, b / n);
-                us[cy * cw + cx] = (((-43 * r - 85 * g + 128 * b) >> 8) + 128).clamp(0, 255) as u8;
-                vs[cy * cw + cx] = (((128 * r - 107 * g - 21 * b) >> 8) + 128).clamp(0, 255) as u8;
+        // Two rows of pixels for each row of colours. A row or column that
+        // has no second one stands in for it: the same average.
+        for ((rows, us), vs) in img.pixels.chunks((w * 2).max(1)).zip(us.chunks_mut(cw.max(1))).zip(vs.chunks_mut(cw.max(1))) {
+            let (above, below) = rows.split_at(w);
+            let below = if below.is_empty() { above } else { below };
+            let ((above, a), (below, b)) = (above.as_chunks::<2>(), below.as_chunks::<2>());
+            colours(above, below, us, vs);
+            if let ([a], [b]) = (a, b) {
+                [us[cw - 1], vs[cw - 1]] = colour([*a, *a, *b, *b]);
             }
         }
         Self { w, h, data: data.into_boxed_slice() }
@@ -487,25 +480,94 @@ impl Packed {
         let (ys, rest) = self.data.split_at(w * h);
         let (us, rest) = rest.split_at(cw * ch);
         let (vs, alphas) = rest.split_at(cw * ch);
-        let mut pixels = Vec::with_capacity(w * h);
-        for y in 0..h {
-            let row = (y / 2) * cw;
-            for x in 0..w {
-                let l = ys[y * w + x] as i32;
-                let u = us[row + x / 2] as i32 - 128;
-                let v = vs[row + x / 2] as i32 - 128;
-                let r = (l + ((359 * v) >> 8)).clamp(0, 255) as u8;
-                let g = (l - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
-                let b = (l + ((454 * u) >> 8)).clamp(0, 255) as u8;
-                pixels.push(match alphas.get(y * w + x) {
-                    // (Premultiplied: colour never above its alpha.)
-                    Some(&a) => egui::Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a),
-                    None => egui::Color32::from_rgb(r, g, b),
-                });
+        let mut pixels = vec![egui::Color32::TRANSPARENT; w * h];
+        for (y, (out, luma)) in pixels.chunks_mut(w.max(1)).zip(ys.chunks(w.max(1))).enumerate() {
+            let (us, vs) = (&us[y / 2 * cw..][..cw], &vs[y / 2 * cw..][..cw]);
+            let ((luma, last), (out, last_out)) = (luma.as_chunks::<2>(), out.as_chunks_mut::<2>());
+            unpack_pairs(luma, us, vs, out);
+            if let ([l], [out]) = (last, last_out) {
+                [*out, _] = unpack_pair([*l; 2], us[cw - 1], vs[cw - 1]);
             }
+        }
+        if !alphas.is_empty() {
+            see_through(alphas, &mut pixels);
         }
         ColorImage { size: [w, h], pixels }
     }
+}
+
+/// `fn`s the compiler turns into two: one for any CPU, and one that does
+/// twice as much at once where the CPU has AVX2, as almost every one since
+/// 2013 does. The same sums and the same results, sooner.
+macro_rules! wide {
+    ($($(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $body:block)*) => { $(
+        $(#[$doc])*
+        fn $name($($arg: $ty),*) {
+            #[inline(always)]
+            fn any($($arg: $ty),*) $body
+            #[cfg(target_arch = "x86_64")]
+            #[target_feature(enable = "avx2")]
+            fn avx2($($arg: $ty),*) {
+                any($($arg),*);
+            }
+            #[cfg(target_arch = "x86_64")]
+            if std::arch::is_x86_feature_detected!("avx2") {
+                // SAFETY: this CPU has AVX2.
+                return unsafe { avx2($($arg),*) };
+            }
+            any($($arg),*);
+        }
+    )* };
+}
+
+wide! {
+    /// How bright each pixel is.
+    fn brightness(pixels: &[egui::Color32], out: &mut [u8]) {
+        for (y, px) in out.iter_mut().zip(pixels) {
+            *y = ((77 * px.r() as u32 + 150 * px.g() as u32 + 29 * px.b() as u32) >> 8) as u8;
+        }
+    }
+
+    /// The colour of every two by two pixels, given in pairs.
+    fn colours(above: &[[egui::Color32; 2]], below: &[[egui::Color32; 2]], us: &mut [u8], vs: &mut [u8]) {
+        for (((u, v), [a, b]), [c, d]) in us.iter_mut().zip(vs).zip(above).zip(below) {
+            [*u, *v] = colour([*a, *b, *c, *d]);
+        }
+    }
+
+    /// A row back as pixels, two at a time (see [`unpack_pair`]).
+    fn unpack_pairs(luma: &[[u8; 2]], us: &[u8], vs: &[u8], out: &mut [[egui::Color32; 2]]) {
+        for (((out, luma), u), v) in out.iter_mut().zip(luma).zip(us).zip(vs) {
+            *out = unpack_pair(*luma, *u, *v);
+        }
+    }
+
+    /// Gives `pixels` their alpha. (Premultiplied: colour never above it.)
+    fn see_through(alphas: &[u8], pixels: &mut [egui::Color32]) {
+        for (px, a) in pixels.iter_mut().zip(alphas) {
+            *px = egui::Color32::from_rgba_premultiplied(px.r().min(*a), px.g().min(*a), px.b().min(*a), *a);
+        }
+    }
+}
+
+/// The colour (U and V) of four pixels together.
+#[inline(always)]
+fn colour(four: [egui::Color32; 4]) -> [u8; 2] {
+    let [r, g, b] = [0, 1, 2].map(|i| four.iter().map(|px| px[i] as i32).sum::<i32>() / 4);
+    let px8 = |v: i32| ((v >> 8) + 128).clamp(0, 255) as u8;
+    [px8(-43 * r - 85 * g + 128 * b), px8(128 * r - 107 * g - 21 * b)]
+}
+
+/// Two pixels, which share a colour, from their brightness and that colour.
+#[inline(always)]
+fn unpack_pair(luma: [u8; 2], u: u8, v: u8) -> [egui::Color32; 2] {
+    let (u, v) = (u as i32 - 128, v as i32 - 128);
+    let (red, green, blue) = ((359 * v) >> 8, -((88 * u + 183 * v) >> 8), (454 * u) >> 8);
+    let px8 = |v: i32| v.clamp(0, 255) as u8;
+    luma.map(|l| {
+        let l = l as i32;
+        egui::Color32::from_rgb(px8(l + red), px8(l + green), px8(l + blue))
+    })
 }
 
 /// Frames as they come out of a decoder, each with how long it shows (ms):
@@ -614,6 +676,25 @@ impl Clip {
         }
     }
 
+    /// The frame `now` ms into the clip, and when it needs the next one, being
+    /// `t` ms on the shared clock.
+    fn frame_at(&self, now: u64, t: u64) -> (usize, u64) {
+        let idx = self.ends_ms.partition_point(|&end| end <= now).min(self.len() - 1);
+        (idx, tick_at(t, t + self.ends_ms[idx].saturating_sub(now)))
+    }
+
+    /// The frame to show `t` ms on the shared clock, and when it needs the
+    /// next one, if it moves.
+    fn at(&self, t: u64) -> (usize, Option<u64>) {
+        match self.ends_ms.last() {
+            Some(&total) if self.len() > 1 && total > 0 => {
+                let (idx, next) = self.frame_at(t % total, t);
+                (idx, Some(next))
+            }
+            _ => (0, None),
+        }
+    }
+
     fn byte_size(&self) -> usize {
         self.frames.iter().map(|f| f.pixels.len() * 4).sum::<usize>() + self.packed.byte_size()
     }
@@ -641,6 +722,15 @@ enum State {
     /// again and being decoded.
     Released(Arc<Clip>, bool),
     Failed(String),
+}
+
+impl State {
+    /// The clip, if it is decoded: it plays now.
+    fn play(&mut self) -> Option<Arc<Clip>> {
+        let Self::Ready(clip, played) = self else { return None };
+        *played = Instant::now();
+        Some(clip.clone())
+    }
 }
 
 #[derive(Default)]
@@ -762,6 +852,94 @@ fn clip_source(key: &str) -> &str {
     }
 }
 
+/// What in the frame on screen plays on the shared clock.
+#[derive(Default)]
+struct Playing {
+    /// Clips, by their keys (see [`clip_key`]).
+    clips: Vec<String>,
+    /// Pictures RustCord draws itself (see [`keep_drawing`]).
+    drawn: Vec<(egui::TextureHandle, Box<dyn Fn(f64) -> egui::ColorImage + Send>)>,
+    /// When one of them needs its next picture, in ms of egui's time.
+    due: Option<u64>,
+}
+
+impl Playing {
+    fn due_at(&mut self, tick: u64) {
+        self.due = Some(self.due.map_or(tick, |due| due.min(tick)));
+    }
+}
+
+static PLAYING: Mutex<Playing> = Mutex::new(Playing { clips: Vec::new(), drawn: Vec::new(), due: None });
+
+fn playing() -> std::sync::MutexGuard<'static, Playing> {
+    PLAYING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The main window's next frame is about to be made: what plays in it will
+/// say so again.
+pub fn new_frame() {
+    *playing() = Playing::default();
+}
+
+/// Shows what `draw` makes of each moment (in egui's time) in `texture`, for
+/// as long as the main window's frame stays on screen: something small that
+/// moves without the rest of the window having to.
+pub fn keep_drawing(ctx: &egui::Context, mut texture: egui::TextureHandle, draw: impl Fn(f64) -> egui::ColorImage + Send + 'static) {
+    let time = ctx.input(|i| i.time);
+    texture.set(draw(time), egui::TextureOptions::NEAREST);
+    let mut playing = playing();
+    playing.drawn.push((texture, Box::new(draw)));
+    playing.due_at(next_tick((time * 1000.0) as u64));
+}
+
+/// When something on screen needs its next picture, in egui's time.
+pub fn next_picture() -> Option<f64> {
+    playing().due.map(|ms| ms as f64 / 1000.0)
+}
+
+/// Shows everything that plays on screen as it is at this moment (in egui's
+/// time), in the textures it has. Laying out the whole window again for it,
+/// thirty times a second, was most of what RustCord did while a GIF or an
+/// animated emoji was in view.
+pub fn show_pictures(ctx: &egui::Context, time: f64) {
+    let mut playing = playing();
+    let t = (time * 1000.0) as u64;
+    // (Not before it is due: a stream's picture came, say. However the times
+    // were rounded, though, when it is due it is.)
+    let Some(at) = playing.due.take_if(|due| *due <= t + 1) else { return };
+    let t = t.max(at);
+    let Playing { clips, drawn, due } = &mut *playing;
+    for key in clips {
+        let clip = LOADER.get().and_then(|l| l.clips.lock().ok()?.get_mut(key).and_then(State::play));
+        let Some(clip) = clip else {
+            // Let go meanwhile: the UI shows its still, then has it back.
+            ctx.request_repaint();
+            continue;
+        };
+        let (idx, next) = clip.at(t);
+        crate::net_images::show_picture(key, idx, || clip.image(idx));
+        *due = due.iter().copied().chain(next).min();
+    }
+    for (texture, draw) in drawn {
+        texture.set(draw(t as f64 / 1000.0), egui::TextureOptions::NEAREST);
+        *due = due.iter().copied().chain([next_tick(t)]).min();
+    }
+}
+
+/// The shared clock's next tick, for something that never rests.
+fn next_tick(t: u64) -> u64 {
+    tick_at(t, t + TICK_MS)
+}
+
+/// The tick at which something due at `due` changes, now being `t`: a point
+/// of a grid of [`TICK_MS`], so that everything that moves asks for the *same*
+/// moments, and any number of them costs ≤ 30 redraws a second.
+fn tick_at(t: u64, due: u64) -> u64 {
+    let tick = due.div_ceil(TICK_MS) * TICK_MS;
+    // Just drawn for something else: don't add an extra frame.
+    if tick < t + TICK_MS / 3 { tick + TICK_MS } else { tick }
+}
+
 /// The clip could not be decoded (a codec Windows doesn't have, a broken file).
 pub fn failed(url: &str) -> bool {
     let Some(loader) = LOADER.get() else { return false };
@@ -868,26 +1046,21 @@ fn frame_of(ctx: &egui::Context, url: &str, playing: bool, own_clock: Option<(u6
         return Some(format!("{url}{FRAME_TAG}0"));
     }
     let t = (ctx.input(|i| i.time) * 1000.0) as u64;
-    let now = match own_clock {
-        Some((at, true)) => at % total,
+    let (idx, tick) = match own_clock {
         // Played through: its last frame, and nothing more to wake for.
         Some((at, false)) if at >= total => return Some(format!("{url}{FRAME_TAG}{}", clip.len() - 1)),
-        Some((at, false)) => at,
-        None => t % total,
+        Some((at, _)) => clip.frame_at(at % total, t),
+        None => clip.frame_at(t % total, t),
     };
-    let idx = clip.ends_ms.partition_point(|&end| end <= now).min(clip.len() - 1);
-    // The shared clock: the next redraw this clip needs, moved onto a global
-    // 33 ms grid so every animation on screen asks for the *same* moment —
-    // any number of them then costs ≤ 30 redraws a second.
-    let due = t + clip.ends_ms[idx].saturating_sub(now);
-    let mut tick = due.div_ceil(TICK_MS) * TICK_MS;
-    if tick < t + TICK_MS / 3 {
-        tick += TICK_MS; // woke a little early: don't add an extra frame
+    if own_clock.is_none() && CTX.get() == Some(ctx) {
+        let mut playing = self::playing();
+        if !playing.clips.iter().any(|c| c == url) {
+            playing.clips.push(url.to_string());
+        }
+        playing.due_at(tick);
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(tick - t));
     }
-    // egui wakes one predicted frame *before* any delay it's given (to not
-    // overshoot); without adding it back, 33 ms became ~17 ms (60 fps).
-    let early = ctx.input(|i| i.predicted_dt).max(0.0) as f64;
-    ctx.request_repaint_after(std::time::Duration::from_secs_f64((tick - t) as f64 / 1000.0 + early));
     Some(format!("{url}{FRAME_TAG}{idx}"))
 }
 
@@ -1457,17 +1630,66 @@ impl YuvToRgb {
         Self { y, black, rv, gu, gv, bu, exact: matrix <= 2 && !full_range }
     }
 
+    /// The same, for the renderer.
+    fn colors(&self) -> VideoColors {
+        let part = |n: i32| n as f32 / 256.0;
+        VideoColors { black: self.black as f32 / 255.0, light: part(self.y), red: part(self.rv), green: [part(self.gu), part(self.gv)], blue: part(self.bu) }
+    }
+
     /// A row as RGBA: `luma` its brightness (one a pixel), `chroma` its
     /// colour as U, V pairs for every two pixels, starting at the pair of
     /// its first pixel, which is the second of its pair when `odd`.
     fn row(&self, luma: &[u8], chroma: &[u8], odd: usize, out: &mut [u8]) {
-        for (x, (&l, px)) in luma.iter().zip(out.as_chunks_mut::<4>().0).enumerate() {
-            let pair = (x + odd) / 2 * 2;
-            let (Some(&u), Some(&v)) = (chroma.get(pair), chroma.get(pair + 1)) else { return };
-            let (c, d, e) = (self.y * (l as i32 - self.black), u as i32 - 128, v as i32 - 128);
-            let px8 = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
-            *px = [px8(c + self.rv * e), px8(c - self.gu * d - self.gv * e), px8(c + self.bu * d), 255];
+        let one = |l: &[u8], pair: &[u8; 2], out: &mut [u8]| {
+            if let (Some(&l), Some(out)) = (l.first(), out.get_mut(..4)) {
+                out.copy_from_slice(&self.pair([l; 2], *pair)[..4]);
+            }
+        };
+        let mut chroma = chroma.as_chunks::<2>().0;
+        let (mut luma, mut out) = (luma, out);
+        if odd == 1 && !luma.is_empty() && out.len() >= 4 {
+            let Some((first, rest)) = chroma.split_first() else { return };
+            one(luma, first, out);
+            (luma, chroma, out) = (&luma[1..], rest, &mut out[4..]);
         }
+        let (pairs, last) = luma.as_chunks::<2>();
+        // The same loop, compiled for what nearly every PC has: 15 times
+        // faster, and most of the work of showing a GIF.
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: this CPU has AVX2.
+            unsafe { self.pairs_avx2(pairs, chroma, out) };
+        } else {
+            self.pairs(pairs, chroma, out);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        self.pairs(pairs, chroma, out);
+        if let (Some(pair), Some(out)) = (chroma.get(pairs.len()), out.get_mut(pairs.len() * 8..)) {
+            one(last, pair, out);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn pairs_avx2(&self, luma: &[[u8; 2]], chroma: &[[u8; 2]], out: &mut [u8]) {
+        self.pairs(luma, chroma, out);
+    }
+
+    #[inline(always)]
+    fn pairs(&self, luma: &[[u8; 2]], chroma: &[[u8; 2]], out: &mut [u8]) {
+        for ((luma, chroma), out) in luma.iter().zip(chroma).zip(out.as_chunks_mut::<8>().0) {
+            *out = self.pair(*luma, *chroma);
+        }
+    }
+
+    /// Two pixels, which share a colour.
+    #[inline(always)]
+    fn pair(&self, luma: [u8; 2], [u, v]: [u8; 2]) -> [u8; 8] {
+        let (d, e) = (u as i32 - 128, v as i32 - 128);
+        let (red, green, blue) = (self.rv * e, -self.gu * d - self.gv * e, self.bu * d);
+        let [a, b] = luma.map(|l| self.y * (l as i32 - self.black));
+        let px8 = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
+        [px8(a + red), px8(a + green), px8(a + blue), 255, px8(b + red), px8(b + green), px8(b + blue), 255]
     }
 }
 
@@ -1480,7 +1702,7 @@ impl YuvToRgb {
 #[cfg(windows)]
 pub fn mp4_first_frame(bytes: &[u8], scale: &dyn Fn(&FrameRows) -> ColorImage) -> Result<Option<ColorImage>, String> {
     let mut first = None;
-    read_frames(MediaSrc::Bytes(bytes), true, scale, &mut || None, &mut |_| {}, &mut |_, img| {
+    read_frames(MediaSrc::Bytes(bytes), Decoder::LowLatency, None, scale, &mut || None, &mut |_| {}, &mut |_, img| {
         first = Some(img);
         false
     })?;
@@ -1491,27 +1713,81 @@ pub fn mp4_first_frame(bytes: &[u8], scale: &dyn Fn(&FrameRows) -> ColorImage) -
 /// position to jump to (100 ns; decoding resumes at the key frame before it),
 /// and `on_duration` is told the clip's length once, when it is known.
 #[cfg(windows)]
-pub fn mp4_frames_ctl(
+pub fn mp4_frames_ctl<Picture>(
     src: MediaSrc,
-    scale: &dyn Fn(&FrameRows) -> ColorImage,
+    scale: &dyn Fn(&FrameRows) -> Picture,
     seek: &mut dyn FnMut() -> Option<i64>,
     on_duration: &mut dyn FnMut(i64),
-    on_frame: &mut dyn FnMut(i64, ColorImage) -> bool,
+    on_frame: &mut dyn FnMut(i64, Picture) -> bool,
 ) -> Result<(), String> {
-    read_frames(src, false, scale, seek, on_duration, on_frame)
+    // (Not for clips: setting it up takes longer than decoding them.)
+    if matches!(src, MediaSrc::Bytes(_)) || !voice::video_hardware_acceleration() {
+        return read_frames(src, Decoder::Processor, None, scale, seek, on_duration, on_frame);
+    }
+    let at = std::cell::Cell::new(None);
+    let mut sought = || {
+        let to = seek();
+        at.set(to.or(at.get()));
+        to
+    };
+    let result = read_frames(src, Decoder::GraphicsCard, None, scale, &mut sought, on_duration, &mut |ts, img| {
+        at.set(Some(ts));
+        on_frame(ts, img)
+    });
+    let Err(e) = result else { return Ok(()) };
+    // On from there without it.
+    log::info!("video: the graphics card doesn't decode it ({e})");
+    read_frames(src, Decoder::Processor, at.take(), scale, seek, on_duration, on_frame)
 }
 
-/// [`mp4_frames_ctl`], with the decoder in low-latency mode when asked:
-/// frames then come out in the order they are decoded, which is only the
-/// showing order up to the first B-frame.
+/// What decodes a video.
 #[cfg(windows)]
-fn read_frames(
+#[derive(Clone, Copy, PartialEq)]
+enum Decoder {
+    /// Windows' own decoder, on this PC's processor.
+    Processor,
+    /// The same in low-latency mode: frames come out in the order they are
+    /// decoded, which is only the showing order up to the first B-frame.
+    LowLatency,
+    /// Windows' decoder with the graphics card doing the work: the very same
+    /// pictures for a tenth of the processor time (1080p at 60 fps: 6% of a
+    /// core instead of 61%).
+    GraphicsCard,
+}
+
+/// Has a reader made with `attrs` decode on the graphics card.
+#[cfg(windows)]
+unsafe fn decode_on_graphics_card(attrs: &windows::Win32::Media::MediaFoundation::IMFAttributes) -> windows::core::Result<()> {
+    use windows::core::Interface;
+    use windows::Win32::Foundation::{E_POINTER, HMODULE};
+    use windows::Win32::Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*};
+    use windows::Win32::Media::MediaFoundation::*;
+    let flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+    let mut device: Option<ID3D11Device> = None;
+    D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
+    let device = device.ok_or(E_POINTER)?;
+    // (Media Foundation's threads and the one reading use it at once.)
+    let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+    let (mut token, mut manager) = (0, None);
+    MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+    let manager: IMFDXGIDeviceManager = manager.ok_or(E_POINTER)?;
+    manager.ResetDevice(&device, token)?;
+    attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
+    // (`MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING` doesn't go with it.)
+    attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)
+}
+
+/// [`mp4_frames_ctl`] with this `decoder`, and with the frame at `from` as the
+/// first one, unless `seek` wants another right away.
+#[cfg(windows)]
+fn read_frames<Picture>(
     src: MediaSrc,
-    low_latency: bool,
-    scale: &dyn Fn(&FrameRows) -> ColorImage,
+    decoder: Decoder,
+    mut from: Option<i64>,
+    scale: &dyn Fn(&FrameRows) -> Picture,
     seek: &mut dyn FnMut() -> Option<i64>,
     on_duration: &mut dyn FnMut(i64),
-    on_frame: &mut dyn FnMut(i64, ColorImage) -> bool,
+    on_frame: &mut dyn FnMut(i64, Picture) -> bool,
 ) -> Result<(), String> {
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -1525,10 +1801,14 @@ fn read_frames(
             let mut attrs: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut attrs, 2).map_err(e)?;
             let attrs = attrs.ok_or("no attributes")?;
-            // Let the reader convert whatever the decoder outputs to RGB32
-            // (when that is what is asked for, below).
-            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
-            if low_latency {
+            if decoder == Decoder::GraphicsCard {
+                decode_on_graphics_card(&attrs).map_err(e)?;
+            } else {
+                // Let the reader convert whatever the decoder outputs to RGB32
+                // (when that is what is asked for, below).
+                attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
+            }
+            if decoder == Decoder::LowLatency {
                 attrs.SetUINT32(&MF_LOW_LATENCY, 1).map_err(e)?;
             }
             let reader = open_reader(src, &loan, Some(&attrs))?;
@@ -1584,6 +1864,10 @@ fn read_frames(
             let nv12 = ask(&MFVideoFormat_NV12).is_ok();
             let mut layout = format(&reader, nv12)?;
             if layout.7.as_ref().is_some_and(|m| !m.exact) || !nv12 {
+                if decoder == Decoder::GraphicsCard {
+                    // (Its converter's colours needn't be Windows' own.)
+                    return Err("colours only Windows' converter has right".into());
+                }
                 ask(&MFVideoFormat_RGB32).map_err(e)?;
                 layout = format(&reader, false)?;
             }
@@ -1600,10 +1884,17 @@ fn read_frames(
                 }
             }
 
+            let go_to = |pos: i64| {
+                let at = windows::core::PROPVARIANT::from(pos.max(0));
+                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &at).map_err(e)
+            };
+            if let Some(pos) = from {
+                go_to(pos)?;
+            }
             loop {
                 if let Some(pos) = seek() {
-                    let at = windows::core::PROPVARIANT::from(pos.max(0));
-                    reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &at).map_err(e)?;
+                    from = None;
+                    go_to(pos)?;
                 }
                 let mut flags = 0u32;
                 let mut ts = 0i64;
@@ -1616,12 +1907,22 @@ fn read_frames(
                     (w, h, stride, ax, ay, aw, ah, yuv) = format(&reader, nv12)?;
                 }
                 let Some(sample) = sample else { continue };
+                // (It starts at the key frame before.)
+                if from.is_some_and(|from| ts < from) {
+                    continue;
+                }
+                from = None;
                 // The decoder's own buffer keeps its 2-D layout (a contiguous
                 // copy doesn't); fall back to the copy only if needed.
                 let buf = match sample.GetBufferByIndex(0) {
                     Ok(b) => b,
                     Err(_) => sample.ConvertToContiguousBuffer().map_err(e)?,
                 };
+                // The decoder's own numbers can go to the renderer as they
+                // are, if the visible part starts and ends with a whole pair.
+                let colors = yuv.as_ref().map(YuvToRgb::colors).filter(|_| [ax, ay, aw, ah].iter().all(|n| n % 2 == 0));
+                // Where its row `y` is, brightness first (see `Nv12`).
+                let nv12_line = |y: usize| if y < ah { ay + y } else { h + ay / 2 + (y - ah) };
                 // BGRX → RustCord's RGBA, a row at a time as `scale` reads it.
                 let put_row = |src: &[u8], out: &mut [u8]| {
                     for (s, d) in src.as_chunks::<4>().0.iter().zip(out.as_chunks_mut::<4>().0) {
@@ -1633,7 +1934,12 @@ fn read_frames(
                 let img = if let Ok(b2) = windows::core::Interface::cast::<IMF2DBuffer>(&buf) {
                     let mut scan0 = std::ptr::null_mut::<u8>();
                     let mut pitch = 0i32;
-                    b2.Lock2D(&mut scan0, &mut pitch).map_err(e)?;
+                    // (Only to be read: the graphics card needn't have it back.)
+                    match windows::core::Interface::cast::<IMF2DBuffer2>(&buf) {
+                        Ok(b2) => b2.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut scan0, &mut pitch, &mut std::ptr::null_mut(), &mut 0),
+                        Err(_) => b2.Lock2D(&mut scan0, &mut pitch),
+                    }
+                    .map_err(e)?;
                     // Row `y` from the top, `len` bytes: `pitch` bytes on from
                     // the one above (negative: stored bottom-up).
                     let line = |y: usize, len: usize| std::slice::from_raw_parts(scan0.offset(y as isize * pitch as isize), len);
@@ -1643,8 +1949,9 @@ fn read_frames(
                         Some(m) => m.row(&line(ay + y, w)[ax..ax + aw], &line(h + (ay + y) / 2, w)[ax & !1..], ax & 1, out),
                         None => put_row(&line(ay + y, w * 4)[ax * 4..(ax + aw) * 4], out),
                     };
+                    let own = |y: usize, out: &mut [u8]| out.copy_from_slice(&line(nv12_line(y), w)[ax..ax + aw]);
                     // (Locked until `scale` is done.)
-                    let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row });
+                    let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row, nv12: colors.map(|colors| Nv12 { colors, row: &own }) });
                     let _ = b2.Unlock2D();
                     img
                 } else {
@@ -1674,7 +1981,10 @@ fn read_frames(
                             None => put_row(line(if stride < 0 { h - 1 - sy } else { sy }, (ax + aw) * 4).get(ax * 4..).unwrap_or_default(), out),
                         }
                     };
-                    let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row });
+                    let own = |y: usize, out: &mut [u8]| out.copy_from_slice(&line(nv12_line(y), w)[ax..ax + aw]);
+                    // (Not for one that has less than it should.)
+                    let colors = colors.filter(|_| line(nv12_line(ah / 2 * 3 - 1), w).len() == w);
+                    let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row, nv12: colors.map(|colors| Nv12 { colors, row: &own }) });
                     let _ = buf.Unlock();
                     img
                 };
@@ -2069,9 +2379,59 @@ pub struct FrameRows<'a> {
     /// Its time in the video (100 ns).
     pub at: i64,
     pub row: &'a dyn Fn(usize, &mut [u8]),
+    /// The same in the decoder's own numbers, where those can be shown.
+    pub nv12: Option<Nv12<'a>>,
 }
 
+/// A decoded frame before it is turned into RGBA, as [`VideoFormat::Nv12`] has
+/// it: `row(y, out)` puts row `y` into `out`, those of the brightness first,
+/// then those of the colours, one for every two.
+pub struct Nv12<'a> {
+    colors: VideoColors,
+    row: &'a dyn Fn(usize, &mut [u8]),
+}
+
+/// A frame with more pixels than this (1440p) is halved for the renderer: it
+/// is hardly ever shown any larger, and 4K comes to 12 MB a frame.
+const HALVED: usize = 2560 * 1440;
+
 impl FrameRows<'_> {
+    /// The frame in the decoder's own numbers, for a renderer that takes
+    /// those (see `live_picture::takes_nv12`): a small part of the work that
+    /// RGBA is. None if they can't be shown. `memory` has what the frames
+    /// before it were in, for the next ones to go into.
+    pub fn video(&self, memory: &mut Vec<Arc<Vec<u8>>>) -> Option<VideoImage> {
+        let Nv12 { colors, row } = self.nv12.as_ref()?;
+        let [w, h] = self.size;
+        let halved = w * h > HALVED;
+        if halved && (w % 4 != 0 || h % 4 != 0) {
+            return None;
+        }
+        let size = if halved { [w / 2, h / 2] } else { [w, h] };
+        let len = size[0] * size[1] / 2 * 3;
+        let free = memory.iter_mut().position(|bytes| Arc::get_mut(bytes).is_some_and(|bytes| bytes.len() == len));
+        let mut bytes = free.map_or_else(|| Arc::new(vec![0; len]), |at| memory.swap_remove(at));
+        let out = Arc::get_mut(&mut bytes)?;
+        if halved {
+            let (mut above, mut below) = (vec![0; w], vec![0; w]);
+            for (y, out) in out.chunks_exact_mut(size[0]).enumerate() {
+                row(2 * y, &mut above);
+                row(2 * y + 1, &mut below);
+                if y < size[1] {
+                    halve::<2, 1>(&above, &below, out);
+                } else {
+                    halve::<4, 2>(&above, &below, out);
+                }
+            }
+        } else {
+            out.chunks_exact_mut(w).enumerate().for_each(|(y, out)| row(y, out));
+        }
+        // (One being shown, one waiting, one to fill.)
+        memory.truncate(2);
+        memory.push(bytes.clone());
+        Some(VideoImage { size, format: VideoFormat::Nv12(*colors), bytes })
+    }
+
     /// The whole frame, RGBA.
     pub fn rgba(&self) -> Vec<u8> {
         let [w, h] = self.size;
@@ -2097,6 +2457,19 @@ impl FrameRows<'_> {
         let view = RowView { frame: self, lines: std::cell::RefCell::new(vec![(usize::MAX, vec![0; w * 4]); rows]) };
         let small = image::imageops::thumbnail(&view, nw, nh);
         Some(crate::net_images::rgba_into_image([nw as usize, nh as usize], small.into_raw()))
+    }
+}
+
+/// Two rows into one half as long: each `HALF` bytes (a brightness, or a pair
+/// of colours) are the average of the two by two in their place, `WHOLE` bytes
+/// of either row.
+fn halve<const WHOLE: usize, const HALF: usize>(above: &[u8], below: &[u8], out: &mut [u8]) {
+    let rows = above.as_chunks::<WHOLE>().0.iter().zip(below.as_chunks::<WHOLE>().0);
+    for (out, (a, b)) in out.as_chunks_mut::<HALF>().0.iter_mut().zip(rows) {
+        for (i, out) in out.iter_mut().enumerate() {
+            let four = [a[i], a[i + HALF], b[i], b[i + HALF]].map(u16::from);
+            *out = ((four.iter().sum::<u16>() + 2) / 4) as u8;
+        }
     }
 }
 
@@ -2149,7 +2522,7 @@ fn shrink_rgba(rgba: &[u8], from: [usize; 2], to: [usize; 2]) -> Vec<u8> {
 fn shrink_rows(from: [usize; 2], to: [usize; 2], row: &dyn Fn(usize, &mut [u8])) -> Vec<u8> {
     let ([w, h], [nw, nh]) = (from, to);
     if from == to {
-        return FrameRows { size: from, at: 0, row }.rgba();
+        return FrameRows { size: from, at: 0, row, nv12: None }.rgba();
     }
     let (columns, rows) = (triangle_taps(w, nw), triangle_taps(h, nh));
     // The input rows read lately, each kept until one `at_once` rows on
@@ -2247,6 +2620,103 @@ mod tests {
         }
         let clip = c.into_clip(4).unwrap();
         assert_eq!((clip.len(), clip.ends_ms.last().copied()), (4, Some(1000)));
+    }
+
+    /// Bytes that look like none, the same ones every time.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 7u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        // (Black and white too, where sums run over.)
+        (0..len).map(|_| if next() < 64 { next() / 128 * 255 } else { next() }).collect()
+    }
+
+    /// Frames are packed and unpacked many pixels at a time. Here they are
+    /// done one by one: the same, for every size and with see-through ones.
+    #[test]
+    fn frames_are_packed_as_one_pixel_at_a_time_would_be() {
+        fn pack(img: &ColorImage) -> Vec<u8> {
+            let [w, h] = img.size;
+            let px = |x: usize, y: usize| img.pixels[y * w + x].to_array().map(|v| v as i32);
+            let byte = |v: i32| v.clamp(0, 255) as u8;
+            let (mut data, mut us, mut vs) = (Vec::new(), Vec::new(), Vec::new());
+            for y in 0..h {
+                for x in 0..w {
+                    let [r, g, b, _] = px(x, y);
+                    data.push(byte((77 * r + 150 * g + 29 * b) >> 8));
+                    if x % 2 == 0 && y % 2 == 0 {
+                        // The up to four pixels it covers.
+                        let covered: Vec<[i32; 4]> = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].into_iter().filter(|(x, y)| *x < w && *y < h).map(|(x, y)| px(x, y)).collect();
+                        let [r, g, b] = [0, 1, 2].map(|i| covered.iter().map(|p| p[i]).sum::<i32>() / covered.len() as i32);
+                        us.push(byte(((-43 * r - 85 * g + 128 * b) >> 8) + 128));
+                        vs.push(byte(((128 * r - 107 * g - 21 * b) >> 8) + 128));
+                    }
+                }
+            }
+            let alphas: Vec<u8> = img.pixels.iter().map(|p| p.a()).collect();
+            let see_through = alphas.iter().any(|a| *a < 255);
+            [data, us, vs, if see_through { alphas } else { Vec::new() }].concat()
+        }
+        fn unpack(packed: &Packed) -> Vec<egui::Color32> {
+            let (w, h, data) = (packed.w, packed.h, &packed.data);
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            let byte = |v: i32| v.clamp(0, 255) as u8;
+            (0..w * h)
+                .map(|i| {
+                    let pair = i / w / 2 * cw + i % w / 2;
+                    let [l, u, v] = [i, w * h + pair, w * h + cw * ch + pair].map(|at| data[at] as i32);
+                    let (u, v) = (u - 128, v - 128);
+                    let rgb = [l + ((359 * v) >> 8), l - ((88 * u + 183 * v) >> 8), l + ((454 * u) >> 8)].map(byte);
+                    let a = data.get(w * h + 2 * cw * ch + i).copied().unwrap_or(255);
+                    let [r, g, b] = rgb.map(|v| v.min(a));
+                    egui::Color32::from_rgba_premultiplied(r, g, b, a)
+                })
+                .collect()
+        }
+        for [w, h] in [[1, 1], [2, 1], [1, 2], [3, 3], [16, 2], [17, 4], [33, 7], [64, 40], [131, 9]] {
+            for see_through in [false, true] {
+                let bytes = noise(w * h * 4);
+                let pixels = bytes.as_chunks::<4>().0.iter().map(|&[r, g, b, a]| {
+                    let a = if see_through { a } else { 255 };
+                    egui::Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a)
+                });
+                let img = ColorImage { size: [w, h], pixels: pixels.collect() };
+                let packed = Packed::pack(&img);
+                assert_eq!(packed.data[..], pack(&img)[..], "{w}x{h}, see-through: {see_through}");
+                let back = packed.unpack();
+                assert_eq!((back.size, back.pixels), ([w, h], unpack(&packed)), "{w}x{h}, see-through: {see_through}");
+            }
+        }
+        // (No picture at all is one too.)
+        assert!(Packed::pack(&ColorImage::default()).unpack().pixels.is_empty());
+    }
+
+    /// The same for a video's rows, wherever they start and end.
+    #[cfg(windows)]
+    #[test]
+    fn video_rows_are_converted_as_one_pixel_at_a_time_would_be() {
+        for (matrix, full_range) in [(1, false), (2, false), (1, true), (2, true), (4, false)] {
+            let yuv = YuvToRgb::new(matrix, full_range, [640, 480]);
+            for len in (0..40).chain([127, 128, 129]) {
+                for odd in [0usize, 1] {
+                    let bytes = noise(len + (len + odd).div_ceil(2) * 2);
+                    let (luma, chroma) = bytes.split_at(len);
+                    let want: Vec<u8> = (0..len)
+                        .flat_map(|x| {
+                            let pair = &chroma[(x + odd) / 2 * 2..][..2];
+                            let (c, d, e) = (yuv.y * (luma[x] as i32 - yuv.black), pair[0] as i32 - 128, pair[1] as i32 - 128);
+                            let px8 = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
+                            [px8(c + yuv.rv * e), px8(c - yuv.gu * d - yuv.gv * e), px8(c + yuv.bu * d), 255]
+                        })
+                        .collect();
+                    let mut got = vec![0; len * 4];
+                    yuv.row(luma, chroma, odd, &mut got);
+                    assert_eq!(got, want, "{len} pixels, odd: {odd}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2468,11 +2938,11 @@ mod tests {
             let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(from[0] as u32, from[1] as u32, px.clone()).unwrap());
             let theirs = img.thumbnail(max, max).into_rgba8();
             let row = |y: usize, out: &mut [u8]| out.copy_from_slice(&px[y * from[0] * 4..][..from[0] * 4]);
-            let ours = FrameRows { size: from, at: 0, row: &row }.thumbnail(max).unwrap();
+            let ours = FrameRows { size: from, at: 0, row: &row, nv12: None }.thumbnail(max).unwrap();
             assert_eq!(ours.size, [theirs.width() as usize, theirs.height() as usize], "{from:?}");
             assert!(ours.pixels == crate::net_images::rgba_into_image(ours.size, theirs.into_raw()).pixels, "{from:?}");
         }
-        assert!(FrameRows { size: [256, 10], at: 0, row: &|_, _| {} }.thumbnail(256).is_none());
+        assert!(FrameRows { size: [256, 10], at: 0, row: &|_, _| {}, nv12: None }.thumbnail(256).is_none());
     }
 
     #[test]

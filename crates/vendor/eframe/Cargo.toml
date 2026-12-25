@@ -181,6 +181,10 @@ features = [
     "NSString",
 ]
 
+# RustCord: draws the windows with Direct3D 11 (see src/native/graphics.rs).
+[target."cfg(any(target_os = \"windows\"))".dependencies.egui-d3d11]
+path = "../../egui-d3d11"
+
 [target."cfg(any(target_os = \"windows\"))".dependencies.winapi]
 version = "0.3.9"
 features = ["winuser"]
@@ -189,8 +193,13 @@ features = ["winuser"]
 version = "0.52"
 features = [
     "Win32_Foundation",
-    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_OpenGL",
+    "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ]
 
 [target."cfg(not(target_arch = \"wasm32\"))".dependencies.egui-wgpu]
@@ -245,9 +254,6 @@ default-features = false
 version = "0.30.5"
 features = ["rwh_06"]
 default-features = false
-
-[target."cfg(not(target_arch = \"wasm32\"))".dev-dependencies.directories]
-version = "5"
 
 [target."cfg(target_arch = \"wasm32\")".dependencies.bytemuck]
 version = "1.7.2"

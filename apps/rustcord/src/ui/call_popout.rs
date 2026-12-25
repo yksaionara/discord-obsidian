@@ -81,7 +81,6 @@ impl Popups {
         swap(&mut a.mention_rows, &mut b.mention_rows);
         swap(&mut a.mention_sel, &mut b.mention_sel);
         swap(&mut a.focus_composer, &mut b.focus_composer);
-        swap(&mut a.paste_key, &mut b.paste_key);
         swap(&mut a.ime_channel, &mut b.ime_channel);
         swap(&mut a.blurred, &mut b.blurred);
         swap(&mut a.mention_dismissed, &mut b.mention_dismissed);
@@ -153,7 +152,7 @@ impl RustCord {
         }
     }
 
-    pub(crate) fn call_popout_ui(&mut self, ctx: &Context, paste: bool) {
+    pub(crate) fn call_popout_ui(&mut self, ctx: &Context) {
         let Some(mut window) = self.call_popout.take() else { return };
         let channel = window.channel;
         let active = self.screen == Screen::Main && self.voice.as_ref().is_some_and(|v| v.channel == channel && v.guild.is_some());
@@ -162,6 +161,11 @@ impl RustCord {
             let name = self.store.channels.get(&channel).and_then(|c| c.name.as_deref()).unwrap_or_default();
             let mut builder = egui::ViewportBuilder::default().with_title(format!("{name} - Discord Obsidian")).with_decorations(true)
                 .with_min_inner_size([640.0, 360.0]).with_inner_size([960.0, 600.0]);
+            // (On Windows its class has the icon; macOS's windows have none.)
+            #[cfg(target_os = "linux")]
+            {
+                builder = builder.with_icon(self.prefs.app_icon.window_icon());
+            }
             if let Some([x, y, w, h]) = window.initial {
                 builder = builder.with_position([x, y]).with_inner_size([w, h]);
             }
@@ -176,7 +180,6 @@ impl RustCord {
                 let animating = super::animating();
                 super::set_animating(ctx.input(|i| i.focused));
                 window.popups.swap(self);
-                self.compose.paste_key = paste && ctx.input(|i| i.focused);
                 self.compose.composer_rect = None;
                 if !self.camera.fullscreen && !self.watching.iter().any(|w| w.fullscreen) {
                     egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| self.call_view_ui(ui, channel));

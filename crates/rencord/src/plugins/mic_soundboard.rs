@@ -3,12 +3,14 @@
 //! server's, Discord refused it), a sound you click plays into your own
 //! outgoing voice instead, so the others in the call hear it as your voice.
 //! Where Discord's soundboard works, sounds still go through Discord.
+//! It can also play another application's live audio (on Windows and Linux) through
+//! your mic, with its own volume, mixed with the microphone and sounds.
 //!
 //! RustCord does the work in the client (the picker, decoding the sound,
-//! mixing it into the microphone after noise suppression); this file holds
-//! the settings and the decision, so they can be tested on their own.
-//! Nothing here unmutes you: muted, deafened, server muted or unable to
-//! speak, nothing goes through the microphone.
+//! capturing the application, mixing it into the microphone after noise
+//! suppression); this file holds the settings and the decisions, so they
+//! can be tested on their own. Nothing here unmutes you: muted, deafened,
+//! server muted or unable to speak, nothing goes through the microphone.
 
 use crate::{Category, Plugin, PluginMeta, PluginSettings, SettingDef};
 
@@ -29,7 +31,7 @@ impl Plugin for MicSoundboard {
         PluginMeta {
             id: ID,
             name: "MicSoundboard",
-            description: "Where Discord's soundboard can't be used (switched off in the server, no permission, another server's sound), sounds play through your microphone instead, so the others in the call hear them as your voice.",
+            description: "Where Discord's soundboard can't be used (switched off in the server, no permission, another server's sound), sounds play through your microphone instead, so the others in the call hear them as your voice. Also plays another application's live audio through your mic, with its own volume.",
             authors: &["RustCord"],
             vencord_equivalent: None,
             default_enabled: false,
@@ -41,21 +43,27 @@ impl Plugin for MicSoundboard {
         vec![
             SettingDef::number("micVolume", "Mic volume", "How loud sounds sent through your mic are, in percent. The sound's own volume and your Soundboard Volume apply too.", 100.0, 0.0, 200.0),
             SettingDef::bool("alwaysMic", "Always send through the mic", "Send every sound through your mic, even where Discord's soundboard would play it.", false),
+            SettingDef::text("appSource", "Application audio", "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Not available on macOS. Leave empty to turn it off.", "Spotify", false),
+            SettingDef::number("appVolume", "Application volume", "How loud the application's audio sent through your mic is, in percent.", 100.0, 0.0, 200.0),
         ]
     }
 }
 
 /// The plugin's settings, read once.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     /// The mic volume, 0 to 2 (200 %).
     pub volume: f32,
     pub always_mic: bool,
+    /// Another application whose live audio goes through the mic, by name.
+    pub app: Option<String>,
+    /// The application audio volume, 0 to 2 (200 %).
+    pub app_volume: f32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { volume: 1.0, always_mic: false }
+        Self { volume: 1.0, always_mic: false, app: None, app_volume: 1.0 }
     }
 }
 
@@ -63,7 +71,10 @@ impl Options {
     pub fn new(s: &PluginSettings) -> Self {
         let percent = s.number("micVolume");
         let volume = if percent.is_finite() { (percent / 100.0).clamp(0.0, 2.0) as f32 } else { 1.0 };
-        Self { volume, always_mic: s.bool("alwaysMic") }
+        let app = Some(s.text("appSource").trim().to_string()).filter(|app| !app.is_empty());
+        let app_percent = s.number("appVolume");
+        let app_volume = if app_percent.is_finite() { (app_percent / 100.0).clamp(0.0, 2.0) as f32 } else { 1.0 };
+        Self { volume, always_mic: s.bool("alwaysMic"), app, app_volume }
     }
 
     /// How loud a sound goes through the mic: its own volume (0 to 1, as
@@ -154,6 +165,31 @@ pub fn route(f: &Facts, always_mic: bool) -> Route {
     }
 }
 
+/// Where live application audio goes in the call you're in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppRoute {
+    /// No application chosen.
+    Off,
+    /// Into your outgoing voice.
+    Mic,
+    /// Nowhere: a short note says why.
+    Blocked(Blocked),
+}
+
+/// Live application audio only ever goes through the mic, so it follows the same
+/// rules as a sound sent through the mic: nothing while deafened, muted, server
+/// muted or unable to speak.
+pub fn app_route(f: &Facts, app: Option<&str>) -> AppRoute {
+    if !app.is_some_and(|app| !app.trim().is_empty()) {
+        return AppRoute::Off;
+    }
+    match route(f, true) {
+        Route::Mic => AppRoute::Mic,
+        Route::Blocked(why) => AppRoute::Blocked(why),
+        Route::Discord => AppRoute::Off,
+    }
+}
+
 /// Whether Discord's answer (an HTTP status) to Send Soundboard Sound means
 /// it won't play the sound there, so the mic can: any refusal but a logged-out
 /// session (401) and its rate limit (429), which the mic mustn't get round.
@@ -241,7 +277,7 @@ mod tests {
         let o = Options::default();
         assert_eq!(o.gain(1.0, 100.0), 1.0);
         assert_eq!(o.gain(0.5, 50.0), 0.25);
-        assert_eq!(Options { volume: 2.0, ..o }.gain(0.5, 100.0), 1.0);
+        assert_eq!(Options { volume: 2.0, ..o.clone() }.gain(0.5, 100.0), 1.0);
         assert_eq!(o.gain(1.5, 150.0), 1.0, "each part capped at full");
         assert_eq!(o.gain(f32::NAN, 100.0), 0.0);
         assert_eq!(o.gain(1.0, 0.0), 0.0);
@@ -255,7 +291,26 @@ mod tests {
         let mut s = PluginSettings::new(defs, Default::default());
         s.set("micVolume", crate::SettingValue::Number(250.0));
         s.set("alwaysMic", crate::SettingValue::Bool(true));
-        assert_eq!(Options::new(&s), Options { volume: 2.0, always_mic: true });
+        s.set("appSource", crate::SettingValue::Text("  Spotify  ".into()));
+        s.set("appVolume", crate::SettingValue::Number(150.0));
+        assert_eq!(Options::new(&s), Options { volume: 2.0, always_mic: true, app: Some("Spotify".into()), app_volume: 1.5 });
+        s.set("appSource", crate::SettingValue::Text("   ".into()));
+        s.set("appVolume", crate::SettingValue::Number(f64::NAN));
+        assert_eq!(Options::new(&s), Options { volume: 2.0, always_mic: true, app: None, app_volume: 1.0 });
         assert!(!MicSoundboard.meta().default_enabled, "off unless turned on");
+    }
+
+    #[test]
+    fn live_application_audio_follows_the_mic_rules() {
+        assert_eq!(app_route(&base(), None), AppRoute::Off);
+        assert_eq!(app_route(&base(), Some("  ")), AppRoute::Off);
+        assert_eq!(app_route(&base(), Some("Spotify")), AppRoute::Mic);
+        // Always the mic, even where Discord's soundboard would play sounds.
+        assert_eq!(app_route(&Facts { perms: Some(u64::MAX), ..base() }, Some("Spotify")), AppRoute::Mic);
+        assert_eq!(app_route(&Facts { self_mute: true, ..base() }, Some("Spotify")), AppRoute::Blocked(Blocked::Muted));
+        assert_eq!(app_route(&Facts { self_deaf: true, ..base() }, Some("Spotify")), AppRoute::Blocked(Blocked::Deafened));
+        assert_eq!(app_route(&Facts { server_mute: true, ..base() }, Some("Spotify")), AppRoute::Blocked(Blocked::ServerMuted));
+        assert_eq!(app_route(&Facts { perms: Some(!SPEAK), ..base() }, Some("Spotify")), AppRoute::Blocked(Blocked::CantSpeak));
+        assert_eq!(app_route(&Facts { suppress: true, ..base() }, Some("Spotify")), AppRoute::Blocked(Blocked::CantSpeak));
     }
 }

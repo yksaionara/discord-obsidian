@@ -62,6 +62,8 @@ struct Tile {
     paused: bool,
     /// Your own stream's quality ("1080P 60FPS"), beside its LIVE.
     badge: Option<String>,
+    /// USRBG banner behind the person's tile, when the plugin supplies one.
+    background: Option<String>,
 }
 
 /// What every tile drawn this frame shares.
@@ -103,6 +105,7 @@ fn tiles_of(person: Tile, live: bool) -> impl Iterator<Item = Tile> {
         ringing: person.ringing,
         paused: false,
         badge: None,
+            background: None,
     });
     std::iter::once(person).chain(stream)
 }
@@ -450,7 +453,8 @@ impl RustCord {
                 let live = !ringing && if me_tile { self.go_live.as_ref().is_some_and(|g| g.channel == channel) } else { flags.streaming || self.watching.iter().any(|w| w.channel == channel && w.streamer == id) };
                 let speaking = !ringing && self.is_speaking(id);
                 let person = Rc::new(Person { user, name, color, banner });
-                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, paused: false, badge: None }, live)
+                let background = self.usrbg_voice_background(id);
+                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, paused: false, badge: None, background }, live)
             })
             .collect::<Vec<_>>();
         // The streams first, then the people, as in Discord.
@@ -540,7 +544,7 @@ impl RustCord {
         // The streams you watch play in their tiles, but for the one on the stage.
         let on_stage = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
         let watched: Vec<(Id, Option<egui::TextureHandle>)> =
-            self.watching.iter().filter(|w| w.channel == channel).map(|w| (w.streamer, w.frame.clone())).collect();
+            self.watching.iter().filter(|w| w.channel == channel).map(|w| (w.streamer, w.frame.drawn(&ctx))).collect();
         let in_this_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
         for tile in tiles.iter_mut() {
             if !tile.screen {
@@ -757,7 +761,7 @@ impl RustCord {
         if previews.channel != Some(channel) || previews.shown.is_empty() || self.voice_ui.prefs.message_previews_off.contains(&channel.0) {
             return false;
         }
-        let held = previews.drawn.is_some_and(|r| ui.rect_contains_pointer(r));
+        let held = previews.drawn.is_some_and(|r| eframe::pointer_over(ui, r));
         let left = previews.until.map(|u| u.saturating_duration_since(std::time::Instant::now()));
         if left.is_none_or(|d| d.is_zero()) && !held {
             self.golive_ui.message_previews.clear();
@@ -1185,6 +1189,9 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
     } else {
         gradient_rrect(&p, rect, r, person.color.lerp_to_gamma(Color32::BLACK, 0.32), person.color.lerp_to_gamma(Color32::BLACK, 0.62));
     }
+    if let Some(url) = &tile.background {
+        paint_cover(ui, rect, &super::anim(url), Rounding::same(r));
+    }
     if let Some(url) = &tile.stream_preview {
         paint_cover(ui, rect, url, Rounding::same(r));
         p.rect_filled(rect, r, Color32::from_black_alpha(95));
@@ -1386,7 +1393,7 @@ mod tests {
     #[test]
     fn a_live_person_has_a_camera_tile_and_a_stream_tile() {
         let person = Rc::new(Person { user: None, name: "a".into(), color: Color32::BLACK, banner: None });
-        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false, paused: false, badge: None };
+        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false, paused: false, badge: None, background: None };
         assert_eq!(tiles_of(tile(), false).count(), 1);
         let tiles: Vec<Tile> = tiles_of(tile(), true).collect();
         assert_eq!(tiles.iter().map(|t| t.screen).collect::<Vec<_>>(), [false, true]);
@@ -1458,7 +1465,7 @@ mod tests {
         ctx.style_mut(|s| s.interaction.tooltip_delay = 0.0);
         let t = Theme::default();
         let person = Rc::new(Person { user: None, name: name.into(), color: Color32::BLACK, banner: None });
-        let tile = Tile { id: Id(5), person, muted: false, deafened: false, server: false, speaking: false, screen: false, stream_preview: None, preview: None, me: false, ringing: false, paused: false, badge: None };
+        let tile = Tile { id: Id(5), person, muted: false, deafened: false, server: false, speaking: false, screen: false, stream_preview: None, preview: None, me: false, ringing: false, paused: false, badge: None, background: None };
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 225.0));
         let mut shown = false;
         for frame in 0..4 {

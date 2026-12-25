@@ -14,6 +14,7 @@ use eframe::egui::{
 /// DM menu actions past the plain rows: Unmute, and Mute for each of
 /// [`MUTE_TIMES`] (from `DM_MUTE_FOR` on).
 const DM_UNMUTE: u16 = 13;
+const DM_FAKE_MESSAGE: u16 = 15;
 const DM_MUTE_FOR: u16 = 20;
 /// The DM menu's Favorites rows (after the mute lengths).
 const DM_FAV_ADD: u16 = 40;
@@ -459,14 +460,16 @@ fn rail_pill(ui: &Ui, t: &Theme, row: Rect, icon: Rect, h: f32) {
 
 /// A server's picture at `icon`. Grown by the Dock it is the bigger picture
 /// Discord's CDN has, once loaded (the 40 px one until then), so it stays sharp.
-fn paint_rail_picture(ui: &Ui, icon: Rect, url: &str) -> bool {
+/// An animated one moves while `playing`: pointed at, as on Discord.
+fn paint_rail_picture(ui: &Ui, icon: Rect, url: &str, playing: bool) -> bool {
+    let playing = playing && super::animating();
     if icon.width() > 40.5 {
         let big = super::cdn_size(40.0 * super::dock::MAX * ui.ctx().pixels_per_point());
-        if super::paint_squircle_image(ui, icon, &super::sized(url, big)) {
+        if super::paint_squircle_image(ui, icon, &super::anim_if(&super::sized(url, big), playing)) {
             return true;
         }
     }
-    super::paint_squircle_image(ui, icon, url)
+    super::paint_squircle_image(ui, icon, &super::anim_if(url, playing))
 }
 
 /// The red count in a server icon's bottom-right corner (Discord: 16 px tall,
@@ -510,7 +513,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     // (Pressed, the icon shrinks; its selection pill stays.)
     super::press::target(resp.id, icon_rect);
     let hot = a.selected || resp.hovered();
-    let drawn = a.url.as_deref().is_some_and(|url| paint_rail_picture(ui, icon_rect, url));
+    let drawn = a.url.as_deref().is_some_and(|url| paint_rail_picture(ui, icon_rect, url, resp.hovered()));
     if !drawn {
         super::dock::scaled(ui, rest, icon_rect, |ui| {
             super::fill_squircle(ui.painter(), rest, if hot { t.accent } else { rail_tile() });
@@ -718,7 +721,7 @@ fn channel_row_ex(ui: &mut Ui, id: egui::Id, t: &Theme, selected: bool, unread: 
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
     let (mut invite, mut edit, mut chat) = (false, false, false);
-    let hovered = ui.rect_contains_pointer(r);
+    let hovered = eframe::pointer_over(ui, r);
     if buttons > 0 && (hovered || selected || ui.memory(|m| m.focused().is_some_and(|f| (0..3).any(|i| f == resp.id.with(("chan_btn", i)))))) {
         // Discord: 16 px icons, the gear 8 px in from the right, 4 px apart.
         let mut x = inner.right() - 16.0;
@@ -791,7 +794,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     } else {
         crate::style::medium(16.0)
     };
-    let show_buttons = right.buttons > 0 && (selected || ui.rect_contains_pointer(rect));
+    let show_buttons = right.buttons > 0 && (selected || eframe::pointer_over(ui, rect));
     let mentions = if show_buttons { 0 } else { mentions };
     // Discord shows the user count only where nothing else sits.
     let users = right.users.filter(|_| !show_buttons && mentions == 0 && !selected).map(|(n, limit)| UserLimitPill::new(ui, t, n, limit));
@@ -998,7 +1001,7 @@ impl RustCord {
         if self.rencord.enabled(ID).is_some_and(|e| e.settings.bool(HIDE_MESSAGE_REQUESTS)) {
             return 0;
         }
-        self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32
+        self.store.message_requests() as u32
     }
 
     /// Rencord's ServerListIndicators: the lines under Home.
@@ -1075,7 +1078,12 @@ impl RustCord {
         for g in pending {
             // (Discord shows one once /users/@me/join-request-guilds has named it.)
             let Some(j) = self.store.join_request_guilds.get(&g) else { continue };
-            let url = j.icon.as_ref().map(|h| format!("https://cdn.discordapp.com/icons/{g}/{h}.png?size={icon_px}"));
+            let url = j.icon.as_ref().map(|h| {
+                format!(
+                    "https://cdn.discordapp.com/icons/{g}/{h}.{}?size={icon_px}",
+                    discord::model::image_extension(h)
+                )
+            });
             let name = j.name.clone();
             let r = server_icon(ui, t, IconArgs { home: false, selected: self.current_guild == Some(g), unread: false, mentions: 0, url, label: &acronym(&name), voice: false });
             if self.store.join_requests.get(&g).is_some_and(|q| q.status == "REJECTED") {
@@ -1133,20 +1141,7 @@ impl RustCord {
             .is_some_and(|p| rencord::plugins::better_folders::shows_column(&p.settings));
         let bf_inline = !bf_column || self.rencord.enabled(rencord::plugins::better_folders::ID).is_some_and(|p| rencord::plugins::better_folders::keeps_icons(&p.settings));
 
-        // Layout: folders from settings-proto if RustCord has them, else READY order.
-        let mut layout: Vec<(Option<u64>, Option<String>, Option<u32>, Vec<Id>)> = self
-            .store
-            .folders
-            .iter()
-            .map(|f| (f.id, f.name.clone(), f.color, f.guild_ids.iter().copied().filter(|g| self.store.guilds.contains_key(g)).collect::<Vec<Id>>()))
-            .filter(|l| !l.3.is_empty())
-            .collect();
-        let placed: std::collections::HashSet<Id> = layout.iter().flat_map(|l| l.3.iter().copied()).collect();
-        let loose: Vec<_> = self.store.guild_order.iter().copied().filter(|g| !placed.contains(g)).collect();
-        // Newly joined servers (not in any folder yet) go on top, like Discord.
-        let mut rows: Vec<_> = loose.into_iter().map(|g| (None, None, None, vec![g])).collect();
-        rows.append(&mut layout);
-
+        let rows = self.store.rail_rows();
         let indicators = self.server_list_indicators();
 
         // Like Discord's, the list ends 16 px under the user panel's top edge
@@ -1292,7 +1287,11 @@ impl RustCord {
                 // Icons at the size they're drawn (40 px squircles): sharp, like Discord's.
                 let icon_px = super::cdn_size(40.0 * ui.ctx().pixels_per_point());
                 let icon_for = |store: &Store, g: Id| {
-                    store.guilds.get(&g).map(|gs| (gs.guild.icon_url(icon_px), gs.guild.name.clone())).unwrap_or((None, String::new()))
+                    store
+                        .guilds
+                        .get(&g)
+                        .map(|gs| (gs.guild.icon_animated_url(icon_px), gs.guild.name.clone()))
+                        .unwrap_or((None, String::new()))
                 };
                 let in_voice = self.store.guilds_in_voice();
                 let mentions_of = self.store.mentions_by_guild();
@@ -1300,13 +1299,15 @@ impl RustCord {
                 // Where the next row goes. A row out of view isn't drawn (see
                 // `rail_row_shown`), so its picture, name, unread dot and voice
                 // mark aren't looked up; its mentions are, for the "NEW" pill.
+                // Nor can the pointer get at it: it has no tooltip, and no drag
+                // starts there.
                 let tip_counts = self
                     .rencord
                     .enabled("MemberCount")
                     .is_some_and(|e| e.settings.bool("toolTip"));
                 let tip_details = self.rencord.enabled(rencord::plugins::server_details::ID).is_some();
                 let next_row = |ui: &Ui| rail_row_shown(ui, Rect::from_min_size(axis.cursor(ui), axis.vec(vec2(72.0, 48.0))));
-                for (folder_id, name, color, ids) in &rows {
+                for (folder_id, name, color, ids) in rows.iter() {
                     // Like Discord: any saved folder (even with one server) is a folder;
                     // loose servers are stored without an id.
                     let is_folder = folder_id.is_some();
@@ -1314,6 +1315,7 @@ impl RustCord {
                         for g in ids {
                             let shown = next_row(ui);
                             let (url, gname) = if shown { icon_for(&self.store, *g) } else { (None, String::new()) };
+                            let letters = if shown && url.is_none() { acronym(&gname) } else { String::new() };
                             let mentions = guild_mentions(g);
                             let r = server_icon(
                                 ui,
@@ -1324,7 +1326,7 @@ impl RustCord {
                                     unread: shown && self.store.guild_unread(*g),
                                     mentions,
                                     url,
-                                    label: &acronym(&gname),
+                                    label: &letters,
                                     voice: shown && in_voice.contains(g),
                                 },
                             );
@@ -1337,7 +1339,7 @@ impl RustCord {
                             let r = if self.store.lurking.contains(g) {
                                 r
                             } else {
-                                let r = r.interact(Sense::drag());
+                                let r = if shown { r.interact(Sense::drag()) } else { r };
                                 drops.push((r.rect, RailDrop::Server(*g)));
                                 if drag_began(ui, &r) {
                                     drag_start = Some(RailDrag::Server(*g));
@@ -1347,7 +1349,7 @@ impl RustCord {
                             let rows = if r.hovered() { voice_tip_rows(&self.store, *g) } else { Vec::new() };
                             let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
                             let details = if r.hovered() && tip_details { server_details(&self.store, *g) } else { Vec::new() };
-                            let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows, counts, &details) };
+                            let r = if dragging || !shown { r } else { rail_tip_rows(r, &t, &gname, &rows, counts, &details) };
                             if r.clicked() {
                                 clicked = Some(Some(*g));
                             }
@@ -1389,6 +1391,7 @@ impl RustCord {
                         for g in ids.iter().filter(|_| bf_inline) {
                             let shown = next_row(ui);
                             let (url, gname) = if shown { icon_for(&self.store, *g) } else { (None, String::new()) };
+                            let letters = if shown && url.is_none() { acronym(&gname) } else { String::new() };
                             let mentions = guild_mentions(g);
                             let r = server_icon(
                                 ui,
@@ -1399,14 +1402,14 @@ impl RustCord {
                                     unread: shown && self.store.guild_unread(*g),
                                     mentions,
                                     url,
-                                    label: &acronym(&gname),
+                                    label: &letters,
                                     voice: shown && in_voice.contains(g),
                                 },
                             );
                             if mentions > 0 {
                                 mention_rects.push(r.rect);
                             }
-                            let r = r.interact(Sense::drag());
+                            let r = if shown { r.interact(Sense::drag()) } else { r };
                             drops.push((r.rect, RailDrop::Server(*g)));
                             if drag_began(ui, &r) {
                                 drag_start = Some(RailDrag::Server(*g));
@@ -1414,7 +1417,7 @@ impl RustCord {
                             let rows = if r.hovered() { voice_tip_rows(&self.store, *g) } else { Vec::new() };
                             let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
                             let details = if r.hovered() && tip_details { server_details(&self.store, *g) } else { Vec::new() };
-                            let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows, counts, &details) };
+                            let r = if dragging || !shown { r } else { rail_tip_rows(r, &t, &gname, &rows, counts, &details) };
                             if r.clicked() {
                                 clicked = Some(Some(*g));
                             }
@@ -1430,7 +1433,19 @@ impl RustCord {
                         let unread = shown && ids.iter().any(|g| self.store.guild_unread(*g));
                         let mentions: u32 = ids.iter().map(guild_mentions).sum();
                         let plain = self.rencord.enabled(rencord::plugins::plain_folder_icon::ID).is_some();
-                        let icons: Vec<_> = if shown && !plain { ids.iter().map(|g| icon_for(&self.store, *g)).collect() } else { Vec::new() };
+                        let icons: Vec<_> = if shown && !plain {
+                            ids.iter()
+                                .map(|g| {
+                                    self.store
+                                        .guilds
+                                        .get(g)
+                                        .map(|gs| (gs.guild.icon_url(icon_px), gs.guild.name.clone()))
+                                        .unwrap_or((None, String::new()))
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let r = folder_tile(ui, &t, fcolor, &icons, unread, mentions, plain);
                         if mentions > 0 {
                             mention_rects.push(r.rect);
@@ -1627,8 +1642,9 @@ impl RustCord {
                             .store
                             .guilds
                             .get(g)
-                            .map(|gs| (gs.guild.icon_url(icon_px), gs.guild.name.clone()))
+                            .map(|gs| (gs.guild.icon_animated_url(icon_px), gs.guild.name.clone()))
                             .unwrap_or((None, String::new()));
+                        let letters = if url.is_none() { acronym(&gname) } else { String::new() };
                         let mentions = self.store.guild_mentions(*g);
                         let r = server_icon(
                             ui,
@@ -1639,7 +1655,7 @@ impl RustCord {
                                 unread: self.store.guild_unread(*g),
                                 mentions,
                                 url,
-                                label: &acronym(&gname),
+                                label: &letters,
                                 voice: in_voice.contains(g),
                             },
                         );
@@ -1738,7 +1754,7 @@ impl RustCord {
         // What follows the pointer: the server's icon, or the folder's tile.
         let ghost = match dragged {
             RailDrag::Server(g) => self.store.guilds.get(&g).map(|gs| {
-                let url = gs.guild.icon_url(super::cdn_size(40.0 * ui.ctx().pixels_per_point()));
+                let url = gs.guild.icon_animated_url(super::cdn_size(40.0 * ui.ctx().pixels_per_point()));
                 (url, acronym(&gs.guild.name), None)
             }),
             RailDrag::Folder(f) => self.store.folders.iter().find(|x| x.id == Some(f)).map(|x| {
@@ -1833,7 +1849,7 @@ impl RustCord {
                 if let Some(color) = folder_color {
                     super::fill_squircle(ui.painter(), rect, color.gamma_multiply(0.4));
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), color);
-                } else if !url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, rect, url)) {
+                } else if !url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, rect, &super::anim_if(url, false))) {
                     super::fill_squircle(ui.painter(), rect, t.accent);
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, crate::style::medium(16.0), Color32::WHITE);
                 }
@@ -2839,7 +2855,7 @@ impl RustCord {
                             if let Some((tag, color)) = self.staff_tag(Some(gid), Some(*id), uid, &[]) {
                                 let center = pos2(right - 8.0, r.center().y);
                                 ui.painter().text(center, Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), color);
-                                if ui.rect_contains_pointer(Rect::from_center_size(center, vec2(16.0, 16.0))) {
+                                if eframe::pointer_over(ui, Rect::from_center_size(center, vec2(16.0, 16.0))) {
                                     vresp.clone().on_hover_text(tag);
                                 }
                                 right -= 20.0;
@@ -3005,7 +3021,7 @@ impl RustCord {
         // is open, so accepting the last one doesn't pull the row away.
         use crate::features::StorePage;
         let requests = self.pending_message_request_badge();
-        let any_request = requests > 0 || self.requests_open || self.store.channels.values().any(|c| c.is_message_request);
+        let any_request = requests > 0 || self.requests_open || self.store.channels.private().any(|c| c.is_message_request);
         let nitro = if self.has_tier2() { "Nitro Home" } else { "Nitro" };
         let mut open: Option<Option<StorePage>> = None;
         for (glyph, label, page, badge) in [
@@ -3170,7 +3186,7 @@ impl RustCord {
             // Discord: hovering a DM (or having it open) swaps the pin / badge
             // slot for a small x that closes the DM (it stays in your history).
             let close_slot = Rect::from_center_size(pos2(inner.right() - 16.0, inner.center().y), vec2(24.0, 24.0));
-            let closable = mentions == 0 && (ui.rect_contains_pointer(rect) || selected);
+            let closable = mentions == 0 && (eframe::pointer_over(ui, rect) || selected);
             if wave {
                 let b = Rect::from_min_size(pos2(inner.right() - 5.0 - wave_w, inner.center().y - 16.0), vec2(wave_w, 32.0));
                 let br = ui.interact(b, egui::Id::new(("dm_wave", id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3383,6 +3399,9 @@ impl RustCord {
         rows.push(row(None, "Call", false, true, 3));
         if person.is_some() {
             rows.push(row(None, "Add Note", false, true, 9));
+            if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
+                rows.push(row(None, "Fake Message", false, true, DM_FAKE_MESSAGE));
+            }
         }
         if let Some(label) = nickname_row {
             rows.push(row(None, label, false, true, 7));
@@ -3453,6 +3472,11 @@ impl RustCord {
             Some(9) => {
                 if let Some(user) = person {
                     self.open_full_profile(user, None);
+                }
+            }
+            Some(DM_FAKE_MESSAGE) => {
+                if let Some(user) = person {
+                    self.open_fake_modal(id, Some(user), crate::ui::fake_message_ui::FakeMode::Message);
                 }
             }
             // Asked first, as from the profile.

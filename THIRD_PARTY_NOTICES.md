@@ -6,6 +6,27 @@ Rencord uses [wasmi](https://github.com/wasmi-labs/wasmi) (MIT or Apache-2.0)
 and [wasmparser](https://github.com/bytecodealliance/wasm-tools) (Apache-2.0
 with LLVM exceptions) to validate and interpret external plugins.
 
+## USRBG (the USRBG plugin)
+
+The USRBG plugin (`crates/rencord/src/plugins/usrbg.rs`) is an independent
+Rust implementation, ported for RustCord by MattiaPARRINELLO from the behaviour
+of Vencord's
+[USRBG plugin](https://github.com/Vendicated/Vencord/tree/main/src/plugins/usrbg)
+(GPL-3.0, Copyright (c) 2023 Vendicated and contributors; authors AutumnVN,
+katlyn, pylix and TheKodeToad) and the
+[USRBG project](https://github.com/AutumnVN/usrbg) by AutumnVN. No Vencord code
+is copied. The banner list and images are served by usrbg.is-hardly.online and
+belong to their respective users and the USRBG project.
+
+## FakeMessage (Rencord plugin)
+
+Rencord's `FakeMessage` plugin recreates the behaviour of
+[elioflex/fakeMessage](https://github.com/elioflex/fakeMessage), which is
+licensed under GPL-3.0-or-later. That licence is incompatible with
+RustCord's PolyForm Noncommercial licence, so no code was copied: the plugin
+is an independent Rust implementation written from the original's documented
+behaviour and its author is credited in the plugin's `authors`.
+
 ## Serein
 
 Parts of RustCord are adapted from [Serein](https://github.com/ViceVerse-cz/Serein)
@@ -327,20 +348,25 @@ to say which service an account is on, as Discord does.
 0.29.1 (MIT OR Apache-2.0, Copyright (c) 2018-2021 Emil Ernerfeldt; their licence texts are in
 each folder), changed so text looks as it does in Chrome and so the window costs less CPU:
 
-- eframe (`src/native/glow_integration.rs`): a frame that would look the same as the one on
-  screen is not tessellated, drawn or presented again (and the next frame waits for the
-  display's refresh), and raw mouse motion no longer wakes a frame.
+- eframe (`src/native`): a frame that would look the same as the one on screen is not
+  tessellated, drawn or presented again (and the next frame waits for the display's refresh),
+  the parts of a frame that stay as they were keep their triangles (`meshes.rs`), raw mouse
+  motion and most of the pointer's moves no longer wake a frame (`pointer.rs`), new pictures of
+  what plays are drawn without the UI's code (`App::show_pictures`), and windows are drawn with
+  Direct3D 11 on Windows (`graphics.rs`, through RustCord's own `crates/egui-d3d11`).
 - egui_glow (`src/painter.rs`, `src/shader/fragment.glsl`): the font atlas's coverage gamma
   (0.45 in the atlas, 0.40 applied in the shader), LCD subpixel text through dual-source
-  blending (GLSL 3.30), a mipmap bias for downscaled images, and a frame's meshes uploaded
-  in one buffer, without repeating texture, clip and uniform calls that change nothing.
+  blending (GLSL 3.30), a mipmap bias for downscaled images, a frame's meshes uploaded in one
+  buffer, without repeating texture, clip and uniform calls that change nothing, and textures
+  that take a video's frames as they are.
 - egui-winit (`src/lib.rs`): text typed with AltGr stays Ctrl + Alt on Windows, a paste with
-  no text on the clipboard is an empty paste off Windows, and raw mouse motion between
-  frames is added up.
+  no text on the clipboard is an empty paste off Windows, the pointer's moves between frames
+  are added up, and the system is told where the text input is only when it moved.
 - epaint (`src/text`, `src/emoji.rs`, `src/text/hinted.rs`): font sizes and glyph advances are
   not rounded to whole pixels, GPOS kerning, TrueType hinting (through skrifa), colour
   emoji glyphs, shaping for Arabic and other joining scripts (through rustybuzz) and
-  right-to-left text (through unicode-bidi); it gained the skrifa, ttf-parser, rustybuzz and
+  right-to-left text (through unicode-bidi), and images can be a video's frames
+  (`src/image.rs`); it gained the skrifa, ttf-parser, rustybuzz and
   unicode-bidi dependencies for this. rustybuzz (a Rust port of HarfBuzz) and unicode-bidi are
   MIT licensed (unicode-bidi: MIT OR Apache-2.0) and come from crates.io.
 

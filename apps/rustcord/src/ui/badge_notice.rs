@@ -33,7 +33,7 @@ impl RustCord {
             (t.accent, Color32::WHITE),
             Color32::from_white_alpha(30),
             crate::i18n::tr("Get the Discord Obsidian badge: show other Discord Obsidian users that you use Discord Obsidian, and see theirs."),
-            crate::i18n::tr("Turn On"),
+            Some(crate::i18n::tr("Turn On")),
         );
         if !answer.action && !answer.dismiss {
             return;

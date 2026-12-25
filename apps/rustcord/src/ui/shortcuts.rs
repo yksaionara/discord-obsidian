@@ -508,6 +508,17 @@ pub(crate) fn shortcut_combos(s: &Shortcut, mac: bool, overrides: &crate::keybin
     s.binds.iter().flat_map(|id| current_bindings(id, mac, overrides).iter().map(binding_tokens).collect::<Vec<_>>()).collect()
 }
 
+/// A mouse side button goes back / forward through history, unless a keybind
+/// owns that button.
+fn mouse_history_action(button: egui::PointerButton, bound: impl FnOnce(u32) -> bool) -> Option<Action> {
+    let (vk, act) = match button {
+        egui::PointerButton::Extra1 => (crate::hotkey::MOUSE_BACK, Action::Back),
+        egui::PointerButton::Extra2 => (crate::hotkey::MOUSE_FORWARD, Action::Forward),
+        _ => return None,
+    };
+    (!bound(vk)).then_some(act)
+}
+
 /// The app-wide action for a key press, with the recorded shortcuts first:
 /// a changed shortcut replaces its built-in one, and one switched off has
 /// none. Never with Alt held unless the shortcut says so, so AltGr letters
@@ -905,9 +916,9 @@ impl RustCord {
         // unless one is a keybind (Push-to-Talk, Toggle Mute, …).
         if signed_in {
             ctx.input(|i| {
-                for (button, vk, act) in [(egui::PointerButton::Extra1, crate::hotkey::MOUSE_BACK, Action::Back), (egui::PointerButton::Extra2, crate::hotkey::MOUSE_FORWARD, Action::Forward)] {
-                    if i.pointer.button_pressed(button) && !crate::hotkey::is_bound(vk) {
-                        actions.push(act);
+                for button in [egui::PointerButton::Extra1, egui::PointerButton::Extra2] {
+                    if i.pointer.button_pressed(button) {
+                        actions.extend(mouse_history_action(button, crate::hotkey::is_bound));
                     }
                 }
             });
@@ -1361,6 +1372,17 @@ fn paint_groups(ui: &mut Ui, t: &Theme, w: f32, (groups, h): (Vec<Group>, f32)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_mouse_buttons_navigate_history() {
+        use egui::PointerButton::{Extra1, Extra2, Primary, Secondary};
+        assert_eq!(mouse_history_action(Extra1, |_| false), Some(Action::Back));
+        assert_eq!(mouse_history_action(Extra2, |_| false), Some(Action::Forward));
+        assert_eq!(mouse_history_action(Extra1, |vk| vk == crate::hotkey::MOUSE_BACK), None);
+        assert_eq!(mouse_history_action(Extra2, |vk| vk == crate::hotkey::MOUSE_FORWARD), None);
+        assert_eq!(mouse_history_action(Primary, |_| false), None);
+        assert_eq!(mouse_history_action(Secondary, |_| false), None);
+    }
 
     #[test]
     fn keys_are_written_the_platform_way() {

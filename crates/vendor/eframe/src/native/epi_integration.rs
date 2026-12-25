@@ -10,6 +10,7 @@ use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
 use egui::{DeferredViewportUiCallback, ViewportBuilder, ViewportId};
 use egui_winit::{EventResponse, WindowSettings};
 
+use super::pointer;
 use crate::epi;
 
 #[cfg_attr(target_os = "ios", allow(dead_code, unused_variables, unused_mut))]
@@ -168,6 +169,11 @@ pub struct EpiIntegration {
     #[cfg(feature = "persistence")]
     persist_window: bool,
     app_icon_setter: super::app_icon::AppTitleIconSetter,
+
+    /// RustCord: nothing but moves of the pointer came in for the last frame,
+    /// and egui wants another one right away (see `pointer`).
+    pub only_moves: bool,
+    pub wants_another: bool,
 }
 
 impl EpiIntegration {
@@ -224,7 +230,19 @@ impl EpiIntegration {
             app_icon_setter,
             beginning: Instant::now(),
             is_first_frame: true,
+            only_moves: false,
+            wants_another: false,
         }
+    }
+
+    /// RustCord: egui's time ([`egui::InputState::time`]) at a moment.
+    pub fn time(&self, at: Instant) -> f64 {
+        at.duration_since(self.beginning).as_secs_f64()
+    }
+
+    /// RustCord: the moment of a time of egui's.
+    pub fn at(&self, time: f64) -> Instant {
+        self.beginning + std::time::Duration::from_secs_f64(time.max(0.0))
     }
 
     /// If `true`, it is time to close the native window.
@@ -273,7 +291,11 @@ impl EpiIntegration {
 
         app.raw_input_hook(&self.egui_ctx, &mut raw_input);
 
+        // RustCord: see `pointer`.
+        self.only_moves = true;
+        pointer::beginning();
         let full_output = self.egui_ctx.run(raw_input, |egui_ctx| {
+            self.only_moves &= egui_ctx.input(pointer::begun);
             if let Some(viewport_ui_cb) = viewport_ui_cb {
                 // Child viewport
                 crate::profile_scope!("viewport_callback");
@@ -282,7 +304,10 @@ impl EpiIntegration {
                 crate::profile_scope!("App::update");
                 app.update(egui_ctx, &mut self.frame);
             }
+            // (Another pass may follow, see `egui::Context::request_discard`.)
+            pointer::beginning();
         });
+        self.wants_another = pointer::another();
 
         let is_root_viewport = viewport_ui_cb.is_none();
         if is_root_viewport && close_requested {

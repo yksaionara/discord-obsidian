@@ -48,6 +48,7 @@ mod echo;
 mod health;
 mod jitter;
 mod mic;
+mod mic_app;
 mod mic_sound;
 mod mixer;
 mod presentation;
@@ -91,13 +92,15 @@ use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
 pub use audio::call_input_level_db;
+pub use mic_app::AppAudio;
 pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
     plugged_in_speakers, set_audio_settings, set_macos_cameras, set_push_to_talk,
-    set_video_hardware_acceleration, speakers_chosen_are,
+    set_takes_nv12, set_video_hardware_acceleration, speakers_chosen_are,
+    video_hardware_acceleration,
 };
 
 /// The browser user agent voice sockets open with (the app's, set once at
@@ -273,6 +276,11 @@ impl Shared {
             audio.set_ready(ready);
         }
     }
+    /// Queue live application audio (mono 48 kHz) for the outgoing voice; dropped while the
+    /// call isn't capturing.
+    fn push_mic_samples(&self, samples: &[f32]) -> usize {
+        self.lock_audio().as_ref().map_or(0, |audio| audio.push_mic_samples(samples))
+    }
     /// Stop the media loop and close the devices. Idempotent.
     fn stop(&self) {
         drop(self.lock_controls().take());
@@ -329,6 +337,16 @@ impl VoiceHandle {
             .lock_audio()
             .as_ref()
             .is_some_and(|audio| audio.play_mic_sound(sound))
+    }
+
+    /// Capture another application's live playback (named as [`stream_audio_apps`] lists it)
+    /// and mix it into your outgoing voice (RustCord's MicSoundboard plugin), mixed with the
+    /// microphone and soundboard sounds at `volume` (`0.0..=2.0`, 1.0 unchanged). The sound
+    /// goes out after the send gate like a mic sound, and nothing is sent while you are muted
+    /// or deafened. Linux only; elsewhere, or when the sound server can't be reached, returns
+    /// a short user-facing error. Dropping the returned handle stops the capture.
+    pub fn start_app_audio(&self, app: &str, volume: f32) -> Result<AppAudio, String> {
+        mic_app::start(self.shared.clone(), app, volume)
     }
 
     /// Stop playback; while deafened nothing is sent either. Undeafening restores the
@@ -795,7 +813,8 @@ pub fn screen_thumbnail(source: &ScreenSource, max_width: u32) -> Option<VideoFr
     Some(VideoFrame {
         width: u32::try_from(width).ok()?,
         height: u32::try_from(height).ok()?,
-        rgba: Arc::new(rgba),
+        layout: PixelLayout::Rgba,
+        bytes: Arc::new(rgba),
         seq: SEQ.fetch_add(1, Ordering::Relaxed) + 1,
     })
 }
@@ -841,13 +860,30 @@ impl Default for StreamQuality {
     }
 }
 
-/// One decoded or captured RGBA8 frame (unpremultiplied, row-major, `width * height * 4`
-/// bytes). Cloning is cheap; the pixels are shared.
+/// What the bytes of a [`VideoFrame`] are, row by row and without gaps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelLayout {
+    /// Each pixel's red, green, blue and opacity (always 255).
+    Rgba,
+    /// As decoders have it: the brightness of each pixel, then the blueness and redness of
+    /// each two by two pixels, in limited-range BT.601. Both sides are even. Only for an
+    /// application that asked for it with [`set_takes_nv12`].
+    Nv12,
+}
+
+/// The applications with a sound session now, by name, for the MicSoundboard plugin.
+/// Blocking, a few ms: call it off the UI thread. Windows only; elsewhere empty.
+pub fn stream_audio_apps() -> Vec<String> {
+    screen::audio_apps()
+}
+
+/// One decoded or captured frame. Cloning is cheap; the pixels are shared.
 #[derive(Clone)]
 pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Arc<Vec<u8>>,
+    pub layout: PixelLayout,
+    pub bytes: Arc<Vec<u8>>,
     /// Increases with every new frame.
     pub seq: u64,
 }
@@ -1053,6 +1089,34 @@ struct WatchInner {
     volume: Arc<AtomicU16>,
 }
 impl WatchHandle {
+    /// A stream nobody sends, to try the application offline: `fps` pictures a second
+    /// of stripes that wander sideways.
+    pub fn pretend(width: usize, height: usize, fps: u32, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let (stopper, _) = Stopper::new();
+        let output = video_receive::Output::new(wake);
+        let inner = Arc::new(WatchInner { stopper, output: output.clone(), volume: Arc::new(AtomicU16::new(100)) });
+        let watched = Arc::downgrade(&inner);
+        // Two pictures side by side: each frame starts a little further to the right.
+        let stride = width * 2;
+        let y: Vec<u8> = (0..height).flat_map(|_| (0..stride).map(|x| (x % 200) as u8 + 20)).collect();
+        let uv: Vec<u8> = (0..height.div_ceil(2)).flat_map(|_| (0..width).flat_map(|x| [(x / 20 % 2 * 80) as u8 + 90, 90])).collect();
+        std::thread::spawn(move || {
+            let mut presenter = video_receive::Presenter::new(output);
+            let mut next = std::time::Instant::now();
+            for shift in (0..width).step_by(4).cycle() {
+                if watched.upgrade().is_none_or(|w| w.stopper.stopping()) {
+                    return;
+                }
+                let chroma = video_rgba::Chroma::Interleaved { uv: &uv[shift..], stride };
+                let planes = video_rgba::Planes { width, height, y: &y[shift..], y_stride: stride, chroma };
+                let _ = presenter.show(&planes, 0, settings::takes_nv12());
+                next += std::time::Duration::from_secs(1) / fps.max(1);
+                std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+            }
+        });
+        Self { inner }
+    }
+
     /// The newest decoded frame (a cheap shared picture), at most 2560 wide: 1440p is
     /// delivered 1:1, wider streams (4K, ultrawide) are downscaled.
     pub fn latest_frame(&self) -> Option<VideoFrame> {

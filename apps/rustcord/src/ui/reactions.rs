@@ -187,7 +187,7 @@ impl RustCord {
                 Ok(v) => {
                     if let (Some(ch), Some(id)) = (Id::from_value(&v["channel_id"]), Id::from_value(&v["id"])) {
                         if let (Some(m), Ok(poll)) = (self.store.message_mut(ch, id), discord::model::Poll::deserialize(&v["poll"])) {
-                            m.poll = Some(poll);
+                            m.poll = Some(Box::new(poll));
                         }
                     }
                 }
@@ -331,7 +331,7 @@ impl RustCord {
                                         ui.painter().text(pos2(pill.left() + 44.0, cy), Align2::LEFT_CENTER, count.to_string(), bold_font(14.0), color);
                                         if manage && resp.hovered() {
                                             let x = pos2(pill.right() - 14.0, cy);
-                                            delete = ui.rect_contains_pointer(Rect::from_center_size(x, vec2(26.0, 28.0)));
+                                            delete = eframe::pointer_over(ui, Rect::from_center_size(x, vec2(26.0, 28.0)));
                                             ui.painter().text(x, Align2::CENTER_CENTER, icon::CLOSE, icon_font(13.0), if delete { t.danger } else { t.interactive_normal });
                                             if delete {
                                                 resp = resp.on_hover_text(tr("Remove Reactions for Emoji"));
@@ -383,7 +383,7 @@ impl RustCord {
                                         ui.painter().rect_filled(row.shrink2(vec2(8.0, 1.0)), 4.0, crate::style::rgba(151, 151, 159, 20));
                                         if manage {
                                             let x = pos2(row.right() - 26.0, row.center().y);
-                                            delete = ui.rect_contains_pointer(Rect::from_center_size(x, vec2(32.0, 32.0)));
+                                            delete = eframe::pointer_over(ui, Rect::from_center_size(x, vec2(32.0, 32.0)));
                                             ui.painter().text(x, Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if delete { t.danger } else { t.interactive_normal });
                                             if delete {
                                                 resp = resp.on_hover_text(tr("Remove Reaction"));

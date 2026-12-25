@@ -451,7 +451,7 @@ impl RustCord {
             tag_ui.focused = true;
             name_resp.request_focus();
         }
-        let box_hover = on && ui.rect_contains_pointer(name_box);
+        let box_hover = on && eframe::pointer_over(ui, name_box);
         let box_border = if on && name_resp.has_focus() {
             t.accent_light()
         } else if box_hover {

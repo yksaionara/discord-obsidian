@@ -16,6 +16,9 @@ pub enum ImageData {
 
     /// Used for the font texture.
     Font(FontImage),
+
+    /// RustCord: a frame of a video.
+    Video(VideoImage),
 }
 
 impl ImageData {
@@ -23,6 +26,7 @@ impl ImageData {
         match self {
             Self::Color(image) => image.size,
             Self::Font(image) => image.size,
+            Self::Video(image) => image.size,
         }
     }
 
@@ -36,8 +40,129 @@ impl ImageData {
 
     pub fn bytes_per_pixel(&self) -> usize {
         match self {
-            Self::Color(_) | Self::Font(_) => 4,
+            Self::Color(_) | Self::Font(_) | Self::Video(_) => 4,
         }
+    }
+}
+
+// ----------------------------------------------------------------------------
+
+/// RustCord: a frame of a video, in the memory it was decoded into. Many come
+/// every second, each of them megabytes: they go to the renderer as they are,
+/// not copied and not turned into other colors on the way.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub struct VideoImage {
+    /// width, height.
+    pub size: [usize; 2],
+
+    pub format: VideoFormat,
+
+    /// Row by row, from top to bottom, without gaps.
+    pub bytes: Arc<Vec<u8>>,
+}
+
+/// RustCord: see [`VideoImage`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum VideoFormat {
+    /// Each pixel is a [`Color32`].
+    Rgba,
+
+    /// First the brightness of each pixel, then for each two by two of them
+    /// their blueness and redness, all of them bytes. (Not for odd sizes.)
+    /// Only for a renderer that says it takes them: turning them into colors
+    /// is much more work than handing those over.
+    Nv12(VideoColors),
+}
+
+/// RustCord: which color an [`VideoFormat::Nv12`] picture's bytes stand for,
+/// with all of them from 0 to 1, and no blueness or redness at 128.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub struct VideoColors {
+    /// The brightness that is black.
+    pub black: f32,
+
+    /// How much a brightness above it adds to each color.
+    pub light: f32,
+
+    /// What the redness adds to red.
+    pub red: f32,
+
+    /// What the blueness and the redness take from green.
+    pub green: [f32; 2],
+
+    /// What the blueness adds to blue.
+    pub blue: f32,
+}
+
+impl VideoColors {
+    /// BT.601 in studio range, what calls and streams are in.
+    pub const BT601: Self = Self {
+        black: 16.0 / 255.0,
+        light: 298.0 / 256.0,
+        red: 409.0 / 256.0,
+        green: [100.0 / 256.0, 208.0 / 256.0],
+        blue: 516.0 / 256.0,
+    };
+
+    fn color(&self, brightness: u8, blueness: u8, redness: u8) -> Color32 {
+        let light = (f32::from(brightness) - self.black * 255.0) * self.light;
+        let (blueness, redness) = (f32::from(blueness) - 128.0, f32::from(redness) - 128.0);
+        Color32::from_rgb(
+            (light + self.red * redness).round() as u8,
+            (light - self.green[0] * blueness - self.green[1] * redness).round() as u8,
+            (light + self.blue * blueness).round() as u8,
+        )
+    }
+}
+
+impl VideoImage {
+    /// Whether it has all of its bytes.
+    pub fn is_whole(&self) -> bool {
+        let [width, height] = self.size;
+        let pixels = width * height;
+        match self.format {
+            VideoFormat::Rgba => self.bytes.len() == pixels * 4,
+            VideoFormat::Nv12(_) => {
+                width % 2 == 0 && height % 2 == 0 && self.bytes.len() == pixels + pixels / 2
+            }
+        }
+    }
+
+    /// The same picture, for a renderer that only takes those.
+    ///
+    /// Panics if it isn't whole.
+    pub fn to_color_image(&self) -> ColorImage {
+        assert!(self.is_whole());
+        let [width, height] = self.size;
+        let pixels = match &self.format {
+            VideoFormat::Rgba => self
+                .bytes
+                .chunks_exact(4)
+                .map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3]))
+                .collect(),
+            VideoFormat::Nv12(colors) => {
+                let (brightness, rest) = self.bytes.split_at(width * height);
+                let at = |i: usize| {
+                    let pair = (i / width / 2) * width + (i % width) / 2 * 2;
+                    colors.color(brightness[i], rest[pair], rest[pair + 1])
+                };
+                (0..width * height).map(at).collect()
+            }
+        };
+        ColorImage {
+            size: self.size,
+            pixels,
+        }
+    }
+}
+
+impl From<VideoImage> for ImageData {
+    #[inline(always)]
+    fn from(image: VideoImage) -> Self {
+        Self::Video(image)
     }
 }
 

@@ -39,6 +39,7 @@ mod hdr;
 #[path = "ways.rs"]
 mod ways;
 
+pub(crate) use audio::{playing as playing_apps, OneApp};
 use graphics::Source;
 use ways::{Way, Ways};
 

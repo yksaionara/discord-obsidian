@@ -5,6 +5,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
+use crate::live_picture::LivePicture;
 use eframe::egui::{self, vec2, Align2, Color32, Frame, Order, RichText, Sense};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -18,23 +19,21 @@ pub struct CameraState {
     pub on: Option<Arc<voice::Camera>>,
     /// Asked to turn on; the backend is opening it.
     pub pending: bool,
-    texture: Option<egui::TextureHandle>,
-    seq: u64,
+    picture: LivePicture,
     /// Connected cameras, listed (on a thread) the first time something asks.
     devices: Option<Vec<voice::CameraDevice>>,
     devices_rx: Option<Receiver<Vec<voice::CameraDevice>>>,
     /// A camera open only to look at (the settings' test, the preview dialog).
     test: Option<voice::Camera>,
     test_rx: Option<Receiver<Result<voice::Camera, String>>>,
-    test_texture: Option<egui::TextureHandle>,
-    test_seq: u64,
+    test_picture: LivePicture,
     pub test_error: Option<String>,
     /// The "turn on your camera?" preview dialog is open.
     pub confirm: bool,
-    /// Other people's cameras in the running call, and their pictures as textures
-    /// (with the number of the frame each one shows).
+    /// Other people's cameras in the running call, and the pictures of those
+    /// the UI has asked for.
     feeds: Option<Arc<voice::CameraFeeds>>,
-    remote: std::collections::HashMap<u64, (Option<egui::TextureHandle>, u64)>,
+    remote: std::collections::HashMap<u64, LivePicture>,
     /// The camera on the call's stage (clicking a camera tile, as in Discord).
     pub focused: Option<discord::model::Id>,
     /// The stage's picture (that camera, or your own stream) fills the screen.
@@ -72,16 +71,25 @@ impl CameraState {
 
     /// `user`'s camera picture, while their camera is on and a picture has arrived.
     pub fn remote_texture(&mut self, ctx: &egui::Context, user: u64) -> Option<egui::TextureHandle> {
-        let Some(frame) = self.feeds.as_ref().and_then(|f| f.latest(user)) else {
-            self.remote.remove(&user);
-            return None;
-        };
-        let slot = self.remote.entry(user).or_insert((None, u64::MAX));
-        if slot.1 != frame.seq {
-            slot.1 = frame.seq;
-            crate::golive::upload(ctx, &mut slot.0, &format!("camera-{user}"), &frame);
+        let picture = self.remote.entry(user).or_default();
+        match self.feeds.as_ref().and_then(|f| f.latest(user)) {
+            Some(frame) => _ = picture.show(ctx, "camera", &frame, false),
+            None => *picture = LivePicture::default(),
         }
-        slot.0.clone()
+        picture.drawn(ctx)
+    }
+
+    /// The newest frames of the others' cameras the last frame drew. Says
+    /// whether one has to be laid out again.
+    fn refresh_remote(&mut self, ctx: &egui::Context) -> bool {
+        let Some(feeds) = &self.feeds else { return false };
+        let mut more = false;
+        for (user, picture) in self.remote.iter_mut().filter(|(_, picture)| picture.on_screen(ctx)) {
+            if let Some(frame) = feeds.latest(*user) {
+                more |= picture.show(ctx, "camera", &frame, false);
+            }
+        }
+        more
     }
 }
 
@@ -112,7 +120,7 @@ impl RustCord {
     pub fn stop_camera(&mut self) {
         self.camera.on = None;
         self.camera.pending = false;
-        self.camera.texture = None;
+        self.camera.picture = LivePicture::default();
         self.backend.send(Command::Camera(None));
     }
 
@@ -123,7 +131,7 @@ impl RustCord {
             Ok(Some(camera)) if wanted => {
                 log::info!("camera: on");
                 self.camera.on = Some(camera);
-                self.camera.seq = 0;
+                self.camera.picture = LivePicture::default();
             }
             // Turned off again while it was opening.
             Ok(Some(_)) => self.backend.send(Command::Camera(None)),
@@ -131,12 +139,12 @@ impl RustCord {
                 if self.camera.on.take().is_some() {
                     log::info!("camera: off");
                 }
-                self.camera.texture = None;
+                self.camera.picture = LivePicture::default();
             }
             Err(e) => {
                 log::warn!("camera: {e}");
                 self.camera.on = None;
-                self.camera.texture = None;
+                self.camera.picture = LivePicture::default();
                 self.toast(crate::i18n::trf("Couldn't turn on your camera: {e}", &[("e", &e)]), true);
             }
         }
@@ -144,13 +152,38 @@ impl RustCord {
 
     /// Your camera's picture while it's on (for your tile in the call).
     pub fn camera_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        let camera = self.camera.on.as_ref()?;
-        if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.seq) {
-            self.camera.seq = f.seq;
-            let upload = if self.voice_ui.prefs.mirror_camera { crate::golive::upload_mirrored } else { crate::golive::upload };
-            upload(ctx, &mut self.camera.texture, "camera-self", &f);
+        self.refresh_camera(ctx);
+        self.camera.on.as_ref()?;
+        self.camera.picture.drawn(ctx)
+    }
+
+    /// Your camera's newest frame, if it's on. Says whether its picture has
+    /// to be laid out again.
+    fn refresh_camera(&mut self, ctx: &egui::Context) -> bool {
+        let Some(f) = self.camera.on.as_ref().and_then(|c| c.preview()) else { return false };
+        self.camera.picture.show(ctx, "camera-self", &f, self.voice_ui.prefs.mirror_camera)
+    }
+
+    /// The same for the test camera.
+    fn refresh_camera_test(&mut self, ctx: &egui::Context) -> bool {
+        let Some(f) = self.camera.test.as_ref().and_then(|c| c.preview()) else { return false };
+        // The preview dialog shows what others will see, so never mirrored.
+        let mirror = self.voice_ui.prefs.mirror_camera && !self.camera.confirm;
+        self.camera.test_picture.show(ctx, "camera-test", &f, mirror)
+    }
+
+    /// The newest frames of the cameras the last frame drew. Says whether that
+    /// leaves the UI something to do.
+    pub fn refresh_cameras(&mut self, ctx: &egui::Context) -> bool {
+        // (A camera that stops by itself says so in the same way.)
+        let mut more = [self.camera.on.as_deref(), self.camera.test.as_ref()].into_iter().flatten().any(|c| c.failure().is_some());
+        if self.camera.picture.on_screen(ctx) {
+            more |= self.refresh_camera(ctx);
         }
-        self.camera.texture.clone()
+        if self.camera.test_picture.on_screen(ctx) {
+            more |= self.refresh_camera_test(ctx);
+        }
+        more | self.camera.refresh_remote(ctx)
     }
 
     /// Connected cameras (empty until the first listing arrives).
@@ -196,11 +229,10 @@ impl RustCord {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let wake = ctx.clone();
             let opened = device
                 .or_else(|| voice::cameras().into_iter().next().map(|c| c.id))
                 .ok_or_else(|| crate::i18n::tr("No camera is connected").to_string())
-                .and_then(|id| voice::Camera::open(&id, move || wake.request_repaint()));
+                .and_then(|id| voice::Camera::open(&id, eframe::new_picture));
             let _ = tx.send(opened);
             ctx.request_repaint();
         });
@@ -210,8 +242,7 @@ impl RustCord {
     pub fn stop_camera_test(&mut self) {
         self.camera.test = None;
         self.camera.test_rx = None;
-        self.camera.test_texture = None;
-        self.camera.test_seq = 0;
+        self.camera.test_picture = LivePicture::default();
     }
 
     /// The test camera's picture (None while it opens or when it isn't running).
@@ -223,15 +254,9 @@ impl RustCord {
                 Err(e) => self.camera.test_error = Some(e),
             }
         }
-        let camera = self.camera.test.as_ref()?;
-        if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.test_seq) {
-            self.camera.test_seq = f.seq;
-            // The preview dialog shows what others will see, so never mirrored.
-            let mirror = self.voice_ui.prefs.mirror_camera && !self.camera.confirm;
-            let upload = if mirror { crate::golive::upload_mirrored } else { crate::golive::upload };
-            upload(ctx, &mut self.camera.test_texture, "camera-test", &f);
-        }
-        self.camera.test_texture.clone()
+        self.refresh_camera_test(ctx);
+        self.camera.test.as_ref()?;
+        self.camera.test_picture.drawn(ctx)
     }
 
     /// Each frame: a test nobody is looking at lets go of the camera, and a camera that
@@ -422,7 +447,7 @@ impl RustCord {
                 ui.painter().rect_filled(r, 0.0, Color32::BLACK);
                 let video = crate::golive::fit(r, tex.size_vec2().x, tex.size_vec2().y);
                 egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
-                if ui.rect_contains_pointer(r) {
+                if eframe::pointer_over(ui, r) {
                     ui.painter().text(egui::pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), egui::FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
                 }
                 leave |= resp.double_clicked();

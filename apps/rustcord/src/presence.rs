@@ -62,11 +62,14 @@ pub struct SelfPresence {
     custom: Option<CustomStatus>,
     emoji: Value,
     /// The games' Rich Presence, the game detected running, then what Spotify
-    /// and SoundCloud play.
+    /// and SoundCloud play, then CustomRPC.
     games: Vec<Value>,
     detected: Option<Value>,
     spotify: Option<Value>,
     soundcloud: Option<Value>,
+    custom_rpc: Option<Value>,
+    /// Rencord MusicRichPresence's listening/playing activity.
+    music: Option<Value>,
     idle_since: Option<u64>,
     afk: bool,
     afk_timeout: u32,
@@ -85,6 +88,8 @@ impl Default for SelfPresence {
             detected: None,
             spotify: None,
             soundcloud: None,
+            custom_rpc: None,
+            music: None,
             idle_since: None,
             afk: false,
             afk_timeout: 60,
@@ -150,10 +155,39 @@ impl SelfPresence {
         self.push();
     }
 
+    /// CustomRPC's activity (already shaped for the gateway); `None` clears
+    /// it. Games, Spotify and SoundCloud stay as they are.
+    pub fn set_custom_rpc(&mut self, activity: Option<Value>) {
+        if self.custom_rpc == activity {
+            return;
+        }
+        self.custom_rpc = activity;
+        self.push();
+    }
+
+    /// MusicRichPresence's activity (the Rencord plugin): sent only when it
+    /// changed, and hidden like every other activity while invisible.
+    pub fn set_music_rich_presence(&mut self, music: Option<Value>) {
+        if self.music == music {
+            return;
+        }
+        self.music = music;
+        self.push();
+    }
+
+    /// Whether MusicRichPresence should stay hidden: another listening
+    /// activity (Spotify or SoundCloud) when `hide_with_spotify`, or any other
+    /// activity besides the custom status when `hide_with_activity`.
+    pub fn music_hidden(&self, hide_with_spotify: bool, hide_with_activity: bool) -> bool {
+        let other_listening = self.spotify.is_some() || self.soundcloud.is_some();
+        let other_activity = other_listening || !self.games.is_empty() || self.detected.is_some() || self.custom_rpc.is_some();
+        (hide_with_spotify && other_listening) || (hide_with_activity && other_activity)
+    }
+
     /// Nothing you play or listen to any more, all at once.
     pub fn hide_activities(&mut self) {
         self.games.clear();
-        (self.detected, self.spotify, self.soundcloud) = (None, None, None);
+        (self.detected, self.spotify, self.soundcloud, self.custom_rpc, self.music) = (None, None, None, None, None);
         self.push();
     }
 
@@ -195,7 +229,12 @@ impl SelfPresence {
         all.extend(self.detected.iter().filter(|d| !self.games.iter().any(|g| g["name"] == d["name"])).cloned());
         all.extend(self.spotify.clone());
         all.extend(self.soundcloud.clone());
-        one_game(all)
+        all.extend(self.music.clone());
+        // CustomRPC joins after one_game: it may be Playing too, and a game's
+        // own Rich Presence must keep the place one_game gave it.
+        let mut all = one_game(all);
+        all.extend(self.custom_rpc.iter().cloned());
+        all
     }
 
     fn push(&self) {
@@ -471,10 +510,32 @@ mod tests {
         p.custom = Some(CustomStatus { text: "hi".into(), ..Default::default() });
         p.games = vec![json!({ "type": 0, "name": "Game" })];
         p.spotify = Some(json!({ "type": 2, "name": "Spotify" }));
+        p.music = Some(json!({ "type": 2, "name": "some music" }));
         assert_eq!(p.local(0)["activities"], json!([]));
         p.status = "online".into();
         let names: Vec<_> = p.local(0)["activities"].as_array().unwrap().iter().map(|a| a["name"].clone()).collect();
-        assert_eq!(names, [json!("Custom Status"), json!("Game"), json!("Spotify")]);
+        assert_eq!(names, [json!("Custom Status"), json!("Game"), json!("Spotify"), json!("some music")]);
+    }
+
+    #[test]
+    fn music_hides_with_spotify_or_other_activities() {
+        let mut p = opened("online");
+        p.custom = Some(CustomStatus { text: "hi".into(), ..Default::default() });
+        assert!(!p.music_hidden(true, true), "the custom status doesn't count");
+        p.spotify = Some(json!({ "type": 2, "name": "Spotify" }));
+        assert!(p.music_hidden(true, false));
+        assert!(p.music_hidden(false, true));
+        assert!(!p.music_hidden(false, false));
+        p.spotify = None;
+        p.soundcloud = Some(json!({ "type": 2, "name": "SoundCloud" }));
+        assert!(p.music_hidden(true, false));
+        p.soundcloud = None;
+        p.detected = Some(json!({ "type": 0, "name": "Game" }));
+        assert!(!p.music_hidden(true, false));
+        assert!(p.music_hidden(false, true));
+        p.set_music_rich_presence(Some(json!({ "type": 2, "name": "Song" })));
+        p.hide_activities();
+        assert!(p.music.is_none());
     }
 
     #[test]
@@ -533,6 +594,44 @@ mod tests {
         let rich = json!({ "type": 0, "name": "Deep Game", "details": "level 3" });
         p.games = vec![rich.clone()];
         assert_eq!(p.local(10)["activities"], json!([rich]));
+    }
+
+    #[test]
+    fn custom_rpc_sits_beside_games_spotify_and_soundcloud() {
+        let game = json!({ "type": 0, "name": "Game", "details": "level 3" });
+        let song = json!({ "type": 2, "name": "Spotify" });
+        let rpc = json!({ "type": 0, "name": "My App", "details": "Line 1" });
+        let mut p = opened("online");
+        p.games = vec![game.clone()];
+        p.spotify = Some(song.clone());
+        p.custom_rpc = Some(rpc.clone());
+        assert_eq!(p.local(0)["activities"], json!([game.clone(), song.clone(), rpc.clone()]));
+        // Invisible hides it with every other activity.
+        p.status = "invisible".into();
+        assert_eq!(p.local(0)["activities"], json!([]));
+        p.status = "online".into();
+        // A new login starts with a bare presence.
+        let (gateway, _sent) = tokio::sync::mpsc::unbounded_channel();
+        p.start(gateway, || {});
+        assert!(p.custom_rpc.is_none());
+        assert_eq!(p.local(0)["status"], "unknown");
+    }
+
+    #[test]
+    fn set_custom_rpc_pushes_only_when_it_changes() {
+        let (gateway, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let mut p = opened("online");
+        p.gateway = Some(gateway);
+        let rpc = json!({ "type": 0, "name": "My App" });
+        p.set_custom_rpc(Some(rpc.clone()));
+        let next = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<GatewayCommand>| match sent.try_recv() {
+            Ok(GatewayCommand::Presence(v)) => v,
+            _ => Value::Null,
+        };
+        assert_eq!(next(&mut sent)["activities"], json!([rpc]));
+        assert!(sent.try_recv().is_err(), "the same activity isn't sent twice");
+        p.set_custom_rpc(None);
+        assert_eq!(next(&mut sent)["activities"], json!([]));
     }
 
     #[test]

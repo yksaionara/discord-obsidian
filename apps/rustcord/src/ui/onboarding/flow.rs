@@ -797,9 +797,9 @@ impl RustCord {
         let x = rect.center().x;
         let mut y = rect.center().y - h / 2.0;
         let icon = Rect::from_min_size(pos2(x - 67.5, y), vec2(135.0, 135.0));
-        match &guild.icon {
-            Some(hash) => {
-                egui::Image::new(format!("https://cdn.discordapp.com/icons/{g}/{hash}.png?size=160")).rounding(42.0).show_loading_spinner(false).paint_at(ui, icon);
+        match crate::ui::guild_icon_uri(guild, 160) {
+            Some(url) => {
+                egui::Image::new(url).rounding(42.0).show_loading_spinner(false).paint_at(ui, icon);
             }
             None => {
                 ui.painter().rect_filled(icon, 42.0, t.bg_primary);

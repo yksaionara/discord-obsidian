@@ -58,7 +58,9 @@ function makePage() {
     location: { origin: "https://discord.com", href: "https://discord.com/login#x", pathname: "/login" },
     sessionStorage: store(), localStorage: store(),
     performance, crypto: { getRandomValues: webcrypto.getRandomValues.bind(webcrypto), subtle: { digest: webcrypto.subtle.digest.bind(webcrypto.subtle), decrypt: webcrypto.subtle.decrypt.bind(webcrypto.subtle) } }, TextEncoder, TextDecoder, URL, Headers, Request, Response, Blob, FormData, URLSearchParams,
-    atob, btoa, setTimeout, clearTimeout, Promise, Event, EventTarget, DOMException, Intl, JSON, Object, Array, Map, Set, WeakMap, Proxy, Reflect, String, Math, Uint8Array,
+    // (The script's 90-second limits don't keep Node running once the tests are done.)
+    setTimeout: (f, ms) => setTimeout(f, ms).unref(),
+    atob, btoa, clearTimeout, Promise, Event, EventTarget, DOMException, Intl, JSON, Object, Array, Map, Set, WeakMap, Proxy, Reflect, String, Math, Uint8Array,
     ProgressEvent: ProgressEventShim, CloseEvent: CloseEventShim,
     navigator: { languages: ["en-US"], userAgent: "Mozilla/5.0 Chrome/150.0.0.0" },
     addEventListener: () => {},

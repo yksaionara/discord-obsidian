@@ -109,6 +109,11 @@ impl Watch {
         super::thread::dev_game().or(Some(FRONT_GAME.load(SeqCst)).filter(|w| *w != 0))
     }
 
+    /// Whether the window of a game seen before is still there.
+    pub fn running(&self, game: isize) -> bool {
+        self.link.conn.get_window_attributes(game as Window).is_ok_and(|asked| asked.reply().is_ok())
+    }
+
     /// Registered Games or the detected game changed: the window in front is looked at again.
     pub fn set_rules(&self, rules: Rules) {
         if let Ok(mut r) = RULES.lock() {

@@ -732,7 +732,7 @@ enum Badge {
 fn card_frame(ui: &Ui, t: &Theme, base: Rect, id: egui::Id, active: bool, warning: bool) -> (Rect, f32, egui::Response) {
     let hit = Rect::from_min_max(base.min - vec2(0.0, 4.0), base.max);
     let resp = ui.interact(hit, id, Sense::click());
-    let over = ui.rect_contains_pointer(hit);
+    let over = eframe::pointer_over(ui, hit);
     let h = ui.ctx().animate_bool_with_time(id.with("hover"), over, 0.2);
     let r = base.translate(vec2(0.0, -4.0 * h));
     if h > 0.0 {
@@ -1361,7 +1361,7 @@ impl RustCord {
                 scroll = scroll.clamp(0.0, max_scroll);
                 let (row, _) = ui.allocate_exact_size(vec2(full, LEVEL_H + 8.0 + if overflow { 8.0 } else { 0.0 }), Sense::hover());
                 let strip = Rect::from_min_max(pos2(left, row.top() - 32.0), pos2(left + w, row.bottom() + 40.0));
-                let over_row = ui.rect_contains_pointer(Rect::from_min_max(pos2(left, row.top()), pos2(left + w, row.bottom())));
+                let over_row = eframe::pointer_over(ui, Rect::from_min_max(pos2(left, row.top()), pos2(left + w, row.bottom())));
                 if overflow && over_row {
                     let dx = ui.input(|i| i.smooth_scroll_delta.x);
                     if dx != 0.0 {

@@ -1,5 +1,7 @@
 // The .exe's icon (Explorer, pinned taskbar, shortcuts).
 1 ICON "@ICON@"
+// The other app icons to pick from (build.rs, from assets/app-icons/icons.json).
+@APP_ICONS@
 
 // The .exe's manifest (resource type 24): Windows' segment heap for the
 // memory system DLLs allocate (video decoders, the graphics driver).

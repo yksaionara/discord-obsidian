@@ -6,12 +6,13 @@
 use super::button::{Button, Size};
 use super::plugin_search::{self, Filter, Hit, Place, Section};
 use super::settings::{heading, note, open_folder, setting_widget};
+use super::soundboard::MicApps;
 use super::toggle_switch;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Galley, Key, Layout, Painter, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
-use rencord::{Category, Entry, SettingValue};
+use rencord::{Category, Entry, SettingDef, SettingValue};
 use std::sync::Arc;
 
 /// The space between boxes, and between tiles.
@@ -126,7 +127,7 @@ impl RustCord {
         if let Some(id) = self.plugin_search.window {
             match entries.iter().position(|e| e.meta.id == id) {
                 Some(i) => {
-                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut asked) {
+                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut self.soundboard.mic_apps, &mut asked) {
                         self.plugin_search.window = None;
                     }
                 }
@@ -136,15 +137,26 @@ impl RustCord {
         if asked.window.is_some() {
             self.plugin_search.window = asked.window;
         }
+        let mut custom_rpc_changed = false;
         for (i, on) in asked.toggles {
+            let custom = self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID);
             self.rencord.set_enabled(i, on);
+            if custom {
+                custom_rpc_changed = true;
+            }
             // (Switched off, the Spotify player forgets what it showed.)
             if !on && self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::spotify_controls::ID) {
                 self.spotify_panel = Default::default();
             }
         }
         for (i, key, value) in asked.changes {
+            if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
+                custom_rpc_changed = true;
+            }
             self.rencord.set_setting(i, key, value);
+        }
+        if custom_rpc_changed {
+            self.custom_rpc_refresh();
         }
     }
 
@@ -344,7 +356,7 @@ fn chip(ui: &Ui, p: &Painter, x: f32, mid: f32, text: &str, fill: Color32, color
 
 /// A plugin's window: what it does, who made it, its switch and its
 /// settings. Returns true when it's closed.
-fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked) -> bool {
+fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[String], mic_apps: &mut MicApps, asked: &mut Asked) -> bool {
     // The settings take up to this much of the window's height, scrolling past
     // it. (Asked for outright: the window keeps the size of its first, sizing
     // frame, which would cut the list short.)
@@ -376,8 +388,17 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
         ui.label(RichText::new(tr("Settings")).font(bold_font(14.0)).color(t.header_secondary));
         ui.add_space(8.0);
         crate::ui::scroll::vertical().id_salt(("plugin_window", e.meta.id)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+            if e.meta.id == rencord::plugins::custom_rpc::ID {
+                custom_rpc_form(ui, t, i, e, words, asked);
+                return;
+            }
             for def in defs {
-                if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), words) {
+                let changed = if e.meta.id == rencord::plugins::mic_soundboard::ID && def.key == "appSource" {
+                    mic_app_widget(ui, t, i, def, &e.settings.text(def.key), words, mic_apps)
+                } else {
+                    setting_widget(ui, t, i, def, e.settings.get(def.key), words)
+                };
+                if let Some(v) = changed {
                     asked.changes.push((i, def.key, v));
                 }
             }
@@ -387,6 +408,130 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
     let layer = |id: &str| egui::LayerId::new(egui::Order::Foreground, egui::Id::new(id));
     ctx.set_sublayer(layer("settings_window"), layer("guild_dialog_dim"));
     closed
+}
+
+/// MicSoundboard's application audio source: a list of the other applications
+/// playing sound now, plus Off, with a Refresh button (the listing runs off
+/// the UI thread).
+fn mic_app_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: &str, words: &[String], apps: &mut MicApps) -> Option<SettingValue> {
+    let mut out = None;
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    ui.label(plugin_search::marked(t, tr(def.label), words, false, body, t.header_primary, f32::INFINITY));
+    apps.poll(ui.ctx());
+    apps.ensure_listed();
+    let current = current.trim();
+    let chosen = if current.is_empty() { tr("Off").to_string() } else { current.to_string() };
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 96.0).max(140.0);
+        crate::ui::select::Select::from_id_salt(("mic_app_source", salt)).width(width).selected_text(chosen).show_ui(ui, |ui| {
+            if crate::ui::select::option(ui, current.is_empty(), tr("Off")).clicked() {
+                out = Some(SettingValue::Text(String::new()));
+            }
+            let mut names = apps.names.clone();
+            if !current.is_empty() && !names.iter().any(|name| name == current) {
+                names.push(current.to_string());
+            }
+            for name in names {
+                if crate::ui::select::option(ui, current == name.as_str(), &name).clicked() {
+                    out = Some(SettingValue::Text(name));
+                }
+            }
+        });
+        if Button::secondary("Refresh").size(Size::Sm).show(ui, t).clicked() {
+            apps.refresh();
+        }
+    });
+    if !def.description.is_empty() {
+        ui.label(plugin_search::marked(t, tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
+    }
+    ui.add_space(8.0);
+    out
+}
+
+/// CustomRPC's settings, grouped the way its many fields read best. Each
+/// group uses the same declarative widgets as every other plugin, so search
+/// highlighting and saved values work the same.
+fn custom_rpc_form(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked) {
+    use rencord::plugins::custom_rpc as rpc;
+    rpc_section(ui, t, i, e, words, asked, "Presence", &[rpc::ENABLE_PRESENCE]);
+    rpc_section(
+        ui,
+        t,
+        i,
+        e,
+        words,
+        asked,
+        "Activity",
+        &[
+            rpc::TYPE,
+            rpc::APP_ID,
+            rpc::APP_NAME,
+            rpc::DETAILS,
+            rpc::DETAILS_URL,
+            rpc::STATE,
+            rpc::STATE_URL,
+            rpc::STREAM_LINK,
+            rpc::PARTY_SIZE,
+            rpc::PARTY_MAX_SIZE,
+        ],
+    );
+    rpc_section(
+        ui,
+        t,
+        i,
+        e,
+        words,
+        asked,
+        "Images",
+        &[
+            rpc::IMAGE_BIG,
+            rpc::IMAGE_BIG_TOOLTIP,
+            rpc::IMAGE_BIG_URL,
+            rpc::IMAGE_SMALL,
+            rpc::IMAGE_SMALL_TOOLTIP,
+            rpc::IMAGE_SMALL_URL,
+        ],
+    );
+    rpc_section(
+        ui,
+        t,
+        i,
+        e,
+        words,
+        asked,
+        "Buttons",
+        &[rpc::BUTTON_ONE_TEXT, rpc::BUTTON_ONE_URL, rpc::BUTTON_TWO_TEXT, rpc::BUTTON_TWO_URL],
+    );
+    rpc_section(
+        ui,
+        t,
+        i,
+        e,
+        words,
+        asked,
+        "Timestamps",
+        &[rpc::TIMESTAMP_MODE, rpc::START_TIME, rpc::END_TIME],
+    );
+    note(
+        ui,
+        t,
+        "You can't see your own buttons on your profile, but other people can. If a presence doesn't show, try normal letters instead of stylised fonts.",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rpc_section(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked, title: &str, keys: &[&str]) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr(title)).font(bold_font(13.0)).color(t.header_secondary));
+    ui.add_space(2.0);
+    for key in keys {
+        let Some(def) = e.settings.defs().iter().find(|d| d.key == *key) else {
+            continue;
+        };
+        if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), words) {
+            asked.changes.push((i, def.key, v));
+        }
+    }
 }
 
 /// The plugins from files: each one's switch, and the warning to confirm

@@ -2703,7 +2703,7 @@ impl RustCord {
                 }
                 let user = e.get("user").and_then(|u| User::deserialize(u).ok());
                 let can = manage_all || (can_create && user.as_ref().is_some_and(|u| Some(u.id) == me));
-                let hovered = ui.rect_contains_pointer(row);
+                let hovered = eframe::pointer_over(ui, row);
                 if hovered {
                     ui.painter().rect_filled(row.shrink2(vec2(0.0, 2.0)), 6.0, overlay(0.06));
                 }
@@ -2804,7 +2804,7 @@ impl RustCord {
             if !ui.is_rect_visible(row) {
                 continue;
             }
-            let hovered = ui.rect_contains_pointer(row);
+            let hovered = eframe::pointer_over(ui, row);
             if hovered {
                 ui.painter().rect_filled(row.shrink2(vec2(0.0, 2.0)), 6.0, overlay(0.06));
             }

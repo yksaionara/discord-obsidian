@@ -51,6 +51,9 @@ pub enum UserEvent {
         cumulative_pass_nr: u64,
     },
 
+    /// RustCord: see [`new_picture`].
+    NewPicture,
+
     /// A request related to [`accesskit`](https://accesskit.dev/).
     #[cfg(feature = "accesskit")]
     AccessKitActionRequest(accesskit_winit::Event),
@@ -63,12 +66,62 @@ impl From<accesskit_winit::Event> for UserEvent {
     }
 }
 
+/// RustCord: wakes the window for a new picture, once there is a window.
+pub(crate) static PICTURES: std::sync::OnceLock<
+    egui::mutex::Mutex<winit::event_loop::EventLoopProxy<UserEvent>>,
+> = std::sync::OnceLock::new();
+
+/// RustCord: whether the window's thread has yet to hear of a new picture.
+static UNHEARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// RustCord: there is a new picture for something in the main window (a
+/// stream, a camera, a video), and that is all that has changed. As soon as
+/// the display can take a frame, [`crate::App::show_pictures`] is called, as
+/// for [`crate::App::pictures_due`]. To be called from any thread, once the
+/// picture is where that finds it.
+pub fn new_picture() {
+    let Some(proxy) = PICTURES.get() else { return };
+    if !UNHEARD.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        proxy.lock().send_event(UserEvent::NewPicture).ok();
+    }
+}
+
+/// RustCord: the window's thread has heard: the next picture is news again.
+pub(crate) fn heard_of_picture() {
+    UNHEARD.store(false, std::sync::atomic::Ordering::Release);
+}
+
 pub trait WinitApp {
     fn egui_ctx(&self) -> Option<&egui::Context>;
 
     fn window(&self, window_id: WindowId) -> Option<Arc<Window>>;
 
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId>;
+
+    /// RustCord: the app wants a frame of this viewport then.
+    fn repaint_requested(&mut self, _id: ViewportId, _when: Instant) {}
+
+    /// RustCord: see [`new_picture`]. Unless there is a better way, the main
+    /// window's next frame shows it.
+    fn new_picture(&mut self) -> EventResult {
+        if let Some(ctx) = self.egui_ctx() {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        EventResult::Wait
+    }
+
+    /// RustCord: how long a frame of this window that is wanted now can wait.
+    /// The system isn't asked for one that would come too early.
+    fn can_wait(&self, _window_id: WindowId, _now: Instant) -> Option<Instant> {
+        None
+    }
+
+    /// RustCord: until when a move of the pointer is nothing to wake up for
+    /// (see [`super::pointer`]'s `Quiet`).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    fn quiet_until(&self) -> Option<Instant> {
+        None
+    }
 
     fn save_and_destroy(&mut self);
 

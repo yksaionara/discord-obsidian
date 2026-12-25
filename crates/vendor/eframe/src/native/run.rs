@@ -8,7 +8,9 @@ use winit::{
 
 use ahash::HashMap;
 
-use super::winit_integration::{UserEvent, WinitApp};
+#[cfg(target_os = "windows")]
+use super::pointer;
+use super::winit_integration::{heard_of_picture, UserEvent, WinitApp, PICTURES};
 use crate::{
     epi,
     native::{event_loop_context, winit_integration::EventResult},
@@ -25,7 +27,13 @@ fn create_event_loop(native_options: &mut epi::NativeOptions) -> Result<EventLoo
     }
 
     crate::profile_scope!("EventLoopBuilder::build");
-    Ok(builder.build()?)
+    let event_loop = builder.build()?;
+    // RustCord: nothing here wants the mouse's raw motion or the keyboard's
+    // raw keys, and every one of them would wake the window's thread.
+    event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
+    // RustCord: see [`super::winit_integration::new_picture`].
+    PICTURES.get_or_init(|| egui::mutex::Mutex::new(event_loop.create_proxy()));
+    Ok(event_loop)
 }
 
 /// Access a thread-local event loop.
@@ -56,6 +64,10 @@ fn with_event_loop<R>(
 /// Wraps a [`WinitApp`] to implement [`ApplicationHandler`]. This handles redrawing, exit states, and
 /// some events, but otherwise forwards events to the [`WinitApp`].
 struct WinitAppWrapper<T: WinitApp> {
+    /// RustCord: see [`pointer::Quiet`].
+    #[cfg(target_os = "windows")]
+    quiet: pointer::Quiet,
+
     windows_next_repaint_times: HashMap<WindowId, Instant>,
     winit_app: T,
     return_result: Result<(), crate::Error>,
@@ -65,6 +77,8 @@ struct WinitAppWrapper<T: WinitApp> {
 impl<T: WinitApp> WinitAppWrapper<T> {
     fn new(winit_app: T, run_and_return: bool) -> Self {
         Self {
+            #[cfg(target_os = "windows")]
+            quiet: pointer::Quiet::new(),
             windows_next_repaint_times: HashMap::default(),
             winit_app,
             return_result: Ok(()),
@@ -92,7 +106,12 @@ impl<T: WinitApp> WinitAppWrapper<T> {
 
                     if cfg!(target_os = "windows") {
                         // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
-                        self.winit_app.run_ui_and_paint(event_loop, window_id)
+                        let result = self.winit_app.run_ui_and_paint(event_loop, window_id);
+                        // RustCord: it may say when to go on.
+                        if let Ok(EventResult::RepaintAt(window_id, repaint_time)) = result {
+                            self.repaint_at(window_id, repaint_time);
+                        }
+                        result
                     } else {
                         // Fix for https://github.com/emilk/egui/issues/2425
                         self.windows_next_repaint_times
@@ -107,12 +126,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                     Ok(event_result)
                 }
                 EventResult::RepaintAt(window_id, repaint_time) => {
-                    self.windows_next_repaint_times.insert(
-                        window_id,
-                        self.windows_next_repaint_times
-                            .get(&window_id)
-                            .map_or(repaint_time, |last| (*last).min(repaint_time)),
-                    );
+                    self.repaint_at(window_id, repaint_time);
                     Ok(event_result)
                 }
                 EventResult::Exit => {
@@ -146,11 +160,24 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         self.check_redraw_requests(event_loop);
     }
 
+    /// Repaint the window then, or sooner if that is wanted already.
+    fn repaint_at(&mut self, window_id: WindowId, repaint_time: Instant) {
+        self.windows_next_repaint_times
+            .entry(window_id)
+            .and_modify(|at| *at = (*at).min(repaint_time))
+            .or_insert(repaint_time);
+    }
+
     fn check_redraw_requests(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
 
         self.windows_next_repaint_times
             .retain(|window_id, repaint_time| {
+                if now >= *repaint_time {
+                    if let Some(until) = self.winit_app.can_wait(*window_id, now) {
+                        *repaint_time = until;
+                    }
+                }
                 if now < *repaint_time {
                     return true; // not yet ready
                 };
@@ -220,6 +247,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         crate::profile_function!(match &event {
             UserEvent::RequestRepaint { .. } => "UserEvent::RequestRepaint",
+            UserEvent::NewPicture => "UserEvent::NewPicture",
             #[cfg(feature = "accesskit")]
             UserEvent::AccessKitActionRequest(_) => "UserEvent::AccessKitActionRequest",
         });
@@ -242,6 +270,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         if let Some(window_id) =
                             self.winit_app.window_id_from_viewport_id(viewport_id)
                         {
+                            self.winit_app.repaint_requested(viewport_id, when);
                             Ok(EventResult::RepaintAt(window_id, when))
                         } else {
                             Ok(EventResult::Wait)
@@ -251,6 +280,10 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         Ok(EventResult::Wait) // old request - we've already repainted
                     }
                 }
+                UserEvent::NewPicture => {
+                    heard_of_picture();
+                    Ok(self.winit_app.new_picture())
+                }
                 #[cfg(feature = "accesskit")]
                 UserEvent::AccessKitActionRequest(request) => {
                     self.winit_app.on_accesskit_event(request)
@@ -258,6 +291,18 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
             };
             self.handle_event_result(event_loop, event_result);
         });
+    }
+
+    /// RustCord: see [`pointer::Quiet`].
+    #[cfg(target_os = "windows")]
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(quiet) = self.winit_app.quiet_until() {
+            match event_loop.control_flow() {
+                ControlFlow::Poll => {}
+                ControlFlow::Wait => self.quiet.wait(quiet),
+                ControlFlow::WaitUntil(at) => self.quiet.wait(at.min(quiet)),
+            }
+        }
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {

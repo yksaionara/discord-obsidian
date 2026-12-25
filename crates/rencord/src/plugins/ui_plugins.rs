@@ -82,7 +82,10 @@ pub struct TypingTweaks;
 
 impl Plugin for TypingTweaks {
     fn meta(&self) -> PluginMeta {
-        meta(TYPING_TWEAKS_ID, Category::Appearance, "Show avatars and role colours in the typing indicator.")
+        PluginMeta {
+            authors: &["RustCord", "MattiaPARRINELLO"],
+            ..meta(TYPING_TWEAKS_ID, Category::Appearance, "Show avatars and role colours in the typing indicator.")
+        }
     }
 
     fn settings(&self) -> Vec<SettingDef> {

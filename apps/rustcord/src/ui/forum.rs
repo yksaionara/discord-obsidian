@@ -1081,7 +1081,7 @@ impl RustCord {
                             paint_add_media(ui, t, r, resp.hovered());
                             // The buttons go over the files beside theirs.
                             let bar = |tile: &Rect| Rect::from_min_size(pos2(tile.right() + 19.0 - 78.0, tile.top() - 6.0), vec2(78.0, 24.0));
-                            let over = |r: Rect| ui.rect_contains_pointer(r);
+                            let over = |r: Rect| eframe::pointer_over(ui, r);
                             // (Moving onto a file's buttons keeps them, over its neighbour too.)
                             let seen = egui::Id::new("forum_media_hover");
                             let hovered = ui
@@ -1174,9 +1174,8 @@ impl RustCord {
         let pasting = can_post
             && !posting
             && ui.memory(|m| m.has_focus(title_id) || m.has_focus(message_id))
-            && ui.input(|i| !(i.modifiers.command && i.modifiers.shift) && (self.compose.paste_key || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+            && ui.input(crate::clipboard::pasted);
         if pasting {
-            self.compose.paste_key = false;
             if let Some(clip) = crate::clipboard::read_attachments() {
                 ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
                 self.add_clip(ch, clip);

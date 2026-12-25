@@ -404,7 +404,7 @@ impl RustCord {
     fn embed_suppress(&self, ui: &mut Ui, m: &Message, idx: usize, r: Rect, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
         let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
-        if ui.rect_contains_pointer(r.union(x)) && self.context_menu.is_none() {
+        if eframe::pointer_over(ui, r.union(x)) && self.context_menu.is_none() {
             let b = ui.interact(x, ui.id().with(("embed_suppress", m.id.0, idx)), Sense::click());
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
             if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove all embeds")).clicked() {
@@ -706,7 +706,7 @@ impl RustCord {
         let seeking = ui.ctx().is_being_dragged(seek_id);
         // A slider being dragged keeps the controls up, even with the pointer off the video.
         let sliding = seeking || ui.ctx().is_being_dragged(id.with("volume"));
-        if ui.rect_contains_pointer(rect) || !st.playing || sliding {
+        if eframe::pointer_over(ui, rect) || !st.playing || sliding {
             painter.rect_filled(bar, Rounding { sw: rounding, se: rounding, nw: 0.0, ne: 0.0 }, Color32::from_black_alpha(153));
             // 32 px buttons with white 24 px icons: play at the far left,
             // volume and full screen at the far right.
@@ -736,7 +736,7 @@ impl RustCord {
                 actions.push(UiAction::VideoMute);
             }
             let button = Rect::from_center_size(c, vec2(32.0, 32.0));
-            let on = ui.rect_contains_pointer(button);
+            let on = eframe::pointer_over(ui, button);
             if let Some((volume, done)) = media_volume_slider(ui, &painter, id, button, on, if p.muted { 0.0 } else { p.volume }, self.theme.accent, false) {
                 actions.push(UiAction::VideoVolume { volume, done });
             }
@@ -782,11 +782,35 @@ impl RustCord {
                 }
                 sr.on_hover_cursor(CursorIcon::PointingHand);
             }
+            // A playing video only brings new pictures: the bar's next pixel
+            // and the time's next second are asked for here.
+            if st.playing {
+                let pixels = rail.width().max(1.0) * ui.ctx().pixels_per_point();
+                let pixel = st.duration.map_or(1.0, |d| d / f64::from(pixels));
+                let second = 1.0 - st.position.fract();
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(pixel.min(second).clamp(1.0 / 60.0, 1.0)));
+            }
         }
         // A click on the picture itself plays / pauses.
         if resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| !bar.contains(pos)) {
             actions.push(UiAction::VideoToggle(url.to_string()));
         }
+    }
+
+    /// Dev aid: RUSTCORD_DEV_VIDEO=<address> plays that video in the whole
+    /// window, once.
+    pub fn play_dev_video(&mut self) {
+        static PLAYED: std::sync::Once = std::sync::Once::new();
+        if PLAYED.is_completed() || self.current_channel.is_none() {
+            return;
+        }
+        PLAYED.call_once(|| {
+            let Ok(url) = crate::diagnostics::dev_var("RUSTCORD_DEV_VIDEO") else { return };
+            self.apply_action(UiAction::VideoToggle(url));
+            if let Some(player) = &mut self.video_player {
+                player.fullscreen = true;
+            }
+        });
     }
 
     /// The playing video filling the window (the player's full-screen
@@ -1750,7 +1774,7 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
     let shown_id = id.with("volume_shown");
     let now = ui.input(|i| i.time);
     let dragging = ui.ctx().is_being_dragged(slider_id);
-    let pointer_on = button_on || ui.rect_contains_pointer(pill.expand(6.0)) || dragging;
+    let pointer_on = button_on || eframe::pointer_over(ui, pill.expand(6.0)) || dragging;
     let last_on: Option<f64> = ui.ctx().data(|d| d.get_temp(shown_id));
     if pointer_on {
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, now));

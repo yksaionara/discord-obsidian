@@ -122,7 +122,7 @@ impl Dock {
     pub fn update(ui: &Ui, rail: Rect, on: bool) -> Option<Dock> {
         let axis = usize::from(!super::ui_theme::current().horizontal());
         let id = egui::Id::new(("server_dock", axis));
-        let pointer = ui.ctx().pointer_hover_pos().filter(|_| on && ui.rect_contains_pointer(rail));
+        let pointer = ui.ctx().pointer_hover_pos().filter(|_| on && eframe::pointer_over(ui, rail));
         if let Some(p) = pointer {
             ui.data_mut(|d| d.insert_temp(id, p[axis]));
         }

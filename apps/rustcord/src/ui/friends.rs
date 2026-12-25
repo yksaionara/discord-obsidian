@@ -161,6 +161,7 @@ enum FriendAct {
     /// Start a call in your DM with them: with the camera on, or voice only.
     Call(bool),
     AddNote,
+    FakeMessage,
     Nickname,
     Invite(Id),
     Remove,
@@ -566,7 +567,7 @@ impl RustCord {
             return (None, false);
         }
         // Hovering the action buttons still counts as hovering the row.
-        let hovered = ui.rect_contains_pointer(rect);
+        let hovered = eframe::pointer_over(ui, rect);
         if hovered {
             ui.painter().rect_filled(rect, 8.0, t.bg_hover);
         } else if !prev_hovered {
@@ -750,6 +751,14 @@ impl RustCord {
                     self.open_full_profile(u, None);
                 }
             }
+            FriendAct::FakeMessage => match self.viewport_channel().or(self.current_channel) {
+                Some(ch) => {
+                    if let Some(u) = person {
+                        self.open_fake_modal(ch, Some(u), crate::ui::fake_message_ui::FakeMode::Message);
+                    }
+                }
+                None => self.toast(crate::i18n::tr("Open a channel first."), true),
+            },
             FriendAct::Nickname => self.open_friend_nickname(user),
             FriendAct::Invite(server) => self.invite_from_profile(user, server),
             FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default())),
@@ -786,6 +795,9 @@ impl RustCord {
             item(None, "Start a Call", FriendAct::Call(false)),
             Row::Item { glyph: None, label: "Add Note".into(), sub: Some("Only visible to you".into()), act: FriendAct::AddNote, danger: false, enabled: true },
         ];
+        if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
+            rows.push(item(None, "Fake Message", FriendAct::FakeMessage));
+        }
         if let Some(label) = self.friend_nickname_row(user) {
             rows.push(item(None, label, FriendAct::Nickname));
         }
@@ -818,7 +830,7 @@ impl RustCord {
 
     /// The friend menus' calls, in your DM with them as Discord's.
     fn call_friend(&mut self, user: Id, video: bool) {
-        let dm = self.store.channels.values().find(|c| c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         match dm {
             Some(ch) if video => self.start_dm_video_call(ch),
             Some(ch) => self.start_dm_call(ch),
@@ -1233,7 +1245,7 @@ impl RustCord {
     /// friendship with, waiting for you to accept or ignore them.
     pub fn message_requests_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
-        let all: Vec<discord::model::Channel> = self.store.channels.values().filter(|c| c.is_message_request).cloned().collect();
+        let all: Vec<discord::model::Channel> = self.store.channels.private().filter(|c| c.is_message_request).cloned().collect();
         let spam = all.iter().filter(|c| c.is_spam).count();
         let spam_tab = self.requests_spam;
         let mut reqs: Vec<discord::model::Channel> = all.into_iter().filter(|c| c.is_spam == spam_tab).collect();
@@ -1336,7 +1348,7 @@ impl RustCord {
                     let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty());
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let hovered = ui.rect_contains_pointer(rect);
+                    let hovered = eframe::pointer_over(ui, rect);
                     if self.request_preview == Some(c.id) {
                         ui.painter().rect_filled(rect, 8.0, t.bg_selected);
                     } else if hovered {

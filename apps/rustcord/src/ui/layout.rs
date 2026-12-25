@@ -51,7 +51,7 @@ impl RustCord {
                 over.rect(landing, 4.0, self.theme.accent.gamma_multiply(0.15), Stroke::new(2.0_f32, self.theme.accent));
             }
         }
-        if !dragged && !ui.rect_contains_pointer(panel) {
+        if !dragged && !eframe::pointer_over(ui, panel) {
             return;
         }
         let near = resp.hovered() || dragged;

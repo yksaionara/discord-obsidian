@@ -348,6 +348,39 @@ pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
     Err("Screen sharing is available on Windows only")
 }
 
+/// The other applications playing sound now, by name (Windows; elsewhere empty).
+pub(crate) fn audio_apps() -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    return capture::playing_apps();
+    #[cfg(not(target_os = "windows"))]
+    Vec::new()
+}
+
+/// One application's live playback for the MicSoundboard plugin (Windows). Dropping it stops
+/// the capture.
+pub(crate) struct AppAudioWorker {
+    #[cfg(target_os = "windows")]
+    _inner: capture::OneApp,
+}
+
+/// Start capturing only the application named `app` (as [`audio_apps`] lists it), streaming
+/// 48 kHz stereo chunks to `send`. Windows; elsewhere an error.
+pub(crate) fn start_app_audio(
+    app: &str,
+    send: tokio::sync::mpsc::Sender<AudioChunk>,
+    stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    epoch: Arc<AtomicU64>,
+) -> Result<AppAudioWorker, &'static str> {
+    #[cfg(target_os = "windows")]
+    return capture::OneApp::start(app, send, stop, ready, epoch).map(|_inner| AppAudioWorker { _inner });
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, send, stop, ready, epoch);
+        Err("Application audio capture is available on Windows only")
+    }
+}
+
 /// One still of a source, at most `max_width` wide, as RGBA.
 pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize, Vec<u8>)> {
     #[cfg(target_os = "windows")]

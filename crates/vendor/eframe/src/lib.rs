@@ -181,6 +181,16 @@ pub use native::file_storage::storage_dir;
 #[cfg(feature = "glow")]
 pub use native::DISPLAY_HZ;
 
+/// RustCord: see `native::graphics`.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "glow")]
+pub use native::{graphics, prepare, OPENGL};
+
+/// RustCord: see `native::pointer`.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(feature = "glow", feature = "wgpu"))]
+pub use native::{new_picture, pointer_over};
+
 #[cfg(not(target_arch = "wasm32"))]
 pub mod icon_data;
 
@@ -360,6 +370,15 @@ pub enum Error {
     #[cfg(feature = "glow")]
     OpenGL(egui_glow::PainterError),
 
+    /// RustCord: an error from Direct3D.
+    #[cfg(all(feature = "glow", target_os = "windows"))]
+    Direct3D(egui_d3d11::Error),
+
+    /// RustCord: the graphics card is gone (its driver was updated or
+    /// restarted, or the card was taken away), and all pictures with it. The
+    /// program can only start anew.
+    GraphicsCardLost,
+
     /// An error from [`wgpu`].
     #[cfg(feature = "wgpu")]
     Wgpu(egui_wgpu::WgpuError),
@@ -396,6 +415,14 @@ impl From<egui_glow::PainterError> for Error {
     #[inline]
     fn from(err: egui_glow::PainterError) -> Self {
         Self::OpenGL(err)
+    }
+}
+
+#[cfg(all(feature = "glow", target_os = "windows"))]
+impl From<egui_d3d11::Error> for Error {
+    #[inline]
+    fn from(err: egui_d3d11::Error) -> Self {
+        Self::Direct3D(err)
     }
 }
 
@@ -438,6 +465,15 @@ impl std::fmt::Display for Error {
             #[cfg(feature = "glow")]
             Self::OpenGL(err) => {
                 write!(f, "egui_glow: {err}")
+            }
+
+            #[cfg(all(feature = "glow", target_os = "windows"))]
+            Self::Direct3D(err) => {
+                write!(f, "Direct3D: {err}")
+            }
+
+            Self::GraphicsCardLost => {
+                write!(f, "the graphics card is gone")
             }
 
             #[cfg(feature = "wgpu")]

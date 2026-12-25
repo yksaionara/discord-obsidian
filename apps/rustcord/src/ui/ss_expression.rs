@@ -539,7 +539,7 @@ impl RustCord {
         if !ui.is_rect_visible(r) {
             return;
         }
-        let hovered = ui.rect_contains_pointer(r);
+        let hovered = eframe::pointer_over(ui, r);
         ui.painter().rect_filled(r, 8.0, overlay(if hovered { 0.1 } else { 0.06 }));
         let format = super::vu64(v, "format_type") as u8;
         let img = Rect::from_center_size(pos2(r.center().x, r.top() + 58.0), vec2(96.0, 96.0));
@@ -906,7 +906,7 @@ impl RustCord {
             if !ui.is_rect_visible(row) {
                 continue;
             }
-            let hovered = ui.rect_contains_pointer(row);
+            let hovered = eframe::pointer_over(ui, row);
             if hovered {
                 ui.painter().rect_filled(row.shrink2(vec2(0.0, 2.0)), 6.0, overlay(0.06));
             }

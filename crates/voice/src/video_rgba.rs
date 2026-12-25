@@ -153,6 +153,40 @@ pub(crate) fn to_rgba(
     Ok(())
 }
 
+/// `planes` as NV12 without gaps into `out`, which is one and a half bytes a pixel. Only for
+/// sizes that are even.
+pub(crate) fn to_nv12(planes: &Planes<'_>, out: &mut [u8]) -> Result<(), &'static str> {
+    planes.validate()?;
+    let (width, height) = (planes.width, planes.height);
+    if width % 2 != 0 || height % 2 != 0 || out.len() != width * height / 2 * 3 {
+        return Err(INVALID);
+    }
+    let (luma, chroma) = out.split_at_mut(width * height);
+    for (row, line) in luma.chunks_exact_mut(width).enumerate() {
+        line.copy_from_slice(&planes.y[row * planes.y_stride..][..width]);
+    }
+    for (row, line) in chroma.chunks_exact_mut(width).enumerate() {
+        match &planes.chroma {
+            Chroma::Interleaved { uv, stride } => {
+                line.copy_from_slice(&uv[row * stride..][..width]);
+            }
+            Chroma::Planar {
+                u,
+                v,
+                u_stride,
+                v_stride,
+            } => {
+                let u = &u[row * u_stride..][..width / 2];
+                let v = &v[row * v_stride..][..width / 2];
+                for ((pair, u), v) in line.as_chunks_mut::<2>().0.iter_mut().zip(u).zip(v) {
+                    *pair = [*u, *v];
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether the AVX2 build of the row loop may run on this CPU.
 fn simd() -> bool {
     #[cfg(target_arch = "x86_64")]
@@ -401,6 +435,19 @@ mod tests {
                 let mut generic = vec![0; width * 4];
                 full_row(planes, height - 1, &mut generic, false);
                 assert_eq!(generic, out[(height - 1) * width * 4..]);
+                // Handed over as NV12 it is the same picture.
+                let mut nv12 = vec![0; width * height / 2 * 3];
+                if width % 2 == 1 || height % 2 == 1 {
+                    assert!(to_nv12(planes, &mut nv12).is_err());
+                    continue;
+                }
+                to_nv12(planes, &mut nv12).unwrap();
+                let (y, uv) = nv12.split_at(width * height);
+                let chroma = Chroma::Interleaved { uv, stride: width };
+                let tight = Planes { width, height, y, y_stride: width, chroma };
+                let mut again = vec![0; out.len()];
+                to_rgba(&tight, width, height, &mut columns, &mut again).unwrap();
+                assert!(again == out, "{width}x{height} through NV12");
             }
         }
         assert_eq!(rgb(16, 128, 128), [0, 0, 0]);

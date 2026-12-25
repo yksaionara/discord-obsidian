@@ -416,11 +416,16 @@ pub struct GuildTrait {
     pub label: String,
 }
 
+/// Discord's CDN image extension for a hash: GIF for animated hashes (`a_...`),
+/// PNG for still ones.
+pub fn image_extension(hash: &str) -> &'static str {
+    if hash.starts_with("a_") { "gif" } else { "png" }
+}
+
 impl GuildProfile {
     pub fn icon_url(&self) -> Option<String> {
         let h = self.icon_hash.as_deref()?;
-        let ext = if h.starts_with("a_") { "gif" } else { "png" };
-        Some(format!("https://cdn.discordapp.com/icons/{}/{h}.{ext}?size=128", self.id))
+        Some(format!("https://cdn.discordapp.com/icons/{}/{h}.{}?size=128", self.id, image_extension(h)))
     }
 
     pub fn badge_url(&self) -> Option<String> {
@@ -428,7 +433,8 @@ impl GuildProfile {
     }
 
     pub fn banner_url(&self) -> Option<String> {
-        Some(format!("https://cdn.discordapp.com/discovery-splashes/{}/{}.png?size=600", self.id, self.custom_banner_hash.as_deref()?))
+        let h = self.custom_banner_hash.as_deref()?;
+        Some(format!("https://cdn.discordapp.com/discovery-splashes/{}/{h}.{}?size=600", self.id, image_extension(h)))
     }
 
     /// Brand colour as 0xRRGGBB.
@@ -511,9 +517,10 @@ pub struct User {
     pub discriminator: Option<String>,
     pub avatar: Option<String>,
     pub bot: bool,
-    pub primary_guild: Option<PrimaryGuild>,
+    // (Boxed, as most have none: there is a user in every message.)
+    pub primary_guild: Option<Box<PrimaryGuild>>,
     /// Older name for `primary_guild`.
-    pub clan: Option<PrimaryGuild>,
+    pub clan: Option<Box<PrimaryGuild>>,
     pub avatar_decoration_data: Option<AvatarDecoration>,
     /// Nitro tier (only sent for your own account): 0 none, 1 Classic,
     /// 2 Nitro, 3 Basic.
@@ -525,7 +532,7 @@ pub struct User {
     pub system: bool,
     pub public_flags: u64,
     /// Shop cosmetics (nameplate).
-    pub collectibles: Option<Collectibles>,
+    pub collectibles: Option<Box<Collectibles>>,
     /// Nitro display name style (font, effect, colours).
     pub display_name_styles: Option<DisplayNameStyle>,
 }
@@ -826,8 +833,7 @@ impl UserProfile {
             .as_ref()
             .and_then(|p| p.banner.clone())
             .or_else(|| self.user.banner.clone())?;
-        let ext = if hash.starts_with("a_") { "gif" } else { "png" };
-        Some(format!("https://cdn.discordapp.com/banners/{}/{}.{ext}?size=600", self.user.id, hash))
+        Some(format!("https://cdn.discordapp.com/banners/{}/{hash}.{}?size=600", self.user.id, image_extension(&hash)))
     }
 
     pub fn accent_color(&self) -> Option<u32> {
@@ -1266,6 +1272,7 @@ impl Sticker {
 }
 
 impl Guild {
+    /// The server's still icon, at `size` px.
     pub fn icon_url(&self, size: u32) -> Option<String> {
         self.icon.as_ref().map(|hash| {
             format!(
@@ -1273,6 +1280,32 @@ impl Guild {
                 self.id, hash, size
             )
         })
+    }
+
+    /// The server's animated icon (`.gif` for an `a_` hash), else its still
+    /// icon, at `size` px.
+    pub fn icon_animated_url(&self, size: u32) -> Option<String> {
+        let hash = self.icon.as_deref()?;
+        Some(format!(
+            "https://cdn.discordapp.com/icons/{}/{}.{}?size={}",
+            self.id,
+            hash,
+            image_extension(hash),
+            size
+        ))
+    }
+
+    /// The server's banner (`.gif` for an `a_` hash, else `.png`), at `size`
+    /// px, when it has one.
+    pub fn banner_url(&self, size: u32) -> Option<String> {
+        let hash = self.banner.as_deref()?;
+        Some(format!(
+            "https://cdn.discordapp.com/banners/{}/{}.{}?size={}",
+            self.id,
+            hash,
+            image_extension(hash),
+            size
+        ))
     }
 }
 
@@ -1719,6 +1752,8 @@ pub struct LocalMeta {
     pub outgoing: Option<std::sync::Arc<OutgoingMessage>>,
     /// Number of files being uploaded with this (pending) message.
     pub uploading: usize,
+    /// A fake message drawn only on this client (Rencord's FakeMessage).
+    pub fake: bool,
 }
 
 /// The call a type-3 system message is about.
@@ -1770,8 +1805,8 @@ pub struct Message {
     pub webhook_id: Option<Id>,
     pub flags: u64,
     /// "used /command" header on slash-command replies.
-    pub interaction_metadata: Option<InteractionMetadata>,
-    pub poll: Option<Poll>,
+    pub interaction_metadata: Option<Box<InteractionMetadata>>,
+    pub poll: Option<Box<Poll>>,
     /// An invite to someone's game or Spotify ("Listen Along"). (Boxed, as
     /// most messages have none: a pointer's room in each one.)
     pub activity: Option<Box<MessageActivity>>,
@@ -2058,6 +2093,11 @@ impl Message {
         self.flags & (1 << 13) != 0
     }
 
+    /// Discord's EPHEMERAL flag: a reply only the person who asked can see.
+    pub fn is_ephemeral(&self) -> bool {
+        self.flags & (1 << 6) != 0
+    }
+
     pub fn nonce_string(&self) -> Option<String> {
         match self.nonce.as_ref()? {
             Value::String(s) => Some(s.clone()),
@@ -2069,7 +2109,7 @@ impl Message {
     /// Apply a (possibly partial) MESSAGE_UPDATE payload.
     pub fn apply_partial(&mut self, v: &Value) {
         if let Some(poll) = v.get("poll") {
-            if let Ok(poll) = Option::<Poll>::deserialize(poll) {
+            if let Ok(poll) = Option::<Box<Poll>>::deserialize(poll) {
                 self.poll = poll;
             }
         }
@@ -2341,11 +2381,91 @@ mod activity_tests {
     }
 
     #[test]
+    fn the_ephemeral_flag_marks_ephemeral_messages_only() {
+        let ephemeral: Message = serde_json::from_value(serde_json::json!({ "flags": 64 })).unwrap();
+        assert!(ephemeral.is_ephemeral());
+        let other: Message = serde_json::from_value(serde_json::json!({ "flags": 8192 })).unwrap();
+        assert!(!other.is_ephemeral());
+        assert!(!Message::default().is_ephemeral());
+    }
+
+    #[test]
     fn activity_pictures_only_come_through_known_places() {
         let a = Activity { application_id: Some(Id(7)), ..Default::default() };
         assert_eq!(a.asset_url("mp:external/abc/x.png").as_deref(), Some("https://media.discordapp.net/external/abc/x.png"));
         assert_eq!(a.asset_url("123").as_deref(), Some("https://cdn.discordapp.com/app-assets/7/123.png?size=160"));
         assert_eq!(a.asset_url("https://ip-logger.example/pixel.png"), None);
         assert_eq!(a.asset_url("http://ip-logger.example/pixel.png"), None);
+    }
+}
+
+#[cfg(test)]
+mod guild_image_tests {
+    use super::*;
+
+    #[test]
+    fn guild_icons_and_banners_pick_gif_for_animated_hashes() {
+        let mut guild = Guild {
+            id: Id(42),
+            ..Default::default()
+        };
+        assert_eq!(guild.icon_url(128), None);
+        assert_eq!(guild.icon_animated_url(128), None);
+        assert_eq!(guild.banner_url(480), None);
+        guild.icon = Some("abc".into());
+        guild.banner = Some("def".into());
+        assert_eq!(
+            guild.icon_url(128).as_deref(),
+            Some("https://cdn.discordapp.com/icons/42/abc.png?size=128")
+        );
+        assert_eq!(
+            guild.icon_animated_url(128).as_deref(),
+            Some("https://cdn.discordapp.com/icons/42/abc.png?size=128")
+        );
+        assert_eq!(
+            guild.banner_url(480).as_deref(),
+            Some("https://cdn.discordapp.com/banners/42/def.png?size=480")
+        );
+        guild.icon = Some("a_abc".into());
+        guild.banner = Some("a_def".into());
+        assert_eq!(
+            guild.icon_url(128).as_deref(),
+            Some("https://cdn.discordapp.com/icons/42/a_abc.png?size=128"),
+            "the still URL stays PNG for contexts that do not animate"
+        );
+        assert_eq!(
+            guild.icon_animated_url(128).as_deref(),
+            Some("https://cdn.discordapp.com/icons/42/a_abc.gif?size=128")
+        );
+        assert_eq!(
+            guild.banner_url(480).as_deref(),
+            Some("https://cdn.discordapp.com/banners/42/a_def.gif?size=480")
+        );
+    }
+
+    #[test]
+    fn guild_profile_images_match_animated_hashes() {
+        let mut profile = GuildProfile {
+            id: Id(7),
+            ..Default::default()
+        };
+        assert_eq!(profile.icon_url(), None);
+        assert_eq!(profile.banner_url(), None);
+        profile.icon_hash = Some("a_icon".into());
+        profile.custom_banner_hash = Some("a_banner".into());
+        assert_eq!(
+            profile.icon_url().as_deref(),
+            Some("https://cdn.discordapp.com/icons/7/a_icon.gif?size=128")
+        );
+        assert_eq!(
+            profile.banner_url().as_deref(),
+            Some("https://cdn.discordapp.com/discovery-splashes/7/a_banner.gif?size=600")
+        );
+    }
+
+    #[test]
+    fn image_extension_follows_the_animated_prefix() {
+        assert_eq!(image_extension("a_123"), "gif");
+        assert_eq!(image_extension("123"), "png");
     }
 }

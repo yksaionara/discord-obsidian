@@ -13,6 +13,7 @@
 //! rest (joiners, variation selectors, skin tones…) are zero-wide.
 
 use crate::TextureId;
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 /// Looks up the texture for an emoji sequence ("👍🏽"). `None`: not loaded
@@ -32,7 +33,58 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn texture(seq: &str) -> Option<TextureId> {
+    ASKED.with_borrow_mut(|asked| {
+        if let Some(asked) = asked {
+            asked.push(seq.to_owned());
+        }
+    });
     SOURCE.get().and_then(|s| s(seq))
+}
+
+// The source is told of an emoji every time it is drawn: that is how the
+// application knows which pictures are on screen. Whoever draws triangles
+// again without tessellating the text again has to ask for its pictures again.
+
+thread_local! {
+    /// The sequences asked for on this thread, while someone notes them.
+    static ASKED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+/// Notes the sequences this thread asks for from now on, after these.
+pub fn note_asked(asked: Vec<String>) {
+    ASKED.set(Some(asked));
+}
+
+/// How many are noted by now.
+pub fn asked() -> usize {
+    ASKED.with_borrow(|asked| asked.as_ref().map_or(0, Vec::len))
+}
+
+/// Stops noting them: here they are.
+pub fn take_asked() -> Vec<String> {
+    ASKED.take().unwrap_or_default()
+}
+
+/// Asks for these once more.
+pub fn ask_again(sequences: &[String]) {
+    if let Some(source) = SOURCE.get() {
+        for seq in sequences {
+            source(seq);
+        }
+    }
+}
+
+/// Bumped by [`asked_for_all`].
+static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A frame has asked for every picture there is on screen.
+pub fn asked_for_all() {
+    FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many frames have.
+pub fn frames_that_asked() -> u64 {
+    FRAMES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Bumped by [`pictures_changed`].
@@ -81,6 +133,10 @@ fn is_regional(c: u32) -> bool {
 
 /// Pictographs that are always emoji.
 fn is_pictograph(c: u32) -> bool {
+    // (Nearly every letter: no need to look it up.)
+    if c < BMP_PRESENTATION[0] {
+        return false;
+    }
     matches!(c,
         0x1F004 | 0x1F0CF | 0x1F18E | 0x1F191..=0x1F19A | 0x1F201 | 0x1F21A | 0x1F22F
         | 0x1F232..=0x1F23A | 0x1F250 | 0x1F251 | 0x1F300..=0x1F64F | 0x1F680..=0x1F6FF

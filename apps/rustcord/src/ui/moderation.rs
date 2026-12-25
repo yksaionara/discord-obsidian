@@ -175,6 +175,7 @@ enum Pick {
     Mention,
     Message,
     AddNote,
+    FakeMessage,
     FriendNickname,
     Volume(f32, bool),
     StreamVolume(f32, bool),
@@ -1103,6 +1104,9 @@ impl RustCord {
                 if !is_me {
                     rows.item(ui, None, "Message", false, Pick::Message);
                     rows.item(ui, None, "Add Note", false, Pick::AddNote);
+                    if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
+                        rows.item(ui, None, "Fake Message", false, Pick::FakeMessage);
+                    }
                     if let Some(label) = nickname_row {
                         rows.item(ui, None, label, false, Pick::FriendNickname);
                     }
@@ -1117,7 +1121,7 @@ impl RustCord {
                         let mut v = volume;
                         let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_volume", uid.0)), "User Volume", &mut v, volume_max);
                         let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
-                        rows.other_hovered |= ui.rect_contains_pointer(slider);
+                        rows.other_hovered |= eframe::pointer_over(ui, slider);
                         if changed || done {
                             rows.pick = Some(Pick::Volume(v, done));
                         }
@@ -1125,7 +1129,7 @@ impl RustCord {
                             let top = ui.cursor().top();
                             let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_stream_volume", uid.0)), "Stream Volume", &mut v, volume_max);
                             let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
-                            rows.other_hovered |= ui.rect_contains_pointer(slider);
+                            rows.other_hovered |= eframe::pointer_over(ui, slider);
                             if changed || done {
                                 rows.pick = Some(Pick::StreamVolume(v, done));
                             }
@@ -1327,6 +1331,10 @@ impl RustCord {
             Pick::Message => self.open_dm_with(uid, String::new()),
             // The full profile holds the note ("Only visible to you").
             Pick::AddNote => self.open_full_profile(user, Some(g)),
+            Pick::FakeMessage => match self.viewport_channel().or(self.current_channel) {
+                Some(ch) => self.open_fake_modal(ch, Some(user), crate::ui::fake_message_ui::FakeMode::Message),
+                None => self.toast(tr("Open a channel first."), true),
+            },
             Pick::FriendNickname => self.open_friend_nickname(uid),
             Pick::Volume(v, done) => self.set_user_volume(uid, v, done),
             Pick::StreamVolume(v, done) => self.set_watch_volume(uid, v / 100.0, done),

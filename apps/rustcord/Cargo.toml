@@ -128,10 +128,10 @@ libc = "0.2"
 # The Dock icon's unread badge and the Edit menu (src/tray.rs), at the
 # versions wry already uses.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSArray", "NSBundle", "NSDictionary", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSURL"] }
 # (and the spell checker, src/spellcheck.rs, and the game overlay's panels,
 # src/overlay/mac.rs)
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSColor", "NSCursor", "NSDockTile", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSColor", "NSCursor", "NSDockTile", "NSEvent", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace"] }
 # The game overlay (src/overlay/mac.rs): its pictures, AppKit's notices and
 # the main thread's queue, at the versions the macOS build already has.
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData"] }
@@ -169,8 +169,13 @@ windows = { version = "0.58", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_Graphics_Imaging",
     "Win32_Graphics_Dxgi_Common",
+    # Videos decoded on the graphics card (src/video.rs).
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     "Win32_Media_MediaFoundation",
     "Win32_UI_Shell",
+    # The app icon on RustCord's shortcuts (src/desktop_icon.rs).
+    "Win32_Storage_FileSystem",
     # The taskbar button's unread badge (ITaskbarList3::SetOverlayIcon).
     "Win32_UI_WindowsAndMessaging",
 ] }

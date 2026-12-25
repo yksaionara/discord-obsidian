@@ -1794,7 +1794,7 @@ impl RustCord {
             self.compose.apps_dismissed = None;
         }
         let dismissed = self.compose.apps_dismissed.as_ref().is_some_and(|(c, d)| *c == ch && *d == draft);
-        if !draft.starts_with('/') || draft.contains('\n') || dismissed {
+        if !draft.starts_with('/') || draft.contains('\n') || dismissed || self.fake_typing(&draft) {
             self.compose.apps_nav = 0;
             self.compose.apps_pick = false;
             self.compose.apps_listing = None;

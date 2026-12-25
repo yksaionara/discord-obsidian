@@ -630,7 +630,10 @@ impl RustCord {
         let icon = match &st.icon {
             IconEdit::New { .. } => Some(egui::ImageSource::from(ICON_PREVIEW)),
             IconEdit::Remove => None,
-            IconEdit::Keep => cached.get_or_init(|| p.icon_url()).as_deref().map(egui::ImageSource::from),
+            IconEdit::Keep => cached
+                .get_or_init(|| p.icon_url())
+                .as_deref()
+                .map(|url| egui::ImageSource::from(super::super::anim(url))),
         };
         Frame::none().fill(t.bg_floating).rounding(12.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).show(ui, |ui| {
             ui.set_width(CARD_W);

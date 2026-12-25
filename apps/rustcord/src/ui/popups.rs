@@ -3,7 +3,7 @@
 use super::{expression, paint_avatar};
 use crate::app::RustCord;
 use crate::features::PickerTarget;
-use crate::style::{bold, bold_font, icon_font};
+use crate::style::{bold, bold_font, icon, icon_font};
 use discord::model::{channel_kind, Id};
 use eframe::egui::{
     self, epaint::Shadow, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Label, Layout, Margin,
@@ -37,6 +37,40 @@ pub fn long_date(ms: u64) -> String {
     crate::dates::local((ms / 1000) as i64).map(|d| crate::dates::format(&d, crate::dates::Format::ShortMonthDate)).unwrap_or_default()
 }
 
+/// A place the Forward dialog can send to.
+#[derive(Clone, Debug)]
+struct ForwardDest {
+    id: Id,
+    label: String,
+    sub: String,
+    /// DMs and group DMs: the picture `paint_avatar` shows.
+    avatar: Option<String>,
+    /// Server channels: the server's icon, and its name for the fallback.
+    guild_icon: Option<String>,
+    guild_name: Option<String>,
+    kind: u8,
+    is_dm: bool,
+    /// The latest message or read marker known in the channel.
+    activity: Option<Id>,
+}
+
+/// Recently used first: visited channels in the switcher's history order,
+/// then the rest by their latest activity, DMs and server channels alike.
+/// Ties keep the order they were listed in.
+fn sort_dests(dests: &mut [ForwardDest], history: &[Id]) {
+    dests.sort_by_key(|d| match history.iter().position(|h| *h == d.id) {
+        Some(i) => (0u8, i as u64),
+        None => match d.activity {
+            Some(m) => (1, u64::MAX - m.timestamp_ms()),
+            None => (2, 0),
+        },
+    });
+}
+
+fn matches_search(label: &str, sub: &str, query: &str) -> bool {
+    query.is_empty() || label.to_lowercase().contains(query) || sub.to_lowercase().contains(query)
+}
+
 impl RustCord {
     // ---- emoji picker -------------------------------------------------------
 
@@ -49,7 +83,7 @@ impl RustCord {
         let reacting = matches!(picker.target, PickerTarget::React { .. });
         // Over Channel Settings and its dialogs (`server_settings_ui` keeps it
         // just above the tag dialog).
-        let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName) { Order::Tooltip } else { Order::Foreground };
+        let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName | PickerTarget::ForwardNote { .. }) { Order::Tooltip } else { Order::Foreground };
         let channel = picker.target.channel(self.compose.poll.as_ref());
         // (FakeNitro unlocks what goes into a message, not reactions. A
         // forum's settings take Unicode emoji and the server's own, animated
@@ -143,71 +177,119 @@ impl RustCord {
         let source = self.store.message(f.channel, f.msg).cloned();
         let search = f.search.to_lowercase();
 
-        // (channel id, label, sublabel, avatar url, is_dm)
-        let mut dests: Vec<(Id, String, String, Option<String>, bool)> = Vec::new();
+        let mut dests: Vec<ForwardDest> = Vec::new();
         for id in self.store.dm_list().iter().copied() {
             let Some(c) = self.store.channels.get(&id) else { continue };
-            let avatar = (c.kind == channel_kind::DM)
-                .then(|| c.recipients.first().map(|u| u.avatar_or_default(64)))
-                .flatten();
-            dests.push((id, self.store.label(c), String::new(), avatar, true));
+            let avatar = match c.kind {
+                channel_kind::DM => c.recipients.first().map(|u| u.avatar_or_default(64)),
+                channel_kind::GROUP_DM => Some(super::group_dm_icon(ctx, c, 64)),
+                _ => None,
+            };
+            let activity = c.last_message_id.into_iter().chain(self.store.read_states.get(&id).and_then(|r| r.last_read)).max();
+            dests.push(ForwardDest {
+                id,
+                label: self.store.label(c),
+                sub: String::new(),
+                avatar,
+                guild_icon: None,
+                guild_name: None,
+                kind: c.kind,
+                is_dm: true,
+                activity,
+            });
         }
         for gid in &self.store.guild_order {
             let Some(g) = self.store.guilds.get(gid) else { continue };
+            let guild_name = g.guild.name.clone();
+            let guild_icon = g.guild.icon_url(64);
             for row in self.store.channel_rows(*gid) {
                 if let crate::store::ChannelRow::Channel { id, name, kind, .. } = row {
                     // (Not a channel ShowHiddenChannels lists locked.)
-                    if channel_kind::is_text(kind) && self.store.channels.get(&id).is_some_and(|c| !self.store.is_hidden(c)) {
-                        dests.push((id, format!("#{name}"), g.guild.name.clone(), None, false));
+                    let Some(c) = self.store.channels.get(&id) else { continue };
+                    if !channel_kind::is_text(kind) || self.store.is_hidden(c) {
+                        continue;
                     }
+                    let activity = c.last_message_id.into_iter().chain(self.store.read_states.get(&id).and_then(|r| r.last_read)).max();
+                    dests.push(ForwardDest {
+                        id,
+                        label: format!("#{name}"),
+                        sub: guild_name.clone(),
+                        avatar: None,
+                        guild_icon: guild_icon.clone(),
+                        guild_name: Some(guild_name.clone()),
+                        kind,
+                        is_dm: false,
+                        activity,
+                    });
                 }
             }
         }
-        dests.retain(|(_, l, s, ..)| search.is_empty() || l.to_lowercase().contains(&search) || s.to_lowercase().contains(&search));
+        sort_dests(&mut dests, &self.channel_history);
+        dests.retain(|d| matches_search(&d.label, &d.sub, &search));
 
-        let (mut send, mut cancel) = (false, false);
+        // The dimmed app behind the dialog; a click there closes it.
+        crate::style::backdrop(ctx, "forward_dim", Order::Foreground, 170);
+        let mut send = false;
+        let mut open_picker: Option<egui::Pos2> = None;
         let mut open = true;
         let window = egui::Window::new(if f.share.is_some() { crate::i18n::tr("Share Profile") } else { crate::i18n::tr("Forward To") })
             .open(&mut open)
+            .order(Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .default_width(440.0)
             .frame(Frame::window(&ctx.style()).fill(t.bg_primary).inner_margin(16.0))
             .show(ctx, |ui| {
+                ui.ctx().move_to_top(ui.layer_id());
                 let what = if f.share.is_some() { crate::i18n::tr("Select where you want to share this profile.") } else { crate::i18n::tr("Select where you want to share this message.") };
                 ui.label(RichText::new(what).color(t.text_muted));
                 ui.add_space(8.0);
-                ui.add(TextEdit::singleline(&mut f.search).hint_text(crate::i18n::tr("Search")).desired_width(f32::INFINITY).margin(vec2(8.0, 7.0)));
+                let (search_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(search_rect));
+                expression::search_field(&mut sui, &t, &mut f.search, "Search", "forward", false);
                 ui.add_space(8.0);
                 crate::ui::scroll::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for (id, label, sub, avatar, dm) in &dests {
+                    for d in &dests {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let selected = f.target == Some(*id);
+                        let selected = f.target == Some(d.id);
                         if selected || resp.hovered() {
                             ui.painter().rect_filled(rect, 4.0, t.bg_hover);
                         }
                         let av = Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(30.0, 30.0));
-                        if *dm {
-                            paint_avatar(ui, av, avatar.clone(), label);
+                        if d.is_dm {
+                            paint_avatar(ui, av, d.avatar.clone(), &d.label);
                         } else {
-                            super::paint_hashtag(ui.painter(), Rect::from_center_size(av.center(), vec2(20.0, 20.0)), t.text_muted);
+                            let painted = d.guild_icon.as_deref().is_some_and(|url| super::paint_squircle_image(ui, av, url));
+                            if !painted {
+                                super::fill_squircle(ui.painter(), av, t.accent);
+                                let name = d.guild_name.as_deref().unwrap_or(&d.label);
+                                ui.painter().with_clip_rect(av).text(av.center(), Align2::CENTER_CENTER, super::acronym(name), crate::style::medium(14.0), Color32::WHITE);
+                            }
+                            // The channel's type badge over the server icon's lower right corner.
+                            let badge = pos2(av.right() - 4.0, av.bottom() - 4.0);
+                            ui.painter().circle_filled(badge, 8.5, t.bg_primary);
+                            ui.painter().circle_filled(badge, 7.0, t.bg_secondary_alt);
+                            super::paint_icon(ui.painter(), Rect::from_center_size(badge, vec2(10.0, 10.0)), super::channel_icon(d.kind), t.header_primary);
                         }
                         let painter = ui.painter_at(rect.shrink2(vec2(0.0, 2.0)));
-                        painter.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.0), t.header_primary);
-                        if !sub.is_empty() {
-                            let w = painter.layout_no_wrap(label.clone(), FontId::proportional(15.0), t.header_primary).size().x;
-                            painter.text(pos2(rect.left() + 54.0 + w, rect.center().y), Align2::LEFT_CENTER, sub, FontId::proportional(13.0), t.text_muted);
+                        painter.text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, &d.label, FontId::proportional(15.0), t.header_primary);
+                        if !d.sub.is_empty() {
+                            let w = painter.layout_no_wrap(d.label.clone(), FontId::proportional(15.0), t.header_primary).size().x;
+                            painter.text(pos2(rect.left() + 54.0 + w, rect.center().y), Align2::LEFT_CENTER, &d.sub, FontId::proportional(13.0), t.text_muted);
                         }
-                        // Radio circle.
-                        let c = pos2(rect.right() - 20.0, rect.center().y);
-                        ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, if selected { t.accent } else { t.interactive_normal }));
+                        // Square checkbox on the right, ticked for the one target.
+                        let box_r = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(20.0, 20.0));
                         if selected {
-                            ui.painter().circle_filled(c, 5.0, t.accent);
+                            ui.painter().rect_filled(box_r, 4.0, t.accent);
+                            ui.painter().text(box_r.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), Color32::WHITE);
+                        } else {
+                            let edge = if resp.hovered() { t.interactive_hover } else { t.interactive_normal };
+                            ui.painter().rect_stroke(box_r, 4.0, Stroke::new(2.0_f32, edge));
                         }
                         if resp.clicked() {
-                            f.target = Some(*id);
+                            f.target = Some(d.id);
                         }
                     }
                 });
@@ -215,10 +297,31 @@ impl RustCord {
                     ui.add_space(8.0);
                     Frame::none().fill(t.bg_secondary).rounding(6.0).inner_margin(10.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(bold(crate::streamer::author(m)).size(13.0).color(t.header_secondary));
-                        let snippet: String = m.content.chars().take(200).collect();
-                        let snippet = if snippet.is_empty() { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) } else { snippet };
-                        ui.add(Label::new(RichText::new(snippet).color(t.text_normal)).wrap());
+                        let picture = m
+                            .attachments
+                            .iter()
+                            .filter(|a| f.only.is_none_or(|id| a.id == id))
+                            .find(|a| a.is_image() && !a.filename.starts_with("SPOILER_"));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if let Some(a) = picture {
+                                let (rect, _) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::hover());
+                                ui.painter().rect_filled(rect, 4.0, crate::style::overlay(0.06));
+                                let url = super::chat::picture_url(a, 46.0, 46.0);
+                                super::paint_cover(ui, rect, &url, egui::Rounding::same(4.0));
+                            }
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(bold(crate::streamer::author(m)).size(13.0).color(t.header_secondary));
+                                let snippet: String = m.content.chars().take(200).collect();
+                                let snippet = match m.sticker_items.first() {
+                                    Some(sticker) if snippet.is_empty() && m.attachments.is_empty() => sticker.name.clone(),
+                                    _ if snippet.is_empty() => crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]),
+                                    _ => snippet,
+                                };
+                                ui.add(Label::new(RichText::new(snippet).color(t.text_normal)).wrap());
+                            });
+                        });
                     });
                 }
                 if let Some(link) = &f.share {
@@ -229,21 +332,49 @@ impl RustCord {
                     });
                 }
                 ui.add_space(8.0);
-                ui.add(TextEdit::singleline(&mut f.note).hint_text(crate::i18n::tr("Add an optional message…")).desired_width(f32::INFINITY).margin(vec2(8.0, 8.0)));
-                ui.add_space(12.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let send_w = super::button::Button::primary("Send").measure(ui);
+                    let note_w = (ui.available_width() - send_w - 8.0).max(80.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(note_w, 40.0), Sense::hover());
+                    let note_id = crate::features::forward_note_id();
+                    let focused = ui.memory(|m| m.has_focus(note_id));
+                    ui.painter().rect(rect, 8.0, t.input_bg, Stroke::new(1.0_f32, if focused { t.accent } else { t.border_subtle }));
+                    let emoji_r = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(32.0, 32.0));
+                    let mut eui = ui.new_child(egui::UiBuilder::new().max_rect(emoji_r));
+                    let er = super::emoji_button(&mut eui, &t, egui::Id::new("forward_note_emoji"), 32.0);
+                    if er.clicked() {
+                        open_picker = Some(pos2(emoji_r.left(), emoji_r.bottom() + 6.0));
+                    }
+                    let edit_r = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 2.0), pos2(emoji_r.left() - 2.0, rect.bottom() - 2.0));
+                    let mut nui = ui.new_child(egui::UiBuilder::new().max_rect(edit_r).layout(Layout::left_to_right(Align::Center)));
+                    nui.add(
+                        TextEdit::singleline(&mut f.note)
+                            .id(note_id)
+                            .frame(false)
+                            .hint_text(RichText::new(crate::i18n::tr("Add an optional message…")).color(t.text_muted).size(15.0))
+                            .font(FontId::proportional(15.0))
+                            .text_color(t.text_normal)
+                            .vertical_align(Align::Center)
+                            .margin(vec2(0.0, 0.0))
+                            .desired_width(edit_r.width()),
+                    );
                     let can_send = f.target.is_some();
-                    ui.spacing_mut().item_spacing.x = 16.0;
                     send |= super::button::Button::primary("Send").enabled(can_send).show(ui, &t).clicked();
-                    cancel |= super::button::text_button(ui, "Cancel", 14.0, t.header_primary).clicked();
                 });
             });
-        // Clicking off the dialog closes it, unless a message is typed in.
-        let off = f.note.is_empty() && window.is_some_and(|w| super::pressed_outside(ctx, w.response.rect));
-        if !open || cancel || off || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        // Clicking off the dialog closes it, unless a message is typed in;
+        // while its emoji picker is open, clicks inside the picker don't count.
+        let picker_open = matches!(self.emoji_picker.as_ref().map(|p| &p.target), Some(PickerTarget::ForwardNote { .. }));
+        let off = f.note.is_empty() && !picker_open && window.is_some_and(|w| super::pressed_outside(ctx, w.response.rect));
+        if !open || off || ctx.input(|i| i.key_pressed(Key::Escape)) {
             return;
         }
+        let picker_channel = f.target.or((f.channel != Id(0)).then_some(f.channel));
         self.forward = Some(f);
+        if let Some(at) = open_picker {
+            self.open_emoji_picker(PickerTarget::ForwardNote { channel: picker_channel }, at);
+        }
         if send {
             self.send_forward();
         }
@@ -380,7 +511,7 @@ impl RustCord {
         mesh.add_triangle(1, 2, 3);
         ui.painter().add(egui::Shape::mesh(mesh));
         if let Some(url) = p.banner_url() {
-            super::paint_cover(ui, banner, &url, top);
+            super::paint_cover(ui, banner, &super::anim(&url), top);
         }
         // Icon: rounded square with a ring, over the banner's edge.
         let icon = Rect::from_min_size(pos2(banner.left() + 16.0, banner.bottom() - 36.0), vec2(64.0, 64.0));
@@ -841,4 +972,45 @@ pub(super) fn group_digits(n: u64) -> String {
 /// The pass a click off the emoji picker closed it in.
 pub fn dismissed_id() -> egui::Id {
     egui::Id::new("emoji_picker_dismissed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dest(id: u64, label: &str, sub: &str, is_dm: bool, activity: Option<Id>) -> ForwardDest {
+        ForwardDest {
+            id: Id(id),
+            label: label.into(),
+            sub: sub.into(),
+            avatar: None,
+            guild_icon: None,
+            guild_name: (!is_dm).then(|| sub.into()),
+            kind: 0,
+            is_dm,
+            activity,
+        }
+    }
+
+    #[test]
+    fn forward_destinations_mix_dms_and_channels_by_recent_use() {
+        let mut dests = vec![
+            dest(5, "old dm", "", true, Some(Id::from_timestamp_ms(1_700_001_000_000))),
+            dest(4, "#fresh", "Server", false, Some(Id::from_timestamp_ms(1_700_005_000_000))),
+            dest(3, "visited dm", "", true, Some(Id::from_timestamp_ms(1_700_002_000_000))),
+            dest(2, "#visited", "Server", false, None),
+            dest(1, "recent dm", "", true, Some(Id::from_timestamp_ms(1_700_009_000_000))),
+        ];
+        sort_dests(&mut dests, &[Id(3), Id(2)]);
+        let ids: Vec<u64> = dests.iter().map(|d| d.id.0).collect();
+        assert_eq!(ids, vec![3, 2, 1, 4, 5]);
+    }
+
+    #[test]
+    fn forward_search_matches_labels_and_servers() {
+        assert!(matches_search("#general", "Rust Lounge", "gen"));
+        assert!(matches_search("#general", "Rust Lounge", "lounge"));
+        assert!(!matches_search("#general", "Rust Lounge", "voice"));
+        assert!(matches_search("Ana", "", ""));
+    }
 }

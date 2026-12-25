@@ -1,6 +1,8 @@
 //! In-memory client state: guilds, channels, bounded message caches,
 //! permissions and typing indicators.
 
+use crate::box_map::BoxMap;
+use crate::channels::Channels;
 use discord::model::{
     channel_kind, permissions, Activity, Channel, DisplayNameStyle, Guild, Id, Message, Presence, Reaction, ReactionEmoji,
     Relationship, Role, User,
@@ -375,19 +377,32 @@ struct CachedChannel {
 }
 
 struct ChannelList {
+    /// The [`Store::version`] it was last found right for.
+    version: u64,
     inputs: Vec<CachedChannel>,
     rows: Rc<[ChannelRow]>,
 }
 
+/// What was worked out from the store, for the [`Store::version`] it had then.
+type Memo<T> = std::cell::RefCell<Option<(u64, T)>>;
+
+/// A folder of the server list (its ID, name and colour) with its servers, or
+/// a server on its own (without an ID).
+pub type RailRow = (Option<u64>, Option<String>, Option<u32>, Vec<Id>);
+
 #[derive(Default)]
 pub struct Store {
-    /// The frame being drawn (0: not drawing, as in tests): what is worked
-    /// out once a frame is kept for that frame only. (Something changed
-    /// during the frame shows from the next one.)
-    pub frame: u64,
-    dm_memo: std::cell::RefCell<Option<(u64, Rc<[Id]>)>>,
+    /// Goes up when anything in here may have changed since the last frame
+    /// (0: not drawing, as in tests). What every frame needs, but takes going
+    /// through thousands of channels to find out, is kept until then.
+    /// (Something changed during a frame shows from the next one.)
+    pub version: u64,
+    dm_memo: Memo<Rc<[Id]>>,
+    mentions_memo: Memo<Rc<HashMap<Id, u32>>>,
+    requests_memo: Memo<usize>,
+    rail_memo: Memo<Rc<[RailRow]>>,
     channel_rows_memo: std::cell::RefCell<HashMap<Id, ChannelList>>,
-    /// Whether each guild has unread channels this frame, before server mutes.
+    /// Whether each guild has unread channels, before server mutes.
     unread_memo: std::cell::RefCell<(u64, HashMap<Id, bool>)>,
     pub me: Option<User>,
     /// Rencord's ShowHiddenChannels is on: channels you can't see stay in
@@ -401,7 +416,7 @@ pub struct Store {
     /// or one that stopped being available counts the same), so the emoji
     /// picker knows to look again.
     pub emoji_rev: u64,
-    pub channels: HashMap<Id, Channel>,
+    pub channels: Channels,
     pub messages: HashMap<Id, ChannelMessages>,
     /// Your own role ids per guild, for permission checks.
     pub my_roles: HashMap<Id, Vec<Id>>,
@@ -413,7 +428,7 @@ pub struct Store {
     pub lurking: HashSet<Id>,
     /// Servers Discord says are down for now (their channels aren't known).
     pub unavailable_guilds: HashSet<Id>,
-    pub users: HashMap<Id, User>,
+    pub users: BoxMap<Id, User>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
     pub muted_guilds: HashSet<Id>,
@@ -1054,7 +1069,18 @@ impl Store {
         if ch.recipients.is_empty() {
             ch.recipients = ids(&c["recipient_ids"]).into_iter().filter_map(|id| self.users.get(&id).cloned()).collect();
         }
+        self.without_me(&mut ch);
         self.channels.insert(ch.id, ch);
+    }
+
+    /// Takes you out of a DM's or group DM's people: `recipients` are the
+    /// others, and a DM is with the first of them. (A DM with nobody else in
+    /// it keeps you.)
+    fn without_me(&self, ch: &mut Channel) {
+        let Some(me) = self.me_id() else { return };
+        if ch.kind == channel_kind::GROUP_DM || ch.recipients.iter().any(|u| u.id != me) {
+            ch.recipients.retain(|u| u.id != me);
+        }
     }
 
     /// Insert or replace a guild from a READY / GUILD_CREATE payload.
@@ -1337,8 +1363,26 @@ impl Store {
         self.events.get(&guild).map_or(&[], Vec::as_slice)
     }
 
+    /// CHANNEL_UPDATE. A DM's comes with everyone in it, you too (the same
+    /// event goes to all of them), so the people already known stay, as in
+    /// Discord web: CHANNEL_RECIPIENT_ADD / _REMOVE say who joins and leaves.
+    pub fn channel_update(&mut self, v: &Value) {
+        let known = Id::from_value(&v["id"])
+            .and_then(|id| self.channels.get_mut(&id))
+            .filter(|c| c.guild_id.is_none())
+            .map(|c| (c.id, std::mem::take(&mut c.recipients)))
+            .filter(|(_, people)| !people.is_empty());
+        self.upsert_channel(v);
+        if let Some((id, people)) = known {
+            if let Some(c) = self.channels.get_mut(&id) {
+                c.recipients = people;
+            }
+        }
+    }
+
     pub fn upsert_channel(&mut self, v: &Value) {
-        let Ok(ch) = Channel::deserialize(v) else { return };
+        let Ok(mut ch) = Channel::deserialize(v) else { return };
+        self.without_me(&mut ch);
         // A thread sent with your membership of it: you're in it.
         if v["member"].is_object() && channel_kind::is_thread(ch.kind) {
             self.thread_member(ch.id, &v["member"]);
@@ -1826,18 +1870,37 @@ impl Store {
 
     /// [`Self::channel_rows`] as a shared slice, no copy of the rows.
     pub fn channel_rows_shared(&self, gid: Id) -> Rc<[ChannelRow]> {
-        if let Some(list) = self.channel_rows_memo.borrow().get(&gid) {
+        let version = self.version;
+        if let Some(list) = self.channel_rows_memo.borrow_mut().get_mut(&gid) {
+            if version != 0 && list.version == version {
+                return list.rows.clone();
+            }
             // Compare borrowed names and unsorted inputs directly. A cache
             // hit needs no allocation, sorting, or per-channel string hash.
             let previous = list.inputs.iter().map(|c| (c.shape, std::borrow::Cow::Borrowed(c.name.as_ref())));
             if self.channel_inputs(gid).eq(previous) {
+                list.version = version;
                 return list.rows.clone();
             }
         }
         let inputs: Vec<_> = self.channel_inputs(gid).map(|(shape, name)| CachedChannel { shape, name: name.into() }).collect();
         let rows: Rc<[ChannelRow]> = Self::build_channel_rows(&inputs).into();
-        self.channel_rows_memo.borrow_mut().insert(gid, ChannelList { inputs, rows: rows.clone() });
+        self.channel_rows_memo.borrow_mut().insert(gid, ChannelList { version, inputs, rows: rows.clone() });
         rows
+    }
+
+    /// What `find` finds out, or found when last asked, if nothing has
+    /// changed since (see [`Self::version`]).
+    fn kept<T: Clone>(&self, memo: &Memo<T>, find: impl FnOnce() -> T) -> T {
+        if self.version == 0 {
+            return find();
+        }
+        if let Some((_, kept)) = memo.borrow().as_ref().filter(|(version, _)| *version == self.version) {
+            return kept.clone();
+        }
+        let found = find();
+        *memo.borrow_mut() = Some((self.version, found.clone()));
+        found
     }
 
     // Use the same label in the cache key and the row. An unnamed channel's
@@ -1961,26 +2024,40 @@ impl Store {
         self.channel_flags.get(&id).is_some_and(|f| f & DM_PINNED != 0)
     }
 
-    /// DMs and group DMs, most recently active first. Worked out once a
-    /// frame (see [`Self::frame`]): the rail, the DM list and its pinned
-    /// group each asked, and each went through every channel of every server.
+    /// DMs and group DMs, most recently active first. Kept while nothing
+    /// changes (see [`Self::version`]): the rail, the DM list and its pinned
+    /// group each ask in every frame, and it goes through every channel of
+    /// every server.
     pub fn dm_list(&self) -> Rc<[Id]> {
-        if self.frame != 0 {
-            if let Some((_, list)) = self.dm_memo.borrow().as_ref().filter(|(f, _)| *f == self.frame) {
-                return list.clone();
-            }
-        }
-        let list: Rc<[Id]> = Rc::from(self.dm_list_now());
-        if self.frame != 0 {
-            *self.dm_memo.borrow_mut() = Some((self.frame, list.clone()));
-        }
-        list
+        self.kept(&self.dm_memo, || self.dm_list_now().into())
+    }
+
+    /// Message requests, spam left out. (Kept, as [`Self::dm_list`] is.)
+    pub fn message_requests(&self) -> usize {
+        self.kept(&self.requests_memo, || self.channels.private().filter(|c| c.is_message_request && !c.is_spam).count())
+    }
+
+    /// The server list's rows: folders from settings-proto if RustCord has
+    /// them, else READY's order. (Kept, as [`Self::dm_list`] is.)
+    pub fn rail_rows(&self) -> Rc<[RailRow]> {
+        self.kept(&self.rail_memo, || {
+            let folders: Vec<RailRow> = self
+                .folders
+                .iter()
+                .map(|f| (f.id, f.name.clone(), f.color, f.guild_ids.iter().copied().filter(|g| self.guilds.contains_key(g)).collect::<Vec<Id>>()))
+                .filter(|l| !l.3.is_empty())
+                .collect();
+            let placed: HashSet<Id> = folders.iter().flat_map(|l| l.3.iter().copied()).collect();
+            // Newly joined servers (not in any folder yet) go on top, like Discord.
+            let loose = self.guild_order.iter().copied().filter(|g| !placed.contains(g)).map(|g| (None, None, None, vec![g]));
+            loose.chain(folders).collect()
+        })
     }
 
     fn dm_list_now(&self) -> Vec<Id> {
         let mut dms: Vec<&Channel> = self
             .channels
-            .values()
+            .private()
             .filter(|c| c.guild_id.is_none() && !c.is_message_request && matches!(c.kind, channel_kind::DM | channel_kind::GROUP_DM))
             .collect();
         dms.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));
@@ -2072,9 +2149,9 @@ impl Store {
         self.folders.iter().find(|f| f.guild_ids.contains(&guild)).and_then(|f| f.id)
     }
 
-    /// Drawn for every server every frame: the result is kept for the frame
-    /// (`u64` frame in [`Self::frame`]), so a server with many channels is
-    /// scanned once a frame, not once per call.
+    /// Drawn for every server every frame: the result is kept while nothing
+    /// changes (see [`Self::version`]), so a server with many channels isn't
+    /// scanned for every call.
     pub fn guild_unread(&self, gid: Id) -> bool {
         !self.guild_muted(gid) && self.guild_has_unread(gid)
     }
@@ -2082,10 +2159,10 @@ impl Store {
     /// Any unread channel in the server, muted server or not: what its "Mark
     /// as Read" clears (the channel list shows them even when it's muted).
     pub fn guild_has_unread(&self, gid: Id) -> bool {
-        if self.frame != 0 {
+        if self.version != 0 {
             let mut memo = self.unread_memo.borrow_mut();
-            if memo.0 != self.frame {
-                memo.0 = self.frame;
+            if memo.0 != self.version {
+                memo.0 = self.version;
                 memo.1.clear();
             } else if let Some(&has) = memo.1.get(&gid) {
                 return has;
@@ -2093,7 +2170,7 @@ impl Store {
         }
         let base = self.base_perms(gid);
         let has = self.guild_channel_ids(gid).any(|c| self.channels.get(&c).is_some_and(|c| self.is_unread_with(c, base)));
-        if self.frame != 0 {
+        if self.version != 0 {
             self.unread_memo.borrow_mut().1.insert(gid, has);
         }
         has
@@ -2155,9 +2232,14 @@ impl Store {
     /// Each server's red number for the rail (drawn every frame), counted as
     /// [`Self::guild_mentions`] counts it, but from the few channels that have
     /// mentions rather than by looking up each of every server's channels
-    /// (thousands of lookups a frame on a big account). Counts what a server
-    /// lists among its channels, like `guild_channel_ids`.
-    pub fn mentions_by_guild(&self) -> HashMap<Id, u32> {
+    /// (thousands of lookups on a big account). Counts what a server lists
+    /// among its channels, like `guild_channel_ids`. (Kept, as
+    /// [`Self::dm_list`] is.)
+    pub fn mentions_by_guild(&self) -> Rc<HashMap<Id, u32>> {
+        self.kept(&self.mentions_memo, || self.mentions_by_guild_now().into())
+    }
+
+    fn mentions_by_guild_now(&self) -> HashMap<Id, u32> {
         let mut out = HashMap::new();
         let mut bases: HashMap<Id, Option<u64>> = HashMap::new();
         for (ch, _) in self.read_states.iter().filter(|(_, rs)| rs.mentions > 0) {
@@ -2243,6 +2325,7 @@ impl Store {
         }
         rs.last_read = Some(last);
         rs.mentions = 0;
+        self.version += u64::from(self.version != 0);
         Some(last)
     }
 
@@ -2250,6 +2333,7 @@ impl Store {
     pub fn mark_unread_from(&mut self, ch: Id, msg: Id) {
         let rs = self.read_states.entry(ch).or_default();
         rs.last_read = Some(Id(msg.0.saturating_sub(1)));
+        self.version += u64::from(self.version != 0);
     }
 
     /// Does `m` ping you, as Discord counts it (the red badge, "Only
@@ -2939,8 +3023,10 @@ impl Store {
     /// recipients, loaded messages and member lists. Only that (rare)
     /// change walks them.
     fn show_look(&mut self, u: &User) {
-        for ch in self.channels.values_mut() {
-            for r in ch.recipients.iter_mut().filter(|r| r.id == u.id) {
+        let theirs: Vec<Id> = self.channels.private().filter(|ch| ch.recipients.iter().any(|r| r.id == u.id)).map(|ch| ch.id).collect();
+        for id in theirs {
+            let recipients = self.channels.get_mut(&id).into_iter().flat_map(|ch| ch.recipients.iter_mut());
+            for r in recipients.filter(|r| r.id == u.id) {
                 take_look(r, u);
             }
         }
@@ -3717,6 +3803,45 @@ mod tests {
         assert_eq!(rows(&store, gid), ["general"], "a member doesn't see it");
         store.my_roles.insert(gid, vec![Id(600)]);
         assert_eq!(rows(&store, gid), ["general", "[New Category]"], "whoever made it does");
+    }
+
+    /// Discord's CHANNEL_UPDATE for a DM lists both people, you first or
+    /// second: the DM stays with the other one, whatever way it arrives.
+    #[test]
+    fn a_dm_is_never_with_yourself() {
+        let me = json!({ "id": "1", "username": "me" });
+        let pat = json!({ "id": "2", "username": "pat" });
+        let sam = json!({ "id": "3", "username": "sam" });
+        let people = |store: &Store, id: u64| store.channels[&Id(id)].recipients.iter().map(|u| u.id.0).collect::<Vec<_>>();
+        let mut store = Store::default();
+        store.load_ready(&json!({
+            "user": me, "users": [me, pat, sam],
+            "private_channels": [
+                { "id": "100", "type": 1, "recipient_ids": ["2"] },
+                { "id": "101", "type": 3, "recipient_ids": ["1", "2", "3"] },
+            ],
+        }));
+        assert_eq!(people(&store, 101), [2, 3]);
+
+        // A known DM: its people stay, the rest is taken.
+        store.channel_update(&json!({ "id": "100", "type": 1, "recipients": [me, pat], "last_message_id": "900" }));
+        assert_eq!(people(&store, 100), [2]);
+        assert_eq!(store.channel_name(Id(100)), "pat");
+        assert_eq!(store.channels[&Id(100)].last_message_id, Some(Id(900)));
+        // Without its people, too.
+        store.channel_update(&json!({ "id": "100", "type": 1 }));
+        assert_eq!(people(&store, 100), [2]);
+
+        // A group: renamed, then someone leaves it.
+        store.channel_update(&json!({ "id": "101", "type": 3, "name": "Trio", "recipients": [me, pat, sam] }));
+        assert_eq!((people(&store, 101), store.channel_name(Id(101))), (vec![2, 3], "Trio".to_string()));
+        store.group_recipient(&json!({ "channel_id": "101", "user": sam }), false);
+        assert_eq!(people(&store, 101), [2]);
+
+        // One not known yet, by either event.
+        store.channel_update(&json!({ "id": "102", "type": 1, "recipients": [me, sam] }));
+        store.upsert_channel(&json!({ "id": "103", "type": 1, "recipients": [pat, me] }));
+        assert_eq!((people(&store, 102), people(&store, 103)), (vec![3], vec![2]));
     }
 
     /// A friend nickname names them in DMs and group DMs (channel names,
@@ -4831,23 +4956,37 @@ mod tests {
     }
 
     #[test]
-    fn per_frame_memos_are_shared_and_reset_next_frame() {
+    fn sums_are_kept_until_the_store_changes() {
         let mut store = Store::default();
         store.me = Some(User { id: Id(1), ..Default::default() });
         store.add_private_channel(&json!({ "id": "30", "type": 3, "last_message_id": "100", "recipients": [] }));
         store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [
             { "id": "10", "type": 0, "name": "general", "last_message_id": "5" },
         ] }));
-        store.frame = 7;
+        store.version = 7;
         let dms = store.dm_list();
         assert_eq!(&dms[..], [Id(30)]);
-        assert!(Rc::ptr_eq(&dms, &store.dm_list()), "dm_list shares its memo within the frame");
+        assert!(Rc::ptr_eq(&dms, &store.dm_list()), "dm_list shares its memo");
         assert!(store.guild_unread(Id(500)));
-        store.read_states.insert(Id(10), ReadState { last_read: Some(Id(5)), mentions: 0 });
-        assert!(store.guild_unread(Id(500)), "the guild's unread answer is kept for the frame");
+        assert_eq!((store.message_requests(), store.mentions_by_guild().get(&Id(500))), (0, None));
+        let list = store.channel_rows_shared(Id(500));
+        store.read_states.insert(Id(10), ReadState { last_read: Some(Id(5)), mentions: 2 });
+        store.channels.get_mut(&Id(30)).unwrap().is_message_request = true;
+        store.channels.get_mut(&Id(10)).unwrap().name = Some("lounge".into());
+        assert!(store.guild_unread(Id(500)), "the guild's unread answer is kept");
+        assert_eq!((store.message_requests(), store.mentions_by_guild().get(&Id(500))), (0, None));
+        assert!(Rc::ptr_eq(&list, &store.channel_rows_shared(Id(500))));
 
-        store.frame = 8;
-        assert!(!Rc::ptr_eq(&dms, &store.dm_list()), "a new frame rebuilds the memo");
-        assert!(!store.guild_unread(Id(500)), "the next frame sees the read state");
+        store.version = 8;
+        assert!(store.dm_list().is_empty(), "the next version is worked out anew");
+        assert!(!store.guild_unread(Id(500)), "and sees the read state");
+        assert_eq!((store.message_requests(), store.mentions_by_guild().get(&Id(500))), (1, Some(&2)));
+        assert_eq!(rows(&store, Id(500)), ["lounge"]);
+
+        // Reading a channel shows at once.
+        store.mark_read(Id(10));
+        assert_eq!(store.mentions_by_guild().get(&Id(500)), None);
+        store.mark_unread_from(Id(10), Id(5));
+        assert!(store.guild_unread(Id(500)));
     }
 }

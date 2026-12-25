@@ -222,6 +222,21 @@ pub trait App {
     ///
     /// This function does not return a value. Any changes to the input should be made directly to `_raw_input`.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, _raw_input: &mut egui::RawInput) {}
+
+    /// RustCord: when the picture of something that plays in the main window
+    /// (a GIF) next changes, in egui's time ([`egui::InputState::time`]), if
+    /// the last frame drew any. Unless something else wants a frame by then,
+    /// there won't be a whole one: [`Self::show_pictures`] is called, and
+    /// what is on screen is drawn again with the new pictures in place of
+    /// the old. No UI code runs for it, which is most of a frame's work.
+    fn pictures_due(&self) -> Option<f64> {
+        None
+    }
+
+    /// RustCord: `time` has come (see [`Self::pictures_due`]), or there is a
+    /// new picture (see `eframe::new_picture`): changes the pictures in their
+    /// textures. If one needs more than that, ask for a repaint.
+    fn show_pictures(&mut self, _ctx: &egui::Context, _time: f64) {}
 }
 
 /// Selects the level of hardware graphics acceleration.

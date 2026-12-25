@@ -17,6 +17,7 @@ pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
 
 use discord::model::{Id, Message, OutgoingMessage};
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -116,15 +117,31 @@ pub enum ActionOutcome {
 
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only
 /// implements what it needs.
-pub trait Plugin: Send {
+pub trait Plugin: Send + Any {
     fn meta(&self) -> PluginMeta;
 
     fn settings(&self) -> Vec<SettingDef> {
         Vec::new()
     }
 
+    /// Saved per-plugin state (not shown in settings), handed back on the next
+    /// start through `load_state`.
+    fn load_state(&mut self, _state: &str, _cx: &Cx) {}
+    fn save_state(&self, _cx: &Cx) -> Option<String> {
+        None
+    }
+
+    /// A setting was changed by the user (or a button setting was clicked).
+    fn setting_changed(&mut self, _cx: &Cx, _key: &str, _value: &SettingValue) {}
+
     fn start(&mut self, _cx: &Cx) {}
     fn stop(&mut self, _cx: &Cx) {}
+
+    /// Fake messages to draw in `channel`, merged into its history by the
+    /// client without touching the real store (Rencord's FakeMessage).
+    fn fake_messages(&self, _cx: &Cx, _channel: Id) -> Vec<Message> {
+        Vec::new()
+    }
 
     /// Called before a message is sent. Mutate it, or return `false` to cancel.
     fn before_send(&mut self, _cx: &Cx, _msg: &mut OutgoingMessage) -> bool {
@@ -187,6 +204,9 @@ pub struct PluginConfig {
     pub enabled: bool,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
+    /// A plugin's own saved state (e.g. FakeMessage's fakes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -247,15 +267,19 @@ impl Rencord {
 
         let entries = plugins::builtin()
             .into_iter()
-            .map(|plugin| {
+            .map(|mut plugin| {
                 let meta = plugin.meta();
                 let saved = file.plugins.get(meta.id);
+                let settings = PluginSettings::new(
+                    plugin.settings(),
+                    saved.map(|s| s.settings.clone()).unwrap_or_default(),
+                );
+                if let Some(state) = saved.and_then(|s| s.state.as_deref()) {
+                    plugin.load_state(state, &Cx { me: None, settings: &settings });
+                }
                 Entry {
                     enabled: saved.map(|s| s.enabled).unwrap_or(meta.default_enabled),
-                    settings: PluginSettings::new(
-                        plugin.settings(),
-                        saved.map(|s| s.settings.clone()).unwrap_or_default(),
-                    ),
+                    settings,
                     plugin,
                     meta,
                     crashed: None,
@@ -278,9 +302,10 @@ impl Rencord {
                 .entries
                 .iter()
                 .map(|e| {
+                    let state = e.plugin.save_state(&Cx { me: self.me, settings: &e.settings });
                     (
                         e.meta.id.to_string(),
-                        PluginConfig { enabled: e.enabled, settings: e.settings.values().clone() },
+                        PluginConfig { enabled: e.enabled, settings: e.settings.values().clone(), state },
                     )
                 })
                 .collect(),
@@ -336,9 +361,37 @@ impl Rencord {
 
     pub fn set_setting(&mut self, index: usize, key: &str, value: SettingValue) {
         if let Some(e) = self.entries.get_mut(index) {
-            e.settings.set(key, value);
+            e.settings.set(key, value.clone());
+            let me = self.me;
+            e.guarded(me, (), |p, cx| p.setting_changed(cx, key, &value));
             self.save();
         }
+    }
+
+    /// The enabled plugin with this id, if it's of type `T`.
+    pub fn plugin_mut<T: Plugin + 'static>(&mut self, id: &str) -> Option<&mut T> {
+        let e = self.entries.iter_mut().find(|e| e.enabled && e.meta.id == id)?;
+        let any: &mut dyn Any = &mut *e.plugin;
+        any.downcast_mut::<T>()
+    }
+
+    /// Fake messages of every enabled plugin for `channel`, sorted by id.
+    pub fn fake_messages(&self, channel: Id) -> Vec<Message> {
+        let me = self.me;
+        let mut out = Vec::new();
+        for e in self.entries.iter().filter(|e| e.enabled) {
+            let cx = Cx { me, settings: &e.settings };
+            if let Ok(mut list) = catch_unwind(AssertUnwindSafe(|| e.plugin.fake_messages(&cx, channel))) {
+                out.append(&mut list);
+            }
+        }
+        out.sort_by_key(|m| m.id);
+        out
+    }
+
+    /// One fake message by id, if an enabled plugin provides it.
+    pub fn fake_message(&self, channel: Id, id: Id) -> Option<Message> {
+        self.fake_messages(channel).into_iter().find(|m| m.id == id)
     }
 
     /// Run `f` for every enabled plugin, isolating panics: a crashing plugin

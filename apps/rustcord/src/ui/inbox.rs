@@ -1505,7 +1505,7 @@ impl RustCord {
             return false;
         }
         let row = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-        let hovered = ui.rect_contains_pointer(row);
+        let hovered = eframe::pointer_over(ui, row);
         if hovered {
             ui.painter().rect_filled(row, 0.0, crate::style::rgba(0, 0, 0, 20));
             let g = ui.painter().layout_no_wrap(crate::i18n::tr("Jump").to_string(), crate::style::medium(12.0), t.header_primary);

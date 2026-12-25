@@ -328,7 +328,7 @@ pub(super) fn swap_window(other: &mut State) {
 }
 
 pub fn enabled() -> bool {
-    ENABLED.load(Relaxed) && !super::REDUCED_MOTION.load(Relaxed)
+    ENABLED.load(Relaxed) && !super::REDUCED_MOTION.load(Relaxed) && !crate::hibernate::active()
 }
 
 /// Say how the layer `ui` paints into moves (each frame it's shown). When

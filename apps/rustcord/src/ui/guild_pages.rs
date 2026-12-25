@@ -733,7 +733,8 @@ pub(super) fn banner_visibility(scroll: f32) -> f32 {
 
 /// Discord's server banner at the top of the channel list, behind the header
 /// and the list's first rows (`area` is the whole sidebar column): 130 px tall,
-/// sliding up 90 px over the first 88 px of scrolling while it fades out.
+/// sliding up 90 px over the first 88 px of scrolling while it fades out. An animated one
+/// moves while pointed at: it would redraw the window all the time otherwise.
 pub(super) fn paint_sidebar_banner(ui: &Ui, area: Rect, url: &str, scroll: f32) {
     let opacity = banner_visibility(scroll);
     if opacity <= 0.0 {
@@ -741,7 +742,7 @@ pub(super) fn paint_sidebar_banner(ui: &Ui, area: Rect, url: &str, scroll: f32) 
     }
     let shift = (scroll * 90.0 / 88.0).clamp(0.0, 90.0);
     let rect = Rect::from_min_size(pos2(area.left(), area.top() - shift), vec2(area.width(), BANNER_H));
-    let img = egui::Image::new(url.to_string());
+    let img = egui::Image::new(super::anim_if(url, super::animating() && eframe::pointer_over(ui, rect.intersect(area))));
     if let Ok(egui::load::TexturePoll::Ready { texture }) = img.load_for_size(ui.ctx(), rect.size()) {
         // object-fit: cover.
         let (tw, th) = (texture.size.x.max(1.0), texture.size.y.max(1.0));
@@ -1529,13 +1530,16 @@ impl RustCord {
         }
     }
 
-    /// The server's banner for the channel list, when it may show one.
+    /// The server's banner for the channel list, when it may show one. An
+    /// animated banner (`a_` hash) gets its GIF URL; `paint_sidebar_banner`
+    /// plays it while it's pointed at.
     pub(super) fn sidebar_banner(&self, gid: Id) -> Option<String> {
         let g = &self.store.guilds.get(&gid)?.guild;
-        let hash = g.banner.as_deref()?;
         let allowed = has_feature(g, "BANNER") || has_feature(g, "ANIMATED_BANNER") || g.premium_tier.unwrap_or(0) >= 2;
-        // Static even when animated: a playing banner would redraw all the time.
-        allowed.then(|| format!("https://cdn.discordapp.com/banners/{gid}/{hash}.png?size=480"))
+        if !allowed {
+            return None;
+        }
+        g.banner_url(480)
     }
 
     /// Top of a server's channel list: the rest of the banner, the Boost Goal

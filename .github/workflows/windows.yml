@@ -125,6 +125,8 @@ jobs:
           cargo test --locked --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p egui-winit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p eframe --lib
 
   draft-release:
     # The only job that may write to the repository: it puts what `build` made

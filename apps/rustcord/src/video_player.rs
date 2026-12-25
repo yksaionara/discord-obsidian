@@ -11,13 +11,14 @@
 //! One video plays at a time, like Discord.
 
 use crate::audio::AudioPlayer;
-use eframe::egui::{self, ColorImage};
+use eframe::egui::{self, ColorImage, ImageData};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// Largest frame kept (bigger videos are scaled down while decoding).
+/// Largest frame kept (bigger videos are scaled down while decoding), where
+/// the renderer doesn't take them as they are (see `FrameRows::video`).
 const MAX_W: usize = 1280;
 const MAX_H: usize = 720;
 /// Decoded sound waiting to be played: this many blocks at most (~0.5 s).
@@ -36,7 +37,7 @@ type Block = (u64, f64, Vec<f32>);
 #[derive(Default)]
 struct Shared {
     /// Newest frame not yet shown.
-    frame: Option<ColorImage>,
+    frame: Option<ImageData>,
     position: f64,
     duration: Option<f64>,
     loading: bool,
@@ -489,10 +490,12 @@ impl VideoPlayer {
         }
     }
 
-    /// Once a frame: show the newest picture and keep the sound in step.
-    pub fn pump(&mut self, ctx: &egui::Context, audio: &mut AudioPlayer) {
+    /// Once a frame, and for each new picture: show the newest and keep the
+    /// sound in step. Says whether the picture has to be laid out again: it
+    /// is the first, or of another size.
+    pub fn pump(&mut self, ctx: &egui::Context, audio: &mut AudioPlayer) -> bool {
         if self.suspended.is_some() {
-            return;
+            return false;
         }
         let st = self.state();
         if st.playing || st.loading || st.error.is_some() {
@@ -505,7 +508,7 @@ impl VideoPlayer {
                 Some(left) if !left.is_zero() => ctx.request_repaint_after(left),
                 _ => {
                     self.suspend();
-                    return;
+                    return false;
                 }
             }
         }
@@ -513,10 +516,17 @@ impl VideoPlayer {
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             (s.frame.take(), s.audio.take(), s.started, s.finished)
         };
+        let mut resized = false;
         if let Some(img) = frame {
             match &mut self.texture {
-                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                None => self.texture = Some(ctx.load_texture("obsidian-video", img, egui::TextureOptions::LINEAR)),
+                Some(t) => {
+                    resized = t.size() != img.size();
+                    t.set(img, egui::TextureOptions::LINEAR);
+                }
+                None => {
+                    resized = true;
+                    self.texture = Some(ctx.load_texture("obsidian-video", img, egui::TextureOptions::LINEAR));
+                }
             }
         }
         if let Some((channels, rate, rx)) = sound {
@@ -552,6 +562,7 @@ impl VideoPlayer {
                 }
             }
         }
+        resized
     }
 
     /// Play / pause (a finished video starts over).
@@ -767,6 +778,7 @@ fn run(url: &str, local: Option<String>, shared: &Arc<Mutex<Shared>>, ctl: &Arc<
         if let Ok(mut s) = shared.lock() {
             s.finished = false;
         }
+        ctx.request_repaint();
     }
 }
 
@@ -859,28 +871,35 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
             s.duration = Some(secs);
         }
     };
-    // Only frames that will be shown are converted and scaled (most of the
-    // work on a big frame); the others come out empty.
+    // The renderer turns them into colours and scales them where it can.
+    let nv12 = crate::live_picture::takes_nv12();
+    let memory = std::cell::RefCell::new(Vec::new());
+    let picture = |frame: &crate::video::FrameRows| -> Option<ImageData> {
+        let as_it_is = if nv12 { frame.video(&mut memory.borrow_mut()) } else { None };
+        Some(as_it_is.map_or_else(|| fit(frame).into(), Into::into))
+    };
+    // Only frames that will be shown are taken from the decoder (most of the
+    // work on a big one, if they have to be converted and scaled here).
     let scale = |frame: &crate::video::FrameRows| match pace.arrived(frame.at as f64 / 10_000_000.0, Instant::now()) {
-        Arrival::Show => fit(frame),
+        Arrival::Show => picture(frame),
         Arrival::Stalled => {
             // Frames had stopped coming (a slow download): the sound goes
             // back to where the picture was left.
             ctl.set_clock(None);
             ctl.audio_gen.fetch_add(1, Ordering::Relaxed);
             sync_audio.set(true);
-            fit(frame)
+            picture(frame)
         }
-        Arrival::Skip => ColorImage::default(),
+        Arrival::Skip => None,
     };
-    let mut on_frame = |ts: i64, img: ColorImage| {
+    let mut on_frame = |ts: i64, img: Option<ImageData>| {
         if stopped() {
             return false;
         }
-        if img.pixels.is_empty() {
+        let Some(img) = img else {
             pace.done(Instant::now());
             return true;
-        }
+        };
         let secs = ts as f64 / 10_000_000.0;
         if sync_audio.replace(false) {
             if let Ok(mut a) = ctl.audio_seek.lock() {
@@ -904,13 +923,22 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
         if let Ok(mut c) = ctl.clock.lock() {
             *c = (!ctl.paused.load(Ordering::Relaxed)).then_some((t0, s0));
         }
+        let paused = ctl.paused.load(Ordering::Relaxed);
+        // Playing on, it is the picture alone that changes. (Where the
+        // controls are shown, they ask for their own frames.)
+        let mut plays_on = !paused;
         if let Ok(mut s) = shared.lock() {
+            plays_on &= s.started && !s.loading;
             s.loading = false;
             s.started = true;
             s.frame = Some(img);
             s.position = secs;
         }
-        ctx.request_repaint();
+        if plays_on {
+            eframe::new_picture();
+        } else {
+            ctx.request_repaint();
+        }
         pace.shown(secs, Instant::now());
         // Paused: hold this frame.
         if ctl.paused.load(Ordering::Relaxed) {

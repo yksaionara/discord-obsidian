@@ -343,7 +343,7 @@ fn plate_of(c: &Cosmetic) -> Nameplate {
 
 /// Someone wearing nameplate `c` (what the nameplate painter draws from).
 fn wearing(c: &Cosmetic) -> User {
-    User { collectibles: Some(Collectibles { nameplate: Some(plate_of(c)) }), ..Default::default() }
+    User { collectibles: Some(Box::new(Collectibles { nameplate: Some(plate_of(c)) })), ..Default::default() }
 }
 
 /// What your profile (or your profile in `guild`) says now.
@@ -390,8 +390,8 @@ fn extension(hash: &str) -> &'static str {
 fn preview(me: &User, profile: &UserProfile, guild: Option<Id>, d: &Draft, tag: Option<PrimaryGuild>) -> (UserProfile, Option<String>, String) {
     let mut p = profile.clone();
     let mut user = if p.user.username.is_empty() { me.clone() } else { std::mem::take(&mut p.user) };
-    user.primary_guild = tag.clone();
-    user.clan = tag;
+    user.primary_guild = tag.map(Box::new);
+    user.clan = user.primary_guild.clone();
     user.collectibles = me.collectibles.clone();
     user.avatar_decoration_data = match (&d.decoration, guild) {
         (Some(c), _) => Some(AvatarDecoration { asset: c.asset.clone(), sku_id: Some(c.sku) }),
@@ -400,7 +400,7 @@ fn preview(me: &User, profile: &UserProfile, guild: Option<Id>, d: &Draft, tag: 
         (None, None) => None,
     };
     if guild.is_none() {
-        user.collectibles = Some(Collectibles { nameplate: d.nameplate.as_ref().map(plate_of) });
+        user.collectibles = Some(Box::new(Collectibles { nameplate: d.nameplate.as_ref().map(plate_of) }));
     }
     let name = (!d.name.trim().is_empty()).then(|| d.name.trim().to_string());
     match guild {

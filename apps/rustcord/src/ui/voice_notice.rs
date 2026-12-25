@@ -88,7 +88,7 @@ impl RustCord {
     pub fn voice_notice_ui(&mut self, ctx: &egui::Context) {
         let Some(channel) = self.last_call_channel() else { return };
         let t = self.theme.clone();
-        let answer = nagbar(ctx, &t, "voice_notice", t.notice_positive, t.bg_hover, crate::i18n::tr(MESSAGE), crate::i18n::tr("Reconnect"));
+        let answer = nagbar(ctx, &t, "voice_notice", t.notice_positive, t.bg_hover, crate::i18n::tr(MESSAGE), Some(crate::i18n::tr("Reconnect")));
         if answer.action {
             log::info!("voice: reconnecting to last session's channel {channel}");
             self.last_call = None;
@@ -109,10 +109,10 @@ pub struct Nagbar {
 }
 
 /// One of Discord's notices ("nagbars"): a bar across the top of the channel
-/// list and chat, right of the server list, with a message, one button and
-/// a ✕. `colors` are its background and text; `hover` fills the button
+/// list and chat, right of the server list, with a message, a button (or
+/// none) and a ✕. `colors` are its background and text; `hover` fills the button
 /// under the pointer.
-pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32, Color32), hover: Color32, message: &str, button: &str) -> Nagbar {
+pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32, Color32), hover: Color32, message: &str, button: Option<&str>) -> Nagbar {
     let (bg, fg) = colors;
     let mut answer = Nagbar::default();
     TopBottomPanel::top(id).exact_height(HEIGHT).show_separator_line(false).frame(Frame::none().fill(bg)).show(ctx, |ui| {
@@ -127,21 +127,27 @@ pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32
         // Text and button centred together between 4 px of padding on the
         // left and 28 on the right (room for the close button).
         let font = crate::style::medium(14.0);
-        let text = p.layout_no_wrap(message.to_owned(), font.clone(), fg);
-        let label = p.layout_no_wrap(button.to_owned(), font, fg);
-        let button_w = (label.size().x + 22.0).round();
-        let total = text.size().x + 10.0 + button_w;
+        let label = button.map(|b| p.layout_no_wrap(b.to_owned(), font.clone(), fg));
+        let button_w = label.as_ref().map_or(0.0, |l| (l.size().x + 22.0).round());
+        let beside = if label.is_some() { 10.0 + button_w } else { 0.0 };
+        // (In a narrow window a long message ends in "…".)
+        let mut job = egui::text::LayoutJob::simple_singleline(message.to_owned(), font, fg);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((row.width() - 44.0 - beside).max(0.0));
+        let text = ui.fonts(|f| f.layout_job(job));
+        let total = text.size().x + beside;
         let middle = (row.left() + 4.0 + row.right() - 28.0) / 2.0;
         let x = (middle - total / 2.0).max(row.left() + 4.0);
         p.galley(pos2(x, cy - text.size().y / 2.0), text, fg);
-        let button = Rect::from_min_size(pos2((x + total - button_w).round(), cy - 12.0), vec2(button_w, 24.0));
-        let b = ui.interact(button, egui::Id::new((id, "action")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        if b.hovered() {
-            p.rect_filled(button, 3.0, hover);
+        if let Some(label) = label {
+            let button = Rect::from_min_size(pos2((x + total - button_w).round(), cy - 12.0), vec2(button_w, 24.0));
+            let b = ui.interact(button, egui::Id::new((id, "action")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            if b.hovered() {
+                p.rect_filled(button, 3.0, hover);
+            }
+            p.rect_stroke(button.shrink(0.5), 3.0, Stroke::new(1.0_f32, fg));
+            p.galley(pos2(button.center().x - label.size().x / 2.0, cy - label.size().y / 2.0), label, fg);
+            answer.action = b.clicked();
         }
-        p.rect_stroke(button.shrink(0.5), 3.0, Stroke::new(1.0_f32, fg));
-        p.galley(pos2(button.center().x - label.size().x / 2.0, cy - label.size().y / 2.0), label, fg);
-        answer.action = b.clicked();
         // Dismiss: a 36 px square at the right end, an 18 px cross in it.
         let close = Rect::from_min_size(pos2(row.right() - 36.0, row.top()), vec2(36.0, 36.0));
         let c = ui.interact(close, egui::Id::new((id, "dismiss")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);

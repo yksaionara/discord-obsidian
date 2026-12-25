@@ -48,7 +48,7 @@ impl Social {
             let user = r.user.as_ref().or_else(|| store.users.get(&r.id));
             list.insert(r.id.0, user.map_or_else(|| r.id.to_string(), |u| u.display_name().to_string()));
         }
-        for c in store.channels.values().filter(|c| c.kind == channel_kind::GROUP_DM) {
+        for c in store.channels.private().filter(|c| c.kind == channel_kind::GROUP_DM) {
             out.groups.insert(c.id.0, store.label(c));
         }
         // (A server you are only previewing isn't one of yours.)

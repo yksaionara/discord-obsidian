@@ -3,6 +3,7 @@ fn main() {
     println!("cargo:rerun-if-changed=rustcord.rc");
     println!("cargo:rerun-if-changed=assets/rustcord.ico");
     println!("cargo:rerun-if-changed=rustcord.manifest");
+    let app_icons = app_icons();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // The version in the exe's file properties is the workspace's: the
         // .rc is a template, filled in here and compiled from OUT_DIR.
@@ -12,10 +13,12 @@ fn main() {
         let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR"));
         let path_of = |p: std::path::PathBuf| p.display().to_string().replace('\\', "/");
         let icon = path_of(dir.join("assets").join("rustcord.ico"));
+        let app_icons: Vec<String> = app_icons.iter().filter(|(id, _)| *id != 1).map(|(id, path)| format!("{id} ICON \"{}\"", path_of(path.clone()))).collect();
         let manifest = path_of(dir.join("rustcord.manifest"));
         if let Ok(template) = std::fs::read_to_string("rustcord.rc") {
             let rc = template
                 .replace("@ICON@", &icon)
+                .replace("@APP_ICONS@", &app_icons.join("\n"))
                 .replace("@MANIFEST@", &manifest)
                 .replace("@VERSION_COMMAS@", &commas)
                 .replace("@VERSION@", &env("CARGO_PKG_VERSION"));
@@ -184,4 +187,73 @@ fn translations() {
         packs.iter().map(|(_, p)| format!("include_bytes!({p:?})")).collect::<Vec<_>>().join(", "),
     );
     let _ = std::fs::write(Path::new(&out_dir).join("i18n_packs.rs"), code);
+}
+
+/// Alternate app icons from `assets/app-icons/icons.json`. Each entry names a
+/// `macos` PNG, an optional `windows-and-linux` PNG (falling back to
+/// `macos`) and a `windows-ico`; only the current target OS's files are
+/// embedded in the binary. Returns the .ico files, each with the number it
+/// gets in the .exe: 1 for the default one, 101 and on for the others.
+fn app_icons() -> Vec<(usize, std::path::PathBuf)> {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let out_dir = std::env::var("OUT_DIR").unwrap_or_default();
+    let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let (is_macos, is_windows) = (target == "macos", target == "windows");
+    let dir = Path::new(&manifest).join("assets").join("app-icons");
+    let json_path = dir.join("icons.json");
+    println!("cargo:rerun-if-changed=assets/app-icons/icons.json");
+
+    let text = std::fs::read_to_string(&json_path).unwrap_or_else(|e| panic!("app-icons: couldn't read {}: {e}", json_path.display()));
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("app-icons: invalid JSON in {}: {e}", json_path.display()));
+    assert!(!entries.is_empty(), "app-icons: icons.json must list at least one icon");
+
+    let mut seen = BTreeSet::new();
+    let mut rows = Vec::with_capacity(entries.len());
+    let mut icos = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let obj = entry.as_object().unwrap_or_else(|| panic!("app-icons: entry #{idx} is not an object"));
+        let str_field = |key: &str| obj.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+        let id = str_field("id").unwrap_or_else(|| panic!("app-icons: entry #{idx} is missing a non-empty \"id\""));
+        let name = str_field("name").unwrap_or_else(|| panic!("app-icons: entry {id:?} is missing a non-empty \"name\""));
+        let macos = str_field("macos").unwrap_or_else(|| panic!("app-icons: entry {id:?} is missing a non-empty \"macos\" path"));
+        let desktop = str_field("windows-and-linux").unwrap_or(macos);
+        let ico = str_field("windows-ico").unwrap_or_else(|| panic!("app-icons: entry {id:?} is missing a non-empty \"windows-ico\" path"));
+        let macos_padded = obj.get("macos_padded").and_then(|v| v.as_bool()).unwrap_or(false);
+        assert!(seen.insert(id.to_string()), "app-icons: duplicate id {id:?}");
+
+        // Check that every platform's file exists so typos are caught on any OS.
+        for (label, rel) in [("macos", macos), ("windows-and-linux", desktop), ("windows-ico", ico)] {
+            let full = dir.join(rel);
+            assert!(full.is_file(), "app-icons: {id:?} ({label}) file not found: {}", full.display());
+        }
+
+        let chosen_rel = if is_macos { macos } else { desktop };
+        let chosen_path = dir.join(chosen_rel);
+        println!("cargo:rerun-if-changed={}", chosen_path.display());
+        let resource = if id == "default" { 1 } else { 100 + idx };
+        let resource_field = if is_windows { format!("resource: {resource}, ") } else { String::new() };
+        println!("cargo:rerun-if-changed={}", dir.join(ico).display());
+        icos.push((resource, dir.join(ico)));
+
+        // Crop preview only when using a macOS-padded asset (either on macOS,
+        // or on Windows/Linux before a separate unpadded file is supplied).
+        let padded = macos_padded && (is_macos || chosen_rel == macos);
+        let uri = format!("bytes://app-icon-{id}.png");
+        rows.push(format!(
+            "    AppIconSpec {{ id: {id:?}, name: {name:?}, uri: {uri:?}, bytes: include_bytes!({:?}), {resource_field}padded: {padded} }},",
+            chosen_path.display().to_string(),
+        ));
+    }
+    assert!(seen.contains("default"), "app-icons: icons.json must include an entry with id \"default\"");
+
+    let code = format!(
+        "/// App icons from assets/app-icons/icons.json (generated by build.rs).\npub const ALL: &[AppIconSpec] = &[\n{}\n];\n",
+        rows.join("\n"),
+    );
+    let _ = std::fs::write(Path::new(&out_dir).join("app_icons.rs"), code);
+    icos
 }

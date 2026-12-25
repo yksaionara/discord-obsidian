@@ -238,7 +238,7 @@ impl RustCord {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 12.0, c.background);
         let (o, right) = (rect.min, rect.right());
-        let over = |r: Rect| ui.rect_contains_pointer(r);
+        let over = |r: Rect| eframe::pointer_over(ui, r);
         let art = |size: f32, at: Pos2, rounding: f32| {
             let r = Rect::from_min_size(at, vec2(size, size));
             painter.rect_filled(r, rounding, crate::style::rgba(255, 255, 255, 20));
@@ -322,7 +322,7 @@ impl RustCord {
                         let t = &details.tracks[i];
                         let (row, _) = ui.allocate_exact_size(vec2(inner.width(), ROW), Sense::hover());
                         let p = ui.painter();
-                        if ui.rect_contains_pointer(row) {
+                        if eframe::pointer_over(ui, row) {
                             p.rect_filled(row.shrink2(vec2(8.0, 0.0)), 4.0, crate::style::rgba(255, 255, 255, 18));
                         }
                         p.text(pos2(row.left() + 28.0, row.top() + 26.0), Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(14.0), c.subdued);

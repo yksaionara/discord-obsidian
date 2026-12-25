@@ -162,7 +162,7 @@ impl RustCord {
                 if owner == Some(user.id) {
                     let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
                     painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), CROWN);
-                    if ui.rect_contains_pointer(crown) {
+                    if eframe::pointer_over(ui, crown) {
                         resp.clone().on_hover_text(crate::i18n::tr("Group Owner"));
                     }
                 }

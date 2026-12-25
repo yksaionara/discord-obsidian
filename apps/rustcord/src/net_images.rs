@@ -462,6 +462,37 @@ impl LruTextures {
     }
 }
 
+/// A playing clip has moved on to frame `idx` (see `video::show_pictures`):
+/// writes it into the textures that show the clip.
+pub fn show_picture(clip: &str, idx: usize, image: impl FnOnce() -> Arc<egui::ColorImage>) {
+    let Some(textures) = TEXTURES.get() else { return };
+    let mut cache = textures.cache.lock().expect("textures");
+    let mut behind: Vec<_> = cache.iter_mut().filter(|((uri, _), tex)| uri == clip && tex.frame.is_some_and(|f| f != idx)).collect();
+    if behind.is_empty() {
+        return;
+    }
+    let image = image();
+    for ((_, options), tex) in &mut behind {
+        tex.put(image.clone(), *options);
+        tex.frame = Some(idx);
+        (tex.used, tex.seen) = (Instant::now(), Instant::now());
+    }
+}
+
+impl Texture {
+    /// A clip's next picture.
+    fn put(&mut self, image: Arc<egui::ColorImage>, options: egui::TextureOptions) {
+        // Same size (every frame of a clip is): write into the texture's
+        // memory instead of having the GPU allocate it anew ~30 times a
+        // second per clip.
+        if self.handle.size() == image.size {
+            self.handle.set_partial([0, 0], image, options);
+        } else {
+            self.handle.set(image, options);
+        }
+    }
+}
+
 impl TextureLoader for LruTextures {
     fn id(&self) -> &str {
         egui::generate_loader_id!(LruTextures)
@@ -506,14 +537,7 @@ impl TextureLoader for LruTextures {
                     let mut cache = self.cache.lock().expect("textures");
                     match cache.get_mut(&key) {
                         Some(tex) => {
-                            // Same size (every frame of a clip is): write into
-                            // the texture's memory instead of having the GPU
-                            // allocate it anew ~30 times a second per clip.
-                            if tex.handle.size() == image.size {
-                                tex.handle.set_partial([0, 0], image, options);
-                            } else {
-                                tex.handle.set(image, options);
-                            }
+                            tex.put(image, options);
                             tex.frame = frame;
                             Ok(TexturePoll::Ready { texture: SizedTexture::from_handle(&tex.handle) })
                         }

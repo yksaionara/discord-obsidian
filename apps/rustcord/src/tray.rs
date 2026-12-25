@@ -11,6 +11,7 @@
 //! channel and wake it. On Linux it is a StatusNotifierItem on the session bus
 //! (`ksni`), which is what KDE, XFCE and Cinnamon panels show.
 
+use crate::ui::app_icon::AppIconSpec;
 use discord::model::Id;
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::mpsc::Receiver;
@@ -76,9 +77,9 @@ pub struct Notification {
 }
 
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, closed_from_outside, watch_close, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, shown, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, closed_from_outside, watch_close, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_app_icon, set_badge, set_quitting, set_tray_state, taskbar_restarted, shown, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
-pub use linux::{clear_notifications, notify, remove, set_notify_runtime, set_tray_state, start, take_notification_clicks};
+pub use linux::{clear_notifications, notify, remove, set_app_icon, set_notify_runtime, set_tray_state, start, take_notification_clicks};
 #[cfg(target_os = "linux")]
 mod appearance;
 #[cfg(target_os = "linux")]
@@ -115,8 +116,6 @@ pub fn watch_close(_: isize) {}
 pub fn closed_from_outside() -> bool {
     false
 }
-#[cfg(not(windows))]
-pub fn set_window_icons(_: isize) {}
 /// A desktop notification, silent: RustCord plays its own sound. Windows has
 /// one from the tray icon, Linux on the session bus; elsewhere the Dock badge
 /// is all there is.
@@ -166,6 +165,28 @@ pub fn set_badge(_: isize, badge: Badge) {
     };
     NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
 }
+
+/// macOS: RustCord's Dock icon while it runs.
+#[cfg(target_os = "macos")]
+pub fn set_app_icon(_: isize, icon: &AppIconSpec) {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    if icon.is_default() {
+        // SAFETY: called on the main thread; nil restores the bundle's own icon.
+        unsafe { app.setApplicationIconImage(None) };
+        return;
+    }
+    let data = NSData::with_bytes(icon.bytes);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else { return };
+    // SAFETY: called on the main thread with a valid NSImage.
+    unsafe { app.setApplicationIconImage(Some(&image)) };
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn set_app_icon(_: isize, _: &AppIconSpec) {}
 
 /// macOS: an Edit menu (Undo, Redo, Cut, Copy, Paste, Select All) in the
 /// menu bar. Web views (the login page, captchas) only get Cmd+C / Cmd+V
@@ -222,7 +243,7 @@ pub fn system_high_contrast() -> bool {
 /// KDE, XFCE and Cinnamon show; GNOME needs the AppIndicator extension).
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{Notification, NotificationTarget, TrayAction, TrayIcon, TrayState};
+    use super::{AppIconSpec, Notification, NotificationTarget, TrayAction, TrayIcon, TrayState};
     use std::collections::{HashMap, VecDeque};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
@@ -327,18 +348,24 @@ mod linux {
         }
     }
 
+    /// The app icon picked in Settings, when it isn't the default one: its PNG.
+    static CUSTOM_ICON: Mutex<Option<&'static [u8]>> = Mutex::new(None);
+
     /// RustCord's icon at the sizes panels ask for, in the state asked for
     /// (its red unread dot, its green call dot, its slash when muted): Discord's
     /// Windows tray icons, drawn into the pixmaps. A host scales whatever it
     /// gets, but a few exact sizes stay crisp.
     fn icon(kind: TrayIcon) -> Vec<ksni::Icon> {
-        static ICONS: OnceLock<[Vec<ksni::Icon>; 6]> = OnceLock::new();
-        ICONS.get_or_init(|| {
-            let base = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
+        static CACHE: Mutex<Option<(usize, [Vec<ksni::Icon>; 6])>> = Mutex::new(None);
+        let bytes = CUSTOM_ICON.lock().ok().and_then(|g| *g).unwrap_or_else(|| crate::ui::app_icon::default_spec().bytes);
+        let key = bytes.as_ptr() as usize;
+        let Ok(mut cache) = CACHE.lock() else { return Vec::new() };
+        if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let base = match image::load_from_memory(bytes) {
                 Ok(img) => img,
                 Err(e) => {
                     log::warn!("tray: couldn't decode the icon ({e})");
-                    return Default::default();
+                    return Vec::new();
                 }
             };
             let all: [Vec<ksni::Icon>; 6] = [TrayIcon::Normal, TrayIcon::Unread, TrayIcon::Connected, TrayIcon::Speaking, TrayIcon::Muted, TrayIcon::Deafened]
@@ -347,9 +374,22 @@ mod linux {
                 .collect::<Vec<_>>()
                 .try_into()
                 .unwrap_or_default();
-            all
-        })[kind as usize]
-            .clone()
+            *cache = Some((key, all));
+        }
+        cache.as_ref().map(|(_, all)| all[kind as usize].clone()).unwrap_or_default()
+    }
+
+    /// The app icon picked in Settings: the tray's follows. (The window's is
+    /// winit's, see `RustCord::apply_app_icon`.)
+    pub fn set_app_icon(_: isize, icon: &AppIconSpec) {
+        if let Ok(mut custom) = CUSTOM_ICON.lock() {
+            *custom = (!icon.is_default()).then_some(icon.bytes);
+        }
+        if let Some(guard) = TRAY.get().and_then(|t| t.lock().ok()) {
+            if let Some(handle) = guard.as_ref() {
+                let _ = handle.update(|_: &mut Tray| {});
+            }
+        }
     }
 
     /// One state of the tray icon at the sizes panels ask for. The picture is
@@ -824,9 +864,9 @@ impl TrayState {
 
 #[cfg(windows)]
 mod win {
-    use super::{Notification, NotificationTarget, TrayAction};
+    use super::{AppIconSpec, Notification, NotificationTarget, TrayAction};
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicIsize, AtomicU16, AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
@@ -1684,15 +1724,18 @@ mod win {
         out
     }
 
-    /// The exe's icon (rustcord.rc: resource 1) at `n` px.
-    unsafe fn exe_icon(n: usize) -> HICON {
-        LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, n as i32, n as i32, LR_DEFAULTCOLOR) as HICON
+    /// The picked app icon: which of the exe's icons it is (rustcord.rc).
+    static APP_ICON: AtomicU16 = AtomicU16::new(1);
+
+    /// The picked one of the exe's icons at `w`×`h` px (the caller destroys it, or keeps it for good).
+    unsafe fn exe_icon(w: i32, h: i32) -> HICON {
+        LoadImageW(GetModuleHandleW(std::ptr::null()), APP_ICON.load(Ordering::Acquire) as usize as *const u16, IMAGE_ICON, w, h, LR_DEFAULTCOLOR) as HICON
     }
 
-    /// The exe's icon as `n`×`n` straight BGRA, None if it can't be read.
+    /// The picked one of the exe's icons as `n`×`n` straight BGRA, None if it can't be read.
     unsafe fn exe_icon_pixels(n: usize) -> Option<Vec<u8>> {
         use windows_sys::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
-        let icon = exe_icon(n);
+        let icon = exe_icon(n as i32, n as i32);
         if icon.is_null() {
             return None;
         }
@@ -1778,15 +1821,23 @@ mod win {
         cv
     }
 
-    /// The tray icon for `icon`, made the first time it is shown and kept
-    /// (six at most), so a state that flips often costs no drawing.
+    /// The tray icon for `icon`, made the first time it is shown and kept, so
+    /// a state that flips often costs no drawing: six, and two more for each
+    /// other app icon tried (the tray's thread may be showing any of them).
     fn tray_icon(icon: super::TrayIcon) -> HICON {
-        static MADE: [OnceLock<isize>; 6] = [const { OnceLock::new() }; 6];
-        *MADE[icon as usize].get_or_init(|| {
-            let n = small_icon_size();
-            // SAFETY: GDI and resource calls on objects made here; the icon is kept for good.
-            unsafe { (if icon == super::TrayIcon::Normal { exe_icon(n) } else { tray_canvas(icon, n).icon() }) as isize }
-        }) as HICON
+        use super::TrayIcon::*;
+        static MADE: Mutex<Vec<(u16, super::TrayIcon, isize)>> = Mutex::new(Vec::new());
+        // (RustCord's own icon is in these two only.)
+        let of = if matches!(icon, Normal | Unread) { APP_ICON.load(Ordering::Acquire) } else { 0 };
+        let Ok(mut made) = MADE.lock() else { return std::ptr::null_mut() };
+        if let Some(&(.., made)) = made.iter().find(|m| (m.0, m.1) == (of, icon)) {
+            return made as HICON;
+        }
+        let n = small_icon_size();
+        // SAFETY: GDI and resource calls on objects made here; the icon is kept for good.
+        let new = unsafe { if icon == Normal { exe_icon(n as i32, n as i32) } else { tray_canvas(icon, n).icon() } };
+        made.push((of, icon, new as isize));
+        new
     }
 
     /// What the tray shows now (the menu reads it when it opens).
@@ -1990,16 +2041,41 @@ mod win {
         }
     }
 
-    /// The window's taskbar / Alt+Tab (big) and title (small) icons, taken
-    /// from the exe's own icon at exactly the sizes Windows asks for: the
-    /// one eframe sets is a single 256 px image Windows scales down roughly.
-    pub fn set_window_icons(hwnd: isize) {
-        unsafe {
-            let hinst = GetModuleHandleW(std::ptr::null());
-            for (kind, cx, cy) in [(ICON_BIG, SM_CXICON, SM_CYICON), (ICON_SMALL, SM_CXSMICON, SM_CYSMICON)] {
-                let icon = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, GetSystemMetrics(cx), GetSystemMetrics(cy), LR_DEFAULTCOLOR);
-                if !icon.is_null() {
-                    SendMessageW(hwnd as HWND, WM_SETICON, kind as WPARAM, icon as LPARAM);
+    /// The app icon picked in Settings: the window's taskbar / Alt+Tab (big)
+    /// and title (small) icons, taken from the exe's icons at exactly the
+    /// sizes Windows asks for, and the tray's. Windows opened later (a call's
+    /// own) are of the same class, and have them too.
+    pub fn set_app_icon(hwnd: isize, icon: &AppIconSpec) {
+        let changed = APP_ICON.swap(icon.resource, Ordering::AcqRel) != icon.resource;
+        let tray = TRAY_HWND.load(Ordering::Acquire);
+        if changed && tray != 0 {
+            let kind = STATE.lock().map(|s| s.icon()).unwrap_or(super::TrayIcon::Normal);
+            // SAFETY: RustCord's own tray icon gets an icon made here.
+            unsafe {
+                let mut nid = icon_data(tray as HWND);
+                nid.uFlags = NIF_ICON;
+                nid.hIcon = tray_icon(kind);
+                Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
+        }
+        if hwnd != 0 {
+            // The two shown now, let go once others are in their place.
+            static SHOWN: Mutex<[isize; 2]> = Mutex::new([0; 2]);
+            let Ok(mut shown) = SHOWN.lock() else { return };
+            let sizes = [(ICON_BIG, GCLP_HICON, SM_CXICON, SM_CYICON), (ICON_SMALL, GCLP_HICONSM, SM_CXSMICON, SM_CYSMICON)];
+            for (shown, (kind, class, cx, cy)) in shown.iter_mut().zip(sizes) {
+                // SAFETY: an icon of the exe's own, which stays loaded for as
+                // long as the window and its class show it.
+                unsafe {
+                    let new = exe_icon(GetSystemMetrics(cx), GetSystemMetrics(cy));
+                    if !new.is_null() {
+                        SendMessageW(hwnd as HWND, WM_SETICON, kind as WPARAM, new as LPARAM);
+                        SetClassLongPtrW(hwnd as HWND, class, new as isize);
+                        let old = std::mem::replace(shown, new as isize);
+                        if old != 0 {
+                            DestroyIcon(old as HICON);
+                        }
+                    }
                 }
             }
         }
@@ -2232,6 +2308,20 @@ mod win {
                         let made = cv.icon();
                         assert!(!made.is_null(), "{icon:?} at {n} px");
                         super::DestroyIcon(made);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_exe_has_every_app_icon() {
+            // SAFETY: loads this program's own icons and lets go of them again.
+            unsafe {
+                for spec in crate::ui::app_icon::ALL {
+                    for n in [16, 20, 24, 32, 48, 64, 96, 256] {
+                        let icon = super::LoadImageW(super::GetModuleHandleW(std::ptr::null()), spec.resource as usize as *const u16, super::IMAGE_ICON, n, n, super::LR_DEFAULTCOLOR) as super::HICON;
+                        assert!(!icon.is_null(), "{} at {n} px", spec.id);
+                        super::DestroyIcon(icon);
                     }
                 }
             }

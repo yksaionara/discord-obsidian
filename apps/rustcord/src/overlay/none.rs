@@ -18,6 +18,10 @@ impl Watch {
         None
     }
 
+    pub fn running(&self, _: isize) -> bool {
+        false
+    }
+
     pub fn set_rules(&self, _: Rules) {}
 }
 

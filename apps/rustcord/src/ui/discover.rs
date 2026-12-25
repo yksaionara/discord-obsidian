@@ -95,7 +95,7 @@ fn parse(v: &Value, px: f32) -> Vec<Server> {
                 id,
                 name: g["name"].as_str()?.to_string(),
                 description: g["description"].as_str().unwrap_or_default().replace('\n', " "),
-                icon: g["icon"].as_str().map(|h| format!("https://cdn.discordapp.com/icons/{id}/{h}.png?size={icon}")),
+                icon: g["icon"].as_str().map(|h| format!("https://cdn.discordapp.com/icons/{id}/{h}.{}?size={icon}", discord::model::image_extension(h))),
                 // (Without a discovery splash Discord shows a picture of its own.)
                 splash: g["discovery_splash"].as_str().map(|h| format!("https://cdn.discordapp.com/discovery-splashes/{id}/{h}.jpg?size={splash}")),
                 online: g["approximate_presence_count"].as_u64(),
@@ -812,7 +812,8 @@ fn server_card(ui: &mut Ui, t: &Theme, rect: Rect, s: &Server, opening: bool) ->
     // The icon in a squircle ringed in the card's colour, or its initials.
     let icon_r = Rect::from_min_size(pos2(rect.left() + 16.0, banner.bottom() - 28.0), vec2(48.0, 48.0));
     super::fill_squircle(ui.painter(), icon_r.expand(4.0), bg);
-    if !s.icon.as_deref().is_some_and(|url| super::paint_squircle_image(ui, icon_r, url)) {
+    let icon = s.icon.as_deref().map(|url| super::anim_if(url, super::animating() && resp.hovered()));
+    if !icon.as_deref().is_some_and(|url| super::paint_squircle_image(ui, icon_r, url)) {
         super::fill_squircle(ui.painter(), icon_r, t.bg_tertiary);
         ui.painter().with_clip_rect(icon_r).text(icon_r.center(), Align2::CENTER_CENTER, super::acronym(&s.name), medium(16.0), t.header_primary);
     }
@@ -899,6 +900,15 @@ mod tests {
         assert_eq!(s.splash.as_deref(), Some("https://cdn.discordapp.com/discovery-splashes/1/s.jpg?size=300"));
         assert_eq!(s.icon.as_deref(), Some("https://cdn.discordapp.com/icons/1/abc.png?size=48"));
         assert!(parse(&json!({}), 1.0).is_empty());
+    }
+
+    #[test]
+    fn animated_server_icons_use_gif_urls() {
+        let v = json!({ "guilds": [{ "id": "1", "name": "Animated", "icon": "a_abc" }] });
+        assert_eq!(
+            parse(&v, 1.0)[0].icon.as_deref(),
+            Some("https://cdn.discordapp.com/icons/1/a_abc.gif?size=48")
+        );
     }
 
     #[test]

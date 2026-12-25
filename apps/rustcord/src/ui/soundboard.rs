@@ -113,6 +113,11 @@ pub struct Soundboard {
     /// The picker is choosing an entrance sound for this server (0: All
     /// Servers) instead of playing one.
     choose_for: Option<Id>,
+    /// The other applications playing sound, for MicSoundboard's app picker.
+    pub mic_apps: MicApps,
+    /// The last live application audio state sent to the backend: call gen,
+    /// channel, application and volume.
+    mic_app_sent: Option<(u64, Id, String, f32)>,
 }
 
 /// MicSoundboard's note for a sound that can't play.
@@ -136,6 +141,58 @@ impl Soundboard {
     /// A download some sound waits for.
     pub fn waiting(&self, url: &str) -> bool {
         self.pending.contains_key(url) || self.mic_pending.contains_key(url)
+    }
+}
+
+/// The other applications playing sound, listed off the UI thread for
+/// MicSoundboard's application picker.
+#[derive(Default)]
+pub struct MicApps {
+    listing: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    pub names: Vec<String>,
+    listed: bool,
+}
+
+impl MicApps {
+    /// Collect the last listing, and keep repainting while one runs.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.listing else { return };
+        match rx.try_recv() {
+            Ok(names) => {
+                self.names = names;
+                self.listed = true;
+                self.listing = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.listing = None;
+                self.listed = true;
+            }
+        }
+    }
+
+    /// List the applications playing sound now (if a listing isn't running).
+    pub fn refresh(&mut self) {
+        if self.listing.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.listing = Some(rx);
+        let spawned = std::thread::Builder::new().name("rustcord-mic-apps".into()).spawn(move || {
+            let _ = tx.send(voice::stream_audio_apps());
+        });
+        if spawned.is_err() {
+            self.listing = None;
+        }
+    }
+
+    /// List once, the first time the picker is shown.
+    pub fn ensure_listed(&mut self) {
+        if !self.listed && self.listing.is_none() {
+            self.refresh();
+        }
     }
 }
 
@@ -598,7 +655,7 @@ impl RustCord {
             return;
         };
         let plugin = self.mic_soundboard();
-        let route = match (plugin, self.sound_facts(sound)) {
+        let route = match (&plugin, self.sound_facts(sound)) {
             (Some(o), Some(f)) => mic::route(&f, o.always_mic),
             _ if self.self_deaf => Route::Blocked(Blocked::Deafened),
             _ => Route::Discord,
@@ -636,9 +693,35 @@ impl RustCord {
         }
     }
 
+    /// Keep the backend's live application audio capture in step with the
+    /// MicSoundboard plugin, the call and your mute state.
+    fn mic_app_sync(&mut self) {
+        let plugin = self.mic_soundboard();
+        let route = plugin.as_ref().and_then(|o| {
+            let app = o.app.as_deref()?;
+            let facts = self.call_facts()?;
+            (mic::app_route(&facts, Some(app)) == mic::AppRoute::Mic).then_some((app.to_string(), o.app_volume))
+        });
+        let call = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.gen, v.channel));
+        let desired = match (call, route) {
+            (Some((gen, channel)), Some((app, volume))) => Some((gen, channel, app, volume)),
+            _ => None,
+        };
+        if self.soundboard.mic_app_sent == desired {
+            return;
+        }
+        self.soundboard.mic_app_sent = desired.clone();
+        let (gen, channel, app, volume) = match desired {
+            Some((gen, channel, app, volume)) => (gen, channel, Some(app), volume),
+            None => (0, Id(0), None, 1.0),
+        };
+        self.backend.send(crate::backend::Command::VoiceMicApp { gen, channel, app, volume });
+    }
+
     /// The picker: search, Frequently Used, then each server's sounds and
     /// Discord's defaults, three to a row.
     pub fn soundboard_ui(&mut self, ctx: &egui::Context) {
+        self.mic_app_sync();
         if let Some(Err(e)) = self.api_take("soundboard-send") {
             self.toast(crate::i18n::trf("Couldn't play the sound: {e}", &[("e", &e)]), true);
         }
@@ -697,8 +780,8 @@ impl RustCord {
         // MicSoundboard makes every sound usable: those Discord's soundboard
         // won't play here go through your mic, and say so.
         let plugin = self.mic_soundboard().filter(|_| choosing.is_none());
-        let facts = plugin.and_then(|_| self.call_facts());
-        let through_mic = |s: &Sound| match (plugin, facts) {
+        let facts = plugin.as_ref().and_then(|_| self.call_facts());
+        let through_mic = |s: &Sound| match (&plugin, facts) {
             (Some(o), Some(f)) => o.always_mic || !mic::discord_allows(&for_sound(f, s, call_guild)),
             _ => false,
         };
@@ -849,7 +932,7 @@ impl RustCord {
                                     let resp = if ok { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
                                     // Hover by position: the preview button on top would otherwise take the
                                     // tile's hover away, hide itself, and let the click play the sound.
-                                    let over = ui.rect_contains_pointer(r);
+                                    let over = eframe::pointer_over(ui, r);
                                     let fill = if over && ok { overlay(0.24) } else { overlay(0.12) };
                                     ui.painter().rect_filled(r, 8.0, fill);
                                     let fg = if ok { t.header_primary } else { t.text_muted };

@@ -32,3 +32,6 @@ rustcord.exe.keep
 .claude/
 .vscode/
 .idea/
+
+# macOS.
+.DS_Store

@@ -1,11 +1,11 @@
 //! Pasting into the message box like Discord: text goes into the box, and
 //! files or a picture on the clipboard (a screenshot, "Copy image") become
-//! uploads. egui itself only ever pastes text, and on Windows, Ctrl+V with no
-//! text on the clipboard is reported as nothing at all, so the key is watched
-//! here too. Elsewhere the vendored egui-winit reports it as an empty paste.
+//! uploads. egui itself only ever pastes text; the vendored egui-winit says
+//! with an empty paste that there may be more (see `paste_events` there), and
+//! what that is, is read here.
 
+use eframe::egui;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What a paste brings in.
 pub enum Clip {
@@ -49,36 +49,19 @@ fn encode_png(width: usize, height: usize, rgba: Vec<u8>) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// An attachment paste went down since the last call. Track Ctrl+Shift+V
-/// until release too, so releasing Shift first cannot attach a picture.
-pub fn paste_pressed() -> bool {
-    static WAS_DOWN: AtomicBool = AtomicBool::new(false);
-    let (down, plain) = paste_keys_down();
-    let was = WAS_DOWN.swap(down, Ordering::Relaxed);
-    down && !plain && !was
-}
-
-#[cfg(windows)]
-fn paste_keys_down() -> (bool, bool) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_INSERT, VK_MENU, VK_SHIFT};
-    // SAFETY: GetAsyncKeyState only reads the keyboard state.
-    let down = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;
-    let paste = down(VK_CONTROL) && !down(VK_MENU) && down(b'V' as u16);
-    let shift = down(VK_SHIFT);
-    (paste || (shift && down(VK_INSERT)), paste && shift)
-}
-
-#[cfg(not(windows))]
-fn paste_keys_down() -> (bool, bool) {
-    (false, false)
+/// Whether something was pasted this frame that may be files or a picture.
+pub fn pasted(input: &egui::InputState) -> bool {
+    input.events.iter().any(|e| matches!(e, egui::Event::Paste(text) if text.is_empty()))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn pasted_pictures_become_pngs() {
         let rgba = vec![255u8, 0, 0, 255, 0, 255, 0, 128];
-        let png = super::encode_png(2, 1, rgba.clone()).expect("encodes");
+        let png = encode_png(2, 1, rgba.clone()).expect("encodes");
         let back = image::load_from_memory(&png).expect("decodes").to_rgba8();
         assert_eq!((back.width(), back.height()), (2, 1));
         assert_eq!(back.into_raw(), rgba);
