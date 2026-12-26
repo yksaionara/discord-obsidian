@@ -4,7 +4,7 @@
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
 // RustCord changes: the system default devices (followed when they change) or the devices
-// chosen in settings (`settings.rs`), microphone/speaker volume and DeepFilterNet
+// chosen in settings (`settings.rs`), microphone/speaker volume and DPDFNet
 // "Voice Isolation" from those settings, echo cancellation fed with what the speakers played
 // (`echo.rs`), a loopback mic test, no preview, a fixed energy gate for sending, and
 // automatic gain control (`agc.rs`).
@@ -393,8 +393,8 @@ fn worker(
                             break;
                         }
                     }
+                    processing.opened(value.input_id.as_deref(), value.output_id.as_deref());
                     streams = Some((revision, value));
-                    processing.reset_echo();
                     if open_error.take().is_some() {
                         log::info!("voice audio: audio devices recovered");
                     }
@@ -459,7 +459,7 @@ fn worker(
         if active.input_stream.is_none() && Instant::now() >= next_input_retry {
             next_input_retry = Instant::now() + Duration::from_secs(2);
             if active.try_reopen_input(gate, revision) {
-                processing.reset_echo();
+                processing.opened(active.input_id.as_deref(), active.output_id.as_deref());
             }
         }
         if gate.flush.swap(false, Ordering::AcqRel) {

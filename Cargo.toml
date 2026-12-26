@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/discord", "crates/egui-d3d11", "crates/nowplaying", "crates/nowplaying-mac-helper", "crates/rencord", "crates/voice", "apps/rustcord"]
+members = ["crates/discord", "crates/dpdfnet", "crates/egui-d3d11", "crates/nowplaying", "crates/nowplaying-mac-helper", "crates/rencord", "crates/voice", "apps/rustcord"]
 # Everything but the Mac's now-playing helper: `cargo run` at the root starts
 # Discord Obsidian; --workspace still takes the helper in.
-default-members = ["crates/discord", "crates/egui-d3d11", "crates/nowplaying", "crates/rencord", "crates/voice", "apps/rustcord"]
+default-members = ["crates/discord", "crates/dpdfnet", "crates/egui-d3d11", "crates/nowplaying", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
-version = "0.6.27"
+version = "0.6.28"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
@@ -16,6 +16,10 @@ rust-version = "1.98"
 # debug builds, otherwise drawing, decoding and voice crawl.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Voice Isolation, for the same reason: it is one of ours, so the line above leaves it out.
+[profile.dev.package.dpdfnet]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

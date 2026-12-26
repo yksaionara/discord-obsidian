@@ -35,10 +35,8 @@ chacha20poly1305 = { version = "=0.10.1", default-features = false, features = [
 opus2 = { version = "=0.4.0", default-features = false, features = ["backend-libopus", "static", "bundled"] }
 rtrb = "=0.4.0"
 cpal = { version = "=0.18.2", default-features = false }
-# RustCord: "Voice Isolation" noise suppression: DeepFilterNet 3, pure Rust with AVX2
-# kernels, its model (MIT OR Apache-2.0) in a read-only section of the executable. Its only
-# dependency, realfft, was already in the graph.
-dfn3_rs = { version = "=0.1.2" }
+# RustCord: "Voice Isolation" noise suppression.
+dpdfnet = { path = "../dpdfnet" }
 # RustCord: the speech detector of "Automatically determine input sensitivity" (pure-Rust
 # RNNoise port, BSD-3-Clause). No default features: those build its command-line tool.
 nnnoiseless = { version = "=0.5.2", default-features = false }

@@ -1,7 +1,8 @@
 // RustCord addition (not from Serein); MIT OR Apache-2.0 like the rest of the crate.
 //! "Automatic Gain Control", as Discord's: WebRTC's AGC2 (through sonora, the pure-Rust
 //! port of WebRTC's audio processing that `echo.rs` also uses), with its adaptive digital
-//! gain, its own speech detector and its limiter, at WebRTC's defaults.
+//! gain, its own speech detector and its limiter, at WebRTC's defaults except that the gain
+//! moves twice as fast: a faint microphone is as loud as the others within a few words.
 //!
 //! It runs after noise suppression, where WebRTC runs it: the gain follows the speech
 //! level and stops climbing in the pauses, so room noise is not pumped up between words.
@@ -29,7 +30,10 @@ impl Default for Agc {
             },
             gain_controller2: Some(GainController2 {
                 input_volume_controller: false,
-                adaptive_digital: Some(AdaptiveDigital::default()),
+                adaptive_digital: Some(AdaptiveDigital {
+                    max_gain_change_db_per_second: 12.0,
+                    ..AdaptiveDigital::default()
+                }),
                 ..GainController2::default()
             }),
             ..Config::default()
@@ -120,6 +124,21 @@ mod tests {
         let raised = level(&output[tail..]) - level(&input[tail..]);
         assert!(raised > 6.0, "quiet speech raised: {raised} dB");
         assert!(output.iter().all(|s| s.abs() <= 1.0));
+    }
+
+    #[test]
+    fn a_faint_voice_is_soon_as_loud_as_a_normal_one() {
+        let after_four_seconds = |quieter_db: f32| {
+            let mut agc = Agc::default();
+            let gain = 10f32.powf(-quieter_db / 20.0);
+            let mut output: Vec<f32> = (0..5 * 48_000).map(|i| crate::settings::deep_voice(i) * gain).collect();
+            for frame in output.as_chunks_mut::<960>().0 {
+                agc.apply(frame);
+            }
+            level(&output[4 * 48_000..])
+        };
+        let (faint, normal) = (after_four_seconds(26.0), after_four_seconds(6.0));
+        assert!(normal - faint < 8.0, "a faint voice at {faint:.1} dB, a normal one at {normal:.1} dB");
     }
 
     #[test]

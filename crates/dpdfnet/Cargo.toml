@@ -1,0 +1,15 @@
+# "Voice Isolation": DPDFNet's 48 kHz network in Rust, with its trained weights. A crate of
+# its own so that debug builds and tests can have it optimised (the root Cargo.toml's
+# profile): unoptimised, it can't keep up with a microphone.
+[package]
+name = "dpdfnet"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version.workspace = true
+description = "DPDFNet speech enhancement (dpdfnet2_48khz_hr) in 10 ms hops"
+publish = false
+
+[dependencies]
+# Fourier transforms. Already in the graph through nnnoiseless.
+realfft = "3"

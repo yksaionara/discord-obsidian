@@ -372,7 +372,7 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Voice channels and calls: mute, deafen, devices, volumes, ping stats and automatic rejoin (first
   in place, so streams go on). The
   microphone goes out as Discord's own client sends it: WebRTC's echo cancellation (AEC3) and
-  automatic gain control (AGC2) around Voice Isolation's noise suppression (DeepFilterNet 3,
+  automatic gain control (AGC2) around Voice Isolation's noise suppression (DPDFNet,
   where Discord uses Krisp), which also keeps typing and breathing out and leaves a clear voice as it is, a speech detector
   (RNNoise's) for "Automatically determine input sensitivity" (on, as in Discord), and mono
   Opus with forward error correction

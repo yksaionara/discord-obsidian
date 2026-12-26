@@ -1705,15 +1705,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dfn3_rs"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ccc5b8ba365194ed3cc4d74bc13946fb964f930808fccd692df99e48c4b1172"
-dependencies = [
- "realfft",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1780,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.6.27"
+version = "0.6.28"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1865,6 +1856,13 @@ name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
+
+[[package]]
+name = "dpdfnet"
+version = "0.1.0"
+dependencies = [
+ "realfft",
+]
 
 [[package]]
 name = "dpi"
@@ -2005,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "egui-d3d11"
-version = "0.6.27"
+version = "0.6.28"
 dependencies = [
  "bytemuck",
  "egui",
@@ -4210,7 +4208,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying"
-version = "0.6.27"
+version = "0.6.28"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -4224,7 +4222,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying-mac-helper"
-version = "0.6.27"
+version = "0.6.28"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -5738,7 +5736,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.6.27"
+version = "0.6.28"
 dependencies = [
  "chrono",
  "discord",
@@ -5927,7 +5925,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.6.27"
+version = "0.6.28"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -7832,8 +7830,8 @@ dependencies = [
  "chacha20poly1305",
  "cpal",
  "davey",
- "dfn3_rs",
  "dispatch2",
+ "dpdfnet",
  "futures-util",
  "getrandom 0.4.3",
  "log",

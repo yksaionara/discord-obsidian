@@ -32,28 +32,20 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.6.27",
+    version: "0.6.28",
     date: (2026, 12, 26),
     sections: &[
         Section {
             kind: Kind::Fixed,
             changes: &[
-                ("Calls and streams stay up.", "A call that drops comes back by itself and keeps your stream; a paused stream isn't closed."),
-                ("Voices aren't muffled.", "Voice Isolation takes the noise out and leaves your voice as it is."),
+                ("Your voice doesn't cut out.", "Echo cancellation no longer turns you down on a headset while others talk."),
             ],
         },
         Section {
             kind: Kind::Improved,
             changes: &[
-                ("Readable screen shares.", "Small text is sharp about a second after the picture stops moving."),
-                ("Lighter on your PC.", "Windows are drawn with Direct3D, only when something changes, and videos on the graphics card."),
-            ],
-        },
-        Section {
-            kind: Kind::New,
-            changes: &[
-                ("Game Mode.", "An empty window or a single text chat while a game is open (Settings → System)."),
-                ("App icons.", "Five to pick from in Settings → Appearance."),
+                ("New noise cancellation.", "Voice Isolation keeps more of your voice and takes out more noise and typing."),
+                ("Quiet microphones.", "They reach a normal volume about twice as fast."),
             ],
         },
     ],

@@ -52,8 +52,9 @@ impl InputGate {
     /// `threshold`: dBFS, or `i16::MIN` for Push to Talk held and `i16::MAX` released;
     /// `None` sends everything. `speech` is Voice Isolation's verdict on the frame (`None`
     /// while it is off): with it, only speech above the threshold opens the gate or keeps
-    /// it open. Typing and breathing in a pause stay home, while anything within 200 ms of
-    /// a voice goes out with it, so sentences come through whole.
+    /// it open, and once open, a voice up to 15 dB below the threshold does. Typing and
+    /// breathing in a pause stay home, while anything within 300 ms of a voice goes out with
+    /// it, so sentences come through whole.
     pub fn apply(&mut self, frame: &mut [f32; 960], threshold: Option<i16>, speech: Option<bool>) -> bool {
         self.lead = 0;
         let Some(threshold) = threshold else {
@@ -64,9 +65,12 @@ impl InputGate {
         };
         let closing = self.remaining > 0;
         let held = threshold == i16::MIN;
-        let threshold = f32::from(threshold.clamp(-80, 0)) - if closing { 3.0 } else { 0.0 };
+        // Voice Isolation leaves nothing but the voice, so the quiet end of a sentence can
+        // hold the gate open where it would otherwise be the room.
+        let (slack, release) = if speech.is_some() { (15.0, 15) } else { (3.0, 10) };
+        let threshold = f32::from(threshold.clamp(-80, 0)) - if closing { slack } else { 0.0 };
         if speech != Some(false) && level_db(frame) > threshold {
-            self.remaining = 10;
+            self.remaining = release;
         } else {
             self.remaining = self.remaining.saturating_sub(1);
         }
@@ -164,8 +168,8 @@ mod tests {
         assert_eq!((lead[0][959], lead[1], lead[2]), (0.01, [0.02; 960], [0.03; 960]));
         assert_eq!(vowel, [0.1; 960]);
         assert!(gate.take_lead().is_empty());
-        // Whatever comes in the next 200 ms goes out with the voice, then the gate fades.
-        for _ in 0..9 {
+        // Whatever comes in the next 300 ms goes out with the voice, then the gate fades.
+        for _ in 0..14 {
             let mut pause = [0.1; 960];
             assert!(gate.apply(&mut pause, Some(-55), Some(false)) && pause == [0.1; 960]);
         }
@@ -173,6 +177,18 @@ mod tests {
         assert!(gate.apply(&mut tail, Some(-55), Some(false)));
         assert!(tail[0] > 0.09 && tail[959] == 0.0);
         assert!(!gate.apply(&mut [0.1; 960], Some(-55), Some(false)));
+    }
+
+    #[test]
+    fn isolation_lets_a_sentence_trail_off() {
+        let mut gate = InputGate::default();
+        assert!(gate.apply(&mut [0.01; 960], Some(-50), Some(true)));
+        // The quiet end of a sentence, at -60 dBFS, for half a second.
+        for _ in 0..25 {
+            assert!(gate.apply(&mut [0.001; 960], Some(-50), Some(true)));
+        }
+        // It would not have opened the gate, and without Voice Isolation it may be the room.
+        assert!(!InputGate::default().apply(&mut [0.001; 960], Some(-50), Some(true)));
     }
 
     #[test]

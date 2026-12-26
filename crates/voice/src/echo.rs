@@ -11,6 +11,10 @@
 //!
 //! It works on 10 ms at 48 kHz, split into three bands as WebRTC does on desktop, and adds
 //! about 9 ms to the microphone path.
+//!
+//! AEC3 turns the microphone down whenever the others talk until it has learned an echo, and
+//! on headphones there is none to learn: talking over someone, a voice lost words. So its
+//! result is only used while an echo may be there ([`Leak`]).
 use crate::Frame;
 use sonora::config::{EchoCanceller, MaxProcessingRate, Pipeline};
 use sonora::{AudioProcessing, Config, StreamConfig};
@@ -22,7 +26,105 @@ pub(crate) struct Canceller {
     apm: AudioProcessing,
     /// The 10 ms being processed: sonora reads and writes separate buffers.
     scratch: [f32; HOP],
+    leak: Leak,
+    /// The microphone as it came in, as late as the canceller makes it.
+    late: [f32; DELAY],
+    /// How much of the canceller's result is used: 1 or 0, ramped over a frame.
+    used: f32,
 }
+
+/// Samples the canceller adds (its band filters).
+const DELAY: usize = 461;
+
+/// The most of what the speakers play that can be coming back through the microphone.
+///
+/// An echo of something loud has to show up within half a second, so a second in which the
+/// microphone stays quiet while someone else talks tells: an echo is no louder than what was
+/// heard. If all that was heard is a steady room, it has to be far below even that, or the
+/// room would get louder and quieter with their voice. The second that says most counts, and
+/// wears off in half a minute or so of others talking, in case the sound moved to speakers.
+struct Leak {
+    /// Power of the last frames, the newest last.
+    played: [f32; Leak::SECOND + Leak::LATEST],
+    heard: [f32; Leak::SECOND],
+    /// The loudest frame played since the last one from the microphone.
+    playing: f32,
+    /// dB below what is played.
+    most: f32,
+}
+impl Default for Leak {
+    fn default() -> Self {
+        Self { played: [0.0; _], heard: [0.0; _], playing: 0.0, most: 0.0 }
+    }
+}
+impl Leak {
+    /// In 20 ms frames.
+    const SECOND: usize = 50;
+    /// The latest an echo comes back.
+    const LATEST: usize = 25;
+    /// Quieter than this (-50 dBFS), what is played says nothing.
+    const LOUD: f32 = 1e-5;
+    /// Quieter than this (-90 dBFS), the microphone is switched off and says nothing.
+    const OFF: f32 = 1e-9;
+    /// An echo this far down is no longer noticed.
+    const UNHEARD_DB: f32 = -40.0;
+    /// Nothing is known better than this, so that all of it wears off.
+    const SURE_DB: f32 = -55.0;
+    /// Half a dB a second.
+    const WEARS_OFF_DB: f32 = 0.01;
+
+    fn played(&mut self, frame: &Frame) {
+        self.playing = self.playing.max(power(frame));
+    }
+    /// Whether an echo may be in the microphone, after its next frame.
+    fn heard(&mut self, frame: &Frame) -> bool {
+        self.played.copy_within(1.., 0);
+        self.heard.copy_within(1.., 0);
+        self.played[Self::SECOND + Self::LATEST - 1] = std::mem::take(&mut self.playing);
+        self.heard[Self::SECOND - 1] = power(frame);
+        let loudest = |powers: &[f32]| powers.iter().fold(0.0f32, |a, b| a.max(*b));
+        // What was played in the first half of the second has come back by its end.
+        let played = loudest(&self.played[Self::LATEST..Self::SECOND]);
+        let heard = loudest(&self.heard);
+        if played > Self::LOUD {
+            self.most = (self.most + Self::WEARS_OFF_DB).min(0.0);
+            if heard > Self::OFF {
+                let most = (heard / played).min(self.in_a_steady_room(heard).unwrap_or(f32::MAX));
+                self.most = self.most.min((10.0 * most.log10()).max(Self::SURE_DB));
+            }
+        }
+        self.most > Self::UNHEARD_DB && loudest(&self.played[Self::LATEST..]) > Self::LOUD
+    }
+    /// The most echo that can hide in a second of steady sound (none if it isn't): how far
+    /// the microphone's power follows the played one, for the delay at which it does most,
+    /// and three standard errors more.
+    fn in_a_steady_room(&self, loudest: f32) -> Option<f32> {
+        const N: f32 = Leak::SECOND as f32;
+        let mean = self.heard.iter().sum::<f32>() / N;
+        if loudest > 2.0 * mean {
+            return None;
+        }
+        let spread = self.heard.iter().map(|heard| (heard - mean).powi(2)).sum::<f32>();
+        self.played.windows(Self::SECOND).map(|played| {
+            let average = played.iter().sum::<f32>() / N;
+            let (mut varies, mut together) = (0.0, 0.0);
+            for (played, heard) in played.iter().zip(&self.heard) {
+                varies += (played - average).powi(2);
+                together += (played - average) * (heard - mean);
+            }
+            let follows = together / varies;
+            let error = ((spread - follows * together).max(0.0) / (N - 2.0) / varies).sqrt();
+            let most = follows + 3.0 * error;
+            // (Nothing or something steady played says nothing.)
+            if most.is_finite() { most.max(0.0) } else { f32::MAX }
+        }).reduce(f32::max)
+    }
+}
+
+fn power(frame: &Frame) -> f32 {
+    frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32
+}
+
 impl Default for Canceller {
     fn default() -> Self {
         let config = Config {
@@ -45,23 +147,44 @@ impl Default for Canceller {
                 .render_config(mono)
                 .build(),
             scratch: [0.0; HOP],
+            leak: Leak::default(),
+            late: [0.0; DELAY],
+            used: 1.0,
         }
     }
 }
 impl Canceller {
+    /// For the same devices again: what `known` had found out about an echo between them.
+    pub fn knowing(known: f32) -> Self {
+        Self { leak: Leak { most: known, ..Leak::default() }, ..Self::default() }
+    }
+    /// The most echo there can be, in dB below what is played.
+    pub fn known(&self) -> f32 {
+        self.leak.most
+    }
     /// 20 ms the speakers played.
     pub fn played(&mut self, frame: &Frame) {
+        self.leak.played(frame);
         for hop in frame.chunks_exact(HOP) {
             // Nothing changes the played audio, so its copy is discarded. (Only an invalid
             // stream format fails, and this one is fixed.)
             let _ = self.apm.process_render_f32(&[hop], &mut [&mut self.scratch]);
         }
     }
-    /// 20 ms of microphone, with the echo taken out in place.
+    /// 20 ms of microphone, with the echo taken out in place if there is one.
     pub fn capture(&mut self, frame: &mut Frame) {
+        let step = if self.leak.heard(frame) { 1.0 } else { -1.0 } / frame.len() as f32;
+        let mut raw = [0.0; DELAY + 960];
+        raw[..DELAY].copy_from_slice(&self.late);
+        raw[DELAY..].copy_from_slice(frame);
+        self.late.copy_from_slice(&raw[960..]);
         for hop in frame.chunks_exact_mut(HOP) {
             self.scratch.copy_from_slice(hop);
             let _ = self.apm.process_capture_f32(&[&self.scratch], &mut [hop]);
+        }
+        for (sample, raw) in frame.iter_mut().zip(&raw) {
+            self.used = (self.used + step).clamp(0.0, 1.0);
+            *sample = raw + (*sample - raw) * self.used;
         }
     }
 }
@@ -130,6 +253,41 @@ mod tests {
         let alone = 4 * 48_000 + 4_800..5 * 48_000;
         let kept = energy_db(&out[alone.clone()]) - energy_db(&mic[alone]);
         assert!(kept.abs() < 1.0, "your voice changed by {kept:.1} dB");
+    }
+
+    /// Talking over a friend on a headset, in a room at -60 dBFS: nothing comes back, so
+    /// nothing may be turned down once a pause has shown that, nor in the next call.
+    #[test]
+    fn a_headset_keeps_your_voice_whole_while_others_talk() {
+        let (far, _) = test_call(6, 80);
+        let mut seed = 1u32;
+        let mic: Vec<f32> = (0..far.len())
+            .map(|n| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let t = n as f32 / 48_000.0;
+                let syllables = (t * 3.0 * std::f32::consts::TAU).sin().max(0.0);
+                let voice = if t < 2.0 { 0.0 } else { 0.05 * syllables * (t * 300.0 * std::f32::consts::TAU).sin() };
+                voice + seed as i32 as f32 / i32::MAX as f32 * 0.0017
+            })
+            .collect();
+        let call = |mut canceller: Canceller, from: usize| {
+            let mut most = 0.0f64;
+            for k in from..far.len() / 960 {
+                canceller.played(&frame(&far, k));
+                let mut out = frame(&mic, k);
+                canceller.capture(&mut out);
+                // (The first half second ramps in from nothing.)
+                if k >= 105.max(from + 25) {
+                    let due = &mic[k * 960 - DELAY..(k + 1) * 960 - DELAY];
+                    most = most.max((energy_db(&out) - energy_db(due)).abs());
+                }
+            }
+            (most, canceller.known())
+        };
+        let (changed, known) = call(Canceller::default(), 0);
+        assert!(changed < 0.5, "your voice changed by up to {changed:.1} dB");
+        let (changed, _) = call(Canceller::knowing(known), 100);
+        assert!(changed < 0.5, "and by {changed:.1} dB in the next call");
     }
 
     #[test]
