@@ -49,7 +49,7 @@ install -m 755 "$here/rustcord" "$bin/.rustcord.new"
 mv -f "$bin/.rustcord.new" "$bin/rustcord"
 printf '%s\n' "$bin/rustcord" > "$record"
 install -m 644 "$here/rustcord.png" "$icon"
-sed "s|^Exec=.*|Exec=\"$bin/rustcord\"|" "$here/rustcord.desktop" > "$entry"
+sed "s|^Exec=rustcord|Exec=\"$bin/rustcord\"|" "$here/rustcord.desktop" > "$entry"
 chmod 644 "$entry"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(dirname "$entry")" || true
 

@@ -26,6 +26,13 @@ pub struct Model {
     pub clickable_regions: bool,
     pub voice: Option<Voice>,
     pub chat: Option<Chat>,
+    /// Unlocked with no chat to show: a channel can be picked for one (not
+    /// after "Close overlay chat").
+    pub chat_wanted: bool,
+    /// How solid the chat is behind its messages in game, 0 to 1.
+    pub chat_solid: f32,
+    /// A channel is being picked for the chat.
+    pub browse: Option<Browse>,
     /// Newest last.
     pub notices: Vec<Notice>,
 }
@@ -69,6 +76,8 @@ pub struct Member {
 #[derive(Clone, Default)]
 pub struct Chat {
     pub channel: Id,
+    /// The server it's in.
+    pub guild: Option<Id>,
     /// "#general", or the DM's name.
     pub title: String,
     /// The server's name.
@@ -82,6 +91,24 @@ pub struct Chat {
     /// Channels opened in the overlay chat before (Discord's "Recent
     /// overlay chats"), newest first: (channel, name).
     pub recent: Vec<(Id, String)>,
+}
+
+/// The channels to pick one from for the overlay chat.
+#[derive(Clone, Default)]
+pub struct Browse {
+    /// The server they're in; `None`: your direct messages.
+    pub at: Option<Id>,
+    /// Your servers, as the server list has them.
+    pub guilds: Vec<BrowseGuild>,
+    /// Channel, name, and whether it has something new.
+    pub channels: Vec<(Id, String, bool)>,
+}
+
+#[derive(Clone, Default)]
+pub struct BrowseGuild {
+    pub id: Id,
+    pub name: String,
+    pub icon: Option<ImageKey>,
 }
 
 #[derive(Clone, Default)]
@@ -135,6 +162,9 @@ pub enum Action {
     /// Open this channel in the overlay chat.
     OpenChat(Id),
     CloseChat,
+    /// Pick a channel for the overlay chat from this server (`Some(None)`:
+    /// from your direct messages), or don't after all (`None`).
+    Browse(Option<Option<Id>>),
     /// Close a notification.
     Dismiss(u64),
     /// A widget's gear: RustCord's Game Overlay settings.

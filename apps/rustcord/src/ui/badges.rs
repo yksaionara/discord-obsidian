@@ -357,17 +357,6 @@ fn hover_card(ui: &Ui, anchor: Rect, t: &Theme, id: u32, add_contents: impl FnOn
     p.line_segment([pos2(cx + 8.0, r.bottom() - 0.5), pos2(cx, r.bottom() + 7.5)], Stroke::new(1.0_f32, t.border_subtle));
 }
 
-/// A compact line for a badge (the "+N" list): icon and "Name Tier".
-pub fn tooltip_row(ui: &mut Ui, t: &Theme, b: &BadgeInfo) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if let Some(i) = b.small_icon() {
-            ui.add(egui::Image::new(i).fit_to_exact_size(vec2(20.0, 20.0)));
-        }
-        ui.label(RichText::new(b.title()).font(crate::style::medium(14.0)).color(t.header_primary));
-    });
-}
-
 /// RustCord's own badge, which isn't one of Discord's (theirs are small numbers).
 const RUSTCORD_BADGE: u32 = u32::MAX;
 const RUSTCORD_ICON_URI: &str = "bytes://rustcord-badge.png";

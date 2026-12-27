@@ -6,6 +6,7 @@ pub mod fingerprint;
 pub mod gateway;
 pub mod guard;
 pub mod http;
+pub mod looks;
 pub mod model;
 pub mod ratelimit;
 pub mod reqlog;

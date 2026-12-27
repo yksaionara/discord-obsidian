@@ -107,6 +107,8 @@ pub struct Clock {
     phase: f32,
     /// When it last moved (None: it's standing still).
     last: Option<f64>,
+    /// When a theme was last built from it (see [`Clock::due`]).
+    shown: f64,
 }
 
 impl Clock {
@@ -129,6 +131,16 @@ impl Clock {
 
     pub fn phase(&self) -> f32 {
         self.phase
+    }
+
+    /// Whether a theme built from the wheel is due again, [`FRAME`] after the
+    /// last: frames may come faster than that.
+    pub fn due(&mut self, now: f64) -> bool {
+        let due = now - self.shown >= FRAME.as_secs_f64() * 0.9 || now < self.shown;
+        if due {
+            self.shown = now;
+        }
+        due
     }
 }
 

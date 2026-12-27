@@ -40,7 +40,7 @@ const GREEN: [Color32; 3] = [Color32::from_rgb(0x00, 0x86, 0x3a), Color32::from_
 const ONLINE: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 const OFFLINE: Color32 = Color32::from_rgb(0x80, 0x84, 0x8e);
 
-fn text(ui: &Ui, s: impl Into<String>, font: FontId, color: Color32, wrap: f32) -> Arc<Galley> {
+pub(super) fn text(ui: &Ui, s: impl Into<String>, font: FontId, color: Color32, wrap: f32) -> Arc<Galley> {
     ui.painter().layout(s.into(), font, color, wrap)
 }
 
@@ -209,7 +209,9 @@ impl RustCord {
     pub fn invites_tick(&mut self, ctx: &egui::Context) {
         let channels = (self.current_channel, self.thread_panel);
         let lists = [channels.0, channels.1].into_iter().flatten().filter_map(|c| self.store.messages.get(&c));
-        self.invites.watch(channels, lists.flat_map(|cm| cm.list.iter()));
+        if let Some(gifts) = self.invites.watch(channels, lists.flat_map(|cm| cm.list.iter())) {
+            self.gifts.here = gifts;
+        }
         let (start, wake) = self.invites.resolver.due(Instant::now(), wall_ms());
         for key in start {
             match invites::lookup_path(&key) {
@@ -371,8 +373,10 @@ impl RustCord {
         }
         let instance = from_card.map(|(m, _)| invites::instance_id(key, m)).or(instance);
         log::info!("invite: joining from {}", if from_card.is_some() { "a card" } else { "the invite window" });
+        if inv.guild.is_some() { self.joining_server(key); }
         self.invites.joining.insert(key.to_string());
         let request = AddServerRequest::Accept { key: key.to_string(), session: self.gateway_session.clone(), instance, context };
+        self.did_risky(super::lock_window::Risky::Join);
         self.backend.send(Command::AddServer { request, captcha: None });
     }
 

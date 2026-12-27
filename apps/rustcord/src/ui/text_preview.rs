@@ -77,6 +77,7 @@ enum File {
 /// The files fetched for previews, and their laid-out text.
 #[derive(Default)]
 pub struct TextPreviews {
+    pub(super) code: Option<super::code_view::Code>,
     files: HashMap<String, File>,
     tick: u64,
     /// Laid-out text by (url, what's shown, language, wrap width, colour):
@@ -537,7 +538,7 @@ fn full_text_id(attachment: discord::model::Id) -> egui::Id {
 /// A file's laid-out text, selected and copied as in a browser: by dragging,
 /// a double or triple click, Ctrl+A and Ctrl+C. What follows `file` in the
 /// layout ("... (3 KB left)") isn't part of a copy.
-fn selectable_text(ui: &mut Ui, id: egui::Id, galley: Arc<Galley>, file: &str, t: &Theme) {
+pub(super) fn selectable_text(ui: &mut Ui, id: egui::Id, galley: Arc<Galley>, file: &str, t: &Theme) {
     let (_, rect) = ui.allocate_space(galley.size());
     let resp = ui.interact(rect, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::Text);
     let mut selection: TextCursorState = ui.data(|d| d.get_temp(id)).unwrap_or_default();

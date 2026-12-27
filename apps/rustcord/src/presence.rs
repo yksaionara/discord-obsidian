@@ -426,10 +426,26 @@ fn last_used(start: u64, active: u64, typed: u64, now: u64) -> u64 {
     start.max(active).max(settled)
 }
 
+/// How long until you count as idle: Discord's ten minutes, or Rencord's
+/// CustomIdle's.
+static IDLE_AFTER: AtomicU64 = AtomicU64::new(IDLE_MS);
+
+/// CustomIdle's minutes (0: never), None without it.
+pub fn set_idle_after(minutes: Option<f64>) {
+    let ms = match minutes {
+        None => IDLE_MS,
+        Some(m) if m < 0.1 => u64::MAX,
+        Some(m) => (m * 60_000.0) as u64,
+    };
+    if IDLE_AFTER.swap(ms, Relaxed) != ms {
+        nudge();
+    }
+}
+
 /// Away at `now`: idle since when (if idle), and afk.
 fn away(now: u64, active_at: u64, afk_timeout: u32) -> (Option<u64>, bool) {
     let quiet = now.saturating_sub(active_at);
-    let idle_since = (quiet > IDLE_MS).then_some(active_at);
+    let idle_since = (quiet > IDLE_AFTER.load(Relaxed)).then_some(active_at);
     let afk = afk_timeout == 0 || quiet > (u64::from(afk_timeout) * 1000).min(IDLE_MS);
     (idle_since, afk)
 }

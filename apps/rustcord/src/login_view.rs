@@ -154,6 +154,8 @@ fn call_id(id: &str) -> bool {
 struct Answers {
     send: SyncSender<Queued>,
     tokens: SyncSender<String>,
+    /// Discord refused a sign-in until the account's password is changed.
+    locked: Arc<AtomicBool>,
     calls: Arc<Mutex<Calls>>,
     in_flight: Arc<AtomicUsize>,
     ctx: egui::Context,
@@ -171,6 +173,7 @@ impl Answers {
     fn answered(&self, id: String, url: &str, slot: Slot, answer: Result<discord::http::PageAnswer, String>) {
         // (Read before the lock: an answer can be a few MB.)
         let login = answer.as_ref().ok().and_then(|a| a.login(url));
+        let locked = answer.as_ref().is_ok_and(|a| a.wants_new_password(url));
         let answer = answer.map(|a| if login.is_some() { a } else { a.for_page(url) });
         let reply = {
             let Ok(mut calls) = self.calls.lock() else { return };
@@ -179,6 +182,10 @@ impl Answers {
             // up on can't sign in, nor one an earlier load of it made.
             if !calls.finish(&id) {
                 return;
+            }
+            if locked {
+                log::info!("login page: Discord wants this account's password changed first");
+                self.locked.store(true, Ordering::Relaxed);
             }
             match (answer, login) {
                 (Ok(_), Some(login)) => {
@@ -218,6 +225,8 @@ pub struct LoginView {
     /// The page couldn't be fetched: no connection, or discord.com is blocked.
     unreachable: Arc<AtomicBool>,
     tokens: Receiver<String>,
+    /// See [`LoginView::locked`].
+    locked: Arc<AtomicBool>,
     /// Problems the page reports that need the person's attention.
     notes: Receiver<String>,
     /// Links on the page that lead away from Discord: for the browser.
@@ -462,7 +471,8 @@ impl LoginView {
             .replace("__RUSTCORD_ANSWER__", &answer_fn)
             .replace("__RUSTCORD_MAX_REQUEST__", &MAX_PAGE_REQUEST.to_string());
         let calls = Arc::new(Mutex::new(Calls::default()));
-        let replies = Answers { send: send_answer, tokens: send.clone(), calls: calls.clone(), in_flight: Default::default(), ctx: ctx.clone() };
+        let locked = Arc::new(AtomicBool::new(false));
+        let replies = Answers { send: send_answer, tokens: send.clone(), locked: locked.clone(), calls: calls.clone(), in_flight: Default::default(), ctx: ctx.clone() };
         let nav_link = send_link.clone();
         let (nav_ctx, popup_ctx, ipc_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
         let loaded = Arc::new(AtomicBool::new(false));
@@ -584,7 +594,7 @@ impl LoginView {
         watch_processes(&view, send_failed, unreachable.clone(), ctx.clone());
         #[cfg(not(windows))]
         drop(send_failed);
-        Ok(Self { view, _context: context, failed, loaded, empty_since, unreachable, tokens, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
+        Ok(Self { view, _context: context, failed, loaded, empty_since, unreachable, tokens, locked, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
     }
 
     /// Give the page the answers Discord has sent it since the last frame.
@@ -620,6 +630,12 @@ impl LoginView {
 
     pub fn token(&self) -> Option<String> {
         self.tokens.try_recv().ok()
+    }
+
+    /// Whether Discord has just refused a sign-in because it wants the
+    /// account's password changed (told once each time).
+    pub fn locked(&self) -> bool {
+        self.locked.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the page has gone for good (see `watch_processes`).
@@ -683,7 +699,7 @@ mod tests {
     fn page() -> (Answers, Receiver<Queued>, Receiver<String>) {
         let (send, replies) = sync_channel(MAX_QUEUED);
         let (tokens_in, tokens) = sync_channel(1);
-        let answers = Answers { send, tokens: tokens_in, calls: Default::default(), in_flight: Default::default(), ctx: egui::Context::default() };
+        let answers = Answers { send, tokens: tokens_in, locked: Default::default(), calls: Default::default(), in_flight: Default::default(), ctx: egui::Context::default() };
         answers.calls.lock().unwrap().page_loaded(PAGE);
         (answers, replies, tokens)
     }
@@ -737,6 +753,20 @@ mod tests {
         answers.answered(format!("{PAGE}-4"), &format!("{API}/auth/mfa/totp"), waiting, Ok(sign_in("another-made-up-login-here")));
         assert!(start(&answers, &format!("{PAGE}-5")).is_none());
         assert!(replies.try_recv().is_err() && tokens.try_recv().is_err());
+    }
+
+    /// A sign-in Discord refuses until the password is changed: the page
+    /// shows its answer as ever, and RustCord knows.
+    #[test]
+    fn a_locked_account_is_noticed() {
+        let (answers, replies, tokens) = page();
+        let refused = |code: &str| answer(400, &format!(r#"{{"code":50035,"errors":{{"login":{{"_errors":[{{"code":"{code}","message":"x"}}]}}}}}}"#));
+        request(&answers, 1, "/auth/login", refused("INVALID_LOGIN"));
+        assert!(!answers.locked.load(Ordering::Relaxed));
+        request(&answers, 2, "/auth/login", refused("ACCOUNT_COMPROMISED_RESET_PASSWORD"));
+        assert!(answers.locked.load(Ordering::Relaxed));
+        assert_eq!(replies.try_iter().filter(|(_, r, _)| matches!(r, Reply::Answer(a) if a.status == 400)).count(), 2);
+        assert!(tokens.try_recv().is_err() && open(&answers));
     }
 
     /// A login the page gave up on, or that an earlier load of the page

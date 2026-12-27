@@ -8,3 +8,8 @@ Icon=rustcord
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
 StartupWMClass=rustcord
+Actions=safe-mode;
+
+[Desktop Action safe-mode]
+Name=Safe Mode
+Exec=rustcord --safe-mode

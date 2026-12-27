@@ -3702,7 +3702,7 @@ fn role_list_row(ui: &mut Ui, t: &Theme, label: &str, color: u32, selected: bool
 }
 
 /// Underlined tabs ("Display | Permissions"); returns the one clicked.
-fn tabs(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> Option<usize> {
+pub(super) fn tabs(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> Option<usize> {
     let mut picked = None;
     let top = ui.cursor().top();
     ui.horizontal(|ui| {

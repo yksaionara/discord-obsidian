@@ -3,6 +3,7 @@
 
 use crate::box_map::BoxMap;
 use crate::channels::Channels;
+use crate::ui::typing_style::TypingStyle;
 use discord::model::{
     channel_kind, permissions, Activity, Channel, DisplayNameStyle, Guild, Id, Message, Presence, Reaction, ReactionEmoji,
     Relationship, Role, User,
@@ -182,6 +183,8 @@ pub struct Typist {
     pub user: Id,
     pub name: String,
     pub since: Instant,
+    /// Their own typing indicator (Nitro), which comes with each event.
+    pub style: Option<TypingStyle>,
 }
 
 /// One row of a server's member list (Discord's lazy member list).
@@ -1358,6 +1361,11 @@ impl Store {
         }
     }
 
+    /// Whether one of a server's events is on now.
+    pub fn event_on(&self, guild: Id) -> bool {
+        self.guild_events(guild).iter().any(|e| e.status == 2)
+    }
+
     /// A server's events that haven't ended (live first, then soonest).
     pub fn guild_events(&self, guild: Id) -> &[ScheduledEvent] {
         self.events.get(&guild).map_or(&[], Vec::as_slice)
@@ -1814,7 +1822,7 @@ impl Store {
     /// unnamed group (Discord's channel name: the DM list, the chat header,
     /// "Message @…").
     pub fn label<'a>(&'a self, c: &'a Channel) -> String {
-        Self::label_with(c, |u| self.friend_nickname(u.id).map_or_else(|| crate::streamer::name(u), std::borrow::Cow::Borrowed))
+        Self::label_with(c, |u| discord::looks::name(u.id).or_else(|| self.friend_nickname(u.id)).map_or_else(|| crate::streamer::name(u), std::borrow::Cow::Borrowed))
     }
 
     fn label_with<'a>(c: &'a Channel, name: impl Fn(&'a User) -> std::borrow::Cow<'a, str>) -> String {
@@ -1842,8 +1850,12 @@ impl Store {
 
     /// Someone's nickname where they're seen (Discord's
     /// NicknameUtils.getNickname): their server nickname in `guild`, else,
-    /// in a DM or group DM, your friend nickname for them.
+    /// in a DM or group DM, your friend nickname for them. A name you gave
+    /// them with Customise Look goes before both.
     pub fn nick_in(&self, guild: Option<Id>, channel: Option<Id>, user: Id) -> Option<String> {
+        if let Some(own) = discord::looks::name(user) {
+            return Some(own.to_owned());
+        }
         if let Some(g) = guild {
             return self.members.get(&(g, user)).and_then(|m| m.nick.clone()).filter(|n| !n.is_empty());
         }
@@ -1916,19 +1928,31 @@ impl Store {
         Self::channel_label(c).into()
     }
 
+    /// "Show All Channels" off in a Community server: your channel list holds
+    /// only the channels and categories you picked. (A server that is no
+    /// Community has no such choice, whatever is left of one: as in Discord,
+    /// all its channels show.)
+    pub fn picks_channels(&self, gid: Id) -> bool {
+        self.guild_notify.get(&gid).is_some_and(|n| n.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0)
+            && self.guilds.get(&gid).is_some_and(|g| g.guild.has_feature("COMMUNITY"))
+    }
+
     /// Filter before comparing. Permission changes matter when they change
     /// which channels are visible or whether an empty category is shown.
     fn channel_inputs(&self, gid: Id) -> impl Iterator<Item = (RowShape, std::borrow::Cow<'_, str>)> {
         let hide_muted = self.hide_muted.contains(&gid);
-        let opt_in = self.guild_notify.get(&gid).is_some_and(|n| n.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0);
+        let opt_in = self.picks_channels(gid);
         let picked = move |id: Id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
+        // (Discord lists the voice channels you didn't pick too, while
+        // someone is in them: a bot's temporary ones can't be picked at all.)
+        let in_use = move |c: &Channel| channel_kind::is_voice(c.kind) && self.voice.get(&c.id).is_some_and(|users| !users.is_empty());
         let base = self.base_perms(gid);
         let channels = self.guild_channel_ids(gid).filter_map(move |id| {
             let c = self.channels.get(&id)?;
             let category = c.kind == channel_kind::GUILD_CATEGORY;
             if !channel_kind::is_listed(c.kind) || (!self.show_hidden && c.flags & Channel::FLAG_OBFUSCATED != 0)
                 || (hide_muted && self.muted_channels.contains(&id))
-                || (opt_in && !category && !picked(id) && !c.parent_id.is_some_and(picked))
+                || (opt_in && !category && !picked(id) && !c.parent_id.is_some_and(picked) && !in_use(c))
             {
                 return None;
             }
@@ -3556,15 +3580,24 @@ impl Store {
             .or_else(|| member_user.as_ref().map(|u| crate::streamer::name(u).into_owned()))
             .or_else(|| self.users.get(&user).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_else(|| crate::i18n::tr("Someone").into());
+        let style = TypingStyle::from_value(&v["typing_indicator_style"]);
         let list = self.typing.entry(ch).or_default();
         list.retain(|t| t.user != user);
-        list.push(Typist { user, name, since: Instant::now() });
+        list.push(Typist { user, name, since: Instant::now(), style });
     }
 
     pub fn typing_stop(&mut self, channel: Id, user: Id) {
         if let Some(list) = self.typing.get_mut(&channel) {
             list.retain(|t| t.user != user);
         }
+    }
+
+    /// The typing indicator of the one person who types in `channel`, if
+    /// they've styled theirs. (Several share Discord's own.)
+    pub fn typing_style(&self, channel: Id) -> Option<&TypingStyle> {
+        let mut typing = self.typing.get(&channel)?.iter().filter(|t| t.since.elapsed() < TYPING_TIMEOUT);
+        let one = typing.next()?;
+        one.style.as_ref().filter(|_| typing.next().is_none())
     }
 
     pub fn typing_names(&self, channel: Id) -> Vec<String> {
@@ -3895,6 +3928,15 @@ mod tests {
         store.typing_start(&json!({ "channel_id": "10", "user_id": "2", "member": { "user": { "id": "2", "username": "pat", "global_name": "Pat" } } }));
         assert_eq!(store.typing_names(Id(100)), ["Bestie"]);
         assert_eq!(store.typing_names(Id(10)), ["Pat"]);
+
+        // Their own typing indicator shows while nobody else types.
+        assert_eq!(store.typing_style(Id(100)), None);
+        store.typing_start(&json!({ "channel_id": "100", "user_id": "2", "typing_indicator_style": { "emojis": [], "typing_suggestion": 4 } }));
+        assert_eq!(store.typing_style(Id(100)).map(TypingStyle::verb), Some(" is barking…"));
+        store.typing_start(&json!({ "channel_id": "100", "user_id": "3" }));
+        assert_eq!(store.typing_style(Id(100)), None);
+        store.typing_stop(Id(100), Id(3));
+        assert!(store.typing_style(Id(100)).is_some());
 
         // RELATIONSHIP_UPDATE carries no user: the nickname goes, the user stays.
         store.relationship_add(&json!({ "id": "2", "type": 1, "nickname": null }));
@@ -4911,7 +4953,7 @@ mod tests {
         let mut store = Store::default();
         store.me = Some(User { id: Id(1), ..Default::default() });
         let gid = store.upsert_guild(&json!({
-            "id":"500", "name":"Server", "owner_id":"2",
+            "id":"500", "name":"Server", "owner_id":"2", "features":["COMMUNITY"],
             "roles":[{"id":"500", "name":"@everyone", "permissions":"1024", "position":0}],
             "channels":[
                 {"id":"30", "type":4, "name":"Category"},
@@ -4929,6 +4971,38 @@ mod tests {
         assert!(store.channel_rows_shared(gid).is_empty());
         store.channel_flags.insert(Id(30), GuildNotify::CHANNEL_OPT_IN);
         assert_eq!(rows(&store, gid), ["[Category]", "general"]);
+    }
+
+    /// #687: someone joins a "Join to Create" channel, and a bot makes one for
+    /// them, which nobody can have picked.
+    #[test]
+    fn a_voice_channel_in_use_shows_among_picked_channels() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        let gid = store.upsert_guild(&json!({
+            "id":"500", "name":"Server", "owner_id":"2", "features":["COMMUNITY"],
+            "roles":[{"id":"500", "name":"@everyone", "permissions":"1024", "position":0}],
+            "channels":[
+                {"id":"30", "type":4, "name":"Rooms"},
+                {"id":"10", "type":0, "name":"general"},
+                {"id":"11", "type":0, "name":"memes"},
+                {"id":"12", "type":2, "name":"Join to Create", "parent_id":"30"}
+            ]
+        })).unwrap();
+        store.my_roles.insert(gid, vec![]);
+        store.guild_notify.entry(gid).or_default().flags = GuildNotify::OPT_IN_CHANNELS_ON;
+        store.channel_flags.insert(Id(10), GuildNotify::CHANNEL_OPT_IN);
+        assert_eq!(rows(&store, gid), ["general"]);
+        store.upsert_channel(&json!({"id":"13", "guild_id":"500", "type":2, "name":"Corro's room", "parent_id":"30"}));
+        assert_eq!(rows(&store, gid), ["general"]);
+        store.voice_state_update(&json!({"guild_id":"500", "channel_id":"13", "user_id":"7"}));
+        assert_eq!(rows(&store, gid), ["general", "[Rooms]", "Corro's room"]);
+        store.voice_state_update(&json!({"guild_id":"500", "channel_id":null, "user_id":"7"}));
+        assert_eq!(rows(&store, gid), ["general"]);
+
+        // No Community (any more): there's no switch to show the rest with.
+        store.guilds.get_mut(&gid).unwrap().guild.features = Some(vec![]);
+        assert_eq!(rows(&store, gid), ["general", "memes", "[Rooms]", "Join to Create", "Corro's room"]);
     }
 
     #[test]

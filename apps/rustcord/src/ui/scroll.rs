@@ -14,6 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use eframe::egui::style::ScrollStyle;
 use eframe::egui::{Context, Event, RawInput, ScrollArea, TouchPhase};
 
 /// The last pointer input came from a touch screen.
@@ -68,6 +69,24 @@ pub fn note_input(ctx: &Context, raw: &mut RawInput) {
 
 fn touch() -> bool {
     TOUCH.load(Ordering::Relaxed)
+}
+
+/// Discord's thin scroll bar: over the list's edge, there while the pointer
+/// is over the list. It keeps its width: egui's grew under the pointer, and
+/// shook where a column's draggable edge lies beside it.
+pub fn thin_bar() -> ScrollStyle {
+    ScrollStyle {
+        bar_width: 5.0,
+        floating_width: 5.0,
+        bar_outer_margin: 2.0,
+        handle_min_length: 40.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        active_handle_opacity: 0.45,
+        interact_handle_opacity: 0.6,
+        ..ScrollStyle::floating()
+    }
 }
 
 /// A list that scrolls up and down.

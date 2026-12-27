@@ -245,7 +245,13 @@ impl RustCord {
     /// Servers. "Join Without Entrance Sound" skips it once.
     pub fn entrance_sound(&mut self) {
         let Some((guild, channel)) = self.voice.as_ref().and_then(|v| Some((v.guild?, v.channel))) else { return };
-        if self.soundboard.quiet_join.take() == Some(channel) || !self.can_use_entrance_sounds() {
+        if self.soundboard.quiet_join.take() == Some(channel) {
+            return;
+        }
+        if self.join_sound().is_some() {
+            return self.play_join_sound();
+        }
+        if !self.can_use_entrance_sounds() {
             return;
         }
         let Some((sound, from)) = self.account_proto.join_sound(guild).or_else(|| self.account_proto.join_sound(Id(0))) else { return };
@@ -610,6 +616,14 @@ impl RustCord {
                 self.soundboard.mic_pending.insert(url, (gain, call));
             }
         }
+    }
+
+    /// A file of yours for the call you're in, as your voice. False if your
+    /// mic doesn't send there.
+    pub(super) fn sound_file_to_mic(&self, bytes: std::sync::Arc<[u8]>, gain: f32) -> bool {
+        let Some(call) = self.mic_call().filter(|call| self.mic_open_in(*call)) else { return false };
+        self.decode_for_mic(bytes, gain, call);
+        true
     }
 
     /// Decode a sound for the mic on its own thread (mono, 48 kHz, at `gain`),

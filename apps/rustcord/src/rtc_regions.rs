@@ -83,6 +83,16 @@ pub fn refresh(shared: &Shared) {
     });
 }
 
+/// Every region and how fast it answers now, for the connection popover
+/// (`None`: it didn't). The ranking calls are joined with stays as it is.
+pub async fn compare() -> Vec<(String, Option<Duration>)> {
+    let regions = fetch().await.unwrap_or_default();
+    let times = voice::regions::measure(&regions).await;
+    let mut rows: Vec<_> = regions.into_iter().map(|r| r.name).zip(times).collect();
+    rows.sort_by_key(|(_, rtt)| rtt.unwrap_or(Duration::MAX));
+    rows
+}
+
 async fn fetch() -> Result<Vec<voice::regions::Region>, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))

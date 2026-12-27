@@ -67,6 +67,7 @@ pub(crate) struct Gate {
     played_revision: AtomicU64,
     input_failed_revision: AtomicU64,
     input_callbacks: AtomicU64,
+    output_callbacks: AtomicU64,
     revision: AtomicU64,
     acknowledged_revision: AtomicU64,
     /// Bumped when the microphone gate changes; only capture drops partial PCM.
@@ -90,6 +91,7 @@ impl Default for Gate {
             played_revision: AtomicU64::new(0),
             input_failed_revision: AtomicU64::new(0),
             input_callbacks: AtomicU64::new(0),
+            output_callbacks: AtomicU64::new(0),
             revision: AtomicU64::new(1),
             acknowledged_revision: AtomicU64::new(0),
             capture_generation: AtomicU64::new(0),
@@ -287,6 +289,8 @@ fn worker(
     // Unplugged headphones or a changed system default reopen devices instead of
     // ending the call; only a persistent initial failure is reported, once.
     let mut recovery_attempts = 0u8;
+    // How often speakers that ask for no sound were opened again, to no avail.
+    let mut stalls = 0u32;
     let mut next_default_check = Instant::now();
     let mut next_input_retry = Instant::now() + Duration::from_secs(2);
     // Logged once per distinct failure, not once per retry.
@@ -306,7 +310,7 @@ fn worker(
         let chosen = crate::settings::device_revision();
         if chosen != devices {
             devices = chosen;
-            skip = 0;
+            (skip, stalls) = (0, 0);
             let (input, output) = crate::settings::wanted_devices();
             if let Some((_, active)) = &mut streams {
                 if active.output_wanted != output {
@@ -322,7 +326,10 @@ fn worker(
                 }
             }
         }
-        if streams.is_some() && opened_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5)) {
+        if streams.is_some()
+            && opened_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(5))
+            && gate.played_revision.load(Ordering::Acquire) == revision
+        {
             recovery_attempts = 0;
         }
         if streams
@@ -337,7 +344,7 @@ fn worker(
             next_default_check = Instant::now() + Duration::from_secs(1);
             if active.device_changed() {
                 log::info!("voice audio: the device to use changed; reopening audio devices");
-                skip = 0;
+                (skip, stalls) = (0, 0);
                 gate.revision.fetch_add(1, Ordering::AcqRel);
                 streams = None;
                 continue;
@@ -435,6 +442,24 @@ fn worker(
             continue;
         };
         settled |= gate.played_revision.load(Ordering::Acquire) == revision;
+        // A driver can stop calling back after sleep without ever reporting an error.
+        if active.output_activity.stalled(gate, Instant::now(), &mut stalls) {
+            log::warn!("voice audio: the speakers ask for no audio; reopening them (attempt {stalls})");
+            if gate.played_revision.load(Ordering::Acquire) != revision {
+                skip += 1;
+            }
+            gate.revision.fetch_add(1, Ordering::AcqRel);
+            streams = None;
+            // Not a sound so far: the person is told, as for speakers that don't open.
+            if stalls >= 3 && !settled {
+                fail("Could not start speaker playback");
+                if loopback {
+                    break;
+                }
+                settled = true;
+            }
+            continue;
+        }
         // Five seconds without microphone callbacks: reopen the microphone only.
         let callbacks = gate.input_callbacks.load(Ordering::Acquire);
         if callbacks != active.input_callbacks {
@@ -560,6 +585,11 @@ fn worker(
             };
             if gate.playback() {
                 crate::settings::scale(frame.as_flattened_mut(), speaker);
+                if crate::volume_limit() > 200 {
+                    for sample in frame.as_flattened_mut() {
+                        *sample = crate::limiter::soft(*sample);
+                    }
+                }
                 if active.output.push(frame).is_err() {
                     crate::health::count(&crate::health::PLAYBACK_DROPPED);
                 }
@@ -571,10 +601,74 @@ fn worker(
     drop(streams);
 }
 
+struct SpeakerActivity {
+    count: u64,
+    opened: Instant,
+    last: Instant,
+}
+
+impl SpeakerActivity {
+    fn new(gate: &Gate) -> Self {
+        let now = Instant::now();
+        Self { count: gate.output_callbacks.load(Ordering::Relaxed), opened: now, last: now }
+    }
+
+    /// Whether speakers that ask for no sound are to be opened again: after 5 s. That
+    /// interrupts the microphone for a moment, so each time it didn't help (`tries`) they
+    /// get twice as long, up to ten minutes. Ones that played for a minute are well again.
+    fn stalled(&mut self, gate: &Gate, now: Instant, tries: &mut u32) -> bool {
+        let count = gate.output_callbacks.load(Ordering::Relaxed);
+        if count != self.count {
+            self.count = count;
+            self.last = now;
+            if now.duration_since(self.opened) >= Duration::from_secs(60) {
+                *tries = 0;
+            }
+        }
+        let stalled = now.duration_since(self.last) >= Duration::from_secs(5 << (*tries).min(7));
+        *tries += u32::from(stalled);
+        stalled
+    }
+}
+
+#[test]
+fn stopped_speakers_recover_even_without_a_driver_error() {
+    let gate = Gate::default();
+    let mut tries = 0;
+    let mut activity = SpeakerActivity::new(&gate);
+    let start = activity.last;
+    gate.output_callbacks.fetch_add(1, Ordering::Relaxed);
+    assert!(!activity.stalled(&gate, start + Duration::from_secs(6), &mut tries));
+    assert!(!activity.stalled(&gate, start + Duration::from_secs(10), &mut tries));
+    assert!(activity.stalled(&gate, start + Duration::from_secs(11), &mut tries));
+}
+
+#[test]
+fn speakers_that_never_play_are_reopened_less_and_less_often() {
+    let gate = Gate::default();
+    let mut tries = 0;
+    let waits: Vec<u64> = (0..9)
+        .map(|_| {
+            let mut activity = SpeakerActivity::new(&gate);
+            let start = activity.opened;
+            (1..).find(|s| activity.stalled(&gate, start + Duration::from_secs(*s), &mut tries)).unwrap()
+        })
+        .collect();
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 320, 640, 640]);
+    // Played for a minute, then stopped again: the first time once more.
+    let mut activity = SpeakerActivity::new(&gate);
+    let start = activity.opened;
+    gate.output_callbacks.fetch_add(1, Ordering::Relaxed);
+    assert!(!activity.stalled(&gate, start + Duration::from_secs(60), &mut tries));
+    assert!(!activity.stalled(&gate, start + Duration::from_secs(64), &mut tries));
+    assert!(activity.stalled(&gate, start + Duration::from_secs(65), &mut tries));
+}
+
 struct Streams {
     // Reuse the host that owns these streams for polling and microphone retries.
     host: cpal::Host,
     send_gate: crate::activity::InputGate,
+    output_activity: SpeakerActivity,
     input_callbacks: u64,
     input_activity: Instant,
     input_stream: Option<cpal::Stream>,
@@ -645,6 +739,7 @@ impl Streams {
         Ok(Self {
             host,
             send_gate: crate::activity::InputGate::default(),
+            output_activity: SpeakerActivity::new(gate),
             input_callbacks: gate.input_callbacks.load(Ordering::Acquire),
             input_activity: Instant::now(),
             input_stream,
@@ -1069,6 +1164,7 @@ where
             config,
             move |data: &mut [T], _| {
                 crate::timer::Realtime::for_this_thread("speaker");
+                gate.output_callbacks.fetch_add(1, Ordering::Relaxed);
                 gate.played_revision.store(revision, Ordering::Release);
                 output.asked(data.len() / channels, Instant::now());
                 output.render(data, channels, &gate);

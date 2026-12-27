@@ -15,6 +15,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Modifiers, Order, Rec
 /// A search as it was sent, so a page or another order can ask again.
 #[derive(Clone)]
 pub struct SearchSent {
+    pub(super) gallery: Option<super::gallery::Tab>,
     pub guild: Option<Id>,
     pub channel: Id,
     /// Across all your DMs.
@@ -23,6 +24,18 @@ pub struct SearchSent {
     /// The last total Discord gave for it: the pager stays while a page loads.
     pub total: Option<u64>,
 }
+
+/// The search of a server or DM that was left: what's in the box, the
+/// results and what was asked for them. Discord keeps one per server and DM.
+pub struct SearchLeft {
+    place: Id,
+    input: String,
+    results: Option<(String, Option<Result<(u64, Vec<Message>), String>>)>,
+    sent: Option<SearchSent>,
+}
+
+/// How many places keep their search (a page of results each).
+const SEARCHES_LEFT: usize = 8;
 
 impl SearchSuggest {
     // Discord batches gateway member queries after 200 ms of quiet.
@@ -57,7 +70,7 @@ impl RustCord {
     pub(crate) fn run_search(&mut self, guild: Option<Id>, channel: Id, dms: bool, query: String, mut filters: SearchQuery) {
         filters.sort = self.search_sort;
         filters.offset = 0;
-        self.send_search(SearchSent { guild, channel, dms, filters, total: None }, query);
+        self.send_search(SearchSent { guild, channel, dms, filters, total: None, gallery: None }, query);
     }
 
     /// The search showing, again: `offset` results in, in the order `sort`.
@@ -100,7 +113,57 @@ impl RustCord {
         }
     }
 
-    fn send_search(&mut self, sent: SearchSent, query: String) {
+    /// The search box and its results go with the server or DM you're in:
+    /// leaving one puts its search away, coming back brings it back, as on
+    /// Discord. (On Friends and the like there is no box: put away too.)
+    pub(crate) fn search_follow(&mut self, channel: Option<Id>) {
+        let place = channel.map(|c| self.search_place(c));
+        if place == self.search_at {
+            return;
+        }
+        if self.search.is_some() {
+            self.stop_search_players();
+        }
+        self.search_filters = None;
+        self.search_suggest = Default::default();
+        let (input, results, sent) = (std::mem::take(&mut self.search_input), self.search.take(), self.search_sent.take());
+        if let Some(left) = self.search_at.filter(|_| !input.trim().is_empty() || results.is_some()) {
+            self.searches_left.retain(|s| s.place != left);
+            self.searches_left.push(SearchLeft { place: left, input, results, sent });
+            if self.searches_left.len() > SEARCHES_LEFT {
+                self.searches_left.remove(0);
+            }
+        }
+        self.search_at = place;
+        if let Some(i) = place.and_then(|p| self.searches_left.iter().position(|s| s.place == p)) {
+            let back = self.searches_left.remove(i);
+            (self.search_input, self.search, self.search_sent) = (back.input, back.results, back.sent);
+        }
+    }
+
+    /// Results for a search whose server or DM was left before they came.
+    pub(crate) fn search_result_left(&mut self, query: String, filters: &SearchQuery, result: Result<(u64, Vec<Message>), String>) {
+        let waiting = |s: &&mut SearchLeft| {
+            s.results.as_ref().is_some_and(|(q, r)| *q == query && r.is_none()) && s.sent.as_ref().is_some_and(|s| s.filters == *filters)
+        };
+        let Some(left) = self.searches_left.iter_mut().find(waiting) else { return };
+        if let (Some(sent), Ok((total, _))) = (left.sent.as_mut(), &result) {
+            sent.total = Some(*total);
+        }
+        left.results = Some((query, Some(result)));
+    }
+
+    /// Another account: no search of this one stays.
+    pub(crate) fn forget_searches(&mut self) {
+        self.search = None;
+        self.search_sent = None;
+        self.search_filters = None;
+        self.search_input.clear();
+        self.search_at = None;
+        self.searches_left.clear();
+    }
+
+    pub(super) fn send_search(&mut self, sent: SearchSent, query: String) {
         self.stop_search_players();
         self.search = Some((query.clone(), None));
         self.backend.send(crate::backend::Command::Search { guild: sent.guild, channel: sent.channel, dms: sent.dms, query, filters: sent.filters.clone() });
@@ -269,14 +332,17 @@ pub fn remember_search(history: &mut Vec<String>, query: &str) {
     history.truncate(HISTORY_LEN);
 }
 
+/// Whether the box's text asks for anything: `from:` alone doesn't yet.
+pub(super) fn asks_something(text: &str) -> bool {
+    words(text).iter().any(|(_, v)| !v.is_empty())
+}
+
 /// The list's state between frames.
 #[derive(Default)]
 pub struct SearchSuggest {
     pub open: bool,
     /// The row chosen with the arrow keys.
     highlight: Option<usize>,
-    /// "More filters" was clicked.
-    more: bool,
     /// Rows shown last frame (for the arrow keys).
     len: usize,
     /// Where the list was last frame: a press there keeps it open.
@@ -489,8 +555,6 @@ impl RustCord {
                 // "be" → before:. Words that start no filter get no list.
                 rows.extend(more);
                 rows.retain(|r| matches!(r, Row::Filter { key, .. } if key.to_lowercase().starts_with(&q)));
-            } else if self.search_suggest.more {
-                rows.extend(more);
             } else {
                 rows.push(Row::Filter { filter: None, icon: Some("search-more"), title: "More filters", key: "", hint: "dates, author type, and more" });
             }
@@ -548,8 +612,9 @@ impl RustCord {
     }
 
     /// Arrow keys, Enter and Tab for the list, taken before the search box
-    /// sees them. The row picked with Enter or Tab, if any.
-    pub(super) fn search_keys(&mut self, ctx: &egui::Context, box_id: egui::Id) -> Option<usize> {
+    /// sees them. The row picked with Enter or Tab, if any, and whether
+    /// Enter picked it: that searches with it at once, as on Discord.
+    pub(super) fn search_keys(&mut self, ctx: &egui::Context, box_id: egui::Id) -> Option<(usize, bool)> {
         let s = &mut self.search_suggest;
         if !s.open || s.len == 0 || !ctx.memory(|m| m.has_focus(box_id)) {
             return None;
@@ -569,14 +634,14 @@ impl RustCord {
             s.highlight = Some(s.highlight.map_or(s.len - 1, |h| (h + s.len - 1) % s.len));
         }
         if enter {
-            return s.highlight;
+            return s.highlight.map(|h| (h, true));
         }
-        tab.then(|| s.highlight.unwrap_or(0))
+        tab.then(|| (s.highlight.unwrap_or(0), false))
     }
 
     /// The list under the search box (`bar`), while the box is in use.
     /// `picked`: a row chosen with the keyboard this frame.
-    pub(super) fn search_suggest_ui(&mut self, ctx: &egui::Context, bar: Rect, ch: Id, box_id: egui::Id, picked: Option<usize>) {
+    pub(super) fn search_suggest_ui(&mut self, ctx: &egui::Context, bar: Rect, ch: Id, box_id: egui::Id, picked: Option<(usize, bool)>) {
         let focused = ctx.memory(|m| m.has_focus(box_id));
         let s = &mut self.search_suggest;
         if focused {
@@ -616,7 +681,7 @@ impl RustCord {
         }
         // Naming someone, a channel or a value: the first match is chosen,
         // so Enter takes it (as on Discord). The filter list waits for the arrows.
-        if self.search_suggest.highlight.is_none() && current(text).1.is_some() && !rows.is_empty() {
+        if self.search_suggest.highlight.is_none() && current(text).1.is_some() && !current(text).2.is_empty() && !rows.is_empty() {
             self.search_suggest.highlight = Some(0);
         }
         if rows.is_empty() {
@@ -626,7 +691,6 @@ impl RustCord {
         let t = self.theme.clone();
         let highlight = self.search_suggest.highlight;
         let mut clicked = None;
-        let mut hovered = None;
         let (mut clear_history, mut forget) = (false, None);
         let pos = pos2(bar.right() - 4.0 - LIST_W, bar.bottom() + 8.0);
         let area = egui::Area::new(egui::Id::new("search_suggest")).order(Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
@@ -668,9 +732,8 @@ impl RustCord {
                         let h = if matches!(row, Row::Filter { .. }) { FILTER_ROW_H } else { VALUE_ROW_H };
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if resp.hovered() {
-                            hovered = Some(i);
-                        }
+                        // (Pointed at isn't chosen: Enter searches for what's
+                        // typed, wherever the pointer happens to be.)
                         if resp.hovered() || highlight == Some(i) {
                             ui.painter().rect_filled(r, 8.0, t.bg_hover);
                         }
@@ -700,16 +763,16 @@ impl RustCord {
             ctx.memory_mut(|m| m.request_focus(box_id));
             return;
         }
-        if hovered.is_some() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
-            self.search_suggest.highlight = hovered;
-        }
-        let Some(row) = clicked.or(picked).and_then(|i| rows.get(i)) else { return };
+        let Some(row) = clicked.or(picked.map(|p| p.0)).and_then(|i| rows.get(i)) else { return };
         let (before, filter, _) = current(&text);
         let key = filter.map_or("", |f| f.key());
         let new_text = match row {
+            // Discord's Filters window, on what's typed so far.
             Row::Filter { filter: None, .. } => {
-                self.search_suggest.more = true;
-                text.clone()
+                self.search_suggest = Default::default();
+                self.open_search_filters(ch);
+                ctx.memory_mut(|m| m.surrender_focus(box_id));
+                return;
             }
             Row::Filter { key, .. } => format!("{before}{key}"),
             Row::User(u, _) => format!("{before}{key}{} ", u.username),
@@ -721,6 +784,10 @@ impl RustCord {
                 q.clone()
             }
         };
+        // A person, channel or value taken with Enter finishes the search.
+        if clicked.is_none() && picked.is_some_and(|p| p.1) && !matches!(row, Row::Filter { .. }) {
+            self.search_suggest.run = true;
+        }
         self.search_suggest.highlight = None;
         self.search_input = new_text;
         // Back to the box, typing at the end.

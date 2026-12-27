@@ -177,6 +177,7 @@ enum Pick {
     AddNote,
     FakeMessage,
     FriendNickname,
+    Look,
     Volume(f32, bool),
     StreamVolume(f32, bool),
     LocalMute,
@@ -346,7 +347,7 @@ fn text_box(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str,
 }
 
 /// A row of pill choices (timeout lengths, prune days); returns the one clicked.
-fn pills<T: Copy + PartialEq>(ui: &mut Ui, t: &Theme, choices: &[(T, &str)], selected: T) -> Option<T> {
+pub(super) fn pills<T: Copy + PartialEq>(ui: &mut Ui, t: &Theme, choices: &[(T, &str)], selected: T) -> Option<T> {
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -732,8 +733,16 @@ impl RustCord {
         for (tag, op) in std::mem::take(&mut self.moderation.pending) {
             match self.api_take(&tag) {
                 None => self.moderation.pending.push((tag, op)),
-                Some(Ok(v)) => self.mod_done(op, v),
-                Some(Err(e)) => self.mod_failed(op, e),
+                Some(answer) => {
+                    // (It may have waited its turn: what Discord does about it comes after this.)
+                    if matches!(op, Op::Block { .. }) {
+                        self.did_risky(super::lock_window::Risky::Block);
+                    }
+                    match answer {
+                        Ok(v) => self.mod_done(op, v),
+                        Err(e) => self.mod_failed(op, e),
+                    }
+                }
             }
         }
     }
@@ -1111,6 +1120,7 @@ impl RustCord {
                         rows.item(ui, None, label, false, Pick::FriendNickname);
                     }
                 }
+                rows.item(ui, None, super::person_look::LABEL, false, Pick::Look);
                 if in_my_call {
                     rows.group();
                     if is_me {
@@ -1299,16 +1309,17 @@ impl RustCord {
         }
     }
 
-    /// Block `user`, or unblock them.
-    pub(crate) fn set_blocked(&mut self, user: Id, on: bool) {
+    /// Block `user`, or unblock them. `location`: where the click was, as
+    /// Discord's client names it (see [`RustCord::relationship`]).
+    pub(crate) fn set_blocked(&mut self, user: Id, on: bool, location: &'static str) {
         self.social_own(user);
-        let path = format!("/users/@me/relationships/{user}");
+        self.did_risky(super::lock_window::Risky::Block);
         let name = self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
-        if on {
-            self.mod_send(Op::Block { on, name }, Method::PUT, path, Some(json!({ "type": 2 })), "");
-        } else {
-            self.mod_send(Op::Block { on, name }, Method::DELETE, path, None, "");
-        }
+        self.moderation.seq += 1;
+        let tag = format!("mod:{}", self.moderation.seq);
+        self.api_pending.insert(tag.clone());
+        self.backend.send(crate::backend::Command::Block { tag: tag.clone(), user, on, location });
+        self.moderation.pending.push((tag, Op::Block { on, name }));
     }
 
     /// Carry out a menu row.
@@ -1336,6 +1347,7 @@ impl RustCord {
                 None => self.toast(tr("Open a channel first."), true),
             },
             Pick::FriendNickname => self.open_friend_nickname(uid),
+            Pick::Look => self.open_person_look(user),
             Pick::Volume(v, done) => self.set_user_volume(uid, v, done),
             Pick::StreamVolume(v, done) => self.set_watch_volume(uid, v / 100.0, done),
             Pick::LocalMute => self.toggle_local_mute(uid),
@@ -1351,7 +1363,7 @@ impl RustCord {
                 let nick = self.store.members.get(&(g, uid)).and_then(|m| m.nick.clone()).unwrap_or_default();
                 self.moderation.dialog = Some(Dialog::Nickname { guild: g, user, nick });
             }
-            Pick::Block(on) => self.set_blocked(uid, on),
+            Pick::Block(on) => self.set_blocked(uid, on, "GuildChannelUserContextMenu"),
             Pick::Role(role, add) => self.mod_set_role(g, uid, role, add),
             Pick::ServerMute(on) => self.mod_send(Op::Quiet("change their server mute"), Method::PATCH, member, Some(json!({ "mute": on })), ""),
             Pick::ServerDeaf(on) => self.mod_send(Op::Quiet("change their server deafen"), Method::PATCH, member, Some(json!({ "deaf": on })), ""),

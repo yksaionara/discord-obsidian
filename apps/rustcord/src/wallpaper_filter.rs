@@ -39,6 +39,22 @@ pub fn apply(picture: RgbaImage, backdrop: Backdrop, view: [f32; 2]) -> RgbaImag
     picture
 }
 
+/// Whether a picture this small is a texture a theme repeats all over the
+/// app (a weave, a strip with a gradient), not one stretched over it.
+pub fn is_texture(width: u32, height: u32) -> bool {
+    width.min(height) <= 200
+}
+
+/// `picture` side by side, as CSS repeats it, over an area `size` large (at
+/// most `most`).
+pub fn tiled(picture: &RgbaImage, size: [u32; 2], most: (u32, u32)) -> RgbaImage {
+    let (w, h) = picture.dimensions();
+    if w == 0 || h == 0 {
+        return picture.clone();
+    }
+    RgbaImage::from_fn(size[0].clamp(1, most.0), size[1].clamp(1, most.1), |x, y| *picture.get_pixel(x % w, y % h))
+}
+
 /// CSS's `saturate()`, then `brightness()`: the Filter Effects matrices, on
 /// sRGB values as browsers apply them.
 fn tone(picture: &mut RgbaImage, saturate: f32, brightness: f32) {
@@ -71,9 +87,36 @@ pub fn average(picture: &RgbaImage) -> [u8; 3] {
     sum.map(|s| (s / n) as u8)
 }
 
+/// How much of its transparency a panel keeps over a picture this bright on
+/// average: all of it over one on the theme's side of grey, down to 40 % over
+/// a white one behind a dark theme or a black one behind a light theme.
+pub fn readable_share(average: [u8; 3], light: bool) -> f32 {
+    let [r, g, b] = average.map(|c| f32::from(c) / 255.0);
+    let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    let against = if light { 1.0 - luma } else { luma };
+    1.0 - ((against - 0.3) / 0.5).clamp(0.0, 1.0) * 0.6
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bright_pictures_show_less() {
+        assert_eq!(readable_share([20, 20, 40], false), 1.0);
+        assert!((readable_share([255; 3], false) - 0.4).abs() < 0.001 && (readable_share([0; 3], true) - 0.4).abs() < 0.001);
+        assert!(readable_share([150; 3], false) < 0.8);
+    }
+
+    #[test]
+    fn a_texture_repeats() {
+        let mut weave = RgbaImage::from_pixel(2, 3, image::Rgba([0, 0, 0, 255]));
+        weave.put_pixel(1, 2, image::Rgba([9, 9, 9, 255]));
+        let all = tiled(&weave, [5, 4000], (2560, 100));
+        assert_eq!(all.dimensions(), (5, 100));
+        assert_eq!((all.get_pixel(3, 5).0[0], all.get_pixel(4, 5).0[0], all.get_pixel(1, 98).0[0]), (9, 0, 9));
+        assert!(is_texture(1, 6400) && is_texture(70, 70) && !is_texture(1280, 720));
+    }
 
     #[test]
     fn a_plain_backdrop_leaves_the_picture() {

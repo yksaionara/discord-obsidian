@@ -116,13 +116,8 @@ pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32
     let (bg, fg) = colors;
     let mut answer = Nagbar::default();
     TopBottomPanel::top(id).exact_height(HEIGHT).show_separator_line(false).frame(Frame::none().fill(bg)).show(ctx, |ui| {
-        let bar = ui.max_rect();
+        let row = notice_row(ui, t);
         let p = ui.painter();
-        // Discord's app-frame border along its top and left edges.
-        let border = Stroke::new(1.0_f32, t.border_subtle);
-        p.line_segment([pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)], border);
-        p.line_segment([pos2(bar.left() + 0.5, bar.top()), pos2(bar.left() + 0.5, bar.bottom())], border);
-        let row = Rect::from_min_max(pos2(bar.left() + 1.0, bar.top() + 1.0), bar.max);
         let cy = row.center().y;
         // Text and button centred together between 4 px of padding on the
         // left and 28 on the right (room for the close button).
@@ -148,14 +143,27 @@ pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32
             p.galley(pos2(button.center().x - label.size().x / 2.0, cy - label.size().y / 2.0), label, fg);
             answer.action = b.clicked();
         }
-        // Dismiss: a 36 px square at the right end, an 18 px cross in it.
-        let close = Rect::from_min_size(pos2(row.right() - 36.0, row.top()), vec2(36.0, 36.0));
-        let c = ui.interact(close, egui::Id::new((id, "dismiss")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let cross = Rect::from_min_size(pos2(close.left(), close.center().y - 9.0), vec2(18.0, 18.0));
-        super::paint_icon(p, cross, icon::CLOSE, fg);
-        answer.dismiss = c.on_hover_text(crate::i18n::tr("Dismiss")).clicked();
+        answer.dismiss = notice_dismiss(ui, id, row, fg);
     });
     answer
+}
+
+/// Discord's app-frame border along a notice's top and left edges; the rest of it.
+pub(super) fn notice_row(ui: &egui::Ui, t: &Theme) -> Rect {
+    let bar = ui.max_rect();
+    let border = Stroke::new(1.0_f32, t.border_subtle);
+    ui.painter().line_segment([pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)], border);
+    ui.painter().line_segment([pos2(bar.left() + 0.5, bar.top()), pos2(bar.left() + 0.5, bar.bottom())], border);
+    Rect::from_min_max(pos2(bar.left() + 1.0, bar.top() + 1.0), bar.max)
+}
+
+/// A notice's ✕: a 36 px square at the right end, an 18 px cross in it. True when clicked.
+pub(super) fn notice_dismiss(ui: &egui::Ui, id: &'static str, row: Rect, color: Color32) -> bool {
+    let close = Rect::from_min_size(pos2(row.right() - 36.0, row.top()), vec2(36.0, 36.0));
+    let c = ui.interact(close, egui::Id::new((id, "dismiss")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let cross = Rect::from_min_size(pos2(close.left(), close.center().y - 9.0), vec2(18.0, 18.0));
+    super::paint_icon(ui.painter(), cross, icon::CLOSE, color);
+    c.on_hover_text(crate::i18n::tr("Dismiss")).clicked()
 }
 
 #[cfg(test)]

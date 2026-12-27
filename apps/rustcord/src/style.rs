@@ -931,7 +931,10 @@ impl Theme {
         // shows a blurred preview or nothing, never a circle.
         v.image_loading_spinners = false;
         ctx.set_visuals(v);
-        ctx.style_mut(|s| s.spacing.menu_margin = egui::Margin::symmetric(12.0, 8.0));
+        ctx.style_mut(|s| {
+            s.spacing.menu_margin = egui::Margin::symmetric(12.0, 8.0);
+            s.spacing.scroll = crate::ui::scroll::thin_bar();
+        });
         // For widgets drawn without a theme at hand (the dropdowns' rows).
         ctx.data_mut(|d| d.insert_temp(crate::ui::select::theme_id(), self.clone()));
     }
@@ -1069,7 +1072,7 @@ fn windows_fonts() -> std::path::PathBuf {
 /// RustCord's built-in font, Hanken Grotesk (OFL, sized to take gg sans'
 /// room: fonts/hanken-grotesk/build.py): regular, medium, semibold, bold,
 /// italic and bold italic, in the order of `discord_fonts::GG_SANS`.
-const HANKEN_GROTESK: [&[u8]; 6] = [
+pub static HANKEN_GROTESK: [&[u8]; 6] = [
     include_bytes!("../fonts/hanken-grotesk/HankenGrotesk-Regular.ttf"),
     include_bytes!("../fonts/hanken-grotesk/HankenGrotesk-Medium.ttf"),
     include_bytes!("../fonts/hanken-grotesk/HankenGrotesk-SemiBold.ttf"),

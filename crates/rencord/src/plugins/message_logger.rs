@@ -4,7 +4,67 @@
 use crate::{ActionOutcome, Category, Cx, DeleteAction, MessageAction, Plugin, PluginMeta, SettingDef};
 use discord::model::{DeletedStyle, Id, Message, PastEdit};
 
-pub struct MessageLogger;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[derive(Default)]
+pub struct MessageLogger {
+    records: VecDeque<Record>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Record {
+    pub account: Id,
+    pub channel: Id,
+    pub message: Id,
+    pub author: String,
+    pub text: String,
+    pub deleted: bool,
+    pub time: u64,
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+fn cutoff(settings: &crate::PluginSettings) -> u64 {
+    let days = match settings.text("retention").as_str() {
+        "1" => 1, "7" => 7, "30" => 30, _ => return 0,
+    };
+    now().saturating_sub(days * 86400)
+}
+
+pub fn persistent(settings: &crate::PluginSettings) -> bool {
+    matches!(settings.text("retention").as_str(), "1" | "7" | "30" | "forever")
+}
+
+impl MessageLogger {
+    fn trim(&mut self, settings: &crate::PluginSettings) {
+        let oldest = cutoff(settings);
+        let max = settings.number("limit").clamp(1.0, 2000.0) as usize;
+        while self.records.front().is_some_and(|r| r.time < oldest || self.records.len() > max) {
+            self.records.pop_front();
+        }
+    }
+
+    fn record(&mut self, cx: &Cx, m: &Message, deleted: bool) {
+        let Some(account) = cx.me else { return };
+        let author = match &m.author.global_name {
+            Some(name) => format!("{name} (@{})", m.author.username),
+            None => m.author.username.clone(),
+        };
+        self.records.push_back(Record {
+            account, channel: m.channel_id, message: m.id, deleted, time: now(),
+            author: author.chars().take(160).collect(), text: m.content.chars().take(4000).collect(),
+        });
+        self.trim(cx.settings);
+    }
+
+    pub fn records(&self, account: Id, settings: &crate::PluginSettings) -> impl Iterator<Item = &Record> {
+        let oldest = cutoff(settings);
+        self.records.iter().rev().filter(move |r| r.account == account && r.time >= oldest)
+    }
+}
 
 const DELETE_STYLES: &[(&str, &str)] = &[("text", "Red text"), ("overlay", "Red overlay")];
 
@@ -41,6 +101,9 @@ impl Plugin for MessageLogger {
 
     fn settings(&self) -> Vec<SettingDef> {
         vec![
+            SettingDef::select("retention", "Keep entries in the log window", "Choosing a duration saves message text and authors in plain text in the Rencord config file on this PC. Choose until close to remove the saved log.", "session",
+                &[("session", "Until Discord Obsidian closes"), ("1", "1 day"), ("7", "7 days"), ("30", "30 days"), ("forever", "Forever")]),
+            SettingDef::number("limit", "Maximum log entries", "Older entries leave the log first. This does not change the messages shown in chat.", 500.0, 1.0, 2000.0),
             SettingDef::select("deleteStyle", "Deleted message style", "How deleted messages are shown.", "text", DELETE_STYLES),
             SettingDef::bool("logDeletes", "Log deleted messages", "Keep messages after they're deleted.", true),
             SettingDef::bool("logEdits", "Log edits", "Remember the previous versions of edited messages.", true),
@@ -53,10 +116,38 @@ impl Plugin for MessageLogger {
         ]
     }
 
+    fn load_state(&mut self, state: &str, cx: &Cx) {
+        if persistent(cx.settings) && state.len() <= 8 * 1024 * 1024 {
+            self.records = serde_json::from_str(state).unwrap_or_default();
+            let oldest = cutoff(cx.settings);
+            self.records.retain(|r| r.time >= oldest && r.time <= now());
+            self.trim(cx.settings);
+        }
+    }
+
+    fn save_state(&self, cx: &Cx) -> Option<String> {
+        if !persistent(cx.settings) { return None; }
+        let oldest = cutoff(cx.settings);
+        let mut saved = VecDeque::new();
+        let mut bytes = 2;
+        for r in self.records.iter().rev().filter(|r| r.time >= oldest) {
+            let row = serde_json::to_string(r).ok()?;
+            bytes += row.len() + 1;
+            if bytes > 8 * 1024 * 1024 { break; }
+            saved.push_front(row);
+        }
+        Some(format!("[{}]", saved.make_contiguous().join(",")))
+    }
+
+    fn setting_changed(&mut self, cx: &Cx, _: &str, _: &crate::SettingValue) {
+        self.trim(cx.settings);
+    }
+
     fn message_delete(&mut self, cx: &Cx, msg: &mut Message) -> DeleteAction {
         if !cx.settings.bool("logDeletes") || msg.meta.pending || Self::ignored(cx, msg) {
             return DeleteAction::Remove;
         }
+        if !msg.meta.deleted { self.record(cx, msg, true); }
         msg.meta.deleted = true;
         msg.meta.deleted_style = if cx.settings.text("deleteStyle") == "overlay" {
             DeletedStyle::Overlay
@@ -71,6 +162,7 @@ impl Plugin for MessageLogger {
         if !cx.settings.bool("logEdits") || Self::ignored(cx, old) || old.content == new.content {
             return;
         }
+        self.record(cx, old, false);
         new.meta.edit_history.push(PastEdit {
             content: old.content.clone(),
             timestamp: old.edited_timestamp.clone().or_else(|| Some(old.timestamp.clone())),
@@ -88,7 +180,10 @@ impl Plugin for MessageLogger {
         actions
     }
 
-    fn run_message_action(&mut self, _cx: &Cx, action: &str, msg: &mut Message) -> ActionOutcome {
+    fn run_message_action(&mut self, cx: &Cx, action: &str, msg: &mut Message) -> ActionOutcome {
+        if matches!(action, "remove" | "clear-history") {
+            self.records.retain(|r| Some(r.account) != cx.me || r.message != msg.id || (action == "clear-history" && r.deleted));
+        }
         match action {
             "remove" => ActionOutcome::RemoveMessage,
             "clear-history" => {
@@ -112,7 +207,27 @@ mod tests {
     }
 
     fn settings() -> PluginSettings {
-        PluginSettings::new(MessageLogger.settings(), Default::default())
+        PluginSettings::new(MessageLogger::default().settings(), Default::default())
+    }
+
+    #[test]
+    fn log_is_bounded_private_and_opt_in() {
+        let mut s = settings();
+        let mut log = MessageLogger::default();
+        s.set("limit", crate::SettingValue::Number(1.0));
+        let cx = Cx { me: Some(Id(10)), settings: &s };
+        log.record(&cx, &msg(2, "old"), false);
+        log.record(&cx, &msg(2, "latest"), true);
+        assert!(log.save_state(&cx).is_none());
+        assert_eq!(log.records(Id(10), &s).count(), 1);
+        assert_eq!(log.records(Id(11), &s).count(), 0);
+        s.set("retention", crate::SettingValue::Text("1".into()));
+        let cx = Cx { me: Some(Id(10)), settings: &s };
+        let mut copy = MessageLogger::default();
+        copy.load_state(&log.save_state(&cx).unwrap(), &cx);
+        assert_eq!(copy.records(Id(10), &s).next().unwrap().text, "latest");
+        copy.records.front_mut().unwrap().time = 1;
+        assert_eq!(copy.records(Id(10), &s).count(), 0);
     }
 
     #[test]
@@ -120,7 +235,7 @@ mod tests {
         let s = settings();
         let cx = Cx { me: Some(Id(9)), settings: &s };
         let mut m = msg(5, "hello");
-        assert_eq!(MessageLogger.message_delete(&cx, &mut m), DeleteAction::Keep);
+        assert_eq!(MessageLogger::default().message_delete(&cx, &mut m), DeleteAction::Keep);
         assert!(m.meta.deleted);
     }
 
@@ -131,7 +246,7 @@ mod tests {
         let old = msg(5, "teh");
         let mut new = old.clone();
         new.content = "the".into();
-        MessageLogger.message_update(&cx, &old, &mut new);
+        MessageLogger::default().message_update(&cx, &old, &mut new);
         assert_eq!(new.meta.edit_history.len(), 1);
         assert_eq!(new.meta.edit_history[0].content, "teh");
     }
@@ -143,7 +258,7 @@ mod tests {
         let edit = |s: &PluginSettings| {
             let old = msg(9, "teh");
             let mut new = Message { content: "the".into(), ..old.clone() };
-            MessageLogger.message_update(&Cx { me: Some(Id(9)), settings: s }, &old, &mut new);
+            MessageLogger::default().message_update(&Cx { me: Some(Id(9)), settings: s }, &old, &mut new);
             new.meta.edit_history.len()
         };
         assert_eq!(edit(&s), 0);
@@ -157,12 +272,12 @@ mod tests {
         s.set("ignoreUsers", SettingValue::Text("5, 6".into()));
         let cx = Cx { me: Some(Id(9)), settings: &s };
         let mut m = msg(5, "hello");
-        assert_eq!(MessageLogger.message_delete(&cx, &mut m), DeleteAction::Remove);
+        assert_eq!(MessageLogger::default().message_delete(&cx, &mut m), DeleteAction::Remove);
 
         s.set("ignoreUsers", SettingValue::Text(String::new()));
         s.set("ignoreSelf", SettingValue::Bool(true));
         let cx = Cx { me: Some(Id(5)), settings: &s };
-        assert_eq!(MessageLogger.message_delete(&cx, &mut m), DeleteAction::Remove);
+        assert_eq!(MessageLogger::default().message_delete(&cx, &mut m), DeleteAction::Remove);
     }
 
     #[test]
@@ -171,6 +286,6 @@ mod tests {
         let cx = Cx { me: None, settings: &s };
         let mut m = msg(5, "sending");
         m.meta.pending = true;
-        assert_eq!(MessageLogger.message_delete(&cx, &mut m), DeleteAction::Remove);
+        assert_eq!(MessageLogger::default().message_delete(&cx, &mut m), DeleteAction::Remove);
     }
 }

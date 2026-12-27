@@ -6,7 +6,7 @@
 //! Locked, only the pinned widgets show, and clicks go through them (but
 //! for the ones made clickable in game).
 
-use super::model::{Action, Chat, ImageKey, Line, Member, Model, Notice, NoticeKind, Voice};
+use super::model::{Action, Browse, Chat, ImageKey, Line, Member, Model, Notice, NoticeKind, Voice};
 use crate::i18n::{tr, trf};
 use crate::style::{bold_font, icon, icon_font, medium};
 use crate::voice_call::{OverlayLayout, OverlayNames, OverlayWidget, OverlayWidgetKind as Kind, HANG_UP, VOICE_GREEN};
@@ -281,8 +281,7 @@ fn widget(ctx: &egui::Context, state: &mut State, input: &Input, kind: Kind, out
         }
         Kind::QuickActions => true,
         Kind::Notifications => unlocked || !shown_notices(state, input).is_empty(),
-        // Discord shows its chat only while the overlay is unlocked.
-        Kind::Chat => unlocked && input.model.chat.is_some(),
+        Kind::Chat => input.model.chat.is_some() || (unlocked && input.model.chat_wanted),
     };
     if !has_content {
         return;
@@ -308,7 +307,8 @@ fn widget(ctx: &egui::Context, state: &mut State, input: &Input, kind: Kind, out
             Kind::Voice => voice_widget(ui, input, place.right, out),
             Kind::QuickActions => quick_actions(ui, input, out),
             Kind::Notifications => notifications(ui, state, input, out),
-            Kind::Chat => chat(ui, state, input, out),
+            Kind::Chat if unlocked => chat(ui, state, input, out),
+            Kind::Chat => chat_in_game(ui, input),
         });
         if hovered {
             dashed_outline(ui, inner.response.rect.shrink(1.0), 21.0, Stroke::new(2.0_f32, WHITE_16));
@@ -534,7 +534,8 @@ fn quick_actions(ui: &mut Ui, input: &Input, out: &mut Output) {
         if let Some(v) = voice {
             connection(ui, input, v);
         }
-        ui.horizontal(|ui| {
+        // (All of one height, so by their tops: each one centred would sit lower than the last.)
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let (muted, deafened) = voice.map_or((false, false), |v| (v.muted, v.deafened));
             group(ui, |ui| {
@@ -688,24 +689,178 @@ fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::none().fill(SHADE_STRONG).stroke(Stroke::new(1.0_f32, WHITE_8)).rounding(12.0).inner_margin(12.0).show(ui, add).response
 }
 
+/// The chat in game, once it's told to stay there ("Show window in game"):
+/// only its messages, as solid behind them as Settings say. Clicks go
+/// through it to the game.
+fn chat_in_game(ui: &mut Ui, input: &Input) {
+    let Some(c) = &input.model.chat else { return };
+    let solid = input.model.chat_solid;
+    egui::Frame::none().fill(SURFACE_HIGHER.gamma_multiply(solid)).rounding(16.0).show(ui, |ui| {
+        ui.set_width(400.0);
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 10.0, bottom: 2.0 }).show(ui, |ui| {
+            let title = match &c.subtitle {
+                Some(s) => format!("{} · {s}", c.title),
+                None => c.title.clone(),
+            };
+            shadowed(ui, egui::Label::new(egui::RichText::new(title).font(bold_font(13.0)).color(TEXT_STRONG)).truncate(), true);
+        });
+        let size = vec2(400.0, 260.0);
+        crate::ui::scroll::vertical()
+            .id_salt(("overlay_chat_game", c.channel.0))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .stick_to_bottom(true)
+            .auto_shrink([false, false])
+            .max_height(size.y)
+            .min_scrolled_height(size.y)
+            .show(ui, |ui| {
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    for line in &c.messages {
+                        message(ui, input, line, true);
+                    }
+                    ui.add_space(12.0);
+                });
+            });
+        // (It finds its new end on the frame after a message came.)
+        let last = c.messages.last().map(|m| m.id.0);
+        let id = Id::new("overlay_chat_last");
+        if ui.data(|d| d.get_temp::<Option<u64>>(id)) != Some(last) {
+            ui.data_mut(|d| d.insert_temp(id, last));
+            ui.ctx().request_repaint();
+        }
+    });
+}
+
+/// A label, with a dark shadow where it may stand on the game itself.
+fn shadowed(ui: &mut Ui, label: egui::Label, shadow: bool) {
+    if !shadow {
+        ui.add(label);
+        return;
+    }
+    let (at, galley, _) = label.layout_in_ui(ui);
+    let p = ui.painter();
+    for by in [vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(0.0, 2.0)] {
+        p.galley_with_override_text_color(at + by, galley.clone(), Color32::from_black_alpha(110));
+    }
+    p.galley(at, galley, TEXT_DEFAULT);
+}
+
+/// Before a channel is picked for the chat.
+fn chat_empty(ui: &mut Ui, input: &Input, out: &mut Output) {
+    egui::Frame::none().inner_margin(12.0).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let picking = input.model.browse.is_some();
+                if small_button(ui, icon::CLOSE, tr("Close overlay chat"), false).clicked() {
+                    out.actions.push(Action::CloseChat);
+                }
+                if text_button(ui, icon::CHAT, tr("Choose a channel"), picking).clicked() {
+                    out.actions.push(Action::Browse((!picking).then_some(None)));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(tr("Chat")).font(bold_font(16.0)).color(TEXT_STRONG)).truncate());
+                });
+            });
+        });
+    });
+}
+
+/// Picking the chat's channel: your messages and servers down the left, the
+/// channels of the one picked beside them.
+fn browser(ui: &mut Ui, input: &Input, b: &Browse, out: &mut Output) {
+    const HEIGHT: f32 = 340.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        ui.allocate_ui_with_layout(vec2(56.0, HEIGHT), Layout::top_down(Align::Center), |ui| {
+            crate::ui::scroll::vertical().id_salt("overlay_browse_guilds").drag_to_scroll(false).auto_shrink([false, false]).max_height(HEIGHT).min_scrolled_height(HEIGHT).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+                ui.add_space(2.0);
+                let mut place = |ui: &mut Ui, at: Option<discord::Id>, name: &str, icon: Option<TextureId>| {
+                    let (r, resp) = ui.allocate_exact_size(vec2(56.0, 40.0), Sense::click());
+                    let resp = resp.on_hover_text(name).on_hover_cursor(CursorIcon::PointingHand);
+                    let tile = Rect::from_center_size(r.center(), vec2(36.0, 36.0));
+                    let p = ui.painter();
+                    if b.at == at {
+                        p.rect_stroke(tile.expand(2.0), 12.0, Stroke::new(2.0_f32, TEXT_STRONG));
+                    }
+                    match icon {
+                        Some(texture) => {
+                            let mut picture = egui::epaint::RectShape::filled(tile, 10.0, Color32::WHITE);
+                            picture.fill_texture_id = texture;
+                            picture.uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                            p.add(picture);
+                        }
+                        None => {
+                            p.rect_filled(tile, 10.0, if at.is_none() { BRAND } else { WHITE_8 });
+                            let (text, font) = match at {
+                                None => (icon::CHAT.to_string(), icon_font(18.0)),
+                                Some(_) => (name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect(), bold_font(14.0)),
+                            };
+                            p.text(tile.center(), Align2::CENTER_CENTER, text, font, TEXT_STRONG);
+                        }
+                    }
+                    if resp.clicked() {
+                        out.actions.push(Action::Browse(Some(at)));
+                    }
+                };
+                place(ui, None, tr("Direct Messages"), None);
+                for g in &b.guilds {
+                    place(ui, Some(g.id), &g.name, g.icon.and_then(|k| (input.image)(k)));
+                }
+            });
+        });
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), HEIGHT), Layout::top_down(Align::Min), |ui| {
+            crate::ui::scroll::vertical().id_salt(("overlay_browse_channels", b.at.map(|g| g.0))).drag_to_scroll(false).auto_shrink([false, false]).max_height(HEIGHT).min_scrolled_height(HEIGHT).show_rows(ui, 30.0, b.channels.len(), |ui, rows| {
+                for (id, name, unread) in &b.channels[rows] {
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                    let here = input.model.chat.as_ref().is_some_and(|c| c.channel == *id);
+                    if resp.hovered() || here {
+                        ui.painter().rect_filled(r.shrink2(vec2(4.0, 1.0)), 6.0, WHITE_8);
+                    }
+                    let (font, color) = if *unread { (bold_font(14.0), TEXT_STRONG) } else { (medium(14.0), if here { TEXT_STRONG } else { TEXT_MUTED }) };
+                    let name = crate::ui::elide_text_emoji(ui, name, &font, r.width() - 24.0);
+                    ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, name, font, color);
+                    if resp.clicked() {
+                        out.actions.push(Action::OpenChat(*id));
+                    }
+                }
+            });
+        });
+    });
+}
+
 /// The overlay chat: the channel's latest messages and a box to write in.
 fn chat(ui: &mut Ui, state: &mut State, input: &Input, out: &mut Output) {
-    let Some(c) = &input.model.chat else { return };
-    if state.draft_channel != Some(c.channel.0) {
+    let c = input.model.chat.as_ref();
+    if let Some(c) = c.filter(|c| state.draft_channel != Some(c.channel.0)) {
         state.draft_channel = Some(c.channel.0);
         state.draft.clear();
     }
     egui::Frame::none().fill(SURFACE_HIGHER.gamma_multiply(0.96)).stroke(Stroke::new(1.0_f32, BORDER)).rounding(16.0).show(ui, |ui| {
         ui.set_width(400.0);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        chat_header(ui, c, out);
-        ui.painter().hline(ui.min_rect().x_range(), ui.min_rect().bottom(), Stroke::new(1.0_f32, BORDER));
+        match c {
+            Some(c) => chat_header(ui, c, input.model.browse.is_some(), out),
+            None => chat_empty(ui, input, out),
+        }
+        if c.is_some() || input.model.browse.is_some() {
+            ui.painter().hline(ui.min_rect().x_range(), ui.min_rect().bottom(), Stroke::new(1.0_f32, BORDER));
+        }
+        if let Some(b) = &input.model.browse {
+            ui.add_space(8.0);
+            browser(ui, input, b, out);
+            ui.add_space(8.0);
+            return;
+        }
+        let Some(c) = c else { return };
         crate::ui::scroll::vertical().id_salt(("overlay_chat", c.channel.0)).drag_to_scroll(false).stick_to_bottom(true).auto_shrink([false, false]).max_height(300.0).min_scrolled_height(300.0).show(
             ui,
             |ui| {
                 ui.add_space(8.0);
                 for line in &c.messages {
-                    message(ui, input, line);
+                    message(ui, input, line, false);
                 }
                 ui.add_space(8.0);
             },
@@ -786,13 +941,17 @@ fn message_box(ui: &mut Ui, state: &mut State, input: &Input, c: &Chat, out: &mu
     }
 }
 
-fn chat_header(ui: &mut Ui, c: &Chat, out: &mut Output) {
+fn chat_header(ui: &mut Ui, c: &Chat, browsing: bool, out: &mut Output) {
     egui::Frame::none().inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if small_button(ui, icon::CLOSE, tr("Close overlay chat"), false).clicked() {
                     out.actions.push(Action::CloseChat);
+                }
+                // Another channel or server, without leaving the game.
+                if small_button(ui, icon::HASH, tr("Switch channel"), browsing).clicked() {
+                    out.actions.push(Action::Browse((!browsing).then_some(c.guild)));
                 }
                 if c.recent.len() > 1 {
                     let resp = small_button(ui, icon::CHEVRON_DOWN, tr("Recent overlay chats"), false);
@@ -824,12 +983,14 @@ fn chat_header(ui: &mut Ui, c: &Chat, out: &mut Output) {
     });
 }
 
-fn message(ui: &mut Ui, input: &Input, line: &Line) {
+/// `in_game`: over the game itself, with shadows under its text.
+fn message(ui: &mut Ui, input: &Input, line: &Line, in_game: bool) {
     egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 12.0, top: if line.grouped { 2.0 } else { 10.0 }, bottom: 0.0 }).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             if line.grouped {
-                ui.add_space(32.0);
+                // (An avatar's width and the space after it.)
+                ui.add_space(44.0);
             } else {
                 avatar(ui, input, line.avatar, line.id.0, &line.author, 32.0, false);
             }
@@ -838,18 +999,18 @@ fn message(ui: &mut Ui, input: &Input, line: &Line) {
                 if !line.grouped {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(egui::RichText::new(&line.author).font(medium(14.0)).color(TEXT_STRONG));
-                        ui.label(egui::RichText::new(&line.time).font(FontId::proportional(11.0)).color(TEXT_MUTED));
+                        shadowed(ui, egui::Label::new(egui::RichText::new(&line.author).font(medium(14.0)).color(TEXT_STRONG)), in_game);
+                        shadowed(ui, egui::Label::new(egui::RichText::new(&line.time).font(FontId::proportional(11.0)).color(if in_game { TEXT_DEFAULT } else { TEXT_MUTED })), in_game);
                     });
                 }
-                ui.add(egui::Label::new(egui::RichText::new(&line.text).font(FontId::proportional(14.0)).color(TEXT_DEFAULT)).wrap());
+                shadowed(ui, egui::Label::new(egui::RichText::new(&line.text).font(FontId::proportional(14.0)).color(if in_game { TEXT_STRONG } else { TEXT_DEFAULT })).wrap(), in_game);
             });
         });
     });
 }
 
 /// An avatar (or a tile with the name's first letter while it loads),
-/// with Discord's green ring while they speak.
+/// with the ring around it while they speak.
 fn avatar(ui: &mut Ui, input: &Input, key: Option<ImageKey>, seed: u64, name: &str, size: f32, speaking: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let p = ui.painter();
@@ -865,7 +1026,7 @@ fn avatar(ui: &mut Ui, input: &Input, key: Option<ImageKey>, seed: u64, name: &s
         }
     }
     if speaking {
-        p.circle_stroke(r.center(), size / 2.0 + 2.0, Stroke::new(2.0_f32, VOICE_GREEN));
+        crate::ui::speaking_ring::circle(p, r.center(), size / 2.0 + 1.0, 2.0, 1.0);
     }
 }
 

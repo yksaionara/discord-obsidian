@@ -142,7 +142,7 @@ fn menu_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, chevron: b
 }
 
 /// A dark, rounded single-line input like Discord's forms.
-fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize, id: egui::Id) -> egui::Response {
+pub(super) fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize, id: egui::Id) -> egui::Response {
     let out = Frame::none()
         .fill(t.input_bg)
         .rounding(8.0)
@@ -312,13 +312,13 @@ fn emoji_json(e: &PickedEmoji) -> Value {
 fn emoji_image(e: &PickedEmoji) -> String {
     match e {
         PickedEmoji::Unicode(s) => crate::emoji::twemoji_url(s),
-        PickedEmoji::Custom { id, animated, .. } => format!("https://cdn.discordapp.com/emojis/{id}.{}?size=48", if *animated { "gif" } else { "png" }),
+        PickedEmoji::Custom { id, animated, .. } => super::emoji_img(*id, *animated, 48),
     }
 }
 
 fn reaction_image(e: &discord::model::ReactionEmoji) -> Option<String> {
     match (e.id, e.name.as_deref()) {
-        (Some(id), _) => Some(format!("https://cdn.discordapp.com/emojis/{id}.{}?size=48", if e.animated { "gif" } else { "png" })),
+        (Some(id), _) => Some(super::emoji_img(id, e.animated, 48)),
         (None, Some(n)) if !n.is_empty() => Some(crate::emoji::twemoji_url(n)),
         _ => None,
     }
@@ -1212,7 +1212,26 @@ impl RustCord {
             let t = &self.theme;
             let mut save = false;
             let mut cancel = false;
-            let open = modal(ctx, t, "modify_attachment", "Modify Attachment", 408.0, true, |ui| {
+            let width = if d.picture.is_some() { 960.0_f32 } else { 408.0 }.min((ctx.screen_rect().width() - 64.0).max(220.0));
+            let mut encoded = None;
+            let open = modal(ctx, t, "modify_attachment", "Modify Attachment", width, d.picture.is_none(), |ui| {
+                if let Some(editor) = &mut d.picture {
+                    if editor.source != upload.uri {
+                        *editor = super::picture_editor::Editor::unavailable(&upload.uri);
+                    }
+                    if let Some(bytes) = editor.poll(ui) {
+                        encoded = Some(bytes);
+                        save = true;
+                        return;
+                    }
+                    if editor.busy() {
+                        ui.add(egui::Spinner::new().size(32.0).color(t.interactive_normal));
+                        return;
+                    }
+                    editor.ui(ui, t);
+                }
+                let mut submit = false;
+                if d.picture.as_ref().is_none_or(|editor| editor.details) {
                 section_label(ui, t, "Filename");
                 let name = form_input(ui, t, &mut d.name, "", 256, egui::Id::new(("upload_name", &d.uri)));
                 ui.add_space(16.0);
@@ -1228,12 +1247,16 @@ impl RustCord {
                 });
                 ui.add_space(16.0);
                 checkbox(ui, t, &mut d.spoiler, "Mark as spoiler");
+                submit = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                }
                 ui.add_space(20.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let base = d.name.trim().trim_start_matches("SPOILER_");
                     let valid = !base.trim().is_empty() && !base.contains(['/', '\\', '\0']);
-                    save = Button::primary("Save").enabled(valid).show(ui, t).clicked()
-                        || (valid && name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                    let done = if d.picture.is_some() { "Done" } else { "Save" };
+                    if Button::primary(done).enabled(valid).show(ui, t).clicked() || (valid && submit) {
+                        save = !d.picture.as_mut().is_some_and(|editor| editor.encode(ctx));
+                    }
                     cancel = Button::secondary("Cancel").show(ui, t).clicked();
                 });
             });
@@ -1245,6 +1268,10 @@ impl RustCord {
                     upload.name = name.trim_start_matches("SPOILER_").to_owned();
                     upload.spoiler = d.spoiler || name.starts_with("SPOILER_");
                     upload.description = d.description;
+                    if let Some(bytes) = encoded {
+                        ctx.forget_image(&upload.uri);
+                        super::picture_editor::replace(upload, bytes);
+                    }
                 }
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new(("composer", d.channel.0))));
             }
@@ -1296,6 +1323,9 @@ impl RustCord {
         // its emoji picker, which sits outside the card, is open).
         let empty = d.question.is_empty() && d.answers.iter().all(|(a, e)| a.is_empty() && e.is_none());
         let click_off = empty && !busy && self.emoji_picker.is_none();
+        // Escape with that list open closes only the list (drawn after this,
+        // so the key is still there for it), not the draft with it.
+        let escape_is_the_lists = self.emoji_picker.is_some() && ctx.input(|i| i.key_pressed(Key::Escape));
         let open = modal(ctx, &t, "poll_dialog", "Create a Poll", 448.0, click_off, |ui| {
             section_label(ui, &t, "Question");
             form_input(ui, &t, &mut d.question, "What question do you want to ask?", 300, egui::Id::new("poll_question"));
@@ -1334,7 +1364,8 @@ impl RustCord {
                                 TextEdit::singleline(text)
                                     .id(egui::Id::new(("poll_answer", i)))
                                     .frame(false)
-                                    .desired_width(full - 24.0 - 24.0 - 16.0)
+                                    // (Beside the two buttons and the spaces between; the last 8 are its own margins.)
+                                    .desired_width(full - 24.0 - 24.0 - 16.0 - 8.0)
                                     .hint_text(RichText::new(crate::i18n::tr("Type your answer")).color(t.text_muted))
                                     .font(FontId::proportional(15.0))
                                     .text_color(t.text_normal)
@@ -1379,7 +1410,7 @@ impl RustCord {
             let label = POLL_HOURS.iter().find(|(h, _)| *h == d.hours).map(|(_, l)| crate::i18n::tr(l)).unwrap_or(crate::i18n::tr("24 hours"));
             ui.scope(|ui| {
                 input_look(ui, &t);
-                crate::ui::select::Select::from_id_salt("poll_duration").width(ui.available_width() - 8.0).selected_text(RichText::new(label).size(15.0)).show_ui(ui, |ui| {
+                crate::ui::select::Select::from_id_salt("poll_duration").width(ui.available_width()).selected_text(RichText::new(label).size(15.0)).show_ui(ui, |ui| {
                     for (h, l) in POLL_HOURS {
                         crate::ui::select::option_value(ui, &mut d.hours, *h, crate::i18n::tr(l));
                     }
@@ -1394,6 +1425,7 @@ impl RustCord {
                 });
             });
         });
+        let open = open || escape_is_the_lists;
         if let Some((i, at)) = pick_emoji {
             self.open_emoji_picker(PickerTarget::PollAnswer(i), at + vec2(8.0, -200.0));
         }
@@ -2150,14 +2182,23 @@ impl RustCord {
         for (name, value) in values {
             let kind = defs.iter().find(|def| def["name"].as_str() == Some(name.as_str())).map_or(super::slash::STRING, super::slash::kind);
             let value = if kind == super::slash::ATTACHMENT {
-                let path = std::path::PathBuf::from(value.as_str().unwrap_or_default());
-                let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-                // (Checked before anything is read: Discord refuses it anyway.)
-                let size = std::fs::metadata(&path).map(|m| m.len()).map_err(|e| crate::i18n::trf("Couldn't read {name}: {e}", &[("name", &filename), ("e", &e.to_string())]))?;
+                use discord::model::UploadData;
+                let pick = d.options.iter().find(|o| &o.name == name).and_then(|o| o.pick.as_ref());
+                let (filename, data, size) = match pick {
+                    Some(crate::features::OptionPick { kind: crate::features::PickKind::Bytes(bytes), label, .. }) => {
+                        (label.clone(), UploadData::Memory(bytes.clone()), bytes.len() as u64)
+                    }
+                    _ => {
+                        let path = std::path::PathBuf::from(value.as_str().unwrap_or_default());
+                        let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+                        let size = std::fs::metadata(&path).map(|m| m.len()).map_err(|e| crate::i18n::trf("Couldn't read {name}: {e}", &[("name", &filename), ("e", &e.to_string())]))?;
+                        (filename, UploadData::Disk(path), size)
+                    }
+                };
                 if size > limit {
                     return Err(crate::i18n::trf("Your files are too powerful. Max file size is {size} please.", &[("size", &crate::compress::limit_label(limit))]));
                 }
-                uploads.push(discord::model::Upload { filename, description: None, data: discord::model::UploadData::Disk(path), anonymise: None });
+                uploads.push(discord::model::Upload { filename, description: None, data, anonymise: None });
                 json!(uploads.len() - 1)
             } else {
                 value.clone()

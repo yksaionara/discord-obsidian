@@ -1,6 +1,7 @@
 //! Inline audio attachment player (one track at a time, like Discord), and Discord's own
 //! sounds: the call cues (mute, deafen, join, leave…) and the message sound.
 
+use std::sync::Mutex;
 use rodio::source::SeekError;
 use rodio::cpal::ErrorKind;
 use rodio::mixer::Mixer;
@@ -151,7 +152,23 @@ pub fn waveform_bars(waveform: &str, bars: usize) -> Vec<f32> {
 pub struct Playing {
     pub url: String,
     sink: Sink,
+    position: Arc<Mutex<Position>>,
     pub duration: Option<Duration>,
+}
+
+// Player::try_seek waits for the device callback, which may have stopped.
+// Pass just the latest request to the decoder instead, even while paused.
+#[derive(Default)]
+struct Position {
+    at: Duration,
+    seek: Option<Duration>,
+}
+
+impl Playing {
+    fn position(&self) -> Duration {
+        let pos = self.position.lock().unwrap_or_else(|e| e.into_inner());
+        pos.seek.unwrap_or(pos.at)
+    }
 }
 
 /// The speakers are let go this long after the last sound stopped: an open
@@ -307,6 +324,16 @@ pub struct AudioPlayer {
     /// The looping call sound (outgoing "calling" or incoming "ringing").
     ring: Option<(Cue, Sink)>,
 }
+
+/// Whether RustCord can play a file, and why not.
+pub fn playable(bytes: Arc<[u8]>) -> Result<(), String> {
+    open(bytes).map(drop)
+}
+
+/// Whose effect a message sound of your own is: nobody's (no account is 0).
+const OWN_SOUND: u64 = 0;
+/// And a spoken line's (no account is 1 either).
+const SPOKEN: u64 = 1;
 
 /// The sounds Discord's client plays, when it plays them. They are Discord's own files,
 /// fetched from Discord (`discord.com/assets`) once and cached; they are not part of
@@ -516,7 +543,7 @@ impl AudioPlayer {
             Some(p) if !p.sink.empty() => TrackState {
                 playing: !p.sink.is_paused(),
                 loading,
-                position: p.sink.get_pos(),
+                position: p.position(),
                 duration: p.duration,
             },
             Some(p) => TrackState { playing: false, loading, position: Duration::ZERO, duration: p.duration },
@@ -545,16 +572,22 @@ impl AudioPlayer {
 
         let sink = Sink::connect_new(&mixer);
         sink.set_volume(self.volume(url).gain());
-        sink.append(source);
-        sink.play(); // force start - connect_new can leave it paused on first open
-        // Parked when the speakers closed: on from where it was.
-        if let Some((_, at, _)) = self.parked.take().filter(|(u, _, _)| u == url) {
-            let _ = sink.try_seek(at);
-        }
+        let seek = self.parked.take().filter(|(u, _, _)| u == url).map(|(_, at, _)| at);
+        let position = Arc::new(Mutex::new(Position { at: Duration::ZERO, seek }));
+        let read = position.clone();
+        sink.append(source.track_position().periodic_access(Duration::from_millis(5), move |source| {
+            let seek = read.lock().unwrap_or_else(|e| e.into_inner()).seek.take();
+            if let Some(at) = seek {
+                let _ = source.try_seek(at);
+            }
+            read.lock().unwrap_or_else(|e| e.into_inner()).at = source.get_pos();
+        }));
+        sink.play();
 
         self.current = Some(Playing {
             url: url.to_string(),
             sink,
+            position,
             duration,
         });
         if let Some((_, fraction)) = self.start_at.take().filter(|(u, _)| u == url) {
@@ -565,16 +598,11 @@ impl AudioPlayer {
         Ok(())
     }
 
-    /// A paused sink playing `source` (a video's sound, decoded as it plays).
-    pub fn open_source_sink<S>(&mut self, source: S) -> Result<Sink, String>
-    where
-        S: Source + Send + 'static,
-    {
-        let mixer = self.open_output().map_err(|e| crate::i18n::trf("No audio output device: {e}", &[("e", &e)]))?;
-        let sink = Sink::connect_new(&mixer);
+    /// A paused sink for a video's sound, once the speakers are ready.
+    pub fn video_sink(&mut self) -> Option<Sink> {
+        let sink = Sink::connect_new(&self.open_output().ok()?);
         sink.pause();
-        sink.append(source);
-        Ok(sink)
+        Some(sink)
     }
 
     /// Remember a downloaded audio file. Only the last few are kept: each
@@ -635,7 +663,7 @@ impl AudioPlayer {
 
         if let Some(p) = self.current.as_ref().filter(|p| p.url == url) {
             if let Some(d) = p.duration {
-                let _ = p.sink.try_seek(d.mul_f32(fraction));
+                p.position.lock().unwrap_or_else(|e| e.into_inner()).seek = Some(d.mul_f32(fraction));
             }
         }
     }
@@ -655,13 +683,27 @@ impl AudioPlayer {
         self.remembered
     }
 
+    /// Changing the mixer explicitly overrides individual players, including
+    /// those drawn earlier in the chat and the track currently playing.
+    pub fn mix_media(&mut self, level: f32) {
+        self.players.get_mut().clear();
+        let level = level.clamp(0.0, 1.0);
+        self.remembered = MediaVolume {
+            level: if level > 0.0 { level } else { self.remembered.level },
+            muted: level <= 0.0,
+        };
+        if let Some(p) = &self.current {
+            p.sink.set_volume(self.remembered.gain());
+        }
+    }
+
     /// Mute or unmute the player for `url` (only that one).
     pub fn toggle_mute(&mut self, url: &str) {
         let mut v = self.volume(url);
-        v.muted = !v.muted;
+        v.muted = !v.silent();
         // Unmuted at the bottom of the slider: back up, or nothing would play.
         if !v.muted && v.level <= 0.0 {
-            v.level = 1.0;
+            v.level = if self.remembered.level > 0.0 { self.remembered.level } else { 1.0 };
         }
         self.set_player_volume(url, v);
     }
@@ -831,6 +873,42 @@ impl AudioPlayer {
         self.effects.push((None, sink));
     }
 
+    /// A message sound of your own: its first ten seconds, in place of the
+    /// one still playing. `volume`: as it should be heard.
+    pub fn own_sound(&mut self, bytes: Arc<[u8]>, volume: f32) {
+        if volume <= 0.0 {
+            return;
+        }
+        let Ok(source) = open(bytes) else { return };
+        let Ok(output) = self.open_output() else { return };
+        let sink = Sink::connect_new(&output);
+        sink.set_volume(volume);
+        sink.append(source.take_duration(Duration::from_secs(10)));
+        if let Some(i) = self.effects.iter().position(|(user, _)| *user == Some(OWN_SOUND)) {
+            self.effects.remove(i).1.stop();
+        }
+        self.effects.push((Some(OWN_SOUND), sink));
+    }
+
+    /// A spoken line, after the ones still being said: left out when enough of
+    /// them wait already.
+    pub fn say(&mut self, wav: Arc<[u8]>, volume: f32) {
+        let volume = volume.clamp(0.0, 2.0);
+        let Ok(source) = open(wav) else { return };
+        if let Some((_, sink)) = self.effects.iter().find(|(user, sink)| *user == Some(SPOKEN) && !sink.empty()) {
+            sink.set_volume(volume);
+            if sink.len() <= crate::narrator::WAITING {
+                sink.append(source);
+            }
+            return;
+        }
+        let Ok(output) = self.open_output() else { return };
+        let sink = Sink::connect_new(&output);
+        sink.set_volume(volume);
+        sink.append(source);
+        self.effects.push((Some(SPOKEN), sink));
+    }
+
     /// The looping call sound that should be playing now (`None`: silence). Cheap to call
     /// every frame; a sound that hasn't been downloaded yet starts once it has.
     pub fn set_ring(&mut self, cue: Option<Cue>, volume: f32) {
@@ -891,7 +969,8 @@ impl AudioPlayer {
         }
         if let Some(p) = self.current.take_if(|p| !p.sink.empty()) {
             // Paused: parked here, and played on from here (see `start`).
-            self.parked = Some((p.url, p.sink.get_pos(), p.duration));
+            let at = p.position();
+            self.parked = Some((p.url, at, p.duration));
         }
         self.output = None;
         self.quiet_since = None;
@@ -1203,6 +1282,18 @@ mod tests {
     }
 
     #[test]
+    fn mixer_reaches_existing_players_and_keeps_the_last_audible_level() {
+        let mut audio = AudioPlayer::default();
+        audio.set_level("one", 0.7);
+        audio.toggle_mute("two");
+        audio.mix_media(0.4);
+        assert_eq!(audio.volume("one"), MediaVolume { level: 0.4, muted: false });
+        assert_eq!(audio.volume("two"), audio.volume("three"));
+        audio.mix_media(0.0);
+        assert_eq!(audio.volume("one"), MediaVolume { level: 0.4, muted: true });
+    }
+
+    #[test]
     fn each_player_keeps_its_own_volume() {
         let mut a = AudioPlayer::with_volume(MediaVolume { level: 0.8, muted: false });
         // Muting one of a message's files leaves the others as they were.
@@ -1219,6 +1310,8 @@ mod tests {
         a.set_level("two.mp3", 0.0);
         assert!(a.volume("two.mp3").silent());
         assert_eq!(a.remembered, MediaVolume { level: 0.5, muted: true });
+        a.toggle_mute("two.mp3");
+        assert_eq!(a.volume("two.mp3"), MediaVolume { level: 0.5, muted: false });
         // Discord's curve: half way up is about 14 % of full volume.
         assert!((MediaVolume { level: 0.5, muted: false }.gain() - 0.1436).abs() < 0.001);
     }

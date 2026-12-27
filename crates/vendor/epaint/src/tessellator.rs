@@ -534,6 +534,21 @@ impl Path {
     }
 }
 
+/// RustCord: how round the corners of rectangles are, in percent of what was
+/// asked for (a setting). Circles and pills, round from edge to edge, stay.
+pub static CORNERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(100);
+
+/// `rounding` of `rect`, as [`CORNERS`] has it.
+fn scaled_corners(rect: Rect, rounding: Rounding) -> Rounding {
+    let percent = CORNERS.load(std::sync::atomic::Ordering::Relaxed);
+    if percent == 100 {
+        return rounding;
+    }
+    let half = 0.5 * rect.width().min(rect.height());
+    let scale = |radius: f32| if radius >= half - 0.5 { radius } else { (radius * f32::from(percent) / 100.0).min(half) };
+    Rounding { nw: scale(rounding.nw), ne: scale(rounding.ne), sw: scale(rounding.sw), se: scale(rounding.se) }
+}
+
 /// RustCord: a soft outline round every glyph, dark round light text and
 /// light round dark text, at this strength (0: none). For text over a
 /// see-through window, where anything can be behind it.
@@ -1766,6 +1781,7 @@ impl Tessellator {
         if rect.is_negative() {
             return;
         }
+        rounding = scaled_corners(rect, rounding);
         // RustCord: rounded rectangles and shadows the shader draws itself
         // (culled there, with their whole blur).
         if self.gpu_shapes && self.gpu_rect(rect, rounding, fill, stroke, blur_width, fill_texture_id, uv, out) {

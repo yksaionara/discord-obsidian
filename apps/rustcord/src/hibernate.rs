@@ -39,6 +39,20 @@ pub enum GameMode {
     Text,
 }
 
+/// Game Mode for one game, in place of the choice for every game.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ForGame {
+    /// Its program's file name, lower case ("mygame.exe").
+    pub exe: String,
+    pub name: String,
+    pub mode: GameMode,
+}
+
+/// Game Mode for the game `exe`: its own choice, or the one for `every` game.
+pub fn mode_for(exe: Option<&str>, own: &[ForGame], every: GameMode) -> GameMode {
+    own.iter().find(|g| Some(g.exe.as_str()) == exe).map_or(every, |g| g.mode)
+}
+
 /// What RustCord's window shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
@@ -119,6 +133,14 @@ mod tests {
     use super::*;
 
     const GAME: Option<isize> = Some(7);
+
+    #[test]
+    fn a_games_own_choice_comes_first() {
+        let own = [ForGame { exe: "chess.exe".into(), name: "Chess".into(), mode: GameMode::Off }];
+        assert_eq!(mode_for(Some("chess.exe"), &own, GameMode::Blank), GameMode::Off);
+        assert_eq!(mode_for(Some("shooter.exe"), &own, GameMode::Blank), GameMode::Blank);
+        assert_eq!(mode_for(None, &own, GameMode::Text), GameMode::Text);
+    }
 
     fn look(state: &mut State, mode: GameMode, game: Option<isize>, open: bool) -> View {
         state.update(Now { mode, game, ..Default::default() }, |_| open, Instant::now()).view

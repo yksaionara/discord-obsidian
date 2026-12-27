@@ -503,7 +503,10 @@ impl RustCord {
             f64::from(points) * (used / 100.0).max(1.0)
         };
         let here = rules.here;
-        let mut hits: Vec<(f64, String, Entry)> = Vec::new();
+        // Rencord's FavoriteEmojiFirst.
+        let first = self.rencord.enabled(rencord::plugins::more_vencord::FAVORITE_EMOJI_FIRST_ID).and(self.compose.frecency.as_ref()).map(|f| &f.favorite_emoji);
+        let favourite = |key: &str| first.is_some_and(|f| f.iter().any(|k| k == key));
+        let mut hits: Vec<(bool, f64, String, Entry)> = Vec::new();
         let show_mode = self.rencord.enabled(rencord::plugins::no_server_emojis::ID).map(|p| p.settings.text("shownEmojis"));
         for gid in here.iter().chain(self.store.guild_order.iter().filter(|g| Some(**g) != here)) {
             if show_mode.as_deref().is_some_and(|mode| !rencord::plugins::no_server_emojis::allows_server(mode, here, *gid)) {
@@ -518,18 +521,19 @@ impl RustCord {
                 }
                 let text = format!("<{}:{name}:{id}>", if e.animated { "a" } else { "" });
                 let entry = Entry::Emoji { name: name.clone(), url: discord::model::emoji_url(id, false, 48), text, unicode: false, from: Some(g.guild.name.clone()) };
-                hits.push((score(name, &id.to_string()), name.clone(), entry));
+                let key = id.to_string();
+                hits.push((favourite(&key), score(name, &key), name.clone(), entry));
             }
         }
         for (emoji, name) in crate::emoji_data::CATEGORIES.iter().flat_map(|(_, items)| items.iter()) {
             if has(name) || crate::emoji::described_by(emoji, &q) {
                 let toned = crate::emoji::in_chosen_tone(emoji);
                 let entry = Entry::Emoji { name: name.to_string(), url: crate::emoji::twemoji_url(&toned), text: toned.to_string(), unicode: true, from: None };
-                hits.push((score(name, name), name.to_string(), entry));
+                hits.push((favourite(name), score(name, name), name.to_string(), entry));
             }
         }
-        hits.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        hits.into_iter().map(|(_, _, e)| e).collect()
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+        hits.into_iter().map(|(.., e)| e).collect()
     }
 
     /// The list for "@query": matching members (names starting with it

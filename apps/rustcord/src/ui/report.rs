@@ -95,7 +95,7 @@ impl RustCord {
                         .desired_rows(4)
                         .desired_width(f32::INFINITY)
                         .char_limit(MAX_NOTE)
-                        .hint_text(tr("My friend's screen froze around 9:30, and I heard myself echo")),
+                        .hint_text(RichText::new(tr("My friend's screen froze around 9:30, and I heard myself echo")).color(t.text_muted)),
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {

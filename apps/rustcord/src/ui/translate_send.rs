@@ -125,7 +125,7 @@ enum BarAction {
 
 impl RustCord {
     /// The Translate plugin's place and settings, while it's on.
-    fn translate_plugin(&self) -> Option<(usize, &PluginSettings)> {
+    pub(super) fn translate_plugin(&self) -> Option<(usize, &PluginSettings)> {
         let mut entries = self.rencord.entries().iter().enumerate();
         entries
             .find(|(_, e)| e.enabled && e.meta.id == plugin::ID)
@@ -142,6 +142,11 @@ impl RustCord {
     pub(crate) fn translate_online_tick(&mut self) {
         let account = self.rencord.enabled(plugin::ID).filter(|p| plugin::online(&p.settings)).and_then(|_| self.store.me_id());
         self.translator.online_for(account);
+        if self.translator.conversation.channel.is_some()
+            && (self.rencord.enabled(plugin::ID).is_none() || self.current_channel != self.translator.conversation.channel) {
+            self.translator.conversation.leave();
+        }
+        self.translator.conversation.check_engine(account.is_some());
     }
 
     /// Whether the message box has the translate button.
@@ -219,11 +224,18 @@ impl RustCord {
     pub(super) fn hold_for_translation(&mut self, ch: Id, text: &str) -> bool {
         let Some((_, settings)) = self
             .translate_plugin()
-            .filter(|(_, s)| s.bool(plugin::AUTO_TRANSLATE))
+            .filter(|(_, s)| s.bool(plugin::AUTO_TRANSLATE) || self.translator.conversation.outgoing(ch))
         else {
             return false;
         };
-        let (from, to) = plugin::send_languages(settings);
+        let (from, mut to) = plugin::send_languages(settings);
+        if self.translator.conversation.outgoing(ch) {
+            let Some(lang) = self.translator.conversation.language else {
+                self.toast(tr("Couldn't tell which language this is in"), true);
+                return true;
+            };
+            to = lang.to_owned();
+        }
         let online = plugin::online(settings);
         let kept = self.mention_spans(text, ch);
         match on_send(self.translator.outgoing(ch), text, &kept) {
@@ -247,8 +259,8 @@ impl RustCord {
         }
         // (Turned off, in Settings too, or the plugin with it: what was on
         // its way stays out of the boxes.)
-        if !self.auto_translate() {
-            self.translator.forget_all_outgoing();
+        if !self.auto_translate() && !self.translator.conversation.outgoing(ch) {
+            self.translator.forget_outgoing(ch);
             return;
         }
         let Some(outgoing) = self.translator.outgoing_mut(ch) else {
@@ -446,7 +458,7 @@ impl RustCord {
     pub(super) fn translate_modal_ui(&mut self, ctx: &egui::Context) {
         // (Auto Translate turned off anywhere, the plugin with it: what was
         // on its way stays out of every box, shown or not.)
-        if self.translator.any_outgoing() && !self.auto_translate() {
+        if self.translator.any_outgoing() && !self.auto_translate() && !self.translator.conversation.send {
             self.translator.forget_all_outgoing();
         }
         if !modal_open(ctx) {

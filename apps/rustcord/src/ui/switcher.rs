@@ -1,7 +1,8 @@
 //! The Quick Switcher (Ctrl+K), as Discord web's QuickSwitcherStore fills
 //! it: with nothing typed, your previous channels, drafts, mentions and the
 //! open server's unread channels; `@`, `#`, `!` and `*` first search only
-//! users, text channels, voice channels or servers.
+//! users, text channels, voice channels or servers. `>` first turns it into
+//! the command palette (`palette.rs`).
 
 use super::paint_avatar;
 use crate::app::RustCord;
@@ -12,6 +13,8 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Rect, 
 
 /// Where the quick switcher keeps its highlighted result.
 const SWITCHER_SEL: &str = "switcher_sel";
+/// Its text box.
+const SWITCHER_EDIT: &str = "switcher_edit";
 /// Channels remembered for "Previous Channels" (Discord keeps 8).
 pub const HISTORY_LEN: usize = 8;
 /// The most results shown.
@@ -24,6 +27,7 @@ enum Mode {
     Text,
     Voice,
     Servers,
+    Commands,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -32,6 +36,7 @@ enum Target {
     Voice(Id),
     User(Id),
     Guild(Id),
+    Command(super::palette::Cmd),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -40,6 +45,8 @@ enum Look {
     Hash,
     Voice,
     Thread,
+    /// A command's icon, named as Settings' sidebar names its icons.
+    Icon(&'static str),
 }
 
 /// One row: a section header, or somewhere to go.
@@ -57,12 +64,20 @@ pub struct Switcher {
     rows: Option<(String, Vec<Row>)>,
 }
 
+impl Switcher {
+    /// It's the command palette at the moment.
+    pub(super) fn commands(&self) -> bool {
+        mode_of(self.query.trim_start()).0 == Mode::Commands
+    }
+}
+
 fn mode_of(q: &str) -> (Mode, &str) {
     match q.chars().next() {
         Some('@') => (Mode::Users, &q[1..]),
         Some('#') => (Mode::Text, &q[1..]),
         Some('!') => (Mode::Voice, &q[1..]),
         Some('*') => (Mode::Servers, &q[1..]),
+        Some('>') => (Mode::Commands, &q[1..]),
         _ => (Mode::All, q),
     }
 }
@@ -104,6 +119,18 @@ impl RustCord {
             d.remove::<usize>(egui::Id::new(SWITCHER_SEL));
         });
         self.switcher = Some(Switcher::default());
+    }
+
+    /// Open it as the command palette: with `>` typed, ready for the rest.
+    pub(super) fn open_commands(&mut self, ctx: &egui::Context) {
+        self.open_switcher(ctx);
+        if let Some(s) = &mut self.switcher {
+            s.query = ">".into();
+        }
+        let id = egui::Id::new(SWITCHER_EDIT);
+        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(1))));
+        state.store(ctx, id);
     }
 
     /// Closes the quick switcher, forgetting its highlighted result.
@@ -219,6 +246,9 @@ impl RustCord {
 
     /// What's typed, searched in `mode`.
     fn switcher_search(&self, ctx: &egui::Context, mode: Mode, q: &str) -> Vec<Row> {
+        if mode == Mode::Commands {
+            return self.palette(q).into_iter().take(MAX_RESULTS).map(|c| Row::Item { label: c.label, sub: c.sub, avatar: None, look: Look::Icon(c.glyph), to: Target::Command(c.cmd) }).collect();
+        }
         let mut found: Vec<(u8, Row)> = Vec::new();
         if matches!(mode, Mode::All | Mode::Users) {
             for id in self.store.dm_list().iter().copied() {
@@ -270,7 +300,7 @@ impl RustCord {
         found.truncate(MAX_RESULTS);
         let mut rows: Vec<Row> = Vec::with_capacity(found.len() + 1);
         let header = match mode {
-            Mode::All => None,
+            Mode::All | Mode::Commands => None,
             Mode::Users => Some(match self.current_guild.and_then(|g| self.store.guilds.get(&g)) {
                 Some(gs) => crate::i18n::trf("Search friends and users in: {name}", &[("name", &gs.guild.name)]),
                 None => crate::i18n::tr("Searching All Users").to_string(),
@@ -299,6 +329,7 @@ impl RustCord {
                 }
             }
         };
+        let commands = mode_of(&q).0 == Mode::Commands;
         let picks: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Item { .. })).map(|(i, _)| i).collect();
 
         let mut chosen: Option<Target> = None;
@@ -314,9 +345,9 @@ impl RustCord {
             .anchor(Align2::CENTER_TOP, vec2(0.0, 90.0))
             .frame(Frame::window(&ctx.style()).fill(t.bg_secondary).inner_margin(16.0).rounding(8.0))
             .show(ctx, |ui| {
-                ui.label(RichText::new(crate::i18n::tr("Search for servers, channels or DMs")).font(bold_font(13.0)).color(t.header_secondary));
+                ui.label(RichText::new(crate::i18n::tr(if commands { "Run a command" } else { "Search for servers, channels or DMs" })).font(bold_font(13.0)).color(t.header_secondary));
                 ui.add_space(6.0);
-                let r = ui.add(TextEdit::singleline(&mut sw.query).hint_text(crate::i18n::tr("Where would you like to go?")).desired_width(f32::INFINITY).font(FontId::proportional(18.0)).margin(vec2(10.0, 10.0)));
+                let r = ui.add(TextEdit::singleline(&mut sw.query).id(egui::Id::new(SWITCHER_EDIT)).hint_text(crate::i18n::tr("Where would you like to go?")).desired_width(f32::INFINITY).font(FontId::proportional(18.0)).margin(vec2(10.0, 10.0)));
                 r.request_focus();
                 // The highlighted result: ↑ / ↓ move it, as in Discord, and it
                 // goes back to the top when what you typed changes.
@@ -364,6 +395,7 @@ impl RustCord {
                                         let glyph = if *look == Look::Voice { icon::VOICE } else { icon::THREAD };
                                         ui.painter().text(av.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), t.text_muted);
                                     }
+                                    Look::Icon(name) => super::settings::nav_icon(ui, name, av.center(), t.text_muted),
                                 }
                                 let label_w = (rect.width() - 38.0 - 160.0).max(80.0);
                                 let galley = ui.painter().layout(label.clone(), FontId::proportional(15.0), t.header_primary, label_w);
@@ -381,7 +413,11 @@ impl RustCord {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.label(RichText::new(crate::i18n::tr("PROTIP:")).font(bold_font(12.0)).color(Color32::from_rgb(35, 165, 90)));
-                    ui.label(RichText::new(crate::i18n::tr("Start searches with @ # ! * to narrow results.")).size(12.0).color(t.text_muted));
+                    let tip = if commands { "Start with > to run a command." } else { "Start searches with @ # ! * to narrow results." };
+                    ui.label(RichText::new(crate::i18n::tr(tip)).size(12.0).color(t.text_muted));
+                    if !commands {
+                        ui.label(RichText::new(crate::i18n::tr("Start with > to run a command.")).size(12.0).color(t.text_muted));
+                    }
                 });
                 // The click on "Find or start a conversation" that opened this is still
                 // this frame's click: it used to close the switcher at once.
@@ -407,6 +443,7 @@ impl RustCord {
                 }
                 Target::User(id) => self.open_dm_with(id, String::new()),
                 Target::Guild(id) => self.select_guild(Some(id)),
+                Target::Command(cmd) => self.run_palette(ctx, cmd),
             }
             return;
         }
@@ -429,6 +466,9 @@ mod tests {
         assert!(mode_of("#gen") == (Mode::Text, "gen"));
         assert!(mode_of("!lounge") == (Mode::Voice, "lounge"));
         assert!(mode_of("*rust") == (Mode::Servers, "rust"));
+        assert!(mode_of(">mute") == (Mode::Commands, "mute"));
+        assert!(Switcher { query: " > quiet".into(), rows: None }.commands());
+        assert!(!Switcher::default().commands());
         assert!(mode_of("general") == (Mode::All, "general"));
         assert_eq!(score("#general", "S", "gen"), Some(0));
         assert_eq!(score("off-general", "S", "gen"), Some(1));

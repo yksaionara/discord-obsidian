@@ -95,6 +95,36 @@ fn entries(groups: &[Group], list: &[Id], own_order: bool, shown_closed: impl Fn
     out
 }
 
+fn move_entry(groups: &mut Vec<Group>, source: Entry, target: Entry, after: bool) -> bool {
+    match source {
+        Entry::Group(from) if from < groups.len() => {
+            let before = match target {
+                Entry::Group(i) if i < groups.len() => i,
+                Entry::DirectMessages => groups.len(),
+                _ => return false,
+            };
+            let to = before - usize::from(from < before);
+            if from == to { return false; }
+            let group = groups.remove(from);
+            groups.insert(to, group);
+        }
+        Entry::Dm(id) => match target {
+            Entry::Group(i) if i < groups.len() => pin_dms::put(groups, id, Some(i)),
+            Entry::DirectMessages => pin_dms::put(groups, id, None),
+            Entry::Dm(other) if id != other => {
+                let Some(i) = pin_dms::group_of(groups, other) else { return false };
+                pin_dms::put(groups, id, None);
+                let channels = &mut groups[i].channels;
+                let Some(at) = channels.iter().position(|c| *c == other) else { return false };
+                channels.insert(at + usize::from(after), id);
+            }
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
 impl RustCord {
     /// Your groups, or None with the plugin off.
     pub(super) fn dm_groups(&self) -> Option<Vec<Group>> {
@@ -126,9 +156,10 @@ impl RustCord {
     }
 
     /// Group `i`'s header. A click opens or closes it, a right-click has its menu.
-    pub(super) fn dm_group_header(&mut self, ui: &mut Ui, t: &Theme, i: usize, groups: &[Group]) {
-        let Some(g) = groups.get(i) else { return };
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    pub(super) fn dm_group_header(&mut self, ui: &mut Ui, t: &Theme, i: usize, groups: &[Group]) -> Option<Rect> {
+        let g = groups.get(i)?;
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click_and_drag());
+        resp.dnd_set_drag_payload(Entry::Group(i));
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         super::a11y(&resp, egui::WidgetType::CollapsingHeader, &g.name);
         let color = if g.color == 0 { t.channel_default } else { Color32::from_rgb((g.color >> 16) as u8, (g.color >> 8) as u8, g.color as u8) };
@@ -145,6 +176,58 @@ impl RustCord {
         } else if resp.clicked() {
             let mut groups = groups.to_vec();
             groups[i].collapsed ^= true;
+            self.save_dm_groups(&groups);
+        }
+        Some(rect)
+    }
+
+    pub(super) fn dm_drop(&mut self, ui: &Ui, t: &Theme, mut groups: Vec<Group>, rows: &[(Entry, Rect)]) {
+        let Some(source) = egui::DragAndDrop::payload::<Entry>(ui.ctx()) else { return };
+        let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else { return };
+        let label = match *source {
+            Entry::Group(i) => groups.get(i).map(|g| g.name.clone()),
+            Entry::Dm(id) => self.store.channels.get(&id).map(|c| self.store.label(c).to_string()),
+            Entry::DirectMessages => None,
+        };
+        let Some(label) = label else { return };
+        let layer = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.id().with("dm_drag")));
+        super::sidebar::drag_label(&layer, t, pos, label);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if !ui.clip_rect().contains(pos) { return; }
+        super::sidebar::drag_scroll(ui, pos);
+        let custom = self.rencord.enabled(pin_dms::ID).is_some_and(|p| pin_dms::own_order(&p.settings));
+        let Some((at, &(target, r))) = rows.iter().enumerate().find(|(_, (_, r))| r.contains(pos)) else { return };
+        let after = pos.y > r.center().y;
+        let (dest, y) = match *source {
+            Entry::Group(_) => {
+                // Always mark the boundary between whole groups, even over a DM.
+                let skip = at + usize::from(after && matches!(target, Entry::Group(_)));
+                let Some(&(next, rect)) = rows.iter().skip(skip).find(|(e, _)| !matches!(e, Entry::Dm(_))) else { return };
+                (next, rect.top())
+            }
+            Entry::Dm(id) => {
+                let group = match target {
+                    Entry::Group(i) => Some(i),
+                    Entry::Dm(other) => pin_dms::group_of(&groups, other),
+                    Entry::DirectMessages => None,
+                };
+                if target == *source || ((!custom || group.is_none()) && group == pin_dms::group_of(&groups, id)) { return; }
+                if custom && group.is_some() && matches!(target, Entry::Dm(_)) {
+                    (target, if after { r.bottom() } else { r.top() })
+                } else {
+                    let header = group.map_or(Entry::DirectMessages, Entry::Group);
+                    let Some((_, rect)) = rows.iter().find(|(e, _)| *e == header) else { return };
+                    (header, rect.bottom())
+                }
+            }
+            Entry::DirectMessages => return,
+        };
+        if ui.clip_rect().contains(pos2(pos.x, y)) {
+            layer.line_segment([pos2(r.left() + 8.0, y), pos2(r.right() - 8.0, y)], Stroke::new(2.0_f32, t.accent));
+        } else {
+            layer.rect_stroke(r.shrink(2.0), 6.0, Stroke::new(2.0_f32, t.accent));
+        }
+        if ui.input(|i| i.pointer.primary_released()) && move_entry(&mut groups, *source, dest, after) {
             self.save_dm_groups(&groups);
         }
     }
@@ -305,6 +388,21 @@ mod tests {
 
     fn group(channels: &[u64], collapsed: bool) -> Group {
         Group { name: "Friends".into(), channels: channels.iter().map(|c| Id(*c)).collect(), collapsed, ..Default::default() }
+    }
+
+    #[test]
+    fn drag_across_groups_and_within_one() {
+        use Entry::*;
+        let mut groups = vec![group(&[1, 2], false), group(&[3], true)];
+        assert!(move_entry(&mut groups, Dm(Id(1)), Dm(Id(2)), true));
+        assert_eq!(groups[0].channels, [Id(2), Id(1)]);
+        assert!(move_entry(&mut groups, Dm(Id(2)), Group(1), false));
+        assert!(move_entry(&mut groups, Group(0), DirectMessages, false));
+        assert_eq!(groups[0].channels, [Id(2), Id(3)]);
+        assert!(groups[0].collapsed);
+        assert!(move_entry(&mut groups, Dm(Id(2)), DirectMessages, false));
+        assert_eq!(groups[0].channels, [Id(3)]);
+        assert!(!move_entry(&mut groups, Group(8), Group(0), false));
     }
 
     #[test]

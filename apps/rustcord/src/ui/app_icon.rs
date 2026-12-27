@@ -7,8 +7,9 @@
 //! embeds only the files for the target OS and generates `ALL`, so adding new
 //! icons requires no Rust changes.
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, TextureHandle, TextureOptions, Ui};
 
+use super::own_icon;
 use crate::style::{icon, icon_font, Theme};
 
 pub const DEFAULT_ID: &str = "default";
@@ -22,6 +23,9 @@ pub struct AppIconSpec {
     /// Which of the exe's icons it is (rustcord.rc); 1 is the exe's own.
     #[cfg(windows)]
     pub resource: u16,
+    /// The .ico it's in instead, when it's not one of the exe's (own_icon.rs).
+    #[cfg(windows)]
+    pub file: Option<&'static str>,
     /// True when the embedded PNG carries the macOS Dock grid padding
     /// (a squircle of 80 % on a see-through canvas), so the picker crops its
     /// preview to match Default inside the card.
@@ -46,7 +50,8 @@ impl AppIconSpec {
         if self.is_default() { 0 } else { -i32::from(self.resource) }
     }
 
-    fn preview_uv(&self) -> Rect {
+    /// Where the picture is, without the room around it.
+    pub fn preview_uv(&self) -> Rect {
         if self.padded {
             // Apple's grid: 824 of 1024 px, in the middle.
             Rect::from_min_max(pos2(100.0 / 1024.0, 100.0 / 1024.0), pos2(924.0 / 1024.0, 924.0 / 1024.0))
@@ -61,7 +66,8 @@ pub fn default_spec() -> &'static AppIconSpec {
     ALL.iter().find(|s| s.id == DEFAULT_ID).unwrap_or(&ALL[0])
 }
 
-/// Saved app icon id in `prefs.json`. Unknown ids fall back to `"default"`.
+/// Saved app icon id in `prefs.json`: one that comes with RustCord, or a
+/// colour or picture of yours (see own_icon.rs). Unknown ids fall back to `"default"`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppIcon(String);
 
@@ -73,11 +79,18 @@ impl Default for AppIcon {
 
 impl AppIcon {
     pub fn from_id(id: &str) -> Self {
+        if own_icon::known(id) {
+            return Self(id.to_owned());
+        }
         Self(ALL.iter().find(|s| s.id == id).map_or(DEFAULT_ID, |s| s.id).to_string())
     }
 
+    pub fn id(&self) -> &str {
+        &self.0
+    }
+
     pub fn spec(&self) -> &'static AppIconSpec {
-        ALL.iter().find(|s| s.id == self.0).unwrap_or_else(default_spec)
+        ALL.iter().find(|s| s.id == self.0).or_else(|| own_icon::spec(&self.0)).unwrap_or_else(default_spec)
     }
 
     pub fn is_default(&self) -> bool {
@@ -112,7 +125,7 @@ impl AppIcon {
 
 impl serde::Serialize for AppIcon {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.spec().id)
+        s.serialize_str(&self.0)
     }
 }
 
@@ -125,28 +138,102 @@ impl<'de> serde::Deserialize<'de> for AppIcon {
     }
 }
 
+fn paint_spec(ui: &Ui, spec: &AppIconSpec, at: Rect) {
+    egui::Image::new(egui::ImageSource::Bytes {
+        uri: spec.uri.into(),
+        bytes: egui::load::Bytes::Static(spec.bytes),
+    })
+    .uv(spec.preview_uv())
+    .paint_at(ui, at);
+}
+
+/// RustCord's icon in `c`, at the size of a card. `slot`: the card's; another
+/// colour in it takes the texture's place.
+fn paint_colour(ui: &Ui, slot: usize, c: own_icon::Rgb, at: Rect) {
+    let px = (at.width() * ui.ctx().pixels_per_point()).round().max(1.0) as u32;
+    let id = egui::Id::new(("app_icon_colour", slot));
+    let kept: Option<(own_icon::Rgb, u32, TextureHandle)> = ui.data(|d| d.get_temp(id));
+    let texture = match kept {
+        Some((of, n, texture)) if (of, n) == (c, px) => texture,
+        _ => {
+            let Some(picture) = own_icon::preview(c, px) else { return };
+            let texture = ui.ctx().load_texture(format!("app-icon-colour-{slot}"), picture, TextureOptions::LINEAR);
+            ui.data_mut(|d| d.insert_temp(id, (c, px, texture.clone())));
+            texture
+        }
+    };
+    ui.painter().image(texture.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+}
+
 /// Settings → Appearance → App Icon: square cards using the same frame,
-/// hover highlight, accent ring and checkmark badge as UI Themes.
-pub fn picker(ui: &mut Ui, t: &Theme, selected: &AppIcon) -> Option<AppIcon> {
+/// hover highlight, accent ring and checkmark badge as UI Themes: the icons
+/// that come with RustCord, other colours of it, and a colour or a picture of
+/// yours. What was picked, or why a picture can't be used.
+pub fn picker(ui: &mut Ui, t: &Theme, selected: &AppIcon) -> Option<Result<AppIcon, String>> {
     const GAP: f32 = 16.0;
-    const SIZE: f32 = 84.0;
-    let current = selected.spec().id;
+    let current = selected.id();
+    let colour = own_icon::color_of(current);
+    let own_colour = colour.filter(|c| own_icon::COLORS.iter().all(|(_, of)| of != c));
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         for spec in ALL {
-            let is_selected = spec.id == current;
-            if card(ui, t, spec, is_selected, SIZE).clicked() && !is_selected {
-                picked = Some(AppIcon::from_id(spec.id));
+            let on = spec.id == current;
+            if card(ui, t, &spec.display_name(), on, |ui, at| paint_spec(ui, spec, at)).clicked() && !on {
+                picked = Some(Ok(AppIcon::from_id(spec.id)));
             }
         }
+        for (i, (name, c)) in own_icon::COLORS.iter().enumerate() {
+            let on = colour == Some(*c);
+            if card(ui, t, crate::i18n::tr(name), on, |ui, at| paint_colour(ui, i, *c, at)).clicked() && !on {
+                picked = Some(Ok(AppIcon::from_id(&own_icon::color_id(*c))));
+            }
+        }
+        // (With the accent's colour to begin with.)
+        let c = own_colour.unwrap_or([t.accent.r(), t.accent.g(), t.accent.b()]);
+        if card(ui, t, crate::i18n::tr("Own Colour"), own_colour.is_some(), |ui, at| paint_colour(ui, usize::MAX, c, at)).clicked() && own_colour.is_none() {
+            picked = Some(Ok(AppIcon::from_id(&own_icon::color_id(c))));
+        }
+        let own_picture = own_icon::is_picture(current);
+        let clicked = card(ui, t, crate::i18n::tr("Own Picture…"), own_picture, |ui, at| {
+            if own_picture {
+                paint_spec(ui, selected.spec(), at);
+            } else {
+                ui.painter().text(at.center(), Align2::CENTER_CENTER, icon::IMAGE_PLUS, icon_font(32.0), t.interactive_normal);
+            }
+        })
+        .clicked();
+        if clicked {
+            let filter = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+            let file = rfd::FileDialog::new().set_title(crate::i18n::tr("Choose a Picture")).add_filter(crate::i18n::tr("Pictures"), &filter).pick_file();
+            picked = file.map(|path| own_icon::take(&path).map(|id| AppIcon::from_id(&id)));
+        }
     });
+    if let Some(now) = own_colour {
+        ui.add_space(GAP);
+        ui.horizontal(|ui| {
+            ui.set_height(32.0);
+            ui.label(egui::RichText::new(crate::i18n::tr("Colour")).font(crate::style::medium(14.0)).color(t.header_primary));
+            ui.add_space(4.0);
+            ui.spacing_mut().interact_size = vec2(48.0, 32.0);
+            // (Made and saved when the picker is let go, not on each step.)
+            let id = egui::Id::new("app_icon_own_colour");
+            let mut c = ui.data(|d| d.get_temp(id)).unwrap_or(now);
+            if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+                ui.data_mut(|d| d.insert_temp(id, c));
+            }
+            if c != now && ui.input(|i| !i.pointer.any_down()) {
+                ui.data_mut(|d| d.remove::<own_icon::Rgb>(id));
+                picked = Some(Ok(AppIcon::from_id(&own_icon::color_id(c))));
+            }
+        });
+    }
     picked
 }
 
-fn card(ui: &mut Ui, t: &Theme, spec: &AppIconSpec, selected: bool, size: f32) -> egui::Response {
-    let name = spec.display_name();
-    let name_galley = ui.painter().layout(name, crate::style::medium(14.0), t.header_primary, size);
+fn card(ui: &mut Ui, t: &Theme, name: &str, selected: bool, picture: impl FnOnce(&Ui, Rect)) -> egui::Response {
+    let size = 84.0;
+    let name_galley = ui.painter().layout(name.to_owned(), crate::style::medium(14.0), t.header_primary, size);
     let height = size + 8.0 + name_galley.size().y;
     let (rect, resp) = ui.allocate_exact_size(vec2(size, height), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -156,14 +243,10 @@ fn card(ui: &mut Ui, t: &Theme, spec: &AppIconSpec, selected: bool, size: f32) -
     let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
     let frame = Rect::from_min_size(rect.min, vec2(size, size));
     let preview = frame.shrink(10.0);
+    super::a11y(&resp, egui::WidgetType::RadioButton, name);
     let p = ui.painter();
     p.rect_filled(frame, 8.0, t.bg_secondary_alt);
-    egui::Image::new(egui::ImageSource::Bytes {
-        uri: spec.uri.into(),
-        bytes: egui::load::Bytes::Static(spec.bytes),
-    })
-    .uv(spec.preview_uv())
-    .paint_at(ui, preview);
+    picture(ui, preview);
     if hover > 0.0 && !selected {
         p.rect_filled(frame.shrink(1.0), 7.0, Color32::from_white_alpha((10.0 * hover) as u8));
     }

@@ -6,6 +6,9 @@
 //! as in Discord's app, and so does an invite (discord.gg, discord.com/invite):
 //! its server when you're in it, else the invite window. The middle button
 //! and the message menu's "Open Link" still open the browser.
+//!
+//! A site on Discord's list of harmful ones (see `bad_domains`) gets a red
+//! dialog instead, which can't be told to trust it.
 
 use crate::app::RustCord;
 use discord::model::Id;
@@ -143,6 +146,8 @@ pub struct Leaving {
     url: String,
     host: String,
     trust: bool,
+    /// Discord's list names its site.
+    harmful: bool,
 }
 
 impl RustCord {
@@ -194,7 +199,17 @@ impl RustCord {
     /// A link that would leave RustCord: hold it and ask first.
     pub fn ask_before_leaving(&mut self, url: String) {
         let host = host(&url).unwrap_or_default();
-        self.leaving = Some(Leaving { url, host, trust: false });
+        if !host.is_empty() {
+            self.backend.send(crate::backend::Command::CheckDomain(host.clone()));
+        }
+        self.leaving = Some(Leaving { url, host, trust: false, harmful: false });
+    }
+
+    /// Whether Discord's list names `host`, now that it was looked up.
+    pub fn site_checked(&mut self, host: &str, harmful: bool) {
+        if let Some(l) = self.leaving.as_mut().filter(|l| l.host == host) {
+            l.harmful = harmful;
+        }
     }
 
     pub fn leaving_ui(&mut self, ctx: &egui::Context) {
@@ -202,13 +217,19 @@ impl RustCord {
         let t = self.theme.clone();
         // Discord's confirm dialog, above any other (links open from profiles
         // and other dialogs too).
-        let alert = Alert::new("leaving", crate::i18n::tr("Leaving Discord Obsidian"), Button::primary("Visit Site")).subtitle(crate::i18n::tr("This link is taking you to the following website")).cancel("Go Back").order(Order::Tooltip);
+        let harmful = l.harmful;
+        let (title, text, go) = if harmful {
+            ("This Website Is Harmful", "Discord lists this website as a scam or as harmful in another way. Don't sign in, pay or download anything there.", Button::critical("Visit Anyway"))
+        } else {
+            ("Leaving Discord Obsidian", "This link is taking you to the following website", Button::primary("Visit Site"))
+        };
+        let alert = Alert::new("leaving", crate::i18n::tr(title), go).subtitle(crate::i18n::tr(text)).cancel("Go Back").order(Order::Tooltip);
         let answer = alert.show(ctx, &t, |ui| {
             egui::Frame::none().fill(Color32::from_black_alpha(46)).rounding(6.0).inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(egui::Label::new(RichText::new(&l.url).font(crate::style::medium(14.0)).color(t.header_primary)).wrap());
             });
-            if !l.host.is_empty() {
+            if !l.host.is_empty() && !harmful {
                 ui.add_space(12.0);
                 // A box with its label, the whole row clickable.
                 let label = ui.painter().layout_no_wrap(crate::i18n::trf("Trust {host} links from now on", &[("host", &l.host)]), FontId::proportional(14.0), t.text_normal);
@@ -231,7 +252,7 @@ impl RustCord {
         let (go, back) = (answer.confirm, answer.cancel);
         if go {
             let Some(l) = self.leaving.take() else { return };
-            if l.trust && !l.host.is_empty() && !self.prefs.trusted_domains.contains(&l.host) {
+            if l.trust && !l.harmful && !l.host.is_empty() && !self.prefs.trusted_domains.contains(&l.host) {
                 self.prefs.trusted_domains.push(l.host.clone());
                 self.save_prefs();
             }

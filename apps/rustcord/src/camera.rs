@@ -383,7 +383,7 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         let picture = if own { self.own_stream_texture(&ctx) } else { self.camera_picture(&ctx, user) };
         let Some(tex) = picture else {
-            let (stage, rest) = crate::golive::stage_layout(area, 16.0 / 9.0, self.golive_ui.strip_hidden);
+            let (stage, rest) = crate::golive::stage_layout(area, 16.0 / 9.0, self.golive_ui.strip_hidden, self.golive_ui.tiles);
             if own {
                 // Live, but no picture yet: the stage stays, black.
                 ui.painter().rect_filled(stage, 12.0, Color32::BLACK);
@@ -397,7 +397,7 @@ impl RustCord {
             return Stage::Off;
         };
         let size = tex.size_vec2();
-        let (stage, rest) = crate::golive::stage_layout(area, size.x / size.y.max(1.0), self.golive_ui.strip_hidden);
+        let (stage, rest) = crate::golive::stage_layout(area, size.x / size.y.max(1.0), self.golive_ui.strip_hidden, self.golive_ui.tiles);
         let resp = ui.interact(stage, egui::Id::new("camera_stage"), Sense::click());
         let p = ui.painter_at(stage);
         p.rect_filled(stage, 12.0, Color32::BLACK);

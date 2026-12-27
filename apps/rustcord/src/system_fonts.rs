@@ -179,6 +179,8 @@ struct Installed {
     /// 5 is normal, less is condensed.
     width: u16,
     families: Vec<String>,
+    /// It has the Latin letters, which fonts of symbols lack.
+    letters: bool,
 }
 
 /// The font picked in the desktop's settings, as family names to try in
@@ -293,6 +295,30 @@ fn pango_families(description: &str) -> Vec<String> {
     (1..=words.len()).rev().map(|n| words[..n].join(" ").trim_end_matches(',').to_string()).filter(|n| !n.is_empty()).collect()
 }
 
+/// The names of the installed fonts text can be written in, for the settings; None while
+/// they are looked for, which reads every font file, so on a thread of its own.
+pub fn names(ctx: &eframe::egui::Context) -> Option<&'static [String]> {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| {
+        let ctx = ctx.clone();
+        let _ = std::thread::Builder::new().name("rustcord-font-names".into()).spawn(move || {
+            let _ = NAMES.set(listed(&scan(&font_dirs())));
+            ctx.request_repaint();
+        });
+    });
+    NAMES.get().map(Vec::as_slice)
+}
+
+/// One name for each family that has letters (a font of symbols would make the way back
+/// unreadable), in the alphabet's order. A family's own name comes first in its files.
+fn listed(installed: &[Installed]) -> Vec<String> {
+    let mut names: Vec<String> = installed.iter().filter(|i| i.letters).filter_map(|i| i.families.first().cloned()).collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
 /// Where fonts are installed: for everyone, for this user, and RustCord's
 /// own `fonts` folder.
 fn font_dirs() -> Vec<PathBuf> {
@@ -369,9 +395,10 @@ fn read_faces(path: &Path, out: &mut Vec<Installed>) {
             continue;
         }
         let weights = face.variation_axes().into_iter().find(|a| a.tag == ttf_parser::Tag::from_bytes(b"wght")).map(|a| (a.min_value as u16, a.max_value as u16)).filter(|(min, max)| min <= max);
+        let letters = "aZ".chars().all(|c| face.glyph_index(c).is_some());
         let width = face.width().to_number();
         let face = Face { path: path.to_path_buf(), index, weight: face.weight().to_number(), weights, italic: face.is_italic() };
-        out.push(Installed { face, width, families });
+        out.push(Installed { face, width, families, letters });
     }
 }
 
@@ -415,7 +442,7 @@ mod tests {
 
     #[test]
     fn normal_width_goes_first() {
-        let face = |width, path: &str| Installed { face: Face { path: path.into(), index: 0, weight: 400, weights: None, italic: false }, width, families: vec!["DejaVu Serif".into()] };
+        let face = |width, path: &str| Installed { face: Face { path: path.into(), index: 0, weight: 400, weights: None, italic: false }, width, families: vec!["DejaVu Serif".into()], letters: true };
         let f = pick(&[face(3, "condensed"), face(5, "normal")], "dejavu serif").unwrap();
         assert_eq!(f.nearest(400, false).path, Path::new("normal"));
         assert!(pick(&[face(5, "normal")], "Other").is_none());

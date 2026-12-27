@@ -52,10 +52,12 @@ impl Playout {
             return None;
         };
         self.started = true;
-        let gain = f32::from(volume.min(crate::MAX_PERCENT)) / 100.0;
+        let limit = crate::volume_limit();
+        let gain = f32::from(volume.min(limit)) / 100.0;
         for sample in frame.samples.as_flattened_mut() {
             *sample = if sample.is_finite() {
-                (*sample * gain).clamp(-1.0, 1.0)
+                let value = *sample * gain;
+                if limit == 200 { value.clamp(-1.0, 1.0) } else { value }
             } else {
                 0.0
             };

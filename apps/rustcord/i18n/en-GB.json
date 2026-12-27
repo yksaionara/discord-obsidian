@@ -1,6 +1,14 @@
 {
-  " and {count} others are typing…": {"plural": "count", "one": " and {count} other are typing…", "other": " and {count} others are typing…"},
-  "+{count} options": {"plural": "count", "one": "+{count} option", "other": "+{count} options"},
+  " and {count} others are typing…": {
+    "plural": "count",
+    "one": " and {count} other are typing…",
+    "other": " and {count} others are typing…"
+  },
+  "+{count} options": {
+    "plural": "count",
+    "one": "+{count} option",
+    "other": "+{count} options"
+  },
   "A server you joined, {guildName}, broke Discord's rules for [{classification_type}]": "A server you joined, {guildName}, broke Discord’s rules for [{classification_type}]",
   "Active violations — {count}": "Active violations – {count}",
   "Add an optional message…": "Add an optional message...",
@@ -54,7 +62,11 @@
   "Enable/disable sounds that play when you're in a call, like Mute, Unmute, Deafen and more.": "Enable/disable sounds that play when you’re in a call, like Mute, Unmute, Deafen and more.",
   "Enabling this will show the members page in the channel list, allowing you to quickly see who's recently joined your server, and find any users flagged for unusual activity.": "Enabling this will show the members page in the channel list, allowing you to see quickly who’s recently joined your server and find any users flagged for unusual activity.",
   "Enter a message…": "Enter a message...",
-  "Enter {value} characters.": {"plural": "value", "one": "Enter {value} character.", "other": "Enter {value} characters."},
+  "Enter {value} characters.": {
+    "plural": "value",
+    "one": "Enter {value} character.",
+    "other": "Enter {value} characters."
+  },
   "Expired violations — {count}": "Expired violations – {count}",
   "External plugins": "External plugins",
   "Favorite Game": "Favourite Game",
@@ -139,9 +151,21 @@
   "Show Get Started list": "Show Get started list",
   "Show Members": "Show Members",
   "Show More Emoji": "Show More Emojis",
-  "Slowmode is enabled. Members can send one message every {hours} hours": {"plural": "hours", "one": "Slowmode is enabled. Members can send one message every {hours} hour", "other": "Slowmode is enabled. Members can send one message every {hours} hours"},
-  "Slowmode is enabled. Members can send one message every {minutes} minutes": {"plural": "minutes", "one": "Slowmode is enabled. Members can send one message every {minutes} minute", "other": "Slowmode is enabled. Members can send one message every {minutes} minutes"},
-  "Slowmode is enabled. Members can send one message every {seconds} seconds.": {"plural": "seconds", "one": "Slowmode is enabled. Members can send one message every {seconds} second.", "other": "Slowmode is enabled. Members can send one message every {seconds} seconds."},
+  "Slowmode is enabled. Members can send one message every {hours} hours": {
+    "plural": "hours",
+    "one": "Slowmode is enabled. Members can send one message every {hours} hour",
+    "other": "Slowmode is enabled. Members can send one message every {hours} hours"
+  },
+  "Slowmode is enabled. Members can send one message every {minutes} minutes": {
+    "plural": "minutes",
+    "one": "Slowmode is enabled. Members can send one message every {minutes} minute",
+    "other": "Slowmode is enabled. Members can send one message every {minutes} minutes"
+  },
+  "Slowmode is enabled. Members can send one message every {seconds} seconds.": {
+    "plural": "seconds",
+    "one": "Slowmode is enabled. Members can send one message every {seconds} second.",
+    "other": "Slowmode is enabled. Members can send one message every {seconds} seconds."
+  },
   "Some games allow users to join the game you're playing when viewing your activity.": "Some games allow users to join the game you’re playing when viewing your activity.",
   "Someone you blocked has joined. If you leave, they will still be blocked.": "Someone you’ve blocked has joined. If you leave, they will still be blocked.",
   "Someone you blocked is here. If you join, they will still be blocked.": "Someone you’ve blocked is here. If you join, they will still be blocked.",
@@ -190,12 +214,36 @@
   "You cannot have more than {count} favorites.": "You cannot have more than {count} favourites.",
   "You can’t react and super react with the same emoji. There’s a lot of emoji to choose from, so maybe try another one.": "You can’t react and super react with the same emoji. There’s a lot of emojis to choose from, so maybe try another one.",
   "You must finish reading the rules to join.": "You must finish reading the rules to join",
-  "You will also receive the {role1}, {role2}, and {count} other role.": {"plural": "count", "one": "You will also receive the {role1}, {role2} and {count} other role.", "other": "You will also receive the {role1}, {role2} and {count} other roles."},
-  "You will also receive the {role1}, {role2}, and {count} other roles.": {"plural": "count", "one": "You will also receive the {role1}, {role2} and {count} other role.", "other": "You will also receive the {role1}, {role2} and {count} other roles."},
-  "You will be added to {channel1}, {channel2}, and {count} other.": {"plural": "count", "one": "You will be added to {channel1}, {channel2} and {count} other.", "other": "You will be added to {channel1}, {channel2} and {count} others."},
-  "You will be added to {channel1}, {channel2}, and {count} others.": {"plural": "count", "one": "You will be added to {channel1}, {channel2} and {count} other.", "other": "You will be added to {channel1}, {channel2} and {count} others."},
-  "You will receive the {role1}, {role2}, and {count} other role.": {"plural": "count", "one": "You will receive the {role1}, {role2} and {count} other role.", "other": "You will receive the {role1}, {role2} and {count} other roles."},
-  "You will receive the {role1}, {role2}, and {count} other roles.": {"plural": "count", "one": "You will receive the {role1}, {role2} and {count} other role.", "other": "You will receive the {role1}, {role2} and {count} other roles."},
+  "You will also receive the {role1}, {role2}, and {count} other role.": {
+    "plural": "count",
+    "one": "You will also receive the {role1}, {role2} and {count} other role.",
+    "other": "You will also receive the {role1}, {role2} and {count} other roles."
+  },
+  "You will also receive the {role1}, {role2}, and {count} other roles.": {
+    "plural": "count",
+    "one": "You will also receive the {role1}, {role2} and {count} other role.",
+    "other": "You will also receive the {role1}, {role2} and {count} other roles."
+  },
+  "You will be added to {channel1}, {channel2}, and {count} other.": {
+    "plural": "count",
+    "one": "You will be added to {channel1}, {channel2} and {count} other.",
+    "other": "You will be added to {channel1}, {channel2} and {count} others."
+  },
+  "You will be added to {channel1}, {channel2}, and {count} others.": {
+    "plural": "count",
+    "one": "You will be added to {channel1}, {channel2} and {count} other.",
+    "other": "You will be added to {channel1}, {channel2} and {count} others."
+  },
+  "You will receive the {role1}, {role2}, and {count} other role.": {
+    "plural": "count",
+    "one": "You will receive the {role1}, {role2} and {count} other role.",
+    "other": "You will receive the {role1}, {role2} and {count} other roles."
+  },
+  "You will receive the {role1}, {role2}, and {count} other roles.": {
+    "plural": "count",
+    "one": "You will receive the {role1}, {role2} and {count} other role.",
+    "other": "You will receive the {role1}, {role2} and {count} other roles."
+  },
   "You'll get notified when there's an update.": "You'll be notified when there's an update.",
   "You're all set!": "You’re all set!",
   "You're all set. Jump in and say hi.": "You’re all set. Jump in and say hi.",
@@ -220,23 +268,88 @@
   "ex. {channelName}": "e.g. {channelName}",
   "ex. {username}": "e.g. {username}",
   "woah how did you get that": "whoa how did you get that",
-  "{count} blocked messages": {"plural": "count", "=0": "No blocked messages", "one": "{count} blocked message", "other": "{count} blocked messages"},
-  "{count} ignored messages": {"plural": "count", "=0": "No ignored messages", "one": "{count} ignored message", "other": "{count} ignored messages"},
-  "{count} messages removed from a suspended account.": {"plural": "count", "=0": "No messages removed from a suspended account.", "one": "One message removed from a suspended account.", "other": "Some messages removed from a suspended account."},
-  "{count} others in voice": {"plural": "count", "one": "{count} other in voice", "other": "{count} others in voice"},
+  "{count} blocked messages": {
+    "plural": "count",
+    "=0": "No blocked messages",
+    "one": "{count} blocked message",
+    "other": "{count} blocked messages"
+  },
+  "{count} ignored messages": {
+    "plural": "count",
+    "=0": "No ignored messages",
+    "one": "{count} ignored message",
+    "other": "{count} ignored messages"
+  },
+  "{count} messages removed from a suspended account.": {
+    "plural": "count",
+    "=0": "No messages removed from a suspended account.",
+    "one": "One message removed from a suspended account.",
+    "other": "Some messages removed from a suspended account."
+  },
+  "{count} others in voice": {
+    "plural": "count",
+    "one": "{count} other in voice",
+    "other": "{count} others in voice"
+  },
   "{name1} and {name2} and 1 other person is here": "{name1}, {name2} and 1 other person are here",
   "{name1} and {name2} and {others} other people are here": "{name1}, {name2} and {others} other people are here",
-  "{name} took 1st Place from {previous} on the leaderboard with {n} game days and {time} of game time.": {"plural": "n", "one": "{name} took 1st Place from {previous} on the leaderboard with {n} game day and {time} of game time.", "other": "{name} took 1st Place from {previous} on the leaderboard with {n} game days and {time} of game time."},
-  "{name} took 1st Place from {previous} on the leaderboard with {n} unique games and {time} of game time.": {"plural": "n", "one": "{name} took 1st Place from {previous} on the leaderboard with {n} unique game and {time} of game time.", "other": "{name} took 1st Place from {previous} on the leaderboard with {n} unique games and {time} of game time."},
-  "{name} won this week’s competition with {n} game days and {time} of game time.": {"plural": "n", "one": "{name} won this week’s competition with {n} game day and {time} of game time.", "other": "{name} won this week’s competition with {n} game days and {time} of game time."},
-  "{name} won this week’s competition with {n} unique games and {time} of game time.": {"plural": "n", "one": "{name} won this week’s competition with {n} unique game and {time} of game time.", "other": "{name} won this week’s competition with {n} unique games and {time} of game time."},
-  "{n} Members": {"plural": "n", "one": "{n} Member", "other": "{n} Members"},
+  "{name} took 1st Place from {previous} on the leaderboard with {n} game days and {time} of game time.": {
+    "plural": "n",
+    "one": "{name} took 1st Place from {previous} on the leaderboard with {n} game day and {time} of game time.",
+    "other": "{name} took 1st Place from {previous} on the leaderboard with {n} game days and {time} of game time."
+  },
+  "{name} took 1st Place from {previous} on the leaderboard with {n} unique games and {time} of game time.": {
+    "plural": "n",
+    "one": "{name} took 1st Place from {previous} on the leaderboard with {n} unique game and {time} of game time.",
+    "other": "{name} took 1st Place from {previous} on the leaderboard with {n} unique games and {time} of game time."
+  },
+  "{name} won this week’s competition with {n} game days and {time} of game time.": {
+    "plural": "n",
+    "one": "{name} won this week’s competition with {n} game day and {time} of game time.",
+    "other": "{name} won this week’s competition with {n} game days and {time} of game time."
+  },
+  "{name} won this week’s competition with {n} unique games and {time} of game time.": {
+    "plural": "n",
+    "one": "{name} won this week’s competition with {n} unique game and {time} of game time.",
+    "other": "{name} won this week’s competition with {n} unique games and {time} of game time."
+  },
+  "{n} Members": {
+    "plural": "n",
+    "one": "{n} Member",
+    "other": "{n} Members"
+  },
   "Spectators — {n}": "Spectators – {n}",
-  "{n} more friends, groups or servers are gone.": {"plural": "n", "one": "{n} more friend, group or server is gone.", "other": "{n} more friends, groups or servers are gone."},
-  "{n} servers": {"plural": "n", "one": "{n} server", "other": "{n} servers"},
-  "{who} joined {tier} and has been a subscriber of {server} for {months} months.": {"plural": "months", "one": "{who} joined {tier} and has been a subscriber of {server} for {months} month.", "other": "{who} joined {tier} and has been a subscriber of {server} for {months} months."},
-  "{who} renewed {tier} and has been a subscriber of {server} for {months} months.": {"plural": "months", "one": "{who} renewed {tier} and has been a subscriber of {server} for {months} month.", "other": "{who} renewed {tier} and has been a subscriber of {server} for {months} months."},
+  "{n} more friends, groups or servers are gone.": {
+    "plural": "n",
+    "one": "{n} more friend, group or server is gone.",
+    "other": "{n} more friends, groups or servers are gone."
+  },
+  "{n} servers": {
+    "plural": "n",
+    "one": "{n} server",
+    "other": "{n} servers"
+  },
+  "{who} joined {tier} and has been a subscriber of {server} for {months} months.": {
+    "plural": "months",
+    "one": "{who} joined {tier} and has been a subscriber of {server} for {months} month.",
+    "other": "{who} joined {tier} and has been a subscriber of {server} for {months} months."
+  },
+  "{who} renewed {tier} and has been a subscriber of {server} for {months} months.": {
+    "plural": "months",
+    "one": "{who} renewed {tier} and has been a subscriber of {server} for {months} month.",
+    "other": "{who} renewed {tier} and has been a subscriber of {server} for {months} months."
+  },
   "Minimize, Maximize and Close in Discord Obsidian's title bar. Tiling window managers (i3, sway, Hyprland and the like) arrange windows themselves, so there Discord Obsidian leaves them out unless this is on.": "Minimise, Maximise and Close in Discord Obsidian's title bar. Tiling window managers (i3, sway, Hyprland and the like) arrange windows themselves, so there Discord Obsidian leaves them out unless this is on.",
   "You can not chat, reply, react, or join voice channels during timeout.": "You can not chat, reply, react or join voice channels during time-out.",
-  "You received a timeout in {guildName}.": "You received a time-out in {guildName}."
+  "You received a timeout in {guildName}.": "You received a time-out in {guildName}.",
+  "Bummer! You couldn't claim this gift because it has been revoked.": "Awww! You couldn't claim this gift because it has been revoked.",
+  "Heck Yeah! Add to Library": "Heck, Yeah! Add to Library",
+  "Oh ok.": "Oh, okay.",
+  "Something funky happened and we failed to secure the bag...try again?": "Something funky happened and we failed to secure the bag... try again?",
+  "This gift link is no longer active. Don't worry—if the item is still in the sender's inventory, the sender can create a new link to send again.": "This gift link is no longer active. Don’t worry – if the item is still in the sender’s inventory, the sender can create a new link to send again.",
+  "This gift link is no longer active. Don't worry—if the item is still in your inventory, you can create a new link to send again.": "This gift link is no longer active. Don’t worry – if the item is still in your inventory, you can create a new link to send again.",
+  "Too fast! Wait a bit and try again.": "Too fast! Wait a mo’ and try again.",
+  "You couldn't claim this gift because someone else beat you to the punch. That's jazz baby!": "You couldn't claim this gift because someone else beat you to the punch. Better luck next time!",
+  "You received a gift, but...": "You received a gift but...",
+  "You sent a gift, but...": "You sent a gift but..."
 }

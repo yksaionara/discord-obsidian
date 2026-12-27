@@ -209,6 +209,7 @@ impl RustCord {
             }
         }
         rows.push(Row::Sep);
+        rows.push(item(Some(icon::DOWNLOAD), crate::i18n::tr("Export chat…"), ChannelAct::Export));
         rows.push(item(Some(icon::ID), "Copy Thread ID", ChannelAct::CopyId));
         if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
             rows.push(item(None, "Copy Thread JSON", ChannelAct::CopyRaw));

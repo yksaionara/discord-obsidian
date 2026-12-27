@@ -34,6 +34,7 @@ const KEPT: usize = 3;
 /// each burst of speech is sent 20 ms later for it. With Voice Isolation the last three
 /// frames go out first (60 ms later), because there only a voice opens the gate.
 pub(crate) struct InputGate {
+    effects: crate::effects::Processor,
     remaining: u8,
     gain: f32,
     /// The last frames the gate dropped, oldest first; the newest `kept` of them count.
@@ -45,7 +46,7 @@ pub(crate) struct InputGate {
 }
 impl Default for InputGate {
     fn default() -> Self {
-        Self { remaining: 0, gain: 0.0, previous: [[0.0; 960]; KEPT], kept: 0, lead: 0 }
+        Self { effects: Default::default(), remaining: 0, gain: 0.0, previous: [[0.0; 960]; KEPT], kept: 0, lead: 0 }
     }
 }
 impl InputGate {
@@ -80,6 +81,7 @@ impl InputGate {
             self.previous[KEPT - 1] = *frame;
             self.kept = (self.kept + 1).min(KEPT);
             frame.fill(0.0);
+            self.effects.reset();
             return false;
         }
         // Opening from silence: the ramp goes on the lead-in. Push to Talk sends nothing
@@ -93,6 +95,9 @@ impl InputGate {
         }
         self.kept = 0;
         ramp(&mut self.gain, frame, if open { 1.0 / 240.0 } else { -1.0 / 240.0 });
+        // Never put closed-gate speech into an echo or pitch delay. Apply
+        // the same effects to the lead-in, before adding soundboard audio.
+        self.effects.apply(&mut self.previous[KEPT - self.lead..], frame);
         true
     }
     /// The lead-in frames, oldest first, to send before the one [`InputGate::apply`] just

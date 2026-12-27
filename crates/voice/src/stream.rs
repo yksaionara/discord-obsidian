@@ -1049,6 +1049,7 @@ pub(crate) async fn run_stream(
                 if decoder.is_some() && now >= next_receive_stats {
                     let outcomes = receivers.take_stats();
                     let late = playout.take_late();
+                    stats.late(late);
                     // Why pictures went missing, when any did: lost packets, repairs that
                     // came too late, pictures refused until a keyframe, late decodes.
                     if outcomes.incomplete + outcomes.refused + outcomes.lost_packets + late > 0 {

@@ -51,6 +51,10 @@ mod mic;
 mod mic_app;
 mod mic_sound;
 mod mixer;
+mod limiter;
+mod effects;
+pub use effects::{VoiceEffects, set_voice_effects};
+pub use limiter::{set_volume_limit, volume_limit};
 mod presentation;
 pub mod regions;
 mod screen;
@@ -176,6 +180,8 @@ pub enum VoiceEvent {
     /// Round trip to the voice server in milliseconds: its UDP ping's, as Discord's
     /// desktop client shows it (the gateway heartbeat's until the first answer).
     Ping(u32),
+    /// Receiver feedback for sent audio. Loss is a fraction in units of 1/256.
+    Quality { jitter_ms: u32, loss: u8 },
     /// Where connecting stands, for the log and the status line: "connecting" (opening the
     /// voice WebSocket), "discovering" (UDP address discovery), "securing" (transport key
     /// received, DAVE group negotiation), "waiting for a peer" (secured, alone in the
@@ -540,6 +546,7 @@ fn forward(
         Status::UserJoined(user) => events.emit(VoiceEvent::UserJoined(user)),
         Status::UserLeft(user) => events.emit(VoiceEvent::UserLeft(user)),
         Status::Ping(ms) => events.emit(VoiceEvent::Ping(ms)),
+        Status::Quality { jitter_ms, loss } => events.emit(VoiceEvent::Quality { jitter_ms, loss }),
         Status::RemoteAudio => {}
     }
 }
@@ -547,8 +554,6 @@ fn forward(
 /// The loudest a person or a watched stream plays: 1000%, Rencord's VolumeBooster at its top
 /// (Discord's own sliders stop at 200%). Samples are still limited to full scale.
 pub const MAX_VOLUME: f32 = 10.0;
-/// [`MAX_VOLUME`] in percent.
-pub(crate) const MAX_PERCENT: u16 = 1000;
 
 /// Store a playback percentage; 100% frees the slot. At most 64 users are tracked.
 fn set_volume(volumes: &mut [(u64, u16); 64], user: u64, percent: u16) {
@@ -916,6 +921,8 @@ pub struct StreamStats {
     /// Frames dropped / keyframes requested since start (diagnostics): streaming, the
     /// requests viewers sent (each PLI, and each resend request nothing could answer).
     pub dropped: u64,
+    /// Pictures decoded too late for presentation (watching only).
+    pub late: u64,
     pub keyframe_requests: u64,
     /// Keyframes sent since start (streaming): those requests are answered with at most
     /// one a second.
@@ -1085,7 +1092,7 @@ pub struct WatchHandle {
 struct WatchInner {
     stopper: Stopper,
     output: video_receive::VideoSink,
-    /// Stream audio playback percentage, 0..=200.
+    /// Stream audio playback percentage, 0..=500.
     volume: Arc<AtomicU16>,
 }
 impl WatchHandle {
@@ -1529,7 +1536,7 @@ mod tests {
             set_volume(&mut volumes, user, 10);
         }
         assert_eq!(volumes.iter().filter(|(id, _)| *id != 0).count(), 64);
-        // The handle converts 0.0..=2.0 to percentages, clamping out-of-range values.
+        // The handle converts 0.0..=5.0 to percentages, clamping out-of-range values.
         let (handle, receiver) = idle_handle();
         handle.set_user_volume(9, 12.0);
         handle.set_user_volume(10, -1.0);

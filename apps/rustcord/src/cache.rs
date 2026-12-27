@@ -59,7 +59,7 @@ mod seal {
     }
 
     #[cfg(windows)]
-    fn protect(data: &[u8], seal: bool) -> Option<Vec<u8>> {
+    pub fn protect(data: &[u8], seal: bool) -> Option<Vec<u8>> {
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
         let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).ok()?, pbData: data.as_ptr() as *mut u8 };
@@ -84,7 +84,7 @@ mod seal {
     /// (Other systems have no equivalent wired up yet: stored as is, in a
     /// folder only this user can open, see `make_folders_private`.)
     #[cfg(not(windows))]
-    fn protect(data: &[u8], _seal: bool) -> Option<Vec<u8>> {
+    pub fn protect(data: &[u8], _seal: bool) -> Option<Vec<u8>> {
         Some(data.to_vec())
     }
 }

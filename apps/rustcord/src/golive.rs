@@ -292,6 +292,8 @@ pub struct GoLiveUi {
     /// Discord's grid view: no stage, every tile the same size, the streams
     /// you watch playing in theirs.
     pub stream_grid: bool,
+    /// How many tiles the call shows, which the room under a stage depends on.
+    pub tiles: usize,
     /// The row of tiles under a stage hidden (Discord's participants toggle).
     pub strip_hidden: bool,
     /// Your stream being switched to another source, quality or audio (Change
@@ -546,23 +548,60 @@ fn mbps(kbps: u32) -> String {
 pub enum Stage {
     /// Nothing on the stage: the tiles have the whole area, as a grid.
     Off,
-    /// One row of tiles right under the stage.
+    /// The tiles right under the stage: one row, or as many as show everyone.
     Strip(Rect),
-    /// That row hidden: the button that shows it again goes here.
+    /// Those hidden: the button that shows it again goes here.
     Hidden(Rect),
 }
 
-/// Height of the row of tiles under a stage, and its gap to the stage.
+/// Height of a row of tiles under a stage, and the rows' gap to the stage and
+/// each other.
 const STRIP_H: f32 = 118.0;
-const STRIP_GAP: f32 = 8.0;
+pub const STRIP_GAP: f32 = 8.0;
+/// How much of a call's height the tiles under a stage may take when one row
+/// can't show everyone.
+const STRIP_SHARE: f32 = 0.36;
+/// Narrowest a tile under a stage gets (width over height) before the tiles
+/// go into another row.
+pub const MIN_STRIP_RATIO: f32 = 1.2;
+/// A row gets this low to hold more tiles before there is another row.
+const MIN_STRIP_H: f32 = 84.0;
 /// Room under a stage whose row is hidden, for the button that shows it.
 const SHOW_STRIP_H: f32 = 44.0;
 
+/// `n` tiles under a stage, all of them in view: the fewest rows no higher
+/// than `row_h` that hold them, `area.y` high at most together. Returns the
+/// tiles per row and their size.
+pub fn strip_rows(n: usize, area: egui::Vec2, row_h: f32) -> (usize, egui::Vec2) {
+    let n = n.max(1);
+    let mut rows = 1;
+    loop {
+        let cols = n.div_ceil(rows);
+        let h = row_h.min((area.y - STRIP_GAP * (rows - 1) as f32) / rows as f32).max(1.0);
+        let w = ((area.x - STRIP_GAP * (cols - 1) as f32) / cols as f32).min(h * 16.0 / 9.0);
+        if w >= h.min(MIN_STRIP_H) * MIN_STRIP_RATIO || cols == 1 {
+            return (cols, vec2(w.max(1.0), h.min(w.max(1.0) / MIN_STRIP_RATIO)));
+        }
+        rows += 1;
+    }
+}
+
+/// The same for tiles already given `area` by `stage_layout`.
+pub fn strip_tiles(n: usize, area: egui::Vec2) -> (usize, egui::Vec2) {
+    strip_rows(n, area, STRIP_H.min(area.y))
+}
+
 /// Discord's stage: the picture as big as `area` allows at `aspect` (the
-/// whole width while the window is taller than the picture), the row of tiles
-/// right under it, the two centred together. Returns the stage and the rest.
-pub fn stage_layout(area: Rect, aspect: f32, strip_hidden: bool) -> (Rect, Stage) {
-    let below = if strip_hidden { SHOW_STRIP_H } else { STRIP_H.min(area.height() * 0.24) + STRIP_GAP };
+/// whole width while the window is taller than the picture), the call's
+/// `tiles` right under it, the two centred together. Returns the stage and
+/// the rest.
+pub fn stage_layout(area: Rect, aspect: f32, strip_hidden: bool, tiles: usize) -> (Rect, Stage) {
+    let below = if strip_hidden {
+        SHOW_STRIP_H
+    } else {
+        let (cols, size) = strip_rows(tiles, vec2(area.width(), area.height() * STRIP_SHARE), STRIP_H.min(area.height() * 0.24));
+        tiles.max(1).div_ceil(cols) as f32 * (size.y + STRIP_GAP)
+    };
     let h = (area.width() / aspect.max(0.1)).min(area.height() - below).max(0.0);
     let top = area.top() + ((area.height() - h - below) / 2.0).max(0.0);
     let stage = Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), h));
@@ -874,11 +913,11 @@ impl RustCord {
         self.watching.iter().find(|w| Some(w.streamer) == focused).or(self.watching.first())
     }
 
-    /// Op 20: watch `streamer`'s stream in the call you're in. Discord's rule:
-    /// with two or more others live in the call it plays beside the streams
-    /// already open (up to `MAX_WATCHING`) and the view stays as it is;
-    /// otherwise it takes their place, on the stage. Already watching it:
-    /// put it on the stage.
+    /// Op 20: watch `streamer`'s stream in the call you're in. The first one
+    /// goes on the stage, so it's plain which it is. With two or more others
+    /// live in the call the next ones play beside it (up to `MAX_WATCHING`)
+    /// and the view stays as it is; otherwise one takes the other's place.
+    /// Already watching it: put it on the stage.
     pub fn watch_stream(&mut self, streamer: Id) {
         self.watch_stream_as(streamer, false);
     }
@@ -950,11 +989,8 @@ impl RustCord {
             connected_at: None,
             blank: 0,
         });
-        if !multiple {
+        if self.watching.len() == 1 {
             self.focus_stream(Some(streamer));
-        } else if self.watching.len() == 1 {
-            // The first of several: it plays in its tile, in the grid.
-            self.focus_stream(None);
         }
     }
 
@@ -1477,7 +1513,7 @@ impl RustCord {
             return Stage::Off;
         }
         let Some((focused, size)) = self.focused_watch().map(|w| (w.streamer, w.size)) else { return Stage::Off };
-        let (stage, rest) = stage_layout(area, size.0 as f32 / size.1.max(1) as f32, self.golive_ui.strip_hidden);
+        let (stage, rest) = stage_layout(area, size.0 as f32 / size.1.max(1) as f32, self.golive_ui.strip_hidden, self.golive_ui.tiles);
         let cell = self.paint_stream(ui, t, stage, focused, self.watching.len() > 1);
         if cell.double_clicked {
             self.toggle_watch_fullscreen(focused);
@@ -1495,7 +1531,7 @@ impl RustCord {
     }
 
     /// One watched stream in `rect`: its picture (or how far it got), Stream Info
-    /// on hover when there's room, and with several streams its name and a
+    /// on hover when there's room, whose it is, and with several streams a
     /// close button.
     fn paint_stream(&mut self, ui: &mut Ui, t: &Theme, rect: Rect, streamer: Id, several: bool) -> StreamCell {
         let ctx = ui.ctx().clone();
@@ -1552,16 +1588,17 @@ impl RustCord {
             // Keep the numbers fresh while it's shown.
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-        if several {
+        {
             // Whose stream it is, bottom-left.
             let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
             let name = self.store.nick_in(gid, Some(channel), streamer).or_else(|| self.store.users.get(&streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
-            let g = p.layout_no_wrap(name, bold(12.5), Color32::WHITE);
-            let label = Rect::from_min_size(pos2(rect.left() + 8.0, rect.bottom() - 8.0 - 22.0), vec2(g.size().x + 16.0, 22.0));
+            let g = p.layout_no_wrap(name, bold(if small { 12.5 } else { 14.0 }), Color32::WHITE);
+            let label = Rect::from_min_size(pos2(rect.left() + 8.0, rect.bottom() - 8.0 - 26.0), vec2(g.size().x + 38.0, 26.0));
             p.rect_filled(label, 6.0, Color32::from_black_alpha(170));
-            p.galley(pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            p.text(pos2(label.left() + 16.0, label.center().y), Align2::CENTER_CENTER, SCREEN, icon_font(14.0), Color32::WHITE);
+            p.galley(pos2(label.left() + 30.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
             // Stop watching this one, top-right, while the pointer is on it.
-            if hovered {
+            if several && hovered {
                 let b = Rect::from_min_size(pos2(rect.right() - 8.0 - 28.0, rect.top() + 8.0), vec2(28.0, 28.0));
                 let r = ui.interact(b, egui::Id::new(("watch_close", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 p.rect_filled(b, 8.0, if r.hovered() { LIVE_RED } else { Color32::from_black_alpha(170) });
@@ -1644,7 +1681,7 @@ impl RustCord {
 
     /// The volume of `streamer`'s stream in percent, while you watch it.
     pub fn watched_stream_volume(&self, streamer: Id) -> Option<f32> {
-        self.watching.iter().find(|w| w.streamer == streamer).map(|w| w.volume * 100.0)
+        self.watching.iter().find(|w| w.streamer == streamer).map(|w| (w.volume * 100.0).clamp(0.0, f32::from(voice::volume_limit())))
     }
 
     /// Whether `streamer`'s stream is the one shown full screen.

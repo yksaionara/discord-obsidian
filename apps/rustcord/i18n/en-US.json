@@ -1,6 +1,14 @@
 {
-  " and {count} others are typing…": {"plural": "count", "one": " and {count} other are typing…", "other": " and {count} others are typing…"},
-  "+{count} options": {"plural": "count", "one": "+{count} option", "other": "+{count} options"},
+  " and {count} others are typing…": {
+    "plural": "count",
+    "one": " and {count} other are typing…",
+    "other": " and {count} others are typing…"
+  },
+  "+{count} options": {
+    "plural": "count",
+    "one": "+{count} option",
+    "other": "+{count} options"
+  },
   "Accept the request to send a message, view attachments and use links.": "Accept the request to send a message, view attachments, and use links.",
   "Access your username, avatar and banner": "Access your username, avatar, and banner",
   "Add a location, link or something.": "Add a location, link, or something.",
@@ -71,7 +79,11 @@
   "Enable display name styles – including font, effect and colour – across Discord.": "Enable display name styles — including font, effect, and color — across Discord.",
   "Enable/disable sounds that play when you're in a call, like Mute, Unmute, Deafen and more.": "Enable/disable sounds that play when you’re in a call, like Mute, Unmute, Deafen, and more.",
   "Enter a message…": "Enter a message...",
-  "Enter {value} characters.": {"plural": "value", "one": "Enter {value} character.", "other": "Enter {value} characters."},
+  "Enter {value} characters.": {
+    "plural": "value",
+    "one": "Enter {value} character.",
+    "other": "Enter {value} characters."
+  },
   "External plugins": "External plugins",
   "Family Centre": "Family Center",
   "Favourite Game": "Favorite Game",
@@ -159,9 +171,21 @@
   "Show personalised messages on incoming friend requests. If you accept, the message will still appear in your DMs.": "Show personalized messages on incoming friend requests. If you accept, the message will still appear in your DMs.",
   "Show role colours in names": "Show role colors in names",
   "Show role colours next to names": "Show role colors next to names",
-  "Slowmode is enabled. Members can send one message every {hours} hours": {"plural": "hours", "one": "Slowmode is enabled. Members can send one message every {hours} hour", "other": "Slowmode is enabled. Members can send one message every {hours} hours"},
-  "Slowmode is enabled. Members can send one message every {minutes} minutes": {"plural": "minutes", "one": "Slowmode is enabled. Members can send one message every {minutes} minute", "other": "Slowmode is enabled. Members can send one message every {minutes} minutes"},
-  "Slowmode is enabled. Members can send one message every {seconds} seconds.": {"plural": "seconds", "one": "Slowmode is enabled. Members can send one message every {seconds} second.", "other": "Slowmode is enabled. Members can send one message every {seconds} seconds."},
+  "Slowmode is enabled. Members can send one message every {hours} hours": {
+    "plural": "hours",
+    "one": "Slowmode is enabled. Members can send one message every {hours} hour",
+    "other": "Slowmode is enabled. Members can send one message every {hours} hours"
+  },
+  "Slowmode is enabled. Members can send one message every {minutes} minutes": {
+    "plural": "minutes",
+    "one": "Slowmode is enabled. Members can send one message every {minutes} minute",
+    "other": "Slowmode is enabled. Members can send one message every {minutes} minutes"
+  },
+  "Slowmode is enabled. Members can send one message every {seconds} seconds.": {
+    "plural": "seconds",
+    "one": "Slowmode is enabled. Members can send one message every {seconds} second.",
+    "other": "Slowmode is enabled. Members can send one message every {seconds} seconds."
+  },
   "Something went wrong": "Something went wrong",
   "Sort": "Sort",
   "Streamer Mode hides your personal info so others watching your stream can't see it.": "Streamer Mode hides your personal info so others watching your stream can’t see it.",
@@ -213,26 +237,115 @@
   "wow, this looks so cool": "wow this looks so cool",
   "your mate": "your pal",
   "{a}, {b} and {c}": "{a}, {b}, and {c}",
-  "{count} blocked messages": {"plural": "count", "=0": "No blocked messages", "one": "{count} blocked message", "other": "{count} blocked messages"},
-  "{count} ignored messages": {"plural": "count", "=0": "No ignored messages", "one": "{count} ignored message", "other": "{count} ignored messages"},
-  "{count} messages removed from a suspended account.": {"plural": "count", "=0": "No messages removed from a suspended account.", "one": "One message removed from a suspended account.", "other": "Some messages removed from a suspended account."},
-  "{count} others in voice": {"plural": "count", "one": "{count} other in voice", "other": "{count} others in voice"},
+  "{count} blocked messages": {
+    "plural": "count",
+    "=0": "No blocked messages",
+    "one": "{count} blocked message",
+    "other": "{count} blocked messages"
+  },
+  "{count} ignored messages": {
+    "plural": "count",
+    "=0": "No ignored messages",
+    "one": "{count} ignored message",
+    "other": "{count} ignored messages"
+  },
+  "{count} messages removed from a suspended account.": {
+    "plural": "count",
+    "=0": "No messages removed from a suspended account.",
+    "one": "One message removed from a suspended account.",
+    "other": "Some messages removed from a suspended account."
+  },
+  "{count} others in voice": {
+    "plural": "count",
+    "one": "{count} other in voice",
+    "other": "{count} others in voice"
+  },
   "{name} doesn’t have any activity to share here": "{name} doesn't have any activity to share here",
   "{name} is not accepting friend requests. They'll have to add you to become friends.": "{name} is not accepting friend requests. They’ll have to add you to become friends.",
-  "{name} took 1st Place from {previous} on the leaderboard with {n} game days and {time} of game time.": {"plural": "n", "one": "{name} took 1st Place from {previous} on the leaderboard with {n} game day and {time} of game time.", "other": "{name} took 1st Place from {previous} on the leaderboard with {n} game days and {time} of game time."},
-  "{name} took 1st Place from {previous} on the leaderboard with {n} unique games and {time} of game time.": {"plural": "n", "one": "{name} took 1st Place from {previous} on the leaderboard with {n} unique game and {time} of game time.", "other": "{name} took 1st Place from {previous} on the leaderboard with {n} unique games and {time} of game time."},
-  "{name} won this week’s competition with {n} game days and {time} of game time.": {"plural": "n", "one": "{name} won this week’s competition with {n} game day and {time} of game time.", "other": "{name} won this week’s competition with {n} game days and {time} of game time."},
-  "{name} won this week’s competition with {n} unique games and {time} of game time.": {"plural": "n", "one": "{name} won this week’s competition with {n} unique game and {time} of game time.", "other": "{name} won this week’s competition with {n} unique games and {time} of game time."},
-  "{n} Members": {"plural": "n", "one": "{n} Member", "other": "{n} Members"},
-  "{n} more friends, groups or servers are gone.": {"plural": "n", "one": "{n} more friend, group or server is gone.", "other": "{n} more friends, groups or servers are gone."},
-  "{n} servers": {"plural": "n", "one": "{n} server", "other": "{n} servers"},
-  "{total} Results": {"plural": "total", "=0": "No Results", "one": "{total} Result", "other": "{total} Results"},
+  "{name} took 1st Place from {previous} on the leaderboard with {n} game days and {time} of game time.": {
+    "plural": "n",
+    "one": "{name} took 1st Place from {previous} on the leaderboard with {n} game day and {time} of game time.",
+    "other": "{name} took 1st Place from {previous} on the leaderboard with {n} game days and {time} of game time."
+  },
+  "{name} took 1st Place from {previous} on the leaderboard with {n} unique games and {time} of game time.": {
+    "plural": "n",
+    "one": "{name} took 1st Place from {previous} on the leaderboard with {n} unique game and {time} of game time.",
+    "other": "{name} took 1st Place from {previous} on the leaderboard with {n} unique games and {time} of game time."
+  },
+  "{name} won this week’s competition with {n} game days and {time} of game time.": {
+    "plural": "n",
+    "one": "{name} won this week’s competition with {n} game day and {time} of game time.",
+    "other": "{name} won this week’s competition with {n} game days and {time} of game time."
+  },
+  "{name} won this week’s competition with {n} unique games and {time} of game time.": {
+    "plural": "n",
+    "one": "{name} won this week’s competition with {n} unique game and {time} of game time.",
+    "other": "{name} won this week’s competition with {n} unique games and {time} of game time."
+  },
+  "{n} Members": {
+    "plural": "n",
+    "one": "{n} Member",
+    "other": "{n} Members"
+  },
+  "{n} more friends, groups or servers are gone.": {
+    "plural": "n",
+    "one": "{n} more friend, group or server is gone.",
+    "other": "{n} more friends, groups or servers are gone."
+  },
+  "{n} servers": {
+    "plural": "n",
+    "one": "{n} server",
+    "other": "{n} servers"
+  },
+  "{total} Results": {
+    "plural": "total",
+    "=0": "No Results",
+    "one": "{total} Result",
+    "other": "{total} Results"
+  },
   "{user} timed out": "{user} Timed Out",
-  "{who} joined {tier} and has been a subscriber of {server} for {months} months.": {"plural": "months", "one": "{who} joined {tier} and has been a subscriber of {server} for {months} month.", "other": "{who} joined {tier} and has been a subscriber of {server} for {months} months."},
-  "{who} renewed {tier} and has been a subscriber of {server} for {months} months.": {"plural": "months", "one": "{who} renewed {tier} and has been a subscriber of {server} for {months} month.", "other": "{who} renewed {tier} and has been a subscriber of {server} for {months} months."},
+  "{who} joined {tier} and has been a subscriber of {server} for {months} months.": {
+    "plural": "months",
+    "one": "{who} joined {tier} and has been a subscriber of {server} for {months} month.",
+    "other": "{who} joined {tier} and has been a subscriber of {server} for {months} months."
+  },
+  "{who} renewed {tier} and has been a subscriber of {server} for {months} months.": {
+    "plural": "months",
+    "one": "{who} renewed {tier} and has been a subscriber of {server} for {months} month.",
+    "other": "{who} renewed {tier} and has been a subscriber of {server} for {months} months."
+  },
   "Let what is behind Discord Obsidian, such as your wallpaper, show through your colour theme. 0% turns it off.": "Let what is behind Discord Obsidian, such as your wallpaper, show through your color theme. 0% turns it off.",
   "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.": "Mica with more of your wallpaper's color, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.",
   "Anonymise file name: off": "Anonymize file name: off",
   "Anonymise file name: on": "Anonymize file name: on",
-  "Soundboard Muted": "Soundboard Muted"
+  "Soundboard Muted": "Soundboard Muted",
+  "Accent Colour": "Accent Color",
+  "Add a Colour": "Add a Color",
+  "Change one colour at a time, over whatever theme is picked.": "Change one color at a time, over whatever theme is picked.",
+  "Colour the names in the member list as well.": "Color the names in the member list as well.",
+  "Colours that move, your own background picture, fonts and app icons: Settings → Appearance.": "Colors that move, your own background picture, fonts and app icons: Settings → Appearance.",
+  "Customise Look": "Customize Look",
+  "Gives everyone's name in chat a colour of its own, always the same one, as IRC clients do.": "Gives everyone's name in chat a color of its own, always the same one, as IRC clients do.",
+  "Hide Colours": "Hide Colors",
+  "How light the colours are, in percent.": "How light the colors are, in percent.",
+  "Mentions of people take their role colour.": "Mentions of people take their role color.",
+  "Moving Colours": "Moving Colors",
+  "Name Colour": "Name Color",
+  "Names with a role colour keep it.": "Names with a role color keep it.",
+  "Nearest neighbour": "Nearest neighbor",
+  "Only people without a role colour": "Only people without a role color",
+  "Own Colour": "Own Color",
+  "Role colours for mentions in chat and for the people in voice channels too.": "Role colors for mentions in chat and for the people in voice channels too.",
+  "Safe Mode is on: your theme, QuickCSS, own colours and background are off until Discord Obsidian restarts.": "Safe Mode is on: your theme, QuickCSS, own colors and background are off until Discord Obsidian restarts.",
+  "Show Colours": "Show Colors",
+  "Show avatars and role colours in the typing indicator.": "Show avatars and role colors in the typing indicator.",
+  "Shows a picture of yours behind Discord Obsidian, with any colour theme. A theme that brings its own wallpaper shows that instead.": "Shows a picture of yours behind Discord Obsidian, with any color theme. A theme that brings its own wallpaper shows that instead.",
+  "Single Colours": "Single Colors",
+  "The GIFs in it stay in your favourites.": "The GIFs in it stay in your favorites.",
+  "The colour of buttons, switches and whatever is selected.": "The color of buttons, switches and whatever is selected.",
+  "The colours turn into each other while Discord Obsidian is the window in use. Reduced Motion stops them.": "The colors turn into each other while Discord Obsidian is the window in use. Reduced Motion stops them.",
+  "Write a colour as #1abc9c.": "Write a color as #1abc9c.",
+  "Your Own Colours": "Your Own Colors",
+  "Your favourite emoji come first in the list that opens when you type a colon.": "Your favorite emoji come first in the list that opens when you type a colon.",
+  "Your theme, colours and font as one line of text to send to a friend, who pastes it here. Theme files and pictures aren't part of it.": "Your theme, colors and font as one line of text to send to a friend, who pastes it here. Theme files and pictures aren't part of it."
 }

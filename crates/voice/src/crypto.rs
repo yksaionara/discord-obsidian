@@ -70,7 +70,7 @@ pub(crate) struct Rtp {
     pub rotation: Option<u8>,
     pub payload: Vec<u8>,
 }
-/// Feedback for RustCord's video SSRC, returned only after the whole compound packet validates.
+/// Feedback for the requested SSRC, returned only after the whole compound packet validates.
 #[derive(Default)]
 pub(crate) struct Feedback {
     pub keyframe: bool,
@@ -79,6 +79,7 @@ pub(crate) struct Feedback {
     /// The server's running totals: packets lost (24 bits) and the highest sequence number
     /// received, extended.
     pub totals: Option<(u32, u32)>,
+    pub jitter: Option<u32>,
     pub bitrate: Option<u32>,
     /// Transport-wide feedback: when the server received each packet (bwe.rs).
     pub arrivals: Vec<crate::bwe::Arrivals>,
@@ -233,6 +234,8 @@ impl Encryption {
                     }
                     for report in content[start..end].as_chunks::<24>().0 {
                         if report[..4] == video_ssrc.to_be_bytes() {
+                            let jitter = u32::from_be_bytes(report[12..16].try_into().ok()?);
+                            feedback.jitter = Some(feedback.jitter.unwrap_or(0).max(jitter));
                             feedback.loss =
                                 Some(feedback.loss.map_or(report[4], |loss| loss.max(report[4])));
                             let lost = u32::from_be_bytes([0, report[5], report[6], report[7]]);
@@ -1199,6 +1202,7 @@ mod tests {
         let mut report = vec![0; 24];
         report[..4].copy_from_slice(&42u32.to_be_bytes());
         report[4] = 32;
+        report[12..16].copy_from_slice(&480u32.to_be_bytes());
         let mut compound = rtcp(201, 1, &[&9u32.to_be_bytes()[..], &report].concat());
         report[4] = 64;
         report[5..8].copy_from_slice(&[0, 1, 7]); // 263 lost so far
@@ -1224,9 +1228,11 @@ mod tests {
         assert_eq!(feedback.nacks, [65535, 0, 1]);
         assert_eq!(feedback.loss, Some(64));
         assert_eq!(feedback.totals, Some((263, 70_000)));
+        assert_eq!(feedback.jitter, Some(480));
         assert_eq!(feedback.bitrate, Some(500));
         let unrelated = crypto.feedback(&packet, 43).unwrap();
         assert!(!unrelated.keyframe && unrelated.nacks.is_empty());
+        assert!(unrelated.jitter.is_none());
         assert!(unrelated.loss.is_none() && unrelated.bitrate.is_none());
         for i in 0..packet.len() {
             let mut corrupt = packet.clone();

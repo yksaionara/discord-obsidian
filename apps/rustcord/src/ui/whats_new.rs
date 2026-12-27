@@ -126,7 +126,7 @@ fn show(ctx: &egui::Context, t: &Theme, notes: &ReleaseNotes) -> bool {
                     heading(ui, t, section.kind);
                     for (what, about) in section.changes {
                         ui.add_space(8.0);
-                        change(ui, t, tr(what), if about.is_empty() { about } else { tr(about) });
+                        change(ui, t, tr(what), &with_keys(if about.is_empty() { about } else { tr(about) }, super::shortcuts::MAC));
                     }
                 }
                 ui.add_space(4.0);
@@ -180,6 +180,15 @@ fn heading(ui: &mut Ui, t: &Theme, kind: Kind) {
     ui.painter().rect_filled(Rect::from_min_max(pos2(line, r.center().y - 0.5), pos2(r.right(), r.center().y + 0.5)), 0.0, color.gamma_multiply(0.6));
 }
 
+/// A change's text with the keys this system has: Ctrl ("Strg" in German) is
+/// ⌘ on a Mac.
+fn with_keys(about: &str, mac: bool) -> std::borrow::Cow<'_, str> {
+    if mac && about.contains(" + ") {
+        return about.replace("Ctrl + ", "⌘ + ").replace("Strg + ", "⌘ + ").into();
+    }
+    about.into()
+}
+
 /// One change, as an item of Discord's list: a disc, then the text 20 px in.
 fn change(ui: &mut Ui, t: &Theme, what: &str, about: &str) {
     const INDENT: f32 = 20.0;
@@ -226,6 +235,13 @@ mod tests {
         // Turned off, or another version's notes.
         assert_eq!(due("0.4.57", "0.4.58", "0.4.58", false), Due::Skip);
         assert_eq!(due("0.4.57", "0.4.58", "0.4.57", true), Due::Skip);
+    }
+
+    #[test]
+    fn a_mac_reads_its_own_keys() {
+        assert_eq!(with_keys("Ctrl + Shift + P finds any setting.", true), "⌘ + Shift + P finds any setting.");
+        assert_eq!(with_keys("Strg + Shift + P findet jede Einstellung.", true), "⌘ + Shift + P findet jede Einstellung.");
+        assert_eq!(with_keys("Ctrl + Shift + P finds any setting.", false), "Ctrl + Shift + P finds any setting.");
     }
 
     #[test]

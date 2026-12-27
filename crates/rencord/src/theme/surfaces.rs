@@ -12,7 +12,9 @@
 //! one particular page) doesn't. Later rules win, `!important` ones over the
 //! rest, as in a browser (specificity aside).
 
-use super::{declarations, declarations_flagged, each_rule, https_url, matching_paren, parse_color, resolve, Backdrop, Mapped, Rgba, Translation, SLOTS};
+use super::rules::split_top;
+use super::wallpaper::picture_url;
+use super::{declarations, declarations_flagged, each_rule, matching_paren, parse_color, resolve, Backdrop, Mapped, Rgba, Rule, Translation, SLOTS};
 use std::collections::{HashMap, HashSet};
 
 const CLEAR: Rgba = [0, 0, 0, 0];
@@ -50,6 +52,9 @@ impl Class {
         let (base, hash) = split_hash(token);
         if base != self.base || hash.is_some() != self.hashed {
             return false;
+        }
+        if hash == Some("") {
+            return self.companions.is_empty() || self.preferred;
         }
         let beside = |hash: &str| modules.get(hash).is_some_and(|m| self.companions.iter().any(|c| m.contains(c)));
         self.companions.is_empty() || hash.is_some_and(beside) || (self.preferred && !modules.iter().any(|(other, m)| m.contains(&self.base) && beside(other)))
@@ -101,10 +106,20 @@ const BACKDROP: &[Class] = &[
 /// Discord's CSS modules as the theme names them: base names by hash.
 type Modules<'a> = HashMap<&'a str, HashSet<&'a str>>;
 
+/// An element's own paint, or its `::before`'s or `::after`'s, which lie
+/// over it (a theme that shades or blurs its wallpaper lays it on one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Layer {
+    Own,
+    Before,
+    After,
+}
+
 /// One of the page's root elements, as the rules for it leave it.
 struct Root<'a> {
     /// `html`, `body`, `appMount` or the class (`app_QbT-Jy`).
     key: &'a str,
+    layer: Layer,
     /// How deep it is (see [`ROOT_CLASSES`]).
     depth: u8,
     picture: Option<Decided<Option<String>>>,
@@ -113,11 +128,28 @@ struct Root<'a> {
     z_index: Option<Decided<i32>>,
     /// Its own `filter`: on the element with the picture, the picture's.
     filter: Option<Decided<Backdrop>>,
+    opacity: Option<Decided<f32>>,
+}
+
+impl Root<'_> {
+    /// A `::before` or `::after` that covers the app for a moment (a theme's
+    /// start-up animation) or never shows: neither wallpaper nor shade.
+    fn is_effect(&self) -> bool {
+        self.layer != Layer::Own && (self.z_index.as_ref().is_some_and(|d| d.value > 10) || self.opacity.as_ref().is_some_and(|d| d.value <= 0.0))
+    }
+
+    /// Its colour as it shows.
+    fn shade(&self) -> Option<(Rgba, &str)> {
+        let d = self.colour.as_ref()?;
+        let [r, g, b, a] = d.value;
+        let a = (f32::from(a) * self.opacity.as_ref().map_or(1.0, |o| o.value)).round() as u8;
+        Some(([r, g, b, a], &d.selector))
+    }
 }
 
 /// Read what `css` paints on Discord's elements into `t`. `theme`: the base
 /// theme's class (`theme-darker`, …); `vars`: the theme's variables.
-pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Translation) {
+pub(super) fn translate(css: &[Rule], theme: &str, vars: &HashMap<String, String>, t: &mut Translation) {
     let modules = modules(css);
     let mut roots: Vec<Root> = Vec::new();
     // Each surface's layers: their own colour and their `::before`'s.
@@ -125,7 +157,7 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
     let mut filters: Vec<(&str, Option<Decided<Backdrop>>)> = Vec::new();
     let warnings = &mut t.warnings;
     each_rule(css, |selector, body| {
-        if !["background", "backdrop-filter", "z-index", "filter"].iter().any(|p| body.contains(p)) {
+        if !["background", "backdrop-filter", "z-index", "filter", "opacity"].iter().any(|p| body.contains(p)) {
             return;
         }
         let matched: Vec<(&str, Vec<Target>)> = split_top(selector, |c| c == ',').into_iter().map(str::trim).map(|alt| (alt, targets(alt, theme, &modules))).filter(|(_, t)| !t.is_empty()).collect();
@@ -140,9 +172,10 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
             local
         });
         let vars = local.as_ref().unwrap_or(vars);
+        let badge = is_small(body);
         for (name, value, important) in declarations_flagged(body) {
             let prop = name.to_ascii_lowercase();
-            if !matches!(prop.as_str(), "background" | "background-color" | "background-image" | "backdrop-filter" | "z-index" | "filter") {
+            if !matches!(prop.as_str(), "background" | "background-color" | "background-image" | "backdrop-filter" | "z-index" | "filter" | "opacity") {
                 continue;
             }
             let resolved = resolve(value, vars, 0);
@@ -154,17 +187,19 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
                 }
                 for target in targets {
                     match *target {
-                        Target::Root(depth, key) => {
-                            let at = match roots.iter().position(|r| r.key == key) {
+                        // (A logo or a text in the window's corner, not a wallpaper.)
+                        Target::Root(_, _, Layer::Before | Layer::After) if badge => {}
+                        Target::Root(depth, key, layer) => {
+                            let at = match roots.iter().position(|r| r.key == key && r.layer == layer) {
                                 Some(at) => at,
                                 None => {
-                                    roots.push(Root { key, depth, picture: None, colour: None, z_index: None, filter: None });
+                                    roots.push(Root { key, layer, depth, picture: None, colour: None, z_index: None, filter: None, opacity: None });
                                     roots.len() - 1
                                 }
                             };
                             let root = &mut roots[at];
                             if picture {
-                                decide(&mut root.picture, https_url(&resolved), important, alt);
+                                decide(&mut root.picture, picture_url(&resolved), important, alt);
                             }
                             if let Some(Some(c)) = paint {
                                 decide(&mut root.colour, c, important, alt);
@@ -172,6 +207,7 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
                             match prop.as_str() {
                                 "z-index" => decide(&mut root.z_index, resolved.trim().parse().unwrap_or(0), important, alt),
                                 "filter" => decide(&mut root.filter, backdrop(&resolved), important, alt),
+                                "opacity" => decide(&mut root.opacity, share(&resolved), important, alt),
                                 _ => {}
                             }
                         }
@@ -202,7 +238,8 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
     // it (an element's own colour lies under its picture); with a negative
     // `z-index`, everything from `#app-mount` in does (ClearVision shades
     // its picture so).
-    roots.sort_by_key(|r| r.depth);
+    roots.retain(|r| !r.is_effect());
+    roots.sort_by_key(|r| (r.depth, r.layer));
     let mut veil = (CLEAR, None);
     if let Some(at) = roots.iter().rposition(|r| r.picture.as_ref().is_some_and(|d| d.value.is_some())) {
         let (depth, under) = (roots[at].depth, roots[at].z_index.as_ref().is_some_and(|d| d.value < 0));
@@ -212,12 +249,16 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
             .iter()
             .enumerate()
             .filter(|(i, r)| if under { *i != at && r.depth >= 2 } else { r.depth > depth || (r.depth == depth && *i > at) })
-            .filter_map(|(_, r)| r.colour.as_ref())
-            .fold(veil, |(below, _), d| (over(below, d.value), Some(d.selector.clone())));
+            .filter_map(|(_, r)| r.shade())
+            .fold(veil, |(below, _), (colour, selector)| (over(below, colour), Some(selector.to_string())));
         // The panels' backdrop filter (the strongest blur among them), else
         // the picture's own filter.
         let panels = filters.iter().filter_map(|(_, d)| d.as_ref()).map(|d| d.value).fold(Backdrop::default(), |a, b| if b.blur > a.blur { b } else { a });
         t.backdrop = if panels.is_plain() { roots[at].filter.as_ref().map_or(panels, |d| d.value) } else { panels };
+        // (A see-through picture lies over the dark page.)
+        if let (Some(d), true) = (&roots[at].opacity, theme != "theme-light") {
+            t.backdrop.brightness *= d.value;
+        }
     } else if t.wallpaper.is_none() {
         // No picture, `body` cleared and nothing on the page's root painted:
         // a theme for a see-through window, which shows through where the
@@ -256,6 +297,29 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
         };
         set(t, slot, color, from);
     }
+    // Panels that cover the picture whole: in Discord it shows in the gaps
+    // midnight and its like leave between them, which RustCord's layout
+    // doesn't have. RustCord makes them see-through itself.
+    if t.see_through && ON_PAGE.iter().all(|slot| t.palette.get(slot).is_some_and(|c| c[3] >= 250)) {
+        t.see_through = false;
+    }
+}
+
+/// An `opacity`: `0.4` or `40%`.
+fn share(value: &str) -> f32 {
+    let value = super::eval_calcs(value.trim());
+    let number = match value.trim().strip_suffix('%') {
+        Some(percent) => percent.trim().parse::<f32>().map(|v| v / 100.0),
+        None => value.trim().parse(),
+    };
+    number.unwrap_or(1.0).clamp(0.0, 1.0)
+}
+
+/// Whether a rule makes its element a small one, by a size in pixels.
+fn is_small(body: &str) -> bool {
+    declarations(body).any(|(name, value)| {
+        (name.eq_ignore_ascii_case("width") || name.eq_ignore_ascii_case("height")) && value.strip_suffix("px").and_then(|v| v.trim().parse::<f32>().ok()).is_some_and(|px| px <= 400.0)
+    })
 }
 
 /// Put `color` in `slot`, set by the rule `from` (None: by nothing in
@@ -288,8 +352,9 @@ fn over(under: Rgba, top: Rgba) -> Rgba {
 /// What a rule's selector (one of its comma-separated alternatives) paints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target<'a> {
-    /// One of the page's root elements: its depth and key (see [`Root`]).
-    Root(u8, &'a str),
+    /// One of the page's root elements: its depth and key (see [`Root`]),
+    /// and which of its layers.
+    Root(u8, &'a str, Layer),
     /// A surface (see [`SURFACES`]): one of its layers, its own background
     /// or its `::before`'s.
     Surface(usize, usize, bool),
@@ -299,7 +364,7 @@ enum Target<'a> {
 
 fn targets<'a>(selector: &'a str, theme: &str, modules: &Modules) -> Vec<Target<'a>> {
     let mut out = Vec::new();
-    if !for_theme(selector, theme) {
+    if !for_theme(selector, theme) || !for_platform(selector) {
         return out;
     }
     let Some(parts) = compounds(selector) else { return out };
@@ -309,9 +374,9 @@ fn targets<'a>(selector: &'a str, theme: &str, modules: &Modules) -> Vec<Target<
     }
     let c = compound(last);
     if let Some((depth, key)) = root(&c) {
-        out.push(Target::Root(depth, key));
+        out.push(Target::Root(depth, key, if c.before { Layer::Before } else if c.after { Layer::After } else { Layer::Own }));
     }
-    if let ([token], None, None, false) = (c.classes.as_slice(), c.name, c.id, c.other) {
+    if let ([token], None, None, false) = (c.classes.as_slice(), c.name, c.id, c.other || c.after) {
         for (i, (_, layers, hover)) in SURFACES.iter().enumerate() {
             for (layer, classes) in layers.iter().enumerate() {
                 if *hover == c.hover && classes.iter().any(|k| k.is(token, modules)) {
@@ -337,6 +402,16 @@ pub(super) fn for_theme(selector: &str, class: &str) -> bool {
     (&name[..ident_end(name)] == "theme-light") == (class == "theme-light")
 }
 
+/// Whether a selector is for this system: Discord sets `.platform-win`,
+/// `.platform-osx` or `.platform-linux` on `html` in its desktop app.
+fn for_platform(selector: &str) -> bool {
+    let ours = if cfg!(windows) { "win" } else if cfg!(target_os = "macos") { "osx" } else { "linux" };
+    selector.match_indices(".platform-").all(|(i, k)| {
+        let name = &selector[i + k.len()..];
+        &name[..ident_end(name)] == ours
+    })
+}
+
 /// A compound selector's parts that matter here.
 #[derive(Default)]
 struct Compound<'a> {
@@ -345,11 +420,13 @@ struct Compound<'a> {
     id: Option<&'a str>,
     classes: Vec<&'a str>,
     hover: bool,
-    /// `::before`.
+    /// `::before`, `::after`.
     before: bool,
+    after: bool,
     /// Something that picks some of the elements only, or another part of
-    /// them: an attribute, `:focus-within`, `::after`, `:is()` … (`:not()`
-    /// doesn't count: it leaves the element the same one).
+    /// them: an attribute, `:focus-within`, `:is()` … (`:not()` doesn't
+    /// count: it leaves the element the same one; nor does `[class*="chat_"]`,
+    /// which is the class whatever its hash).
     other: bool,
 }
 
@@ -389,12 +466,21 @@ fn compound(s: &str) -> Compound<'_> {
                     "not" if next > end => {}
                     "hover" => c.hover = true,
                     "before" => c.before = true,
+                    "after" => c.after = true,
                     "root" => c.name = Some("html"),
                     _ => c.other = true,
                 }
                 rest = &rest[next..];
             }
             '*' => rest = &rest[1..],
+            '[' => {
+                let Some((class, after)) = class_attribute(rest) else {
+                    c.other = true;
+                    break;
+                };
+                c.classes.push(class);
+                rest = after;
+            }
             _ if ch.is_ascii_alphabetic() => {
                 let end = ident_end(rest);
                 c.name = Some(&rest[..end]);
@@ -409,6 +495,17 @@ fn compound(s: &str) -> Compound<'_> {
     c
 }
 
+/// `[class*="chat_"]`, `[class^=chat-]`, as themes write a class without
+/// its hash: the class with what ends its name (`chat_`), and what follows.
+/// None: another attribute, or not a class's start (`[class*=Bar]`).
+fn class_attribute(s: &str) -> Option<(&str, &str)> {
+    let close = s.find(']')?;
+    let inner = s[1..close].trim().strip_prefix("class")?.trim_start();
+    let value = inner.strip_prefix("*=").or_else(|| inner.strip_prefix("^="))?.trim();
+    let value = value.strip_suffix(" i").unwrap_or(value).trim().trim_matches(['"', '\'']).trim_start();
+    (value.len() > 1 && value.ends_with(['_', '-']) && ident_end(value) == value.len()).then_some((value, &s[close + 1..]))
+}
+
 /// Whether a compound is the page itself, which every element is inside:
 /// `html`, `body`, `#app-mount`, the page's root classes, and the classes
 /// Discord sets on `html`, which have no hash (`.theme-dark`,
@@ -417,6 +514,7 @@ fn is_page(c: &Compound) -> bool {
     !c.other
         && !c.hover
         && !c.before
+        && !c.after
         && c.name.is_none_or(|n| n.eq_ignore_ascii_case("html") || n.eq_ignore_ascii_case("body"))
         && c.id.is_none_or(|id| id == "app-mount")
         && c.classes.iter().all(|cl| match split_hash(cl) {
@@ -426,26 +524,31 @@ fn is_page(c: &Compound) -> bool {
 }
 
 /// Which of the page's root elements a compound is, if one: its depth and
-/// key (see [`Root`]).
+/// key (see [`Root`]). The classes Discord sets on `html` may be with it
+/// (`body.theme-dark`), and `#app-mount` with its own.
 fn root<'a>(c: &Compound<'a>) -> Option<(u8, &'a str)> {
-    if c.other || c.hover || c.before {
+    if c.other || c.hover {
         return None;
     }
-    match (c.name, c.id, c.classes.as_slice()) {
-        (Some(n), None, []) if n.eq_ignore_ascii_case("html") => Some((0, "html")),
-        (Some(n), None, []) if n.eq_ignore_ascii_case("body") => Some((1, "body")),
-        (None, Some("app-mount"), []) => Some((2, "appMount")),
-        (None, None, [token]) => match split_hash(token) {
-            (base, Some(_)) => ROOT_CLASSES.iter().find(|(b, _)| *b == base).map(|(_, depth)| if *depth == 2 { (2, "appMount") } else { (*depth, *token) }),
-            _ => None,
-        },
+    let mut hashed = c.classes.iter().filter(|t| split_hash(t).1.is_some());
+    let class = hashed.next();
+    if hashed.next().is_some() {
+        return None;
+    }
+    let of_class = |token: &&'a str| ROOT_CLASSES.iter().find(|(b, _)| *b == split_hash(token).0).map(|(_, depth)| if *depth == 2 { (2, "appMount") } else { (*depth, *token) });
+    match (c.name, c.id, class) {
+        (Some(n), None, None) if n.eq_ignore_ascii_case("html") => Some((0, "html")),
+        (Some(n), None, None) if n.eq_ignore_ascii_case("body") => Some((1, "body")),
+        (None, Some("app-mount"), None) => Some((2, "appMount")),
+        (None, Some("app-mount"), Some(token)) => of_class(token).filter(|(depth, _)| *depth == 2),
+        (None, None, Some(token)) => of_class(token),
         _ => None,
     }
 }
 
 /// A selector's compound selectors, outermost first. None for one with a
 /// sibling combinator (`+`, `~`): it picks elements by what is next to them.
-fn compounds(selector: &str) -> Option<Vec<&str>> {
+pub(super) fn compounds(selector: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, None);
     for (i, ch) in selector.char_indices() {
@@ -471,25 +574,6 @@ fn compounds(selector: &str) -> Option<Vec<&str>> {
     Some(out)
 }
 
-/// `s` cut where `at` says, outside brackets and parentheses.
-fn split_top(s: &str, at: impl Fn(char) -> bool) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut depth, mut from) = (0i32, 0);
-    for (i, ch) in s.char_indices() {
-        match ch {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            _ if depth == 0 && at(ch) => {
-                out.push(&s[from..i]);
-                from = i + ch.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    out.push(&s[from..]);
-    out
-}
-
 /// The length of the CSS identifier `s` starts with.
 fn ident_end(s: &str) -> usize {
     s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).unwrap_or(s.len())
@@ -497,9 +581,13 @@ fn ident_end(s: &str) -> usize {
 
 /// A class name's base and Discord's hash: `chat_z_gUBg` → (`chat`,
 /// `z_gUBg`), and the older `actionButton-2ae9DJ` → (`actionButton`,
-/// `2ae9DJ`). A name without one (`theme-dark`) is its own base.
+/// `2ae9DJ`). A name without one (`theme-dark`) is its own base; one that
+/// ends on the separator (from `[class*="chat_"]`) has an empty hash.
 fn split_hash(token: &str) -> (&str, Option<&str>) {
     let n = token.len();
+    if let Some(base) = token.strip_suffix(['_', '-']) {
+        return (base.trim_end_matches('_'), Some(""));
+    }
     if n > 7 && token.is_char_boundary(n - 7) && token.is_char_boundary(n - 6) {
         let (base, hash) = (&token[..n - 7], &token[n - 6..]);
         match token.as_bytes()[n - 7] {
@@ -514,16 +602,20 @@ fn split_hash(token: &str) -> (&str, Option<&str>) {
 
 /// Every hashed class the CSS names, by hash: Discord's CSS modules, as far
 /// as the theme shows them.
-fn modules(css: &str) -> Modules<'_> {
+fn modules<'a>(css: &'a [Rule<'_>]) -> Modules<'a> {
     let mut out: Modules = HashMap::new();
-    let mut rest = css;
-    while let Some(dot) = rest.find('.') {
-        let after = &rest[dot + 1..];
-        let end = ident_end(after);
-        if let (base, Some(hash)) = split_hash(&after[..end]) {
-            out.entry(hash).or_default().insert(base);
+    for rule in css {
+        let mut rest: &str = &rule.selector;
+        while let Some(dot) = rest.find('.') {
+            let after = &rest[dot + 1..];
+            let end = ident_end(after);
+            if let (base, Some(hash)) = split_hash(&after[..end]) {
+                if !hash.is_empty() {
+                    out.entry(hash).or_default().insert(base);
+                }
+            }
+            rest = &after[end..];
         }
-        rest = &after[end..];
     }
     out
 }
@@ -627,8 +719,10 @@ mod tests {
 
     #[test]
     fn which_elements_a_rule_paints() {
-        let css = ".cozy_2i8Bfm{} .wrapper_2i8Bfm{} .message_LE5yVN{} .unreadMentionsIndicatorTop_5dqHTG{} .sidebar_pog62O{} .sidebarList_pog62O{} .fixedContent_cR4ic2{}";
-        let modules = modules(css);
+        let css = ".cozy_2i8Bfm{} .wrapper_2i8Bfm{} .message_LE5yVN{} .unreadMentionsIndicatorTop_5dqHTG{} .sidebar_pog62O{} .sidebarList_pog62O{} .fixedContent_cR4ic2{}".replace("{}", "{a:b}");
+        let css = css.as_str();
+        let css = crate::theme::rules::parse(css, None);
+        let modules = modules(&css);
         let t = |s: &'static str| targets(s, "theme-darker", &modules);
         assert_eq!(t(".sidebar_pog62O"), [Target::Surface(1, 0, false), Target::Backdrop("sidebar_pog62O")]);
         assert_eq!(t(".theme-dark .visual-refresh .sidebar_pog62O:not(.x_abc123)").len(), 2);
@@ -641,11 +735,19 @@ mod tests {
         // alone is the channel list.
         assert!(t(".sidebar_cR4ic2").is_empty());
         assert_eq!(targets(".chat_UU236g", "theme-darker", &modules), [Target::Surface(2, 0, false), Target::Backdrop("chat_UU236g")]);
-        assert_eq!(t(".appMount_gEkNtR"), [Target::Root(2, "appMount")]);
-        assert_eq!(t("#app-mount"), [Target::Root(2, "appMount")]);
-        assert_eq!(t(".bg_Fd0FEH"), [Target::Root(4, "bg_Fd0FEH")]);
-        assert_eq!(t("body"), [Target::Root(1, "body")]);
-        assert_eq!(t(":root"), [Target::Root(0, "html")]);
+        assert_eq!(t(".appMount_gEkNtR"), [Target::Root(2, "appMount", Layer::Own)]);
+        assert_eq!(t("#app-mount"), [Target::Root(2, "appMount", Layer::Own)]);
+        assert_eq!(t(".bg_Fd0FEH"), [Target::Root(4, "bg_Fd0FEH", Layer::Own)]);
+        assert_eq!(t("body"), [Target::Root(1, "body", Layer::Own)]);
+        assert_eq!(t(":root"), [Target::Root(0, "html", Layer::Own)]);
+        assert_eq!(t("body.theme-dark::after"), [Target::Root(1, "body", Layer::After)]);
+        assert_eq!(t("#app-mount.appMount_gEkNtR"), [Target::Root(2, "appMount", Layer::Own)]);
+        assert_eq!(t(".appMount__51fd7::before"), [Target::Root(2, "appMount", Layer::Before)]);
+        // Classes without their hashes, where the name alone says enough.
+        assert_eq!(t("[class^=\"bg_\"]"), [Target::Root(4, "bg_", Layer::Own)]);
+        assert_eq!(t("#app-mount [class*='panels_']"), [Target::Surface(3, 0, false)]);
+        assert_eq!(t("[class*=\"chat-\"]").len(), 2);
+        assert!(t("[class*=wrapper_]").is_empty() && t("[class*=panels]").is_empty() && t("[id*=chat_]").is_empty());
         // Not the main surfaces: a chat inside one page, a message elsewhere,
         // a focused box, a light-theme rule, a wrapper of anything.
         for other in [
@@ -700,6 +802,18 @@ mod tests {
         assert_eq!(t.wallpaper.as_deref(), Some("https://example.com/sapphire.jpg"));
         assert_eq!(t.palette.get("bg_secondary"), Some([0, 0, 0, 163]));
         assert_eq!(t.palette.get("bg_primary"), Some([0, 0, 0, 200]));
+        // Over panels that hide it all, RustCord sees to it that it shows.
+        let opaque = css.replace("rgba(0,0,0,0)", "#101010").replace("rgba(0, 0, 0, 0.6)", "#101010") + ".wrapper_5dqHTG { background: #101010 } .guilds_5dqHTG { background: #101010 }";
+        let covered = super::super::translate(&opaque);
+        assert!(covered.wallpaper.is_some() && !covered.see_through);
+        // The picture on a layer of the page's root, shaded by the app over it.
+        let layer = super::super::translate("body::after { background: url(https://a.example/b.png); filter: blur(4px); } #app-mount { background: rgba(0,0,0,0.5) } #app-mount::before { width: 20px; background: url(https://a.example/logo.png) }");
+        assert_eq!(layer.wallpaper.as_deref(), Some("https://a.example/b.png"));
+        assert_eq!((layer.palette.get("bg_primary"), layer.backdrop.blur), (Some([0, 0, 0, 128]), 4.0));
+        // A cover for an animation isn't a shade, half of one is, and what is
+        // for another system isn't read.
+        let effect = super::super::translate("body { background: url(https://a.example/b.png) } #app-mount::before { background: #000; z-index: 2500 } .bg_Fd0FEH::after { background: #000; opacity: 0 } .app_YRXZu0::after { background: #000; opacity: 50% } .platform-none .bg_Fd0FEH { background: red }");
+        assert_eq!(effect.palette.get("bg_primary"), Some([0, 0, 0, 128]));
         // Without the z-index, `.bg_` lies inside the `.app_`s: nothing over it.
         let t = super::super::translate(&css.replace("z-index: -1", ""));
         assert_eq!(t.palette.get("bg_secondary"), Some(CLEAR));

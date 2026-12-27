@@ -133,6 +133,7 @@ pub(crate) enum Status {
     UserJoined(u64),
     UserLeft(u64),
     Ping(u32),
+    Quality { jitter_ms: u32, loss: u8 },
 }
 
 pub(crate) fn negotiation_timeout(
@@ -666,6 +667,19 @@ impl PathCheck {
         Ok(())
     }
 }
+// Report only the audio SSRC. Its RTP clock runs at 48 kHz and RTCP
+// expresses the fraction lost in units of 1/256, even during a camera call.
+fn quality(packet: &[u8], ssrc: u32, crypto: &Encryption, next: &mut Instant) -> Option<Status> {
+    if !matches!(packet.get(1), Some(200 | 201)) || Instant::now() < *next {
+        return None;
+    }
+    let report = crypto.feedback(packet, ssrc)?;
+    let jitter_ms = report.jitter?.saturating_add(24) / 48;
+    let loss = report.loss?;
+    *next = Instant::now() + Duration::from_secs(1);
+    Some(Status::Quality { jitter_ms, loss })
+}
+
 /// The media path's round trip, as Discord's own clients show it: a UDP keepalive timed until
 /// the voice server's answer, which carries the same sequence number. The signaling heartbeat
 /// can take a much slower route, so it is shown only while keepalives go unanswered.
@@ -922,6 +936,7 @@ pub(crate) async fn run(
     let mut udp_ping_sequence = 0;
     let mut udp_failures = UdpFailures::default();
     let mut udp_ping = UdpPing::default();
+    let mut next_quality = Instant::now();
     let mut path = PathCheck { external: None, until: None, next_probe: Instant::now() };
     let mut discovering = false;
     let mut discovery_deadline = Instant::now();
@@ -1136,6 +1151,9 @@ pub(crate) async fn run(
                     for _ in 0..256 {
                         let Ok(length) = socket.try_recv(&mut packet) else { break };
                         path.arrived(&packet[..length], ssrc, crypto)?;
+                        if let Some(sample) = quality(&packet[..length], ssrc, crypto, &mut next_quality) {
+                            emit(sample);
+                        }
                         if let Some(ms) = udp_ping.arrived(Instant::now(), &packet[..length]) {
                             emit(Status::Ping(ms));
                             continue;
@@ -1503,6 +1521,9 @@ pub(crate) async fn run(
                 }
                 let Some(crypto) = &encryption else { continue };
                 path.arrived(&packet[..length], ssrc, crypto)?;
+                if let Some(sample) = quality(&packet[..length], ssrc, crypto, &mut next_quality) {
+                    emit(sample);
+                }
                 if video_announced
                     && let Some(source) = &video
                     && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc)

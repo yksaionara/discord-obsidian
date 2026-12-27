@@ -56,8 +56,11 @@ pub fn apply(icon: &'static AppIconSpec) {
                     log::warn!("app icon: couldn't note that it changed ({e})");
                 }
             }
-            if show(icon, changed_before) && icon.is_default() && changed_before {
-                let _ = marker.map(std::fs::remove_file);
+            if show(icon, changed_before) {
+                if icon.is_default() && changed_before {
+                    let _ = marker.map(std::fs::remove_file);
+                }
+                crate::ui::own_icon::forget_others(icon.id);
             }
         }
     };
@@ -85,7 +88,7 @@ fn show(icon: &'static AppIconSpec, _changed_before: bool) -> bool {
         let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let mut changed = 0;
         for link in shortcuts::of_rustcord() {
-            match shortcuts::set_icon(&link, &exe, icon.shortcut_index()) {
+            match shortcuts::set_icon(&link, &exe, icon.file.map(std::path::Path::new).unwrap_or(&exe), icon.shortcut_index()) {
                 Ok(true) => changed += 1,
                 Ok(false) => {}
                 Err(e) => {
@@ -139,9 +142,9 @@ mod shortcuts {
             .collect()
     }
 
-    /// Gives the shortcut `link` icon `index` of `exe`, if `exe` is what it
-    /// starts. Whether it had another one; the rest of it stays as it is.
-    pub(super) fn set_icon(link: &Path, exe: &Path, index: i32) -> Result<bool> {
+    /// Gives the shortcut `link` icon `index` of the file `from`, if `exe` is
+    /// what it starts. Whether it had another one; the rest of it stays as it is.
+    pub(super) fn set_icon(link: &Path, exe: &Path, from: &Path, index: i32) -> Result<bool> {
         let text = |buf: &[u16]| PathBuf::from(String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]));
         let same = |a: &Path, b: &Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
         // SAFETY: plain COM calls with NUL-terminated strings and buffers of the lengths passed.
@@ -157,10 +160,10 @@ mod shortcuts {
             let mut now = 0;
             buf = [0; 1024];
             shortcut.GetIconLocation(&mut buf, &mut now)?;
-            if now == index && same(&text(&buf), exe) {
+            if now == index && same(&text(&buf), from) {
                 return Ok(false);
             }
-            shortcut.SetIconLocation(&HSTRING::from(exe.as_os_str()), index)?;
+            shortcut.SetIconLocation(&HSTRING::from(from.as_os_str()), index)?;
             file.Save(None, true)?;
             Ok(true)
         }
@@ -269,7 +272,11 @@ mod tests {
             made.SetArguments(&HSTRING::from("--kept")).expect("arguments");
             made.cast::<IPersistFile>().expect("a file").Save(&HSTRING::from(link.as_os_str()), true).expect("saved");
         }
-        let set = |exe: &std::path::Path, index| super::shortcuts::set_icon(&link, exe, index).expect("read");
+        let set = |exe: &std::path::Path, index| super::shortcuts::set_icon(&link, exe, exe, index).expect("read");
+        let own = dir.join("own.ico");
+        std::fs::write(&own, "").expect("written");
+        assert!(super::shortcuts::set_icon(&link, &exe, &own, 0).expect("read"));
+        assert!(!super::shortcuts::set_icon(&link, &exe, &own, 0).expect("read"), "already has it");
         assert!(set(&exe, -101));
         assert!(!set(&exe, -101), "already has it");
         assert!(set(&exe, 0));

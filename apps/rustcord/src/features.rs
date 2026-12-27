@@ -371,7 +371,7 @@ pub struct OptionPick {
     pub kind: PickKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickKind {
     /// A mention chip: "@name" for a member or role, "#name" for a channel.
     Mention,
@@ -379,6 +379,8 @@ pub enum PickKind {
     Choice,
     /// A file, its name in the brand colour.
     File,
+    /// Pasted pictures and drops without a path stay in memory until sent.
+    Bytes(std::sync::Arc<[u8]>),
 }
 
 /// The suggestion list of a slash command being filled in: where it is (an
@@ -465,6 +467,7 @@ pub fn forward_note_id() -> egui::Id {
 }
 
 pub struct UploadEdit {
+    pub(crate) picture: Option<crate::ui::picture_editor::Editor>,
     pub channel: Id,
     pub uri: String,
     pub name: String,
@@ -697,6 +700,8 @@ pub struct AccountEdit {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LocalPrefs {
+    /// "Don't show this again" in the warning before logging in (`ui/lock_window.rs`).
+    pub login_warning_hidden: bool,
     /// Call window's outer position and inner size in egui points.
     pub call_window: Option<[f32; 4]>,
     /// UI zoom (1.0 = 100%).
@@ -708,8 +713,12 @@ pub struct LocalPrefs {
     /// Spotify player pages, no webview made ahead on a hover). Your Discord
     /// settings themselves stay as they are.
     pub high_performance: bool,
+    /// The same by itself while the PC runs on its battery.
+    pub battery_saver: bool,
     /// Settings → System → Game Mode: what the window shows while a game is open.
     pub game_mode: crate::hibernate::GameMode,
+    /// Games with a Game Mode of their own.
+    pub game_modes: Vec<crate::hibernate::ForGame>,
     /// ... and whether pictures are let go while RustCord is minimized or in the tray.
     pub tray_saves_memory: bool,
     /// Activity Privacy → "Listening to SoundCloud": what SoundCloud plays
@@ -734,11 +743,23 @@ pub struct LocalPrefs {
     /// 1 on hover, 2 never), used from launch until your settings arrive:
     /// before, stickers played for the first seconds and then stopped.
     pub animate_stickers: u8,
+    /// The other two animation choices, also remembered until Discord replies.
+    pub animate_emoji: bool,
+    pub gif_auto_play: bool,
     /// The Nitro colour theme RustCord shows: None = your account's (as set in
     /// Discord), "none" = Discord's plain colours, "preset:<id>" = one of
     /// Discord's gradient presets, "rgb" = plain colours with an accent that
     /// goes round the hue wheel (RustCord's own, see `rgb.rs`).
     pub theme_color: Option<String>,
+    /// "own" there: these colours. The accent and the picture behind
+    /// RustCord go with any colour theme.
+    pub own_colors: crate::ui::own_look::OwnColors,
+    pub own_accent: Option<[u8; 3]>,
+    /// Single colours of your own, by part (`theme_builder`).
+    pub own_parts: crate::ui::theme_builder::Palette,
+    /// The installed font RustCord writes with; empty for its own.
+    pub own_font: String,
+    pub background: Option<crate::ui::own_look::Background>,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
     /// Self mute / deafen, kept across restarts like Discord's client.
@@ -813,6 +834,10 @@ pub struct LocalPrefs {
     /// Notification Volume (0–100): message sounds, rings and call sounds, on top of the
     /// output volume; voices in a call are left alone.
     pub notification_volume: f32,
+    /// Sounds of your own for new messages (see ui/notify_sounds.rs).
+    pub message_sounds: Vec<crate::ui::notify_sounds::MessageSound>,
+    /// Quiet Mode: nothing is heard or shown here, your status stays.
+    pub quiet: crate::quiet::Quiet,
     /// Where the media players' volume slider starts (0–1) and whether they
     /// start muted: the last ones set in a video, audio file or voice
     /// message (Discord web's `MediaPlayerVolume`).
@@ -830,6 +855,21 @@ pub struct LocalPrefs {
     pub ui_theme: crate::ui::ui_theme::UiTheme,
     /// The app icon picked in Settings → Appearance → App Icon.
     pub app_icon: crate::ui::app_icon::AppIcon,
+    /// The friends list's order, and your own labels for friends.
+    pub friend_order: crate::ui::friend_list_tools::FriendOrder,
+    pub friend_labels: Vec<crate::ui::friend_list_tools::FriendLabel>,
+    /// Names, name colours and pictures of your own for people, by user id.
+    pub looks: std::collections::BTreeMap<u64, crate::ui::person_look::PersonLook>,
+    /// Settings → System → Window Layouts.
+    pub window_layouts: Vec<crate::ui::window_layouts::WindowLayout>,
+    /// Icons of your own for server folders, by folder id (see `ui::folder_icon`).
+    pub folder_icons: std::collections::BTreeMap<u64, String>,
+    /// Whose pictures emoji are drawn with.
+    pub emoji_style: crate::emoji::Style,
+    /// The ring around people while they talk (see `ui::speaking_ring`).
+    pub speaking_shape: u8,
+    pub speaking_thickness: u8,
+    pub speaking_color: Option<[u8; 3]>,
     /// How see-through the see-through window's panels are, 0 (solid) to 100 %.
     pub glass_transparency: f32,
     /// An Acrylic see-through window stays see-through while another window
@@ -843,6 +883,14 @@ pub struct LocalPrefs {
     /// is blurred.
     pub window_transparency: f32,
     pub window_blur: bool,
+    /// Windows' lighter blur instead of its strong one.
+    pub window_blur_soft: bool,
+    /// `discord://` links open in RustCord, and what the system opened them
+    /// with before (see `deep_links`).
+    pub discord_links: bool,
+    pub discord_links_before: Option<String>,
+    /// The message box's buttons that show.
+    pub box_buttons: BoxButtons,
     /// Write the theme you pick to your Discord account too.
     pub sync_theme: bool,
     /// A send button in the message box.
@@ -870,6 +918,8 @@ pub struct LocalPrefs {
     pub chat_font_size: f32,
     /// Space above a group of messages in px (Discord: 0–24, 16 by default).
     pub group_spacing: f32,
+    /// How round the corners of boxes and buttons are, in percent of Discord's.
+    pub corners: u8,
     pub underline_links: bool,
     /// Colour saturation of the interface, 0–1.
     pub saturation: f32,
@@ -1011,7 +1061,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None,
+        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, battery_saver: false, game_mode: crate::hibernate::GameMode::Off, game_modes: Vec::new(), tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, own_parts: Default::default(), own_font: String::new(), background: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -1035,6 +1085,8 @@ impl Default for LocalPrefs {
             desktop_notifications: true,
             unread_badge: true,
             taskbar_flashing: true,
+            message_sounds: Vec::new(),
+            quiet: Default::default(),
             sound_message: true,
             sound_current_channel: false,
             sound_ring: true,
@@ -1047,11 +1099,24 @@ impl Default for LocalPrefs {
             theme_dark: String::new(),
             ui_theme: Default::default(),
             app_icon: Default::default(),
+            friend_order: Default::default(),
+            friend_labels: Vec::new(),
+            looks: Default::default(),
+            window_layouts: Vec::new(),
+            folder_icons: Default::default(),
+            emoji_style: Default::default(),
+            speaking_shape: 0,
+            speaking_thickness: 1,
+            speaking_color: None,
             glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
             glass_unfocused: false,
             see_through_material: Default::default(),
             window_transparency: 0.0,
             window_blur: true,
+            window_blur_soft: false,
+            discord_links: false,
+            discord_links_before: None,
+            box_buttons: BoxButtons::default(),
             sync_theme: true,
             send_button: false,
             ctrl_enter_send: false,
@@ -1065,6 +1130,7 @@ impl Default for LocalPrefs {
             streamer_no_notifications: true,
             chat_font_size: 16.0,
             group_spacing: 16.0,
+            corners: 100,
             underline_links: false,
             saturation: 1.0,
             role_colors: 0,
@@ -1092,6 +1158,8 @@ impl Default for LocalPrefs {
             ui_density: 1,
             toast_seconds: crate::ui::toast::DEFAULT_SECONDS,
             animate_stickers: 0,
+            animate_emoji: true,
+            gif_auto_play: true,
             experiments: Experiments::default(),
             trusted_domains: Vec::new(),
             invite_lookup_failures: Vec::new(),
@@ -1130,6 +1198,24 @@ pub fn load_prefs(dir: Option<&Path>) -> LocalPrefs {
         prefs.whats_new_seen = crate::ui::whats_new::VERSION.into();
     }
     prefs
+}
+
+/// The buttons at the right end of the message box, each shown unless it is
+/// switched off (Settings → Messaging).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BoxButtons {
+    pub gift: bool,
+    pub gif: bool,
+    pub sticker: bool,
+    pub emoji: bool,
+    pub apps: bool,
+}
+
+impl Default for BoxButtons {
+    fn default() -> Self {
+        Self { gift: true, gif: true, sticker: true, emoji: true, apps: true }
+    }
 }
 
 /// The saved "Use Windows' Title Bar", read before the window is made (the
@@ -1279,12 +1365,15 @@ pub fn own_zoom_keys(ctx: &egui::Context) {
 
 pub fn apply_prefs(prefs: &LocalPrefs) {
     use std::sync::atomic::Ordering::Relaxed;
+    crate::ui::person_look::apply(&prefs.looks);
     let reduced = if prefs.reduced_motion_sync { !crate::tray::system_animations() } else { prefs.reduced_motion };
-    crate::ui::HIGH_PERFORMANCE.store(prefs.high_performance, Relaxed);
-    crate::ui::REDUCED_MOTION.store(reduced || prefs.high_performance, Relaxed);
-    crate::ui::motion::ENABLED.store(prefs.open_animations && !prefs.high_performance, Relaxed);
+    let high_performance = prefs.high_performance || crate::battery::saving();
+    crate::ui::HIGH_PERFORMANCE.store(high_performance, Relaxed);
+    crate::ui::REDUCED_MOTION.store(reduced || high_performance, Relaxed);
+    crate::ui::motion::ENABLED.store(prefs.open_animations && !high_performance, Relaxed);
     crate::ui::CHAT_TEXT.store(prefs.chat_font_size.clamp(12.0, 24.0).to_bits(), Relaxed);
     crate::ui::GROUP_SPACING.store(prefs.group_spacing.clamp(0.0, 24.0).to_bits(), Relaxed);
+    eframe::egui::epaint::tessellator::CORNERS.store(prefs.corners.min(200), Relaxed);
     crate::ui::UNDERLINE_LINKS.store(prefs.underline_links, Relaxed);
     crate::ui::SWITCH_ICONS.store(prefs.switch_icons, Relaxed);
     crate::ui::ROLE_COLORS.store(prefs.role_colors, Relaxed);
@@ -1304,7 +1393,10 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::diagnostics::set_debug(prefs.debug_logging);
     crate::dates::set_clock(prefs.clock());
     crate::spellcheck::ENABLED.store(prefs.spellcheck, Relaxed);
-    crate::ui::STICKER_ANIM.store(sticker_animation(prefs.animate_stickers, prefs.high_performance), Relaxed);
+    crate::ui::ANIMATE_EMOJI.store(prefs.animate_emoji && !high_performance, Relaxed);
+    crate::ui::GIF_AUTO_PLAY.store(prefs.gif_auto_play, Relaxed);
+    crate::ui::STICKER_ANIM.store(sticker_animation(prefs.animate_stickers, high_performance), Relaxed);
+    crate::ui::speaking_ring::set(prefs.speaking_shape, prefs.speaking_color, prefs.speaking_thickness);
 }
 
 /// Discord's "Play sticker animations" (0 always, 1 on hover, 2 never) as
@@ -2092,6 +2184,9 @@ impl RustCord {
             self.social_own(user);
         }
         self.show_relationship(user, add);
+        if add {
+            self.did_risky(crate::ui::lock_window::Risky::FriendRequest);
+        }
         self.backend.send(Command::Relationship { user, add, location });
     }
 
@@ -2102,6 +2197,7 @@ impl RustCord {
             return;
         }
         self.show_relationship(user, true);
+        self.did_risky(crate::ui::lock_window::Risky::FriendRequest);
         self.backend.send(Command::AcceptSuggestion { user });
     }
 
@@ -2322,7 +2418,9 @@ impl RustCord {
         // (Closes the GIF picker too, letting its clips go.)
         self.close_expression();
         self.close_gif_picker();
-        self.send_message(channel, url);
+        if !self.paste_gif(channel, &url) {
+            self.send_message(channel, url);
+        }
     }
 
     /// Close the GIF picker and give back what its tiles decoded: their
@@ -2438,6 +2536,7 @@ pub struct ExpressionPicker {
     pub gif_page: GifPage,
     /// Search box of the Favourites page.
     pub favourites_search: String,
+    pub(crate) gif_library: Option<crate::ui::gif_folders::Library>,
 }
 
 fn recent_stickers_path(dir: Option<&Path>) -> Option<PathBuf> {
@@ -2576,6 +2675,17 @@ mod tests {
         let now = json!({ "zoom": 1.2, "sidebar_width": 340.0 });
         let disk = json!({ "zoom": 1.1, "sidebar_width": 312.0 });
         assert_eq!(merge_changed(Some(disk), Some(&seen), &now), json!({ "zoom": 1.1, "sidebar_width": 340.0 }));
+    }
+
+    /// A field left out of the file when it's empty would keep what the file has.
+    #[test]
+    fn a_save_can_empty_every_setting() {
+        let all = serde_json::to_value(super::LocalPrefs::default()).unwrap();
+        for key in ["game_modes", "message_sounds"] {
+            assert!(all.get(key).is_some_and(|v| v.is_array()), "{key} is written while empty");
+        }
+        let seen = json!({ "game_modes": [{ "exe": "a.exe", "name": "A", "mode": "Blank" }] });
+        assert_eq!(merge_changed(Some(seen.clone()), Some(&seen), &json!({ "game_modes": [] })), json!({ "game_modes": [] }));
     }
 
     #[test]

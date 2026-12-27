@@ -523,6 +523,13 @@ impl RustCord {
                         if Button::primary("Go to Quest Home").show_at(ui, &t, b, egui::Id::new("shop_quest_home")).clicked() {
                             action = Some(StoreAction::Page(StorePage::Quests));
                         }
+                        // (Days of Nitro aren't among the Shop's collections, which is all
+                        // RustCord is given: Discord's own Orbs page has them.)
+                        let b = Rect::from_min_size(pos2(b.right() + 8.0, b.top()), vec2(160.0, 40.0));
+                        let nitro_page = Button::secondary("Nitro for Orbs").show_at(ui, &t, b, egui::Id::new("shop_orbs_nitro"));
+                        if nitro_page.on_hover_text(crate::i18n::tr("Discord sells days of Nitro for Orbs on its own page. It opens in your browser.")).clicked() {
+                            action = Some(StoreAction::Open("https://discord.com/shop?tab=orbs".into()));
+                        }
                         paint_orb(ui, pos2(hero.right() - 110.0, hero.center().y), 86.0);
                         let for_orbs: Vec<&ShopProduct> = everything().filter(|p| orb_price(p).is_some()).collect();
                         if for_orbs.is_empty() {

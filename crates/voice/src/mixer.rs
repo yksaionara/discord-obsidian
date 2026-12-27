@@ -118,13 +118,14 @@ impl Mixer {
         let mut output = [0.0; 960];
         let mut active = false;
         let mut heard = false;
+        let limit = crate::volume_limit();
         for speaker in &mut self.speakers {
             let gain = f32::from(
                 volumes
                     .iter()
                     .take(64)
                     .find(|(user, _)| *user == speaker.user)
-                    .map_or(100, |(_, percent)| (*percent).min(crate::MAX_PERCENT)),
+                    .map_or(100, |(_, percent)| (*percent).min(limit)),
             ) / 100.0;
             let mut energy = 0.0;
             let mut filled = 0;
@@ -189,10 +190,9 @@ impl Mixer {
             }
             speaker.activity = crate::activity::hold(energy, speaker.activity);
         }
-        // Many people talking at once are hard-limited, not compressed.
-        output
-            .iter_mut()
-            .for_each(|sample| *sample = sample.clamp(-1.0, 1.0));
+        if limit == 200 {
+            output.iter_mut().for_each(|sample| *sample = sample.clamp(-1.0, 1.0));
+        }
         (active.then_some(output), heard)
     }
 }
@@ -272,6 +272,8 @@ mod tests {
         assert_eq!(together.speakers.len(), crate::crypto::MAX_PARTICIPANTS - 1);
 
         {
+            let _serial = crate::settings::test_serial();
+            crate::set_volume_limit(1000);
             let mut mixer = Mixer::default();
             mixer.announce(1, 11).unwrap();
             mixer.announce(2, 22).unwrap();
@@ -299,6 +301,7 @@ mod tests {
                 );
                 assert_eq!(mixer.speaking().count(), 2);
             }
+            crate::set_volume_limit(200);
             for speaker in &mut mixer.speakers {
                 speaker.pcm.fill(0.8);
                 speaker.offset = 0;

@@ -16,6 +16,7 @@
 //! (Vencord's Auto Translate, see [`Outgoing`]).
 
 mod langid;
+mod conversation;
 mod online;
 
 use discord::model::{Id, Message};
@@ -83,6 +84,7 @@ pub enum State {
 /// What a translation is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
+    Visible(Id, u64),
     Message(Id),
     /// A message box's text, by its channel and which request it was: only
     /// the latest one's translation is taken (not one asked for before the
@@ -106,6 +108,7 @@ struct Job {
 }
 
 pub struct Translator {
+    pub(crate) conversation: conversation::Conversation,
     jobs: Option<Sender<Job>>,
     sender: Sender<(Key, State)>,
     updates: Receiver<(Key, State)>,
@@ -225,7 +228,7 @@ struct Shown {
 impl Default for Translator {
     fn default() -> Self {
         let (sender, updates) = mpsc::channel();
-        Self { jobs: None, sender, updates, shown: HashMap::new(), outgoing: HashMap::new(), requests: 0, online: Default::default() }
+        Self { conversation: Default::default(), jobs: None, sender, updates, shown: HashMap::new(), outgoing: HashMap::new(), requests: 0, online: Default::default() }
     }
 }
 
@@ -238,7 +241,7 @@ impl Translator {
     #[allow(clippy::too_many_arguments)]
     pub fn translate(&mut self, ctx: &egui::Context, msg: Id, text: &str, context: String, from: Option<&str>, to: Option<&str>, below: bool, online: bool) {
         if self.get(msg, text).is_some_and(|(state, _)| matches!(state, State::Done { .. } | State::Same(_))) {
-            self.shown.remove(&msg);
+            self.dismiss(msg);
             return;
         }
         let to = to.and_then(tag).unwrap_or_else(interface_language);
@@ -298,12 +301,13 @@ impl Translator {
     /// Hide a message's translation.
     pub fn dismiss(&mut self, msg: Id) {
         self.shown.remove(&msg);
+        self.conversation.hide(msg);
     }
 
     /// Message `msg`'s translation, while its text is still `content`, and
     /// whether it shows under the text.
     pub fn get(&self, msg: Id, content: &str) -> Option<(&State, bool)> {
-        self.shown.get(&msg).filter(|s| s.source == fingerprint(content)).map(|s| (&s.state, s.below))
+        self.shown.get(&msg).filter(|s| s.source == fingerprint(content)).map(|s| (&s.state, s.below)).or_else(|| self.conversation.get(msg, content))
     }
 
     /// Who translates online now (None with the plugin or that engine off):
@@ -318,6 +322,7 @@ impl Translator {
             // (Not for a translation dismissed while it was on its way, nor
             // for a message box's older text.)
             match key {
+                Key::Visible(msg, source) => self.conversation.finish(msg, source, state),
                 Key::Message(msg) => {
                     if let Some(shown) = self.shown.get_mut(&msg) {
                         shown.state = state;

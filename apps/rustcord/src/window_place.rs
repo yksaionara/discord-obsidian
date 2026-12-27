@@ -64,7 +64,7 @@ fn maximized(work: [i32; 4], border: [i32; 2]) -> [i32; 4] {
 }
 
 #[cfg(windows)]
-pub use win::{apply, follow_display, read};
+pub use win::{apply, follow_display, move_shown, read};
 
 #[cfg(not(windows))]
 pub fn read(_: isize) -> Option<Placement> {
@@ -74,6 +74,8 @@ pub fn read(_: isize) -> Option<Placement> {
 pub fn apply(_: isize, _: &Placement) {}
 #[cfg(not(windows))]
 pub fn follow_display(_: isize) {}
+#[cfg(not(windows))]
+pub fn move_shown(_: isize, _: &Placement) {}
 
 #[cfg(windows)]
 mod win {
@@ -164,30 +166,51 @@ mod win {
         }
     }
 
-    /// Put the window, still hidden before its first frame, where `place`
-    /// says. It always comes back whole on a monitor: on the main one, in
-    /// the middle, if its own was unplugged, and never larger than the
-    /// monitor's work area.
-    pub fn apply(hwnd: isize, place: &Placement) {
-        if hwnd == 0 || place.width <= 0 || place.height <= 0 {
-            return;
+    /// Moves the window to `place`'s restored bounds: whole on a monitor, on
+    /// the main one, in the middle, if its own was unplugged, and never
+    /// larger than the monitor's work area. Whether it could.
+    unsafe fn set_bounds(h: HWND, place: &Placement) -> bool {
+        if h.is_null() || place.width <= 0 || place.height <= 0 {
+            return false;
         }
+        let rect = RECT { left: place.x, top: place.y, right: place.x + place.width, bottom: place.y + place.height };
+        let mut monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
+        let unplugged = monitor.is_null();
+        if unplugged {
+            monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY);
+        }
+        let Some(work) = work_area(monitor) else { return false };
+        let [x, y, width, height] = super::fit(place, [work.left, work.top, work.right, work.bottom], unplugged);
+        // Twice: a first move onto a monitor with another scale makes
+        // the window resize itself for that scale.
+        for _ in 0..2 {
+            SetWindowPos(h, std::ptr::null_mut(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        true
+    }
+
+    /// Put the window, which is on screen, where `place` says.
+    pub fn move_shown(hwnd: isize, place: &Placement) {
         unsafe {
             let h = hwnd as HWND;
-            let rect = RECT { left: place.x, top: place.y, right: place.x + place.width, bottom: place.y + place.height };
-            let mut monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
-            let unplugged = monitor.is_null();
-            if unplugged {
-                monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY);
+            if h.is_null() || IsWindowVisible(h) == 0 {
+                return;
             }
-            let Some(work) = work_area(monitor) else { return };
-            let [x, y, width, height] = super::fit(place, [work.left, work.top, work.right, work.bottom], unplugged);
-            // Twice: a first move onto a monitor with another scale makes
-            // the window resize itself for that scale.
-            for _ in 0..2 {
-                SetWindowPos(h, std::ptr::null_mut(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+            if IsZoomed(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
             }
-            if place.maximized {
+            if set_bounds(h, place) && place.maximized {
+                ShowWindow(h, SW_MAXIMIZE);
+            }
+        }
+    }
+
+    /// Put the window, still hidden before its first frame, where `place`
+    /// says.
+    pub fn apply(hwnd: isize, place: &Placement) {
+        unsafe {
+            let h = hwnd as HWND;
+            if set_bounds(h, place) && place.maximized {
                 // Maximized while hidden, as winit does it, but cloaked so
                 // that the moment it is shown for that never reaches the
                 // screen. It keeps the bounds above for when it's restored.

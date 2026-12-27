@@ -7,6 +7,7 @@
 //! so does RustCord.
 
 use super::guild_menu::{draw_menu_at, item, Row};
+use super::picture_text::Picking;
 use crate::app::RustCord;
 use crate::features::MediaView;
 use crate::style::{icon, Theme};
@@ -74,6 +75,7 @@ fn details_sizes_read_like_discord() {
 #[derive(Clone, Copy)]
 enum MoreAct {
     CopyImage,
+    CopyText,
     CopyLink,
     /// A "View Details" row: copies its value (0 file name, 1 size, 2 alt text).
     CopyDetail(u8),
@@ -83,7 +85,9 @@ enum MoreAct {
 /// The toolbar's buttons, left to right.
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
+    Edit,
     Zoom,
+    Text,
     Forward,
     Save,
     Open,
@@ -116,6 +120,20 @@ fn round_button(ui: &Ui, rect: Rect, id: egui::Id, glyph: &str, tip: &str) -> eg
     resp.on_hover_text(crate::i18n::tr(tip))
 }
 
+/// "Select Text": a T in the corners of a frame.
+fn paint_text_icon(p: &egui::Painter, r: Rect, color: Color32) {
+    let line = Stroke::new(1.5_f32, color);
+    let r = r.shrink(1.0);
+    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+        let corner = r.lerp_inside(vec2(x, y));
+        let inward = vec2(if x > 0.5 { -4.0 } else { 4.0 }, if y > 0.5 { -4.0 } else { 4.0 });
+        p.add(egui::Shape::line(vec![corner + vec2(inward.x, 0.0), corner, corner + vec2(0.0, inward.y)], line));
+    }
+    let c = r.center();
+    p.hline(c.x - 3.0..=c.x + 3.0, c.y - 2.75, line);
+    p.vline(c.x, c.y - 2.75..=c.y + 3.75, line);
+}
+
 /// One line of text cut to `width` with "…".
 pub(super) fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
@@ -136,9 +154,14 @@ impl RustCord {
         let room = Rect::from_min_max(grid.min + vec2(52.0, 52.0), grid.max - vec2(52.0, 52.0));
         let zoom_id = egui::Id::new("media_viewer_zoom");
         let more_id = egui::Id::new("media_viewer_more");
+        let text_id = egui::Id::new("media_viewer_text");
         let mut zoom = ctx.data(|d| d.get_temp::<(String, f32)>(zoom_id)).filter(|(link, _)| *link == v.link).map_or(0.0, |z| z.1);
         let was_zoomed = zoom > 0.0;
         let mut more: Option<MoreMenu> = ctx.data(|d| d.get_temp(more_id));
+        // Picking the text in the picture ("Select Text").
+        let mut text: Option<Picking> = ctx.data(|d| d.get_temp(text_id));
+        let picking = text.is_some();
+        let readable = v.video.is_none();
         let (esc, back, ahead) = ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
         let mut close = false;
         let mut go: Option<usize> = None;
@@ -146,6 +169,7 @@ impl RustCord {
         let mut more_button = Rect::NOTHING;
         // The message the pictures are from: its author and time at the top, Forward.
         let source = viewer.from.and_then(|(ch, msg)| self.store.message(ch, msg)).cloned();
+        let pending = v.image.starts_with("bytes://upload/");
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
 
         let uri = v
@@ -194,8 +218,17 @@ impl RustCord {
                 Some(fitted) => {
                     let rect = Rect::from_center_size(room.center(), fitted);
                     egui::Image::new(uri.clone()).paint_at(ui, rect);
-                    let picture = ui.interact(rect, egui::Id::new("media_viewer_picture"), Sense::click()).on_hover_cursor(CursorIcon::ZoomIn);
-                    if picture.clicked() {
+                    let lens = self.rencord.enabled("ImageZoom").is_some();
+                    let picture = ui.interact(rect, egui::Id::new("media_viewer_picture"), if lens || readable { Sense::click_and_drag() } else { Sense::click() }).on_hover_cursor(if picking { CursorIcon::Default } else { CursorIcon::ZoomIn });
+                    // The right button over text picks it straight away.
+                    if text.is_none() && readable && picture.drag_started_by(egui::PointerButton::Secondary) {
+                        text = Some(Picking::new(&v.image));
+                    }
+                    if let Some(pick) = &mut text {
+                        self.picture_text_ui(ui, rect, room.bottom(), &picture, pick);
+                    } else if lens {
+                        self.magnify(ui, rect, &uri, &picture);
+                    } else if picture.clicked() {
                         zoom = ZOOM;
                     }
                     close |= scrim.clicked();
@@ -220,17 +253,23 @@ impl RustCord {
 
             // Top right: the toolbar, then Close.
             let mut tools = vec![Tool::Zoom];
+            if pending { tools.push(Tool::Edit); }
+            if readable {
+                tools.push(Tool::Text);
+            }
             let forwardable = source.as_ref().is_some_and(|m| !m.meta.deleted && !m.meta.pending && !m.meta.failed);
             if v.file.is_some() && forwardable {
                 tools.push(Tool::Forward);
             }
-            if v.video.is_none() {
+            if !pending && v.video.is_none() {
                 tools.push(Tool::Save);
             }
             if http {
                 tools.push(Tool::Open);
             }
-            tools.push(Tool::More);
+            if !pending {
+                tools.push(Tool::More);
+            }
             let n = tools.len() as f32;
             let bar = Rect::from_min_size(pos2(grid.right() - 52.0 - (n * 32.0 + (n - 1.0) * 4.0 + 8.0), grid.top()), vec2(n * 32.0 + (n - 1.0) * 4.0 + 8.0, 40.0));
             ui.painter().rect_filled(bar, 12.0, SURFACE);
@@ -240,6 +279,8 @@ impl RustCord {
                 let (glyph, tip) = match which {
                     Tool::Zoom if was_zoomed => (icon::ZOOM_OUT, "Zoom Out"),
                     Tool::Zoom => (icon::ZOOM_IN, "Zoom In"),
+                    Tool::Edit => (icon::EDIT, "Edit"),
+                    Tool::Text => ("", "Select Text"),
                     Tool::Forward => (icon::FORWARD, "Forward"),
                     Tool::Save => (icon::SAVE_MEDIA, "Save Image"),
                     Tool::Open => (icon::WINDOW_LAUNCH, "Open in Browser"),
@@ -247,14 +288,19 @@ impl RustCord {
                 };
                 let resp = ui.interact(rect, egui::Id::new(("media_viewer_tool", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr(tip));
-                let open = which == Tool::More && more.is_some();
+                let open = which == Tool::More && more.is_some() || which == Tool::Text && picking;
                 if resp.is_pointer_button_down_on() || open {
                     ui.painter().rect_filled(rect, 8.0, press_fill());
                 } else if resp.hovered() {
                     ui.painter().rect_filled(rect, 8.0, hover_fill());
                 }
                 let color = if resp.hovered() || open { ICON_HOVER } else { ICON };
-                super::paint_icon(ui.painter(), Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), glyph, color);
+                let glyph_rect = Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
+                if which == Tool::Text {
+                    paint_text_icon(ui.painter(), glyph_rect, color);
+                } else {
+                    super::paint_icon(ui.painter(), glyph_rect, glyph, color);
+                }
                 if which == Tool::More {
                     more_button = rect;
                 }
@@ -308,11 +354,13 @@ impl RustCord {
             }
         });
 
-        // The keys: Escape closes the menu, then zooms out, then closes;
-        // the arrows go round the pictures.
+        // The keys: Escape closes the menu, then lets go of the text, then
+        // zooms out, then closes; the arrows go round the pictures.
         if esc {
             if more.is_some() {
                 more = None;
+            } else if picking {
+                text = None;
             } else if was_zoomed {
                 zoom = 0.0;
             } else {
@@ -328,7 +376,21 @@ impl RustCord {
         }
 
         match tool {
-            Some(Tool::Zoom) => zoom = if was_zoomed { 0.0 } else { ZOOM },
+            Some(Tool::Zoom) => {
+                zoom = if was_zoomed { 0.0 } else { ZOOM };
+                text = None;
+            }
+            Some(Tool::Text) => {
+                zoom = 0.0;
+                text = if picking { None } else { Some(Picking::new(&v.image)) };
+            }
+            Some(Tool::Edit) => {
+                let target = self.uploads.iter().find_map(|(&ch, list)| list.iter().position(|u| u.uri == v.image).map(|i| (ch, i)));
+                if let Some((ch, i)) = target {
+                    self.apply_upload_action(ctx, ch, (i, super::chat::UploadAction::Modify));
+                }
+                close = true;
+            }
             Some(Tool::Forward) => {
                 if let (Some((ch, msg)), Some(file)) = (viewer.from, &v.file) {
                     self.start_forward_attachment(ch, msg, file.id);
@@ -354,6 +416,7 @@ impl RustCord {
             let mut rows: Vec<Row<MoreAct>> = Vec::new();
             if v.video.is_none() {
                 rows.push(item(Some(icon::COPY), "Copy Image", MoreAct::CopyImage));
+                rows.push(item(Some(icon::COPY), "Copy Text From Image", MoreAct::CopyText));
             }
             if http {
                 rows.push(item(Some(icon::LINK), "Copy Media Link", MoreAct::CopyLink));
@@ -382,6 +445,7 @@ impl RustCord {
             }
             match picked {
                 Some(MoreAct::CopyImage) => crate::media_copy::request(&v.image, crate::media_copy::Kind::Copy),
+                Some(MoreAct::CopyText) => crate::media_copy::request(&v.image, crate::media_copy::Kind::Text),
                 Some(MoreAct::CopyLink) => {
                     ctx.copy_text(v.link.clone());
                     self.toast_success(crate::i18n::tr("Link Copied!"));
@@ -412,6 +476,10 @@ impl RustCord {
             viewer.index = i;
             zoom = 0.0;
             more = None;
+            text = None;
+        }
+        if picking && (text.is_none() || close) {
+            crate::picture_text::forget();
         }
         let link = viewer.current().link.clone();
         ctx.data_mut(|d| {
@@ -419,6 +487,10 @@ impl RustCord {
             match more {
                 Some(m) if !close => d.insert_temp(more_id, m),
                 _ => d.remove::<MoreMenu>(more_id),
+            }
+            match text {
+                Some(pick) if !close => d.insert_temp(text_id, pick),
+                _ => d.remove::<Picking>(text_id),
             }
         });
         if !close {

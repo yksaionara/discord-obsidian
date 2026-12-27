@@ -78,6 +78,7 @@ pub(crate) struct Counters {
     frames: AtomicU64,
     bytes: AtomicU64,
     dropped: AtomicU64,
+    late: AtomicU64,
     keyframe_requests: AtomicU64,
     keyframes: AtomicU64,
     rates: Mutex<Rates>,
@@ -114,6 +115,9 @@ impl Counters {
             self.dropped.fetch_add(count, Ordering::Relaxed);
         }
     }
+    pub fn late(&self, count: u64) {
+        self.late.fetch_add(count, Ordering::Relaxed);
+    }
     /// A viewer asked for a keyframe (streaming), or RustCord asked a streamer (watching).
     pub fn keyframe_request(&self) {
         self.keyframe_requests.fetch_add(1, Ordering::Relaxed);
@@ -149,6 +153,7 @@ impl Counters {
             bitrate_kbps: kbps,
             engine: self.engine().name(),
             dropped: self.dropped.load(Ordering::Relaxed),
+            late: self.late.load(Ordering::Relaxed),
             keyframe_requests: self.keyframe_requests.load(Ordering::Relaxed),
             keyframes: self.keyframes.load(Ordering::Relaxed),
         }

@@ -38,7 +38,7 @@ impl Plugin for PinDms {
         vec![SettingDef::select(
             "pinOrder",
             "Order in a group",
-            "With your own order, Move Up and Move Down are in a direct message's right-click menu.",
+            "Drag groups or move direct messages between them. With your own order you can also drag messages within a group or right-click to move them.",
             "LastMessage",
             &[("LastMessage", "Newest message first"), ("Custom", "Your own order")],
         )]

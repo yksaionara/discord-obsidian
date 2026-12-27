@@ -5,7 +5,7 @@
 //! the chat, the colours the theme paints most often stand in wherever it
 //! set none.
 
-use super::{declarations, each_rule, parse_color, resolve, Mapped, Rgba, Translation, SLOTS};
+use super::{declarations, each_rule, parse_color, resolve, Mapped, Rgba, Rule, Translation, SLOTS};
 use std::collections::HashMap;
 
 /// How many rules must paint a background before it counts as the theme's,
@@ -20,8 +20,8 @@ const MIN_SATURATION: f32 = 0.2;
 /// Fill in the panels' colours and the accent, where nothing set them, from
 /// what `css` paints most, if it gave the chat no colour. `class`: the base
 /// theme's.
-pub(super) fn infer(css: &str, class: &str, vars: &HashMap<String, String>, t: &mut Translation) {
-    if t.see_through || t.clear_window || t.wallpaper.is_some() || t.palette.get("bg_primary").is_some() {
+pub(super) fn infer(css: &[Rule], class: &str, vars: &HashMap<String, String>, t: &mut Translation) {
+    if t.see_through || t.clear_window || t.palette.get("bg_primary").is_some() {
         return;
     }
     let light = class == "theme-light";

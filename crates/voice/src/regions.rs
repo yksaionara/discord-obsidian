@@ -71,6 +71,26 @@ pub(crate) fn ping_answer(packet: &[u8]) -> Option<u32> {
 /// The regions' names, fastest first; regions that never answered are left out.
 /// Empty when nothing answered (no network, or UDP blocked).
 pub async fn rank(regions: &[Region]) -> Vec<String> {
+    let times = measure(regions).await;
+    let mut ranked: Vec<(Duration, &Region)> = regions
+        .iter()
+        .zip(times)
+        .filter_map(|(region, rtt)| Some((rtt?, region)))
+        .collect();
+    // A stable sort keeps the list's geographic order between equal times.
+    ranked.sort_by_key(|(rtt, _)| *rtt);
+    for (rtt, region) in &ranked {
+        log::info!(
+            "voice regions: {} answered in {} ms",
+            region.name,
+            rtt.as_millis()
+        );
+    }
+    ranked.into_iter().map(|(_, r)| r.name.clone()).collect()
+}
+
+/// Each region's fastest answer (`None`: it never answered).
+pub async fn measure(regions: &[Region]) -> Vec<Option<Duration>> {
     let targets: Vec<(usize, SocketAddr)> = regions
         .iter()
         .enumerate()
@@ -78,7 +98,7 @@ pub async fn rank(regions: &[Region]) -> Vec<String> {
         .take(MAX_ADDRESSES)
         .collect();
     if targets.is_empty() {
-        return Vec::new();
+        return vec![None; regions.len()];
     }
     let mut best: Vec<Option<Duration>> = vec![None; regions.len()];
     let (v4, v6) = (bind("0.0.0.0:0").await, bind("[::]:0").await);
@@ -137,24 +157,7 @@ pub async fn rank(regions: &[Region]) -> Vec<String> {
             break;
         }
     }
-    let mut ranked: Vec<(Duration, usize)> = best
-        .iter()
-        .enumerate()
-        .filter_map(|(i, rtt)| Some(((*rtt)?, i)))
-        .collect();
-    // A stable sort keeps the list's geographic order between equal times.
-    ranked.sort_by_key(|(rtt, _)| *rtt);
-    for (rtt, region) in &ranked {
-        log::info!(
-            "voice regions: {} answered in {} ms",
-            regions[*region].name,
-            rtt.as_millis()
-        );
-    }
-    ranked
-        .into_iter()
-        .map(|(_, region)| regions[region].name.clone())
-        .collect()
+    best
 }
 
 async fn bind(address: &str) -> Option<UdpSocket> {

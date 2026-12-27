@@ -92,7 +92,8 @@ fn cuts_name_with(u: &User, hide: bool) -> bool {
 /// A message's author as its header names them: the server nickname it
 /// came with, else [`name`] (a nickname is never cut, as in Discord).
 pub fn author(m: &Message) -> Cow<'_, str> {
-    match m.member.as_ref().and_then(|mem| mem.nick.as_deref()).filter(|n| !n.is_empty()) {
+    let own = discord::looks::name(m.author.id);
+    match own.or_else(|| m.member.as_ref().and_then(|mem| mem.nick.as_deref())).filter(|n| !n.is_empty()) {
         Some(nick) => Cow::Borrowed(nick),
         None => name(&m.author),
     }

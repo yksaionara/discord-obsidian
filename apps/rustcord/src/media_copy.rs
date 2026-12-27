@@ -10,6 +10,8 @@ use std::sync::Mutex;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Copy,
+    /// The words in it ("Copy Text From Image", see `picture_text.rs`).
+    Text,
     Save,
     /// A voice message's recording (Discord's "Save File").
     SaveVoice,
@@ -19,6 +21,8 @@ pub enum Kind {
 static PENDING: Mutex<Option<(String, Kind)>> = Mutex::new(None);
 /// Finished jobs: (toast text, is an error).
 static DONE: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+/// A picture's words, for the clipboard.
+static WORDS: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn request(uri: &str, kind: Kind) {
     if let Ok(mut p) = PENDING.lock() {
@@ -29,6 +33,9 @@ pub fn request(uri: &str, kind: Kind) {
 /// Call once a frame: moves a requested picture along and returns the
 /// toasts of the ones that finished.
 pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
+    if let Some(words) = WORDS.lock().ok().and_then(|mut w| w.take()) {
+        ctx.copy_text(words);
+    }
     if let Ok(mut pending) = PENDING.lock() {
         if let Some((uri, kind)) = pending.clone() {
             match ctx.try_load_bytes(&uri) {
@@ -46,6 +53,7 @@ pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
                                     (crate::i18n::tr("Unable to copy image").to_string(), true)
                                 }
                             }),
+                            Kind::Text => Some(copy_words(&bytes)),
                             Kind::Save => save(&uri, &bytes),
                             Kind::SaveVoice => save_voice(&uri, &bytes),
                         };
@@ -59,7 +67,7 @@ pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
                 Err(e) => {
                     *pending = None;
                     log::warn!("media copy: {}: {e}", crate::net_images::log_url(&uri));
-                    let text = if matches!(kind, Kind::Copy) { "Unable to copy image" } else { "Unable to save image" };
+                    let text = if matches!(kind, Kind::Copy | Kind::Text) { "Unable to copy image" } else { "Unable to save image" };
                     if let Ok(mut list) = DONE.lock() {
                         list.push((crate::i18n::tr(text).into(), true));
                     }
@@ -77,6 +85,20 @@ fn copy(bytes: &[u8]) -> Result<(), String> {
     let (width, height) = (img.width() as usize, img.height() as usize);
     let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     cb.set_image(arboard::ImageData { width, height, bytes: img.into_raw().into() }).map_err(|e| e.to_string())
+}
+
+/// The words in the picture onto the clipboard ([`poll`] puts them there).
+fn copy_words(bytes: &[u8]) -> (String, bool) {
+    match crate::picture_text::read(bytes) {
+        Ok(words) if words.is_empty() => (crate::i18n::tr("No text found in this picture.").into(), true),
+        Ok(words) => {
+            if let Ok(mut to) = WORDS.lock() {
+                *to = Some(crate::picture_text::joined(&words));
+            }
+            (crate::i18n::tr("Copied to clipboard.").into(), false)
+        }
+        Err(why) => (crate::i18n::tr(why).into(), true),
+    }
 }
 
 /// The file as Discord sent it, wherever the save dialog says (None: cancelled).

@@ -259,7 +259,7 @@ fn leading_reaction(forum: &Channel, m: &Message) -> Option<(Option<String>, u32
 
 /// Discord's tag pill at one of its sizes: 30 px in the filter row, 32 px
 /// in the New Post form, 40 px in the Select Tags popout.
-fn pill(ui: &mut Ui, t: &Theme, label: &str, emoji: Option<&str>, selected: bool, h: f32, sense: Sense) -> Response {
+pub(super) fn pill(ui: &mut Ui, t: &Theme, label: &str, emoji: Option<&str>, selected: bool, h: f32, sense: Sense) -> Response {
     let (pad, font, gap) = match h as u32 {
         40 => (12.0, FontId::proportional(16.0), 8.0),
         32 => (12.0, medium(14.0), 6.0),

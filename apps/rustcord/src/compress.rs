@@ -312,9 +312,11 @@ impl RustCord {
         let cap = self.upload_limit(channel);
         let progress = Arc::new(AtomicU8::new(0));
         let p = progress.clone();
+        let Some(entry) = self.rencord.enabled(PLUGIN) else { return };
+        let options = Options::from_settings(&entry.settings);
         let worker = std::thread::Builder::new()
             .name("CompressToFit".into())
-            .spawn(move || compress(data, cap, p));
+            .spawn(move || compress(data, cap, p, options));
         match worker {
             Ok(worker) => {
                 self.compression.job = Some(Job {
@@ -368,12 +370,38 @@ impl RustCord {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Quality { Best, Balanced, Small }
+
+#[derive(Clone, Copy)]
+struct Options {
+    quality: Quality,
+    #[cfg(windows)]
+    height: u32,
+    #[cfg(windows)]
+    fps: u32,
+}
+
+impl Options {
+    fn from_settings(s: &rencord::PluginSettings) -> Self {
+        Self {
+            quality: match s.text("quality").as_str() {
+                "best" => Quality::Best, "small" => Quality::Small, _ => Quality::Balanced,
+            },
+            #[cfg(windows)]
+            height: s.text("height").parse::<u32>().unwrap_or(1920).clamp(360, 1920),
+            #[cfg(windows)]
+            fps: s.text("fps").parse::<u32>().unwrap_or(30).clamp(15, 60),
+        }
+    }
+}
+
 /// On the worker thread: a copy of `data` under `cap` bytes, or None.
-fn compress(data: UploadData, cap: u64, progress: Arc<AtomicU8>) -> Option<Output> {
+fn compress(data: UploadData, cap: u64, progress: Arc<AtomicU8>, options: Options) -> Option<Output> {
     match data {
-        UploadData::Memory(bytes) => picture(&bytes, cap, &progress),
+        UploadData::Memory(bytes) => picture(&bytes, cap, &progress, options.quality),
         #[cfg(windows)]
-        UploadData::Disk(path) => video::transcode(&path, cap, progress),
+        UploadData::Disk(path) => video::transcode(&path, cap, progress, options),
         _ => None,
     }
 }
@@ -390,10 +418,10 @@ fn rename(name: &mut String, extension: &str) {
 /// The most a picture may take decoded (a 8K RGBA picture is about 130 MiB).
 const PICTURE_MEMORY: u64 = 192 * MB;
 
-/// A still picture as a JPEG under `cap`: quality 92 first, 84 when that's
+/// A still picture as a JPEG under `cap`: the chosen quality first, less when that's
 /// close, then smaller and smaller. Transparent parts become white (JPEG has
 /// no transparency, and white keeps what was hidden under them hidden).
-fn picture(bytes: &[u8], cap: u64, progress: &AtomicU8) -> Option<Output> {
+fn picture(bytes: &[u8], cap: u64, progress: &AtomicU8, preset: Quality) -> Option<Output> {
     use image::{
         codecs::{
             jpeg::{JpegDecoder, JpegEncoder},
@@ -449,8 +477,11 @@ fn picture(bytes: &[u8], cap: u64, progress: &AtomicU8) -> Option<Output> {
         img.into_rgb8()
     };
     // (A little under the limit, as Discord counts the bytes exactly.)
-    let target = cap * 95 / 100;
-    let mut quality = 92;
+    let (target, mut quality) = match preset {
+        Quality::Best => (cap, 97),
+        Quality::Balanced => (cap * 95 / 100, 92),
+        Quality::Small => (cap / 2, 65),
+    };
     loop {
         if stopped(50) {
             return None;
@@ -468,6 +499,10 @@ fn picture(bytes: &[u8], cap: u64, progress: &AtomicU8) -> Option<Output> {
             });
         }
         drop(buf);
+        if quality > 92 {
+            quality = (quality - 1).max(92);
+            continue;
+        }
         if quality == 92 && size < target * 2 {
             quality = 84;
             progress.fetch_max(65, Relaxed);
@@ -605,14 +640,14 @@ mod tests {
         let mut png = std::io::Cursor::new(Vec::new());
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let p = AtomicU8::new(0);
-        let out = picture(png.get_ref(), MB, &p).unwrap();
+        let out = picture(png.get_ref(), MB, &p, Quality::Balanced).unwrap();
         let UploadData::Memory(b) = out.data else {
             panic!("a picture stays in memory")
         };
         let decoded = image::load_from_memory(&b).unwrap().into_rgb8();
         assert!(decoded.as_raw().iter().all(|&v| v >= 250));
         p.store(CANCELLED, Relaxed);
-        assert!(picture(png.get_ref(), MB, &p).is_none());
+        assert!(picture(png.get_ref(), MB, &p, Quality::Balanced).is_none());
     }
 
     #[test]
@@ -623,7 +658,7 @@ mod tests {
         let mut png = std::io::Cursor::new(Vec::new());
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let p = AtomicU8::new(0);
-        let out = picture(png.get_ref(), 3000, &p).unwrap();
+        let out = picture(png.get_ref(), 3000, &p, Quality::Balanced).unwrap();
         let UploadData::Memory(b) = out.data else {
             panic!("a picture stays in memory")
         };
@@ -631,6 +666,6 @@ mod tests {
         assert!(out.size <= 2850);
         assert_eq!(out.extension, "jpg");
         assert!(image::load_from_memory(&b).unwrap().width() < 256);
-        assert!(picture(b"not a picture", 3000, &p).is_none());
+        assert!(picture(b"not a picture", 3000, &p, Quality::Balanced).is_none());
     }
 }

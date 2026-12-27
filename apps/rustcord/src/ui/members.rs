@@ -129,20 +129,30 @@ impl RustCord {
                             ui.multiply_opacity(0.3);
                         }
                         let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
-                        let name = nick.clone().unwrap_or_else(|| crate::streamer::name(user).into_owned());
+                        let own = discord::looks::of(user.id).unwrap_or_default();
+                        let name = own.name.map(String::from).or_else(|| nick.clone()).unwrap_or_else(|| crate::streamer::name(user).into_owned());
                         paint_avatar(ui, av, Some(super::avatar_uri(user, 64, resp.hovered())), &name);
                         if let Some(deco) = super::decoration_uri(user, resp.hovered()) {
                             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
                         }
-                        if !dim {
-                            paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary });
+                        let ring = if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary };
+                        if let Some(left) = self.current_channel.and_then(|c| self.typing_in(c, Some(user.id))) {
+                            super::typing_dots::paint_status(ui, av.right_bottom() - vec2(3.0, 3.0), &presence.status, ring, left);
+                        } else if !dim {
+                            paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, ring);
                         }
                         let sub = super::SubLine::of(presence);
                         let painter = ui.painter_at(inner.with_max_x(inner.right() - 4.0));
                         let font = super::name_font(user, crate::style::medium(16.0));
                         let has_role_color = self.store.role_color(Some(gid), member_roles).is_some();
                         let style_color = super::name_style_colors(user).and_then(|c| c.first().copied()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
-                        let color = if has_role_color { name_color(member_roles) } else { style_color.unwrap_or_else(|| name_color(member_roles)) };
+                        let irc = self.irc_color(user.id, has_role_color, false, true);
+                        let in_voice = self.shown_voice(user.id, "showInMemberList");
+                        let color = match own.color.map(crate::style::rgb).or(irc) {
+                            Some(own) => own,
+                            None if has_role_color => name_color(member_roles),
+                            None => style_color.unwrap_or_else(|| name_color(member_roles)),
+                        };
                         let y = if sub.is_some() { inner.center().y - 8.0 } else { inner.center().y };
                         // What stands after the name keeps its room: a long
                         // name ends in "…" before it, as in Discord.
@@ -152,13 +162,14 @@ impl RustCord {
                             + super::bot_badge_width(&painter, user).map_or(0.0, |w| w + 4.0)
                             + if staff.is_some() || crowned == Some(user.id) { 18.0 } else { 0.0 }
                             + if boosting_since.is_some() { 17.0 } else { 0.0 }
-                            + if platform_cfg.is_some() { super::platform_indicators_width(&presence.client_status) } else { 0.0 };
+                            + if platform_cfg.is_some() { super::platform_indicators_width(&presence.client_status) } else { 0.0 }
+                            + if in_voice.is_some() { super::vencord_extras::SPEAKER } else { 0.0 };
                         let room = inner.right() - 4.0 - (av.right() + 12.0) - after;
                         let galley = super::media_viewer::elided(ui, &name, font, color, room.max(24.0));
                         let name_w = galley.size().x;
                         let name_pos = pos2(av.right() + 12.0, y - galley.size().y / 2.0);
                         // A gradient role colour slides and glows while the row is hovered, as in Discord.
-                        let gradient = if super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) == 0 { self.store.role_gradient(Some(gid), member_roles) } else { None };
+                        let gradient = if super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) == 0 && own.color.is_none() && irc.is_none() { self.store.role_gradient(Some(gid), member_roles) } else { None };
                         match gradient.and_then(|c| super::role_style::RoleGradient::new(c, t.light)) {
                             Some(g) => super::role_style::paint(&painter, name_pos, &galley, g, resp.hovered(), resp.hovered()),
                             None => painter.galley(name_pos, galley, color),
@@ -195,7 +206,11 @@ impl RustCord {
                             x = gem.right();
                         }
                         if let Some(color_by_status) = platform_cfg {
-                            super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+                            let w = super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+                            x += if w > 0.0 { w + 5.0 } else { 0.0 };
+                        }
+                        if let Some(channel) = in_voice {
+                            self.paint_speaker(ui, &painter, x + 5.0, y, channel, &t, &resp);
                         }
                         if let Some(sub) = &sub {
                             sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
@@ -788,7 +803,7 @@ impl RustCord {
 
     /// A search result: the message with its attachments and embeds, as in
     /// the chat.
-    fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
+    pub(super) fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
         let t = &self.theme;
         Frame::none()
             .fill(t.bg_primary)
@@ -836,6 +851,10 @@ impl RustCord {
 
     /// Search results panel (replaces the member list while open).
     pub fn search_panel(&mut self, ui: &mut Ui) {
+        if let Some((sent, tab)) = self.search_sent.as_ref().and_then(|s| Some((s.clone(), s.gallery?))) {
+            self.gallery_panel(ui, sent, tab);
+            return;
+        }
         let t = self.theme.clone();
         let Some((query, result)) = self.search.clone() else { return };
         let in_dm = self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| c.guild_id.is_none());
@@ -990,12 +1009,12 @@ impl RustCord {
 /// Results on a search page.
 const PAGE: u32 = discord::http::SEARCH_PAGE;
 /// The most results Discord web pages through (400 pages).
-const SEARCH_MAX_RESULTS: u64 = 10_000;
+pub(super) const SEARCH_MAX_RESULTS: u64 = 10_000;
 
 /// Discord's pager (its Paginator with 5 pages in view): Previous, the
 /// first page, a gap, the pages round this one, a gap, the last page, Next.
 /// A gap can be clicked to type a page. Returns the page picked.
-fn pager(ui: &mut Ui, t: &crate::style::Theme, page: u32, pages: u32, limited: bool) -> Option<u32> {
+pub(super) fn pager(ui: &mut Ui, t: &crate::style::Theme, page: u32, pages: u32, limited: bool) -> Option<u32> {
     let mut picked = None;
     let gap_id = egui::Id::new("search_pager_gap");
     let items = pager_items(page, pages);
@@ -1300,7 +1319,7 @@ impl RustCord {
 
 /// Discord's "Jump" pill at the top-right of a message card (pins, search
 /// results), shown while the card is hovered. True when clicked.
-fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::hash::Hash) -> bool {
+pub(super) fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::hash::Hash) -> bool {
     if !eframe::pointer_over(ui, card) {
         return false;
     }

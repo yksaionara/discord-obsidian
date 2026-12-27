@@ -784,7 +784,7 @@ impl RustCord {
             if self.captcha.is_none() {
                 self.api_results.remove(tag);
                 log::info!("captcha: Discord wants one to save your profile");
-                self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: None, friend_stranger: false, friend_name: None, server: None, profile_save: true, challenge, view: None, rect: None, error: None });
+                self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: None, friend_request: Default::default(), friend_name: None, server: None, profile_save: true, challenge, view: None, rect: None, error: None });
             }
             return;
         }

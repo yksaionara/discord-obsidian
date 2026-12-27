@@ -168,7 +168,7 @@ pub fn set_badge(_: isize, badge: Badge) {
 
 /// macOS: RustCord's Dock icon while it runs.
 #[cfg(target_os = "macos")]
-pub fn set_app_icon(_: isize, icon: &AppIconSpec) {
+pub fn set_app_icon(_: isize, icon: &'static AppIconSpec) {
     use objc2::AnyThread;
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
@@ -186,7 +186,7 @@ pub fn set_app_icon(_: isize, icon: &AppIconSpec) {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub fn set_app_icon(_: isize, _: &AppIconSpec) {}
+pub fn set_app_icon(_: isize, _: &'static AppIconSpec) {}
 
 /// macOS: an Edit menu (Undo, Redo, Cut, Copy, Paste, Select All) in the
 /// menu bar. Web views (the login page, captchas) only get Cmd+C / Cmd+V
@@ -381,7 +381,7 @@ mod linux {
 
     /// The app icon picked in Settings: the tray's follows. (The window's is
     /// winit's, see `RustCord::apply_app_icon`.)
-    pub fn set_app_icon(_: isize, icon: &AppIconSpec) {
+    pub fn set_app_icon(_: isize, icon: &'static AppIconSpec) {
         if let Ok(mut custom) = CUSTOM_ICON.lock() {
             *custom = (!icon.is_default()).then_some(icon.bytes);
         }
@@ -866,7 +866,7 @@ impl TrayState {
 mod win {
     use super::{AppIconSpec, Notification, NotificationTarget, TrayAction};
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicIsize, AtomicU16, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
@@ -1724,15 +1724,27 @@ mod win {
         out
     }
 
-    /// The picked app icon: which of the exe's icons it is (rustcord.rc).
-    static APP_ICON: AtomicU16 = AtomicU16::new(1);
+    /// The picked app icon; None: RustCord's usual one.
+    static APP_ICON: Mutex<Option<&'static AppIconSpec>> = Mutex::new(None);
 
-    /// The picked one of the exe's icons at `w`×`h` px (the caller destroys it, or keeps it for good).
-    unsafe fn exe_icon(w: i32, h: i32) -> HICON {
-        LoadImageW(GetModuleHandleW(std::ptr::null()), APP_ICON.load(Ordering::Acquire) as usize as *const u16, IMAGE_ICON, w, h, LR_DEFAULTCOLOR) as HICON
+    fn app_icon() -> &'static AppIconSpec {
+        APP_ICON.lock().ok().and_then(|i| *i).unwrap_or_else(crate::ui::app_icon::default_spec)
     }
 
-    /// The picked one of the exe's icons as `n`×`n` straight BGRA, None if it can't be read.
+    /// The picked app icon at `w`×`h` px, one of the exe's or from its file
+    /// (the caller destroys it, or keeps it for good).
+    unsafe fn exe_icon(w: i32, h: i32) -> HICON {
+        let icon = app_icon();
+        if let Some(file) = icon.file {
+            let loaded = LoadImageW(std::ptr::null_mut(), wide(file).as_ptr(), IMAGE_ICON, w, h, LR_LOADFROMFILE) as HICON;
+            if !loaded.is_null() {
+                return loaded;
+            }
+        }
+        LoadImageW(GetModuleHandleW(std::ptr::null()), icon.resource.max(1) as usize as *const u16, IMAGE_ICON, w, h, LR_DEFAULTCOLOR) as HICON
+    }
+
+    /// The picked app icon as `n`×`n` straight BGRA, None if it can't be read.
     unsafe fn exe_icon_pixels(n: usize) -> Option<Vec<u8>> {
         use windows_sys::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
         let icon = exe_icon(n as i32, n as i32);
@@ -1826,9 +1838,9 @@ mod win {
     /// other app icon tried (the tray's thread may be showing any of them).
     fn tray_icon(icon: super::TrayIcon) -> HICON {
         use super::TrayIcon::*;
-        static MADE: Mutex<Vec<(u16, super::TrayIcon, isize)>> = Mutex::new(Vec::new());
+        static MADE: Mutex<Vec<(&str, super::TrayIcon, isize)>> = Mutex::new(Vec::new());
         // (RustCord's own icon is in these two only.)
-        let of = if matches!(icon, Normal | Unread) { APP_ICON.load(Ordering::Acquire) } else { 0 };
+        let of = if matches!(icon, Normal | Unread) { app_icon().id } else { "" };
         let Ok(mut made) = MADE.lock() else { return std::ptr::null_mut() };
         if let Some(&(.., made)) = made.iter().find(|m| (m.0, m.1) == (of, icon)) {
             return made as HICON;
@@ -2045,8 +2057,11 @@ mod win {
     /// and title (small) icons, taken from the exe's icons at exactly the
     /// sizes Windows asks for, and the tray's. Windows opened later (a call's
     /// own) are of the same class, and have them too.
-    pub fn set_app_icon(hwnd: isize, icon: &AppIconSpec) {
-        let changed = APP_ICON.swap(icon.resource, Ordering::AcqRel) != icon.resource;
+    pub fn set_app_icon(hwnd: isize, icon: &'static AppIconSpec) {
+        let changed = app_icon().id != icon.id;
+        if let Ok(mut now) = APP_ICON.lock() {
+            *now = Some(icon);
+        }
         let tray = TRAY_HWND.load(Ordering::Acquire);
         if changed && tray != 0 {
             let kind = STATE.lock().map(|s| s.icon()).unwrap_or(super::TrayIcon::Normal);

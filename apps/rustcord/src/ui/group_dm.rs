@@ -140,8 +140,11 @@ impl RustCord {
                 if let Some(deco) = super::decoration_uri(user, resp.hovered()) {
                     egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
                 }
-                if !dim {
-                    paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, &status, if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary });
+                let ring = if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary };
+                if let Some(left) = self.typing_in(ch, Some(user.id)) {
+                    super::typing_dots::paint_status(ui, av.right_bottom() - vec2(3.0, 3.0), &status, ring, left);
+                } else if !dim {
+                    paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, &status, ring);
                 }
                 let painter = ui.painter_at(inner.with_max_x(inner.right() - 4.0));
                 let font = super::name_font(user, medium(16.0));
@@ -461,7 +464,7 @@ impl RustCord {
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
             close |= xr.clicked();
             let room_line = match left_to_add {
-                _ if fresh => crate::i18n::tr("Group DMs can have up to 10 members.").to_string(),
+                _ if fresh => crate::i18n::trf("{n} / {limit} member limit", &[("n", &(picked_now + 1)), ("limit", &MAX_MEMBERS)]),
                 0 => crate::i18n::tr("This group has reached its limit of 10 members.").to_string(),
                 1 => crate::i18n::tr("You can add 1 more person.").to_string(),
                 n => crate::i18n::trf("You can add {n} more people.", &[("n", &n)]),
@@ -529,7 +532,8 @@ impl RustCord {
                 .text_color(t.text_normal)
                 .vertical_align(egui::Align::Center);
             let resp = ui.put(field.shrink2(vec2(10.0, 1.0)), edit);
-            let enabled = !dialog.picked.is_empty() && !creating;
+            // (A new message with nobody picked is a group of your own, as on Discord.)
+            let enabled = (fresh || !dialog.picked.is_empty()) && !creating;
             // The main button: beside the search box, or the new message's Create Message at the bottom.
             let main_button = |ui: &mut Ui, button: Rect, label: &str| -> bool {
                 let br = ui.interact(button, egui::Id::new("group_invite_add"), if enabled { Sense::click() } else { Sense::hover() });
@@ -541,7 +545,7 @@ impl RustCord {
             if !fresh {
                 add |= main_button(ui, button, if is_group { "Add" } else { "Create" });
             }
-            add |= enabled && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            add |= enabled && !dialog.picked.is_empty() && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(if fresh { 4.0 } else { 6.0 });
             let (hint, _) = ui.allocate_exact_size(vec2(DIALOG_W, 16.0), Sense::hover());
             ui.painter().text(pos2(left, hint.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Add friends to group DMs."), FontId::proportional(12.0), t.header_secondary);

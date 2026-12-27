@@ -3,11 +3,24 @@
 //! Discord refusing it. The work is RustCord's (apps/rustcord/src/compress.rs);
 //! this is its switch.
 
-use crate::{Category, Plugin, PluginMeta};
+use crate::{Category, Plugin, PluginMeta, SettingDef};
 
 pub struct CompressToFit;
 
 impl Plugin for CompressToFit {
+    fn settings(&self) -> Vec<SettingDef> {
+        vec![
+            SettingDef::select("quality", "Compression quality", "Best starts with the most detail. Balanced leaves room under the upload limit. Smallest reduces picture quality and video bitrate to save data.", "balanced",
+                &[("best", "Best quality that fits"), ("balanced", "Balanced"), ("small", "Smallest")]),
+            #[cfg(windows)]
+            SettingDef::select("height", "Maximum video height", "Taller videos shrink to this height without changing their proportions. Discord Obsidian may shrink them further to fit.", "1920",
+                &[("360", "360p"), ("480", "480p"), ("720", "720p"), ("1080", "1080p"), ("1920", "1920p")]),
+            #[cfg(windows)]
+            SettingDef::select("fps", "Maximum frame rate", "Fewer frames per second leave more room for detail in each frame. Slower videos keep their original frame rate.", "30",
+                &[("15", "15 fps"), ("24", "24 fps"), ("30", "30 fps"), ("60", "60 fps")]),
+        ]
+    }
+
     fn meta(&self) -> PluginMeta {
         PluginMeta {
             id: "CompressToFit",

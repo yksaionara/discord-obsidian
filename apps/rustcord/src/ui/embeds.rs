@@ -24,7 +24,7 @@ use std::sync::Arc;
 /// Discord's `.gridContainer` limit; the card adds its 4 + 1 px borders.
 const GRID_W: f32 = 516.0;
 /// `revealed` keys for spoilered embeds: this + the embed's index.
-const SPOILER_KEY: usize = 1_000_000;
+pub(super) const SPOILER_KEY: usize = 1_000_000;
 /// The external-link glyph (Discord's "open in browser" on players).
 const EXTERNAL: &str = "\u{E8A7}";
 
@@ -38,7 +38,7 @@ fn media_url(m: &EmbedMedia) -> String {
 /// often a few megapixels: megabytes to download, 10+ MB decoded, and as
 /// much again on the GPU, for a picture drawn 400 px (or 80 px) wide.
 /// GIFs keep their own file (so they play), as does anything not on the proxy.
-fn media_sized(ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> String {
+pub(super) fn media_sized(ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> String {
     media_sized_at(ui.ctx().pixels_per_point(), m, w, h)
 }
 
@@ -140,7 +140,7 @@ impl<'a> Parts<'a> {
 }
 
 /// Is this embed's link inside a `||spoiler||` of the message?
-fn spoilered(m: &Message, e: &Embed) -> bool {
+pub(super) fn spoilered(m: &Message, e: &Embed) -> bool {
     let Some(url) = e.url.as_deref().filter(|u| !u.is_empty()) else { return false };
     let bare = url.trim_end_matches('/');
     m.content.split("||").skip(1).step_by(2).any(|inside| inside.contains(bare))
@@ -323,7 +323,8 @@ impl RustCord {
         let fake = self.fake_nitro().filter(|o| o.transforms() && !m.embeds.is_empty());
         let mask = self.sensitive_mask(m);
         for (idx, e, extras) in merged(&m.embeds) {
-            if e.kind.as_deref() == Some("poll_result") || fake.as_ref().is_some_and(|o| self.fake_nitro_hides_embed(o, m, e)) {
+            // (A gift's is its card.)
+            if matches!(e.kind.as_deref(), Some("poll_result" | "gift")) || fake.as_ref().is_some_and(|o| self.fake_nitro_hides_embed(o, m, e)) {
                 continue;
             }
             let parts = Parts::of(e);
@@ -457,11 +458,13 @@ impl RustCord {
             // later. It plays only if the clip can't.
             let video = e.video_url();
             let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-            let url = match video.as_deref() {
-                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
-                _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
-            };
-            egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
+            if !super::vencord_extras::cover_blurred(ui, rect, 8.0, media.placeholder.as_deref()) {
+                let url = match video.as_deref() {
+                    Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
+                    _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
+                };
+                egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
+            }
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
             // Tenor's page is what a favourite sends; the clip is what it plays.
             let src = video.clone().or_else(|| e.gif_url()).unwrap_or_else(|| media.url.clone());
@@ -517,7 +520,7 @@ impl RustCord {
             self.report_player(ui, key, rect, rounding);
             return;
         }
-        if let Some(p) = &parts.poster {
+        if let Some(p) = parts.poster.as_ref().filter(|_| !super::vencord_extras::cover_blurred(ui, rect, rounding, None)) {
             super::paint_cover(ui, rect, p, Rounding::same(rounding));
         }
         let src = crate::embed_view::player_src(provider, &v.url);
@@ -638,7 +641,9 @@ impl RustCord {
                 bare = false;
             }
             None => {
-                if let Some(p) = poster {
+                if super::vencord_extras::cover_blurred(ui, rect, rounding, None) {
+                    bare = false;
+                } else if let Some(p) = poster {
                     let image = egui::Image::new(p).rounding(rounding);
                     let poll = image.load_for_size(ui.ctx(), rect.size());
                     bare = !matches!(poll, Ok(egui::load::TexturePoll::Ready { .. }));
@@ -1172,7 +1177,9 @@ impl RustCord {
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
             let shown = media_sized(ui, img, nw * cover, nh * cover);
-            super::paint_cover(ui, r, &super::chat_anim(ui, r, &shown), rounding);
+            if !super::vencord_extras::cover_blurred(ui, r, rounding, img.placeholder.as_deref()) {
+                super::paint_cover(ui, r, &super::chat_anim(ui, r, &shown), rounding);
+            }
             let resp = ui.interact(r, ui.id().with(("gallery", i, &img.url)), Sense::click());
             super::note_media(ui, &resp, &url, &img.url);
             self.favorite_star(ui, r, &img.url, &url, false, dims(img, (400.0, 300.0)), actions);
@@ -1302,7 +1309,9 @@ impl RustCord {
                     }
                     let url = media.best_url();
                     let (rect, r) = ui.allocate_exact_size(vec2(85.0, 85.0), Sense::click());
-                    egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(8.0).paint_at(ui, rect);
+                    if !super::vencord_extras::cover_blurred(ui, rect, 8.0, None) {
+                        egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(8.0).paint_at(ui, rect);
+                    }
                     super::note_media(ui, &r, &url, &media.url);
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         let size = media.width.zip(media.height).map(|(w, h)| (w as f32, h as f32));

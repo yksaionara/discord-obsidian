@@ -413,6 +413,7 @@ impl RustCord {
                         // (Its rules screening opens once it arrives, as on Discord web.)
                         self.gate.joined = Some(g);
                         self.store.lurking.remove(&g);
+                        self.joined_server("discover:join", g);
                         if self.discovery.lurk.is_some_and(|(l, _)| l == g) {
                             self.discovery.lurk = None;
                         }
@@ -486,7 +487,9 @@ impl RustCord {
         if self.api_busy(JOIN_TAG) {
             return;
         }
+        self.joining_server("discover:join");
         self.discovery.joining = Some(g);
+        self.did_risky(super::lock_window::Risky::Join);
         let context = source.map_or_else(|| json!({}), |s| json!({ "source": s }));
         self.api_context(JOIN_TAG, Method::PUT, format!("/guilds/{g}/members/@me?lurker=false"), Some(json!({})), context);
     }

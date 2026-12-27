@@ -670,6 +670,14 @@ impl RustCord {
         }
         let mut send = false;
         let mut back_to_text = false;
+        if let Some(i) = d.at.filter(|&i| is_file_option(&defs, &d.options[i])) {
+            if ui.input(crate::clipboard::pasted) {
+                if let Some(pick) = crate::clipboard::read_attachments().and_then(clip_pick) {
+                    ui.input_mut(|input| input.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+                    put_file(&mut d, i, pick);
+                }
+            }
+        }
         if in_row {
             let list_open = pick.rows > 0;
             let (tab, back_tab, enter, esc, up, down, backspace, left, right) = ui.input_mut(|i| {
@@ -817,7 +825,7 @@ impl RustCord {
                         let key = ui.painter().layout_no_wrap(opt.name.clone(), FontId::proportional(16.0), t.text_normal);
                         let chip = opt.pick.as_ref().map(|p| {
                             let color = match p.kind {
-                                PickKind::File => t.accent,
+                                PickKind::File | PickKind::Bytes(_) => t.accent,
                                 PickKind::Mention => picked_fg,
                                 PickKind::Choice => t.text_normal,
                             };
@@ -1539,11 +1547,11 @@ impl RustCord {
     /// in its file option. True when it took them.
     pub(crate) fn command_take_drop(&mut self, files: &[egui::DroppedFile]) -> bool {
         let Some(i) = self.command_file_target() else { return false };
-        let Some(pick) = files.iter().find_map(|f| f.path.clone()).and_then(file_pick) else { return false };
+        let Some(pick) = files.iter().find_map(|f| {
+            f.path.clone().and_then(file_pick).or_else(|| Some(bytes_pick(f.name.clone(), f.bytes.clone()?)))
+        }) else { return false };
         let Some(d) = self.compose.command.as_mut() else { return false };
-        d.options[i].pick = Some(pick);
-        d.options[i].error = None;
-        d.focus = Some((i + 1 < d.options.len()).then_some(i + 1));
+        put_file(d, i, pick);
         true
     }
 
@@ -1581,6 +1589,28 @@ pub(super) fn command_data(cmd: &Value, path: &[String], options: Vec<Value>) ->
     data
 }
 
+fn put_file(d: &mut CommandDraft, i: usize, pick: OptionPick) {
+    let Some(opt) = d.options.get_mut(i) else { return };
+    opt.pick = Some(pick);
+    opt.error = None;
+    d.error = None;
+    d.focus = Some((i + 1 < d.options.len()).then_some(i + 1));
+}
+
+fn bytes_pick(name: String, bytes: std::sync::Arc<[u8]>) -> OptionPick {
+    let label = std::path::Path::new(&name).file_name().and_then(|n| n.to_str()).unwrap_or("file").to_owned();
+    OptionPick { value: Value::Null, label, kind: PickKind::Bytes(bytes) }
+}
+
+fn clip_pick(clip: crate::clipboard::Clip) -> Option<OptionPick> {
+    use crate::clipboard::Clip;
+    match clip {
+        Clip::Files(paths) => paths.into_iter().find_map(file_pick),
+        Clip::Image(bytes) => Some(bytes_pick("image.png".into(), bytes.into())),
+        Clip::Text(_) => None,
+    }
+}
+
 /// The file for a file option, from the system's file dialog.
 fn choose_file() -> Option<OptionPick> {
     file_pick(rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a file")).pick_file()?)
@@ -1616,6 +1646,16 @@ pub(super) fn command_label(cmd: &Value, path: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_attachments_are_picks_without_temporary_files() {
+        use crate::clipboard::Clip;
+        let image = clip_pick(Clip::Image(vec![3, 5])).unwrap();
+        assert_eq!(image.label, "image.png");
+        assert_eq!(image.kind, PickKind::Bytes(vec![3, 5].into()));
+        assert!(clip_pick(Clip::Text("a.png".into())).is_none());
+        assert_eq!(clip_pick(Clip::Files(vec!["dir/test.pdf".into()])).unwrap().label, "test.pdf");
+    }
 
     fn look() -> Lookup {
         Lookup {

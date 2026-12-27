@@ -32,20 +32,23 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.6.28",
-    date: (2026, 12, 26),
+    version: "0.6.29",
+    date: (2026, 12, 27),
     sections: &[
         Section {
-            kind: Kind::Fixed,
+            kind: Kind::New,
             changes: &[
-                ("Your voice doesn't cut out.", "Echo cancellation no longer turns you down on a headset while others talk."),
+                ("Everyone shows in a call.", "The tiles under a stream go into rows instead of scrolling sideways, and the stream you're watching is outlined."),
+                ("Report a Problem.", "Help, at the top, sends the log to the developer as a direct message. You see it first."),
+                ("Your own look.", "Colours, a background picture, fonts, app icons and emoji styles, in Appearance."),
+                ("More for calls and chat.", "Microphone Boost, an audio mixer, a picture editor, a media gallery and a command palette."),
             ],
         },
         Section {
-            kind: Kind::Improved,
+            kind: Kind::Fixed,
             changes: &[
-                ("New noise cancellation.", "Voice Isolation keeps more of your voice and takes out more noise and typing."),
-                ("Quiet microphones.", "They reach a normal volume about twice as fast."),
+                ("Echo.", "Echo cancellation comes back within seconds when your sound moves from a headset to speakers."),
+                ("Frozen streams.", "A stream that starts its numbering over goes on instead of staying on one picture."),
             ],
         },
     ],

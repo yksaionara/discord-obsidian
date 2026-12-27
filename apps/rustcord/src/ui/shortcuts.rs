@@ -112,6 +112,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             edit(all("Navigate to current call", &[&[K::Mod, K::Shift, K::Alt, K::Text("V")]]), &["current_call"]),
             edit(all("Toggle between last server and DMs", &[&[K::Mod, K::Alt, K::Right]]), &["last_server"]),
             edit(all("Toggle QuickSwitcher", &[&[K::Mod, K::Text("K")]]), &["quick_switcher"]),
+            edit(all("Run a command", &[&[K::Mod, K::Shift, K::Text("P")]]), &["commands"]),
             edit(all("Create or join a server", &[&[K::Mod, K::Shift, K::Text("N")]]), &["create_server"]),
         ],
     ),
@@ -234,6 +235,8 @@ pub const COMBOS_TOGGLE: &[KeyToken] = &[K::Mod, K::Text("/")];
 pub(crate) enum Action {
     Reload,
     QuickSwitcher,
+    /// Ctrl + Shift + P: the command palette (`palette.rs`).
+    Commands,
     Settings,
     Combos,
     Search,
@@ -359,6 +362,7 @@ struct KeybindSpec {
 const SPECS: &[KeybindSpec] = &[
     KeybindSpec { id: "reload", action: Action::Reload, defaults: &[Def::modified(Key::R, false, false).any_shift()] },
     KeybindSpec { id: "quick_switcher", action: Action::QuickSwitcher, defaults: &[Def::modified(Key::K, false, false)] },
+    KeybindSpec { id: "commands", action: Action::Commands, defaults: &[Def::modified(Key::P, false, true)] },
     KeybindSpec { id: "settings", action: Action::Settings, defaults: &[Def::modified(Key::Comma, false, false)] },
     KeybindSpec {
         id: "combos",
@@ -508,6 +512,17 @@ pub(crate) fn shortcut_combos(s: &Shortcut, mac: bool, overrides: &crate::keybin
     s.binds.iter().flat_map(|id| current_bindings(id, mac, overrides).iter().map(binding_tokens).collect::<Vec<_>>()).collect()
 }
 
+/// The shortcuts the command palette lists: name, action and keys. Those with
+/// one action each, but for what the palette can't do or does itself.
+pub(super) fn commands(overrides: &crate::keybinds::KeybindOverrides) -> impl Iterator<Item = (&'static str, Action, String)> + '_ {
+    groups(MAC).flat_map(|(_, list)| list).filter_map(move |s| {
+        let [id] = s.binds else { return None };
+        let act = spec(id)?.action;
+        let keys = shortcut_combos(s, MAC, overrides).iter().map(|c| hint(c, MAC)).collect::<Vec<_>>().join(", ");
+        (!matches!(act, Action::Commands | Action::AnswerCall | Action::CloseWindow | Action::Settings)).then_some((s.label, act, keys))
+    })
+}
+
 /// A mouse side button goes back / forward through history, unless a keybind
 /// owns that button.
 fn mouse_history_action(button: egui::PointerButton, bound: impl FnOnce(u32) -> bool) -> Option<Action> {
@@ -586,7 +601,7 @@ impl RustCord {
     /// the Favourites server, or Home's DMs), top to bottom as its list shows
     /// them: text channels and joined threads, a folded category's only while
     /// unread or open. The open channel counts whatever its kind.
-    fn nav_channels(&self, place: Option<Id>) -> Vec<Id> {
+    pub(crate) fn nav_channels(&self, place: Option<Id>) -> Vec<Id> {
         use crate::store::ChannelRow;
         let open = |id: Id| Some(id) == self.current_channel;
         let text = |id: Id| open(id) || self.store.channels.get(&id).is_some_and(|c| channel_kind::is_text(c.kind));
@@ -927,125 +942,138 @@ impl RustCord {
             self.shortcuts_open = false;
         }
         for act in actions {
-            match act {
-                Action::Reload => self.refresh(ctx),
-                Action::QuickSwitcher => {
-                    if self.switcher.is_some() {
-                        self.close_switcher(ctx);
-                    } else if !other_dialog_up(ctx) {
-                        self.shortcuts_open = false;
-                        self.open_switcher(ctx);
-                    }
-                }
-                Action::Settings => {
-                    if self.settings_open {
-                        self.close_settings(ctx);
-                    } else if !other_dialog_up(ctx) {
-                        self.shortcuts_open = false;
-                        self.close_switcher(ctx);
-                        self.settings_open = true;
-                    }
-                }
-                Action::Combos => {
-                    if self.shortcuts_open {
-                        self.shortcuts_open = false;
-                    } else {
-                        self.open_keyboard_combos(ctx);
-                    }
-                }
-                Action::Search => self.focus_search(ctx),
-                Action::Back | Action::Forward => {
-                    if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
-                        self.navigate_history(act == Action::Forward);
-                    }
-                }
-                Action::Server(down) | Action::Channel(down) | Action::Unread(down) | Action::Mention(down) => {
-                    if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
-                        match act {
-                            Action::Server(_) => self.step_server(down),
-                            Action::Channel(_) => self.step_channel(down),
-                            _ => self.step_unread(down, matches!(act, Action::Mention(_))),
-                        }
-                    }
-                }
-                Action::ZoomIn => self.zoom_to(ctx, zoom_step(self.prefs.zoom, 0.1)),
-                Action::ZoomOut => self.zoom_to(ctx, zoom_step(self.prefs.zoom, -0.1)),
-                Action::ZoomReset => self.zoom_to(ctx, 1.0),
-                Action::Mute => self.toggle_self_mute(),
-                Action::Deafen => self.toggle_self_deaf(),
-                Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                Action::Page(down) => {
-                    if let Some(ch) = self.current_channel {
-                        super::chat::page_chat(ctx, ch, if down { -1.0 } else { 1.0 });
-                    }
-                }
-                Action::MarkServerRead => self.mark_server_read(),
-                Action::Pins => {
-                    if let Some(ch) = self.current_channel {
-                        self.toggle_pins(ch);
-                    }
-                }
-                Action::Members => {
-                    if let Some(ch) = self.current_channel {
-                        self.toggle_member_list(ch);
-                    }
-                }
-                Action::Expression(tab) => {
-                    if let Some(ch) = self.composer_on_screen(ctx) {
-                        let anchor: Option<(Id, egui::Pos2, u64)> = ctx.data(|d| d.get_temp(egui::Id::new(super::chat::EXPRESSION_ANCHOR)));
-                        if let Some((_, at, _)) = anchor {
-                            self.toggle_expression(ch, tab, at);
-                        }
-                    }
-                }
-                Action::OldestUnread => {
-                    if let Some(ch) = self.current_channel {
-                        self.jump_to_new(ch);
-                    }
-                }
-                Action::Upload => {
-                    if let Some(ch) = self.composer_on_screen(ctx) {
-                        self.pick_files(ch);
-                    }
-                }
-                Action::CopyChannelLink => {
-                    if let Some(c) = self.current_channel.and_then(|c| self.store.channels.get(&c)) {
-                        let g = c.guild_id.map_or_else(|| "@me".to_string(), |g| g.to_string());
-                        ctx.copy_text(format!("https://discord.com/channels/{g}/{}", c.id));
-                    }
-                }
-                Action::CreateServer => {
-                    if !other_dialog_up(ctx) && self.switcher.is_none() {
-                        self.shortcuts_open = false;
-                        self.open_add_server();
-                    }
-                }
-                Action::Soundboard => {
-                    let button: Option<Rect> = ctx.data(|d| d.get_temp(egui::Id::new(super::soundboard::BUTTON_RECT)));
-                    if let Some(r) = button.filter(|_| self.voice.is_some()) {
-                        self.toggle_soundboard(r);
-                    }
-                }
-                Action::AnswerCall => {
-                    if let Some(ch) = self.incoming_call() {
-                        self.accept_call(ch);
-                    }
-                }
-                Action::CurrentCall => {
-                    if self.voice.is_some() && !other_dialog_up(ctx) {
-                        self.open_call_view();
-                    }
-                }
-                Action::LastServer => {
-                    if !other_dialog_up(ctx) && self.switcher.is_none() {
-                        self.last_server_or_home();
-                    }
-                }
-                Action::Help => ctx.open_url(egui::OpenUrl::new_tab("https://support.discord.com")),
-            }
+            self.run_action(ctx, act);
         }
         if self.zoom_unsaved.is_some() {
             ctx.request_repaint_after(ZOOM_SAVE_DELAY);
+        }
+    }
+
+    /// Do what a shortcut (or its entry in the command palette) stands for.
+    pub(super) fn run_action(&mut self, ctx: &egui::Context, act: Action) {
+        match act {
+            Action::Reload => self.refresh(ctx),
+            Action::QuickSwitcher => {
+                if self.switcher.is_some() {
+                    self.close_switcher(ctx);
+                } else if !other_dialog_up(ctx) {
+                    self.shortcuts_open = false;
+                    self.open_switcher(ctx);
+                }
+            }
+            Action::Commands => {
+                if self.switcher.as_ref().is_some_and(|s| s.commands()) {
+                    self.close_switcher(ctx);
+                } else if !other_dialog_up(ctx) {
+                    self.shortcuts_open = false;
+                    self.open_commands(ctx);
+                }
+            }
+            Action::Settings => {
+                if self.settings_open {
+                    self.close_settings(ctx);
+                } else if !other_dialog_up(ctx) {
+                    self.shortcuts_open = false;
+                    self.close_switcher(ctx);
+                    self.settings_open = true;
+                }
+            }
+            Action::Combos => {
+                if self.shortcuts_open {
+                    self.shortcuts_open = false;
+                } else {
+                    self.open_keyboard_combos(ctx);
+                }
+            }
+            Action::Search => self.focus_search(ctx),
+            Action::Back | Action::Forward => {
+                if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                    self.navigate_history(act == Action::Forward);
+                }
+            }
+            Action::Server(down) | Action::Channel(down) | Action::Unread(down) | Action::Mention(down) => {
+                if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                    match act {
+                        Action::Server(_) => self.step_server(down),
+                        Action::Channel(_) => self.step_channel(down),
+                        _ => self.step_unread(down, matches!(act, Action::Mention(_))),
+                    }
+                }
+            }
+            Action::ZoomIn => self.zoom_to(ctx, zoom_step(self.prefs.zoom, 0.1)),
+            Action::ZoomOut => self.zoom_to(ctx, zoom_step(self.prefs.zoom, -0.1)),
+            Action::ZoomReset => self.zoom_to(ctx, 1.0),
+            Action::Mute => self.toggle_self_mute(),
+            Action::Deafen => self.toggle_self_deaf(),
+            Action::CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Page(down) => {
+                if let Some(ch) = self.current_channel {
+                    super::chat::page_chat(ctx, ch, if down { -1.0 } else { 1.0 });
+                }
+            }
+            Action::MarkServerRead => self.mark_server_read(),
+            Action::Pins => {
+                if let Some(ch) = self.current_channel {
+                    self.toggle_pins(ch);
+                }
+            }
+            Action::Members => {
+                if let Some(ch) = self.current_channel {
+                    self.toggle_member_list(ch);
+                }
+            }
+            Action::Expression(tab) => {
+                if let Some(ch) = self.composer_on_screen(ctx) {
+                    let anchor: Option<(Id, egui::Pos2, u64)> = ctx.data(|d| d.get_temp(egui::Id::new(super::chat::EXPRESSION_ANCHOR)));
+                    if let Some((_, at, _)) = anchor {
+                        self.toggle_expression(ch, tab, at);
+                    }
+                }
+            }
+            Action::OldestUnread => {
+                if let Some(ch) = self.current_channel {
+                    self.jump_to_new(ch);
+                }
+            }
+            Action::Upload => {
+                if let Some(ch) = self.composer_on_screen(ctx) {
+                    self.pick_files(ch);
+                }
+            }
+            Action::CopyChannelLink => {
+                if let Some(c) = self.current_channel.and_then(|c| self.store.channels.get(&c)) {
+                    let g = c.guild_id.map_or_else(|| "@me".to_string(), |g| g.to_string());
+                    ctx.copy_text(format!("https://discord.com/channels/{g}/{}", c.id));
+                }
+            }
+            Action::CreateServer => {
+                if !other_dialog_up(ctx) && self.switcher.is_none() {
+                    self.shortcuts_open = false;
+                    self.open_add_server();
+                }
+            }
+            Action::Soundboard => {
+                let button: Option<Rect> = ctx.data(|d| d.get_temp(egui::Id::new(super::soundboard::BUTTON_RECT)));
+                if let Some(r) = button.filter(|_| self.voice.is_some()) {
+                    self.toggle_soundboard(r);
+                }
+            }
+            Action::AnswerCall => {
+                if let Some(ch) = self.incoming_call() {
+                    self.accept_call(ch);
+                }
+            }
+            Action::CurrentCall => {
+                if self.voice.is_some() && !other_dialog_up(ctx) {
+                    self.open_call_view();
+                }
+            }
+            Action::LastServer => {
+                if !other_dialog_up(ctx) && self.switcher.is_none() {
+                    self.last_server_or_home();
+                }
+            }
+            Action::Help => ctx.open_url(egui::OpenUrl::new_tab("https://support.discord.com")),
         }
     }
 

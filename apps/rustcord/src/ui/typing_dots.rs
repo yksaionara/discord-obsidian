@@ -50,15 +50,60 @@ pub fn paint(p: &egui::Painter, first: Pos2, color: Color32, bounce: bool) {
     crate::video::keep_drawing(ctx, texture, move |now| picture([size.x as usize, size.y as usize], first.to_pos2(), scale, color, now));
 }
 
+/// Someone's status dot while they type, as on Discord: a pill in their
+/// status' colour, 25 px wide where the dot is 10, with three white dots
+/// that light up in turn. `left`: how long until they stop counting.
+pub fn paint_status(ui: &egui::Ui, center: Pos2, status: &str, ring: Color32, left: std::time::Duration) {
+    let (p, ctx) = (ui.painter(), ui.ctx());
+    ctx.request_repaint_after(left);
+    let scale = ctx.pixels_per_point();
+    let pill = Rect::from_center_size(center, vec2(25.0, 10.0));
+    p.rect_filled(pill.expand(2.5), 7.5, ring);
+    p.rect_filled(pill, 5.0, super::status_color(if status == "mobile" { "online" } else { status }));
+    let place = |k: usize| vec2(PILL_APART * (k as f32 - 1.0), 0.0);
+    if !super::animating() {
+        for k in 0..3 {
+            p.circle_filled(center + place(k), PILL_RADIUS, Color32::WHITE);
+        }
+        return;
+    }
+    // One picture for every pill on screen, made once a frame.
+    let id = egui::Id::new("typing-status-dots");
+    let size = (vec2(2.0 * (PILL_APART + PILL_RADIUS) + 2.0, 2.0 * PILL_RADIUS + 2.0) * scale).ceil();
+    let frame = ctx.cumulative_pass_nr();
+    let texture = match ctx.data(|d| d.get_temp::<(u64, egui::TextureHandle)>(id)) {
+        Some((at, texture)) if at == frame => texture,
+        kept => {
+            let texture = kept.map(|(_, t)| t).unwrap_or_else(|| ctx.load_texture("typing-status-dots", egui::ColorImage::default(), egui::TextureOptions::NEAREST));
+            ctx.data_mut(|d| d.insert_temp(id, (frame, texture.clone())));
+            crate::video::keep_drawing(ctx, texture.clone(), move |now| {
+                let middle = (size / 2.0).to_pos2();
+                let dots = std::array::from_fn(|k| (middle + place(k) * scale, 0.35 + 0.65 * up(now, k)));
+                circles([size.x as usize, size.y as usize], dots, PILL_RADIUS * scale, Color32::WHITE)
+            });
+            texture
+        }
+    };
+    let corner = ((center.to_vec2() * scale) - size / 2.0).round() / scale;
+    p.image(texture.id(), Rect::from_min_size(corner.to_pos2(), size / scale), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+}
+
+const PILL_RADIUS: f32 = 2.5;
+const PILL_APART: f32 = 6.5;
+
 /// The dots on nothing, `first` and `size` in pixels.
 fn picture(size: [usize; 2], first: Pos2, scale: f32, color: Color32, now: f64) -> egui::ColorImage {
+    circles(size, dots(Pos2::ZERO, Some(now)).map(|(dot, strength)| (first + dot.to_vec2() * scale, strength)), RADIUS * scale, color)
+}
+
+/// Three dots (middle, strength) of one radius on nothing, in pixels.
+fn circles(size: [usize; 2], dots: [(Pos2, f32); 3], radius: f32, color: Color32) -> egui::ColorImage {
     let mut picture = egui::ColorImage::new(size, Color32::TRANSPARENT);
-    for (dot, strength) in dots(Pos2::ZERO, Some(now)) {
-        let middle = first + dot.to_vec2() * scale;
+    for (middle, strength) in dots {
         let color = color.gamma_multiply(strength);
         for (i, pixel) in picture.pixels.iter_mut().enumerate() {
             let at = pos2((i % size[0]) as f32 + 0.5, (i / size[0]) as f32 + 0.5);
-            let covered = (RADIUS * scale - at.distance(middle) + 0.5).clamp(0.0, 1.0);
+            let covered = (radius - at.distance(middle) + 0.5).clamp(0.0, 1.0);
             if covered > 0.0 {
                 // (As soft as egui's own small circles.)
                 *pixel = color.gamma_multiply(covered.powf(egui::epaint::FontImage::GAMMA));

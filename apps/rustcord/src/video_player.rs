@@ -529,18 +529,20 @@ impl VideoPlayer {
                 }
             }
         }
+        // Keep the decoder receiver until speakers are available. Dropping
+        // it tells the sound thread to exit for the rest of this video.
         if let Some((channels, rate, rx)) = sound {
+            let Some(sink) = audio.video_sink() else {
+                self.shared.lock().unwrap_or_else(|e| e.into_inner()).audio = Some((channels, rate, rx));
+                ctx.request_repaint_after(Duration::from_secs(1));
+                return resized;
+            };
             if let (Some(channels), Some(rate)) = (std::num::NonZero::new(channels), std::num::NonZero::new(rate)) {
                 let source = StreamSource { rx, ctl: self.ctl.clone(), current: Vec::new().into_iter(), channels, rate, held: None, exact: true, gen: 0 };
-                match audio.open_source_sink(source) {
-                    Ok(sink) => {
-                        sink.set_volume(self.gain());
-                        self.sink = Some(sink);
-                        self.audio_started = false;
-                    }
-                    // No output device: picture only.
-                    Err(e) => log::debug!("video: no audio for {}: {e}", crate::net_images::log_url(&self.url)),
-                }
+                sink.append(source);
+                sink.set_volume(self.gain());
+                self.sink = Some(sink);
+                self.audio_started = false;
             }
         }
         if let Some(sink) = &self.sink {
