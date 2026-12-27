@@ -1,5 +1,5 @@
 //! Local diagnostics: a log file, panic reports and (on Windows) native crash
-//! reports. Nothing leaves the machine. Never log tokens or message content.
+//! reports. Nothing leaves the machine but a report the person sends (`ui/report.rs`). Never log tokens or message content.
 
 use std::fs::File;
 use std::io::Write;
@@ -79,6 +79,11 @@ pub fn set_debug(on: bool) {
 pub const LOG_FILE: &str = "discord-obsidian.log";
 /// The run before's (kept once).
 const PREVIOUS_LOG_FILE: &str = "discord-obsidian-previous.log";
+
+/// The log of the run before the one `log` is of.
+pub fn previous_log(log: &std::path::Path) -> PathBuf {
+    log.with_file_name(PREVIOUS_LOG_FILE)
+}
 
 /// Set up logging (stderr + `<config>/discord-obsidian.log`, fresh each run),
 /// the panic hook and the Windows crash handler.

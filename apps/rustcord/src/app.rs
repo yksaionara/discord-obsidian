@@ -395,6 +395,10 @@ pub struct RustCord {
     pub guild_pages: crate::ui::guild_pages::GuildPages,
     /// Text to send once a newly opened DM channel arrives.
     pub pending_dm: Option<(Id, String)>,
+    /// The same with a file.
+    pub pending_dm_file: Option<(Id, String, discord::model::Upload)>,
+    /// "Report a Problem", while it's open.
+    pub report: Option<crate::ui::report::Report>,
     /// A call (with the camera: true) to start once a newly opened DM
     /// channel with this user arrives.
     pub pending_dm_call: Option<(Id, bool)>,
@@ -1074,6 +1078,8 @@ impl RustCord {
             autoscroll: Default::default(),
             guild_pages: Default::default(),
             pending_dm: None,
+            pending_dm_file: None,
+            report: None,
             pending_dm_call: None,
             audio: crate::audio::AudioPlayer::with_volume(crate::audio::MediaVolume { level: prefs.media_volume, muted: prefs.media_muted }),
             video_player: None,
@@ -1893,6 +1899,7 @@ impl RustCord {
         self.new_since = None;
         self.pending_jump = None;
         self.pending_dm = None;
+        self.pending_dm_file = None;
         self.pending_dm_call = None;
         self.hover_prefetch = None;
         // Players stop: the inline video, a provider's player, a quest video.
@@ -2604,6 +2611,12 @@ impl RustCord {
                         if Some(user) == recipient {
                             self.ensure_loaded(id);
                             self.send_message(id, text);
+                        }
+                    }
+                    if let Some((user, text, file)) = self.pending_dm_file.take() {
+                        if Some(user) == recipient {
+                            self.ensure_loaded(id);
+                            self.send_prepared(id, text, Some(vec![file]), None);
                         }
                     }
                     if let Some((user, video)) = self.pending_dm_call.take() {

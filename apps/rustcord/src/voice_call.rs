@@ -696,7 +696,16 @@ impl VoicePrefs {
         self.input_sensitivity = db;
     }
 
-    fn audio(&self) -> voice::AudioSettings {
+    /// The input profile picked, in English.
+    pub fn profile_name(&self) -> &'static str {
+        match (self.custom_profile, self.voice_isolation) {
+            (true, _) => "Custom",
+            (_, true) => "Voice Isolation",
+            _ => "Studio",
+        }
+    }
+
+    pub fn audio(&self) -> voice::AudioSettings {
         voice::AudioSettings {
             input_device: self.input_device.clone(),
             output_device: self.output_device.clone(),

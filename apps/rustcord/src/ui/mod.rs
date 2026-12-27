@@ -1,7 +1,7 @@
 //! egui rendering. Each submodule adds `impl RustCord` blocks.
 
 mod badge_notice;
-mod call;
+pub(crate) mod call;
 pub(crate) mod call_popout;
 mod chat;
 pub(crate) mod chat_cache;
@@ -34,6 +34,7 @@ mod members;
 mod mentions;
 pub mod message_keys;
 mod plugin_page;
+pub(crate) mod report;
 pub mod plugin_search;
 pub mod search;
 pub mod select;
@@ -257,7 +258,7 @@ impl RustCord {
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0 * grow), c);
                         if b.on_hover_text(crate::i18n::tr(tip)).clicked() {
                             if which == 0 {
-                                ctx.open_url(egui::OpenUrl::new_tab("https://support.discord.com"));
+                                self.open_report();
                             } else {
                                 open_inbox = Some(pos2(r.right(), bar.bottom() + 4.0));
                             }
@@ -702,6 +703,7 @@ impl RustCord {
         self.schedule_dialog_ui(ctx);
         self.translate_modal_ui(ctx);
         self.fake_modal_ui(ctx);
+        self.report_ui(ctx);
         self.expression_picker_ui(ctx);
         self.app_launcher_ui(ctx);
         self.mention_list_ui(ctx);

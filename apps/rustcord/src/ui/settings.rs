@@ -4441,6 +4441,9 @@ impl RustCord {
                 open_folder(dir);
             }
         }
+        if button_row(ui, t, "Report a Problem", "Send the log to Discord Obsidian's developer, with what went wrong.", "Report", ButtonKind::Secondary) {
+            self.open_report();
+        }
         let confirm_id = egui::Id::new("settings_voice_reset");
         let sure = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
         if button_row(ui, t, "Reset all Voice & Video settings", "Return to the default set of Voice & Video settings: devices, volumes, input sensitivity, input profile, input mode and sounds.", if sure { "Click again to confirm" } else { "Reset Voice Settings" }, ButtonKind::Critical) {
