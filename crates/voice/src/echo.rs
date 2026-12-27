@@ -14,7 +14,8 @@
 //!
 //! AEC3 turns the microphone down whenever the others talk until it has learned an echo, and
 //! on headphones there is none to learn: talking over someone, a voice lost words. So its
-//! result is only used while an echo may be there ([`Leak`]).
+//! result is only used while an echo may be there ([`Leak`]), or once AEC3 is taking one out:
+//! the sound can move to speakers, or get louder, after a headset was all there was.
 use crate::Frame;
 use sonora::config::{EchoCanceller, MaxProcessingRate, Pipeline};
 use sonora::{AudioProcessing, Config, StreamConfig};
@@ -27,6 +28,7 @@ pub(crate) struct Canceller {
     /// The 10 ms being processed: sonora reads and writes separate buffers.
     scratch: [f32; HOP],
     leak: Leak,
+    found: Found,
     /// The microphone as it came in, as late as the canceller makes it.
     late: [f32; DELAY],
     /// How much of the canceller's result is used: 1 or 0, ramped over a frame.
@@ -35,6 +37,35 @@ pub(crate) struct Canceller {
 
 /// Samples the canceller adds (its band filters).
 const DELAY: usize = 461;
+
+/// Whether AEC3 is taking an echo out, by its echo return loss enhancement: how much of the
+/// played sound it removes. That stays near 0 without an echo, whoever talks, and stands
+/// still when there is nothing to remove any more, so it only counts while it moves.
+#[derive(Default)]
+struct Found {
+    enhancement: f64,
+    /// Frames of others talking until it no longer counts.
+    left: u16,
+}
+impl Found {
+    const LEAST_DB: f64 = 6.0;
+    /// What one move adds: a chance one isn't enough.
+    const MOVE: u16 = 25;
+    const ENOUGH: u16 = 50;
+    /// Four seconds more than enough: longer than a microphone shuts itself between words.
+    const MOST: u16 = 250;
+
+    /// After the next frame, while others talk or not.
+    fn still(&mut self, enhancement: f64, talking: bool) -> bool {
+        if enhancement != self.enhancement && enhancement > Self::LEAST_DB {
+            self.left = (self.left + Self::MOVE).min(Self::MOST);
+        } else if talking {
+            self.left = self.left.saturating_sub(1);
+        }
+        self.enhancement = enhancement;
+        self.left > Self::ENOUGH
+    }
+}
 
 /// The most of what the speakers play that can be coming back through the microphone.
 ///
@@ -93,7 +124,11 @@ impl Leak {
                 self.most = self.most.min((10.0 * most.log10()).max(Self::SURE_DB));
             }
         }
-        self.most > Self::UNHEARD_DB && loudest(&self.played[Self::LATEST..]) > Self::LOUD
+        self.most > Self::UNHEARD_DB && self.talking()
+    }
+    /// Whether something was played that may still be coming back.
+    fn talking(&self) -> bool {
+        self.played[Self::LATEST..].iter().any(|power| *power > Self::LOUD)
     }
     /// The most echo that can hide in a second of steady sound (none if it isn't): how far
     /// the microphone's power follows the played one, for the delay at which it does most,
@@ -148,6 +183,7 @@ impl Default for Canceller {
                 .build(),
             scratch: [0.0; HOP],
             leak: Leak::default(),
+            found: Found::default(),
             late: [0.0; DELAY],
             used: 1.0,
         }
@@ -173,7 +209,14 @@ impl Canceller {
     }
     /// 20 ms of microphone, with the echo taken out in place if there is one.
     pub fn capture(&mut self, frame: &mut Frame) {
-        let step = if self.leak.heard(frame) { 1.0 } else { -1.0 } / frame.len() as f32;
+        let mut echo = self.leak.heard(frame);
+        let enhancement = self.apm.statistics().echo_return_loss_enhancement.unwrap_or(0.0);
+        if self.found.still(enhancement, self.leak.talking()) {
+            // Whatever a quiet second said: the microphone was shut, or the sound has moved.
+            self.leak.most = 0.0;
+            echo = true;
+        }
+        let step = if echo { 1.0 } else { -1.0 } / frame.len() as f32;
         let mut raw = [0.0; DELAY + 960];
         raw[..DELAY].copy_from_slice(&self.late);
         raw[DELAY..].copy_from_slice(frame);
@@ -288,6 +331,88 @@ mod tests {
         assert!(changed < 0.5, "your voice changed by up to {changed:.1} dB");
         let (changed, _) = call(Canceller::knowing(known), 100);
         assert!(changed < 0.5, "and by {changed:.1} dB in the next call");
+    }
+
+    /// How far the echo is taken down in each second of `mic`, by a canceller that took these
+    /// devices for a headset.
+    fn removed_each_second(far: &[f32], mic: &[f32], known: f32) -> Vec<f64> {
+        let mut canceller = Canceller::knowing(known);
+        let mut out = Vec::with_capacity(mic.len());
+        for k in 0..far.len() / 960 {
+            canceller.played(&frame(far, k));
+            let mut heard = frame(mic, k);
+            canceller.capture(&mut heard);
+            out.extend_from_slice(&heard);
+        }
+        out.chunks(48_000).zip(mic.chunks(48_000)).map(|(out, mic)| energy_db(mic) - energy_db(out)).collect()
+    }
+
+    /// The headset is taken off and the sound moved to speakers under the same device name.
+    #[test]
+    fn an_echo_where_there_was_none_is_cancelled() {
+        let (far, echo) = test_call(12, 80);
+        let removed = removed_each_second(&far, &echo, Leak::SURE_DB);
+        assert!(removed[4..].iter().all(|removed| *removed > 20.0), "{removed:.0?}");
+    }
+
+    /// The volume is turned up during the call.
+    #[test]
+    fn an_echo_that_gets_louder_is_cancelled() {
+        let (far, echo) = test_call(16, 80);
+        let mic: Vec<f32> = echo.iter().enumerate().map(|(n, s)| if n < 4 * 48_000 { s * 0.003 } else { *s }).collect();
+        let removed = removed_each_second(&far, &mic, 0.0);
+        assert!(removed[8..].iter().all(|removed| *removed > 20.0), "{removed:.0?}");
+    }
+
+    /// A microphone with noise suppression of its own shuts now and then, which says nothing
+    /// about the echo it lets through when open.
+    #[test]
+    fn a_microphone_that_shuts_itself_does_not_hide_the_echo() {
+        let (far, echo) = test_call(24, 80);
+        let mic: Vec<f32> = echo.iter().enumerate().map(|(n, s)| if n / 48_000 % 6 < 2 { s * 0.001 } else { *s }).collect();
+        let removed = removed_each_second(&far, &mic, 0.0);
+        let open: Vec<f64> = (12..24).filter(|n| n % 6 >= 3).map(|n| removed[n]).collect();
+        assert!(open.iter().all(|removed| *removed > 20.0), "{open:.0?}");
+    }
+
+    /// Nor while you talk over it at length, when AEC3 can't tell how well it does.
+    #[test]
+    fn talking_over_an_echo_does_not_let_it_through() {
+        let (far, echo) = test_call(30, 80);
+        let mut canceller = Canceller::default();
+        for k in 0..far.len() / 960 {
+            let second = k / 50;
+            let mut heard = frame(&echo, k);
+            for (n, sample) in heard.iter_mut().enumerate() {
+                let t = (k * 960 + n) as f32 / 48_000.0;
+                if second < 18 && second % 6 < 2 {
+                    *sample *= 0.001;
+                } else if second >= 18 {
+                    *sample += 0.2 * (t * 3.0 * std::f32::consts::TAU).sin().max(0.0) * (t * 300.0 * std::f32::consts::TAU).sin();
+                }
+            }
+            canceller.played(&frame(&far, k));
+            canceller.capture(&mut heard);
+            assert!(second < 16 || canceller.used == 1.0, "let through after {second} s");
+            assert!(second < 16 || canceller.known() > Leak::UNHEARD_DB, "nor forgotten for the next call");
+        }
+    }
+
+    /// Back on the headset under the same device name: your voice is left alone again, once
+    /// a pause has shown that nothing comes back.
+    #[test]
+    fn an_echo_that_ends_lets_your_voice_be() {
+        let (far, echo) = test_call(24, 80);
+        let mut seed = 1u32;
+        let mic: Vec<f32> = echo.iter().enumerate().map(|(n, echo)| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let t = n as f32 / 48_000.0;
+            let voice = 0.05 * (t * 3.0 * std::f32::consts::TAU).sin().max(0.0) * (t * 300.0 * std::f32::consts::TAU).sin();
+            (if t < 6.0 { *echo } else if (12.0..14.0).contains(&t) { 0.0 } else { voice }) + seed as i32 as f32 / i32::MAX as f32 * 0.0017
+        }).collect();
+        let removed = removed_each_second(&far, &mic, 0.0);
+        assert!(removed[3..6].iter().all(|removed| *removed > 15.0), "{removed:.1?}");
+        assert!(removed[14..].iter().all(|removed| removed.abs() < 0.5), "{removed:.1?}");
     }
 
     #[test]

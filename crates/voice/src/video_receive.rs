@@ -50,6 +50,10 @@ const MAX_UNSHOWN: Duration = Duration::from_millis(100);
 /// Keyframe requests (PLI) per source are at least this far apart. Each one costs the
 /// sender a large IDR and every viewer a quality dip, so recovery must not spam them.
 const PLI_INTERVAL: Duration = Duration::from_secs(1);
+/// How far behind the newest picture a packet sent again can be (10 s of the 90 kHz clock).
+const REPEATED: u32 = 900_000;
+/// Packets that show a source started its numbering over.
+const RESTARTED: u8 = 3;
 /// Widest picture handed to the application: 1440p is shown 1:1, 4K is downscaled.
 pub(crate) const MAX_OUTPUT_WIDTH: usize = 2560;
 /// Live reception accepts UHD or portrait/ultrawide pictures within the same pixel budget.
@@ -351,6 +355,10 @@ struct Source {
     window: reorder::Window,
     /// Forward original-sequence progress; duplicates/old RTX must not steal recovery.
     activity: Option<(u16, Instant)>,
+    /// The RTP time of the newest picture.
+    newest: u32,
+    /// Packets in a row numbered as old ones with a picture that isn't.
+    restarted: u8,
     last_pli: Option<Instant>,
     /// The camera's latest orientation and the sequence number that carried it.
     rotation: Option<(u16, u8)>,
@@ -376,6 +384,8 @@ pub(crate) struct ReceiveStats {
     pub complete: u64,
     pub repaired: u64,
     pub padding_packets: u64,
+    /// Packets with a payload no newer than what came before.
+    pub repeated: u64,
     /// Packets given up on (their picture was incomplete), and repairs that came after.
     pub lost_packets: u64,
     pub late_repairs: u64,
@@ -587,6 +597,28 @@ impl Receivers {
             source.rotation = Some((sequence, rotation));
         }
     }
+    /// Notices a source that started its numbering over, behind where it was: everything it
+    /// sends would be taken for old packets sent again, up to 32768 of them. Those carry the
+    /// time of a picture of the last seconds; a new one is later, or on another clock. Call
+    /// before `in_codec`, for packets with a payload.
+    pub fn follow_restart(&mut self, ssrc: u32, sequence: u16, timestamp: u32) {
+        let Some((_, user, source)) = self.sources.iter_mut().find(|(s, _, _)| *s == ssrc) else { return };
+        let behind = source.activity.is_some_and(|(last, _)| last.wrapping_sub(sequence) < 32768);
+        if !behind || source.newest.wrapping_sub(timestamp) <= REPEATED {
+            source.restarted = 0;
+            return;
+        }
+        source.restarted += 1;
+        if source.restarted < RESTARTED {
+            return;
+        }
+        log::info!("Go Live: a video source started its numbering over; following it");
+        let user = *user;
+        source.window = reorder::Window::default();
+        source.assembler = Assembler::after_loss(source.assembler.codec);
+        (source.activity, source.rotation, source.restarted) = (None, None, 0);
+        self.require_keyframe(user);
+    }
     /// The codec of the packet about to be queued. A sender changes codec at a keyframe, with
     /// its sequence numbers going on: what was left of the old one is dropped. False: a late
     /// packet of the old codec, of no use any more.
@@ -634,6 +666,10 @@ impl Receivers {
         marker: bool,
         payload: &[u8],
     ) -> Option<Received> {
+        #[cfg(test)]
+        if !payload.is_empty() {
+            self.follow_restart(ssrc, sequence, timestamp);
+        }
         let Some((_, _, source)) = self.sources.iter_mut().find(|(s, _, _)| *s == ssrc) else {
             self.stats.unknown_ssrc += 1;
             return None;
@@ -652,7 +688,10 @@ impl Receivers {
                 }
             } else {
                 source.activity = Some((sequence, now));
+                source.newest = timestamp;
             }
+        } else if !payload.is_empty() {
+            self.stats.repeated += 1;
         }
         if source
             .window
@@ -1406,6 +1445,43 @@ mod tests {
             sequence = sequence.wrapping_add(1);
         }
         assert!(huge.push(sequence, 1, true, &chunk).is_none());
+    }
+
+    /// A sender or server that starts its numbering over, behind where it was, goes on being
+    /// watched: a log showed 2190 packets in 10 s with not one picture, lost or late.
+    #[test]
+    fn numbering_that_starts_over_is_followed() {
+        for (sequence, timestamp) in [(100u16, 903_000u32), (59_000, 903_000), (100, 50)] {
+            let mut receivers = Receivers::default();
+            receivers.announce(7, 700).unwrap();
+            for n in 0..300u16 {
+                assert!(receivers.push(700, 60_000 + n, 3_000 * u32::from(n), true, &[0x65, 1]).is_some());
+            }
+            assert!(receivers.accept(7, true));
+            let pictures = (0..50u16)
+                .filter(|n| receivers.push(700, sequence + n, timestamp + 3_000 * u32::from(*n), true, &[0x65, 1]).is_some())
+                .count();
+            assert!(pictures >= 45, "{pictures} of 50 pictures from {sequence}, {timestamp}");
+            assert_eq!(receivers.take_keyframe_requests(Instant::now()), vec![700], "what it predicts from is gone");
+        }
+    }
+
+    /// Packets sent again (repairs, and a paused sender's probes) are not a new start.
+    #[test]
+    fn repeats_do_not_start_over() {
+        let mut receivers = Receivers::default();
+        receivers.announce(7, 700).unwrap();
+        for n in 0..300u16 {
+            receivers.push(700, n, 3_000 * u32::from(n), true, &[0x65, 1]);
+        }
+        assert!(receivers.accept(7, true));
+        for _ in 0..20 {
+            for n in 250..300u16 {
+                assert!(receivers.push(700, n, 3_000 * u32::from(n), true, &[0x65, 1]).is_none());
+            }
+        }
+        assert!(!receivers.awaiting());
+        assert!(receivers.push(700, 300, 900_000, true, &[0x65, 1]).is_some(), "and it goes on");
     }
 
     #[test]

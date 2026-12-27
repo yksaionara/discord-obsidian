@@ -340,8 +340,11 @@ pub(crate) fn stream_video_packet(
         rtp.sequence = sequence;
         rtp.payload_type = codec.payload_types().0;
     }
-    if !rtp.payload.is_empty() && !receivers.in_codec(rtp.ssrc, rtp.sequence, codec) {
-        return None;
+    if !rtp.payload.is_empty() {
+        receivers.follow_restart(rtp.ssrc, rtp.sequence, rtp.timestamp);
+        if !receivers.in_codec(rtp.ssrc, rtp.sequence, codec) {
+            return None;
+        }
     }
     Some(rtp)
 }
@@ -1053,9 +1056,9 @@ pub(crate) async fn run_stream(
                             outcomes.complete, outcomes.incomplete, outcomes.repaired, outcomes.lost_packets, outcomes.late_repairs, outcomes.refused);
                     }
                     if secure && stalled {
-                        log::warn!("Go Live video stalled in the last 10 s: {} video source(s) announced, {rejected_video} rejected video packets, {routed_video} routed packets ({} unknown SSRC), {} incomplete pictures, {} complete before DAVE",
+                        log::warn!("Go Live video stalled in the last 10 s: {} video source(s) announced, {rejected_video} rejected video packets, {routed_video} routed packets ({} unknown SSRC, {} sent again, {} padding), {} incomplete pictures, {} complete before DAVE",
                             receivers.media_sources().count(),
-                            outcomes.unknown_ssrc, outcomes.incomplete, outcomes.complete);
+                            outcomes.unknown_ssrc, outcomes.repeated, outcomes.padding_packets, outcomes.incomplete, outcomes.complete);
                     }
                     rejected_video = 0;
                     routed_video = 0;
