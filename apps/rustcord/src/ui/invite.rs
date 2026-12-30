@@ -7,6 +7,7 @@
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::style::{bold_font, icon, icon_font, medium, rgba, Theme};
+use discord::http::InviteRequest;
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Order, Rect, Sense, Stroke, Ui};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +55,8 @@ pub struct InviteModal {
     pub settings: Option<(u32, u32, bool)>,
     /// Its open dropdown: 0 expiry, 1 uses.
     pub dropdown: Option<u8>,
+    /// Where it was opened from, as Discord's web client calls the place.
+    source: &'static str,
     opened_frame: u64,
 }
 
@@ -85,7 +88,8 @@ fn field(painter: &egui::Painter, r: Rect, focused: bool, t: &Theme) {
 
 impl RustCord {
     /// Open the invite modal for `channel` and ask Discord for a link.
-    pub fn open_invite(&mut self, channel: Id) {
+    /// `source`: where the button is, as Discord's web client calls it.
+    pub fn open_invite(&mut self, channel: Id, source: &'static str) {
         let m = InviteModal {
             channel,
             link: None,
@@ -98,9 +102,11 @@ impl RustCord {
             copied: None,
             settings: None,
             dropdown: None,
+            source,
             opened_frame: self.ctx.cumulative_pass_nr(),
         };
-        self.backend.send(Command::CreateInvite { channel, max_age: m.max_age, max_uses: m.max_uses, temporary: m.temporary });
+        let invite = InviteRequest::Window { max_age: m.max_age, max_uses: m.max_uses, temporary: m.temporary, opening: true };
+        self.backend.send(Command::CreateInvite { channel, to: None, invite, location: source });
         self.invite = Some(m);
         // Discord orders the list by who you talk to most (its user affinities).
         self.api_get_once(AFFINITIES, "/users/@me/affinities/v2/users");
@@ -384,8 +390,8 @@ impl RustCord {
 
         for (user, dm) in send {
             if let Some(Ok(link)) = &m.link {
-                let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
-                self.backend.send(Command::SendInvite { user, dm, content: link.clone(), nonce });
+                let nonce = crate::app::new_nonce().to_string();
+                self.backend.send(Command::SendInvite { user, dm, content: link.clone(), nonce, location: "Guild Create Invite Suggestion" });
             }
         }
         if let Some((max_age, max_uses, temporary)) = regenerate {
@@ -395,7 +401,8 @@ impl RustCord {
             m.link = None;
             m.copied = None;
             m.sent.clear();
-            self.backend.send(Command::CreateInvite { channel: m.channel, max_age, max_uses, temporary });
+            let invite = InviteRequest::Window { max_age, max_uses, temporary, opening: false };
+            self.backend.send(Command::CreateInvite { channel: m.channel, to: None, invite, location: m.source });
         }
         if !close {
             self.invite = Some(m);

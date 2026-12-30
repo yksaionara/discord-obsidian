@@ -15,6 +15,9 @@ use std::sync::{
 };
 use tokio::sync::mpsc::Sender;
 
+#[cfg(target_os = "windows")]
+pub(super) use native::process_parents;
+
 /// The sound of one share. A screen's is everything this computer plays except RustCord's
 /// own process tree, so the call is never echoed into the stream. A window's is its own
 /// application's, as in Discord: anything else that plays your microphone back (a virtual
@@ -33,6 +36,7 @@ impl Audio {
         ready: Arc<AtomicBool>,
         audio_epoch: Arc<AtomicU64>,
         app: Option<u32>,
+        no_sound: Arc<AtomicBool>,
     ) -> Result<Self, &'static str> {
         // The loopback has its own stop flag: a failed loopback ends only the shared audio.
         let own_stop = Arc::new(AtomicBool::new(false));
@@ -42,6 +46,7 @@ impl Audio {
             ready,
             epoch: audio_epoch,
             failed: Arc::new(AtomicBool::new(false)),
+            no_sound,
         };
         let (started, result) = std::sync::mpsc::sync_channel(1);
         let thread = std::thread::Builder::new()
@@ -53,6 +58,7 @@ impl Audio {
                     let ended = input.stop.load(Ordering::Acquire) || input.send.is_closed();
                     if input.failed.load(Ordering::Acquire) || !ended {
                         log::warn!("Go Live: system audio stopped ({error})");
+                        input.no_sound.store(true, Ordering::Relaxed);
                     }
                     native::abort(&input);
                 }
@@ -125,7 +131,7 @@ impl OneApp {
         ready: Arc<AtomicBool>,
         epoch: Arc<AtomicU64>,
     ) -> Result<Self, &'static str> {
-        let input = Samples { send, stop: stop.clone(), ready, epoch, failed: Arc::new(AtomicBool::new(false)) };
+        let input = Samples { send, stop: stop.clone(), ready, epoch, failed: Arc::default(), no_sound: Arc::default() };
         let app = app.to_string();
         let thread = std::thread::Builder::new()
             .name("rustcord-app-sound".into())
@@ -231,6 +237,9 @@ mod native {
     const LANE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(10);
     /// A playing application whose lane delivered nothing for this long gets a fresh capture.
     const LANE_STALL: Duration = Duration::from_secs(4);
+    /// Applications played for this long and nothing of it was heard: the person is told, while
+    /// RustCord keeps trying (on some Windows 10 PCs no capture ever starts, #665).
+    const UNHEARD: Duration = Duration::from_secs(15);
 
     /// The `OSVERSIONINFOW` layout that `RtlGetVersion` fills.
     #[repr(C)]
@@ -853,6 +862,8 @@ mod native {
         // Whether any lane has delivered during this share. After that, a lane that fails is
         // retried for as long as the share lasts instead of closing the stream.
         let mut delivered = false;
+        // How long applications have played without any of it arriving.
+        let mut unheard = Duration::ZERO;
         // Since when no lane thread could be created.
         let mut unstartable: Option<Instant> = None;
         // Processes that descend from RustCord, kept across polls so orphans stay excluded.
@@ -947,6 +958,13 @@ mod native {
                 // An idle application has nothing to capture, so its failure is not one.
                 blamed.retain(|pid, _| wanted.get(pid) == Some(&true));
                 delivered |= healthy;
+                if !delivered && unheard < UNHEARD && wanted.values().any(|&playing| playing) {
+                    unheard += SESSION_POLL;
+                    if unheard >= UNHEARD {
+                        log::warn!("Go Live: applications play, and nothing of it can be recorded so far");
+                        input.no_sound.store(true, Ordering::Relaxed);
+                    }
+                }
                 if healthy || blamed.is_empty() || delivered {
                     // Something works, or nothing playing has failed: any later failure starts afresh.
                     failing_since = None;
@@ -1175,7 +1193,7 @@ mod native {
 
     /// A snapshot of every process's parent id. A snapshot that cannot be taken or read in full
     /// is an error, because a missing link could let RustCord's own audio through.
-    fn process_parents() -> Result<HashMap<u32, u32>> {
+    pub(in crate::screen::capture) fn process_parents() -> Result<HashMap<u32, u32>> {
         let mut parents = HashMap::new();
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)? };
         // The owned handle closes the snapshot on every path.
@@ -1434,6 +1452,7 @@ mod native {
                 ready: Arc::new(AtomicBool::new(true)),
                 epoch: Arc::new(AtomicU64::new(0)),
                 failed: Arc::new(AtomicBool::new(false)),
+                no_sound: Arc::default(),
             };
             let (started, start) = sync_channel(1);
             let worker = {
@@ -1581,6 +1600,8 @@ struct Samples {
     ready: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
+    /// `Counters::no_sound`: the person is told.
+    no_sound: Arc<AtomicBool>,
 }
 
 impl Samples {
@@ -1645,6 +1666,7 @@ mod tests {
             ready: Arc::new(AtomicBool::new(false)),
             epoch: Arc::new(AtomicU64::new(7)),
             failed: Arc::new(AtomicBool::new(false)),
+            no_sound: Arc::default(),
         };
         assert!(!samples.push_at(&[0.25, -0.25], 7));
         assert!(receive.try_recv().is_err());

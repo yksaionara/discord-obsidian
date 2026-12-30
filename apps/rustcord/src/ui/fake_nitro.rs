@@ -149,7 +149,7 @@ impl RustCord {
         if self.fake_nitro_asks(channel) {
             self.fake_nitro_ask = Some(Ask::Send { channel, content, typed: String::new(), used: None, uploads: Some(Vec::new()) });
         } else {
-            self.send_prepared(channel, content, Some(Vec::new()), None);
+            self.send_picked(channel, content);
         }
         Some(true)
     }
@@ -323,7 +323,7 @@ fn transform_blocks(blocks: Vec<Block>, f: &FakeText, name_of: impl Fn(Id) -> Op
     let blocks = blocks
         .into_iter()
         .filter_map(|b| {
-            let Block::Line { kind, inlines } = b else { return Some(b) };
+            let Block::Line { kind, quote, inlines } = b else { return Some(b) };
             let was_empty = inlines.is_empty();
             let inlines: Vec<Inline> = inlines
                 .into_iter()
@@ -348,7 +348,7 @@ fn transform_blocks(blocks: Vec<Block>, f: &FakeText, name_of: impl Fn(Id) -> Op
                 })
                 .collect();
             // (A line that held only stickers goes; a blank line stays.)
-            (was_empty || !inlines.is_empty()).then_some(Block::Line { kind, inlines })
+            (was_empty || !inlines.is_empty()).then_some(Block::Line { kind, quote, inlines })
         })
         .collect();
     (blocks, faked)

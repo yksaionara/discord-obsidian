@@ -5,8 +5,10 @@
 //! the box with the largest pixel count × volume.
 //!
 //! Game and Spotify invites in chat are shaded with the first two colours of
-//! their picture the same way, darkened until white text reads on them.
+//! their picture the same way, darkened until white text reads on them. A
+//! server's banner takes its icon's colour until one is chosen for it.
 
+use eframe::egui;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -313,6 +315,13 @@ pub fn for_white_text(mut c: [u8; 3]) -> [u8; 3] {
     c
 }
 
+/// The light end of a server's banner in the colour `c`: brighter in CIE Lab
+/// (chroma.js's `brighten(1.75)`).
+pub fn brighter(c: [u8; 3]) -> [u8; 3] {
+    let [l, a, b] = to_lab(c);
+    from_lab([l + 1.75 * 18.0, a, b])
+}
+
 const WHITE: [f64; 3] = [0.95047, 1.0, 1.08883];
 
 fn to_lab(c: [u8; 3]) -> [f64; 3] {
@@ -351,10 +360,17 @@ fn store() -> &'static Mutex<HashMap<String, [[u8; 3]; 2]>> {
 }
 
 /// Is this an avatar (whose colour profiles may want), a picture an invite
-/// card may be shaded with (album art, a game's icon or asset), or a
-/// server's splash (an application's page is shaded with its colour)?
+/// card may be shaded with (album art, a game's icon or asset), a server's
+/// icon ([`server_icon`]) or a server's splash (an application's page is
+/// shaded with its colour)?
 pub fn wants(uri: &str) -> bool {
-    uri.contains("/avatars/") || uri.starts_with("https://cdn.discordapp.com/splashes/") || uri.contains("/embed/avatars/") || uri.starts_with("https://i.scdn.co/image/") || uri.contains("/app-icons/") || uri.contains("/app-assets/")
+    (uri.starts_with("https://cdn.discordapp.com/icons/") && uri.ends_with(".png?size=128")) || uri.contains("/avatars/") || uri.starts_with("https://cdn.discordapp.com/splashes/") || uri.contains("/embed/avatars/") || uri.starts_with("https://i.scdn.co/image/") || uri.contains("/app-icons/") || uri.contains("/app-assets/")
+}
+
+/// The picture of a server's icon that its banner's colour comes from: the
+/// one its card shows (still, for a moving icon).
+pub fn server_icon(guild: discord::Id, hash: &str) -> String {
+    format!("https://cdn.discordapp.com/icons/{guild}/{hash}.png?size=128")
 }
 
 pub fn remember(uri: &str, colours: [[u8; 3]; 2]) {
@@ -369,6 +385,15 @@ pub fn remember(uri: &str, colours: [[u8; 3]; 2]) {
 /// An avatar's dominant colour.
 pub fn get(uri: &str) -> Option<[u8; 3]> {
     get_pair(uri).map(|p| p[0])
+}
+
+/// The same, asking for the picture until it's decoded.
+pub fn ask(ctx: &egui::Context, uri: &str) -> Option<egui::Color32> {
+    if let Some([r, g, b]) = get(uri) {
+        return Some(egui::Color32::from_rgb(r, g, b));
+    }
+    let _ = ctx.try_load_image(uri, egui::SizeHint::default());
+    None
 }
 
 /// A picture's first two colours.
@@ -410,6 +435,29 @@ mod tests {
         }
         let c = dominant(&img, 50, 50).unwrap();
         assert!(c[1] > 150 && c[0] < 60, "{c:?}");
+    }
+
+    #[test]
+    fn a_banner_fades_as_discords_do() {
+        // (Its banner tiles' colours, and the lightest one measured on each.)
+        for (colour, lightest) in [
+            ([0xff, 0x1c, 0x90], [0xff, 0x8d, 0xe5]),
+            ([0xe8, 0x1d, 0x1e], [0xff, 0x85, 0x69]),
+            ([0xe8, 0xc0, 0x2f], [0xff, 0xfe, 0x88]),
+            ([0x71, 0x36, 0x8a], [0xc3, 0x82, 0xdc]),
+            ([0x02, 0x9f, 0xfc], [0x91, 0xf2, 0xff]),
+            ([0x40, 0x66, 0x01], [0x90, 0xb5, 0x54]),
+            ([0x27, 0x27, 0x27], [0x6d, 0x6d, 0x6d]),
+        ] {
+            let got = brighter(colour);
+            assert!(got.iter().zip(lightest).all(|(a, b)| a.abs_diff(b) <= 6), "{colour:x?}: {got:x?}");
+        }
+    }
+
+    #[test]
+    fn a_servers_icon_is_kept_for_its_banner() {
+        assert!(wants(&server_icon(discord::Id(7), "a_12ab")));
+        assert!(!wants("https://cdn.discordapp.com/icons/7/12ab.png?size=64"));
     }
 
     #[test]

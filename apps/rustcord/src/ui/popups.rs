@@ -111,7 +111,6 @@ impl RustCord {
         }
         let Some(picker) = self.emoji_picker.as_mut() else { return };
         let mut search = std::mem::take(&mut picker.search);
-        let mut shown = picker.hovered.take();
         let mut burst = picker.burst;
         let first_frame = ctx.cumulative_pass_nr() <= opened + 1;
         let (w, h) = (expression::REACT_W, expression::REACT_H);
@@ -139,7 +138,7 @@ impl RustCord {
                             (true, false) => crate::i18n::tr("Find the perfect reaction"),
                             _ => crate::i18n::tr("Find the perfect emoji"),
                         };
-                        picked = self.emoji_panel(ui, &t, &rects, "react", rules, reacting, &mut search, &mut shown, hint, first_frame, reacting.then_some(&mut burst));
+                        picked = self.emoji_panel(ui, &t, &rects, "react", rules, reacting, &mut search, hint, first_frame, reacting.then_some(&mut burst));
                     });
             });
         // (Enter belongs to the picker's search box while it's open: a
@@ -148,7 +147,6 @@ impl RustCord {
 
         if let Some(p) = self.emoji_picker.as_mut() {
             p.search = search;
-            p.hovered = shown;
             p.burst = burst;
         }
         let menu = super::expression_favorites::menu_open(ctx);
@@ -179,7 +177,7 @@ impl RustCord {
     pub fn forward_ui(&mut self, ctx: &egui::Context) {
         let Some(mut f) = self.forward.take() else { return };
         let t = self.theme.clone();
-        let source = self.store.message(f.channel, f.msg).cloned();
+        let source = self.any_copy(f.channel, f.msg).cloned();
         let search = f.search.to_lowercase();
 
         let mut dests: Vec<ForwardDest> = Vec::new();
@@ -313,7 +311,7 @@ impl RustCord {
                                 let (rect, _) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::hover());
                                 ui.painter().rect_filled(rect, 4.0, crate::style::overlay(0.06));
                                 let url = super::chat::picture_url(a, 46.0, 46.0);
-                                super::paint_cover(ui, rect, &url, egui::Rounding::same(4.0));
+                                super::paint_cover(ui, rect, &super::chat_anim(ui, rect, &url), egui::Rounding::same(4.0));
                             }
                             ui.vertical(|ui| {
                                 ui.set_width(ui.available_width());
@@ -463,7 +461,8 @@ impl RustCord {
                             }
                         };
                         let icon = p.icon_url().map(|u| egui::ImageSource::from(super::anim(&u)));
-                        self.guild_card(ui, &t, p, W, icon, 3, |ui| {
+                        let banner = super::invite_card::banner_color(ui, &t, p);
+                        self.guild_card(ui, &t, p, W, banner, icon, 3, |ui| {
                             if member {
                                 ui.add_space(4.0);
                                 go = super::button::Button::new(super::button::Look::Positive, "Go to Server").width(ui.available_width()).show(ui, &t).clicked();
@@ -480,11 +479,11 @@ impl RustCord {
     }
 
     /// A server's card (Discord's guild profile popout and the Server
-    /// Profile preview): banner, icon, name and tag, counts, description,
-    /// games and traits (`max_traits` of them, then "+ N more"); `footer`
-    /// adds what goes under them.
+    /// Profile preview): banner (`color` without a picture), icon, name and
+    /// tag, counts, description, games and traits (`max_traits` of them, then
+    /// "+ N more"); `footer` adds what goes under them.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn guild_card(&self, ui: &mut Ui, t: &crate::style::Theme, p: &discord::model::GuildProfile, w: f32, icon_src: Option<egui::ImageSource<'_>>, max_traits: usize, footer: impl FnOnce(&mut Ui)) {
+    pub(super) fn guild_card(&self, ui: &mut Ui, t: &crate::style::Theme, p: &discord::model::GuildProfile, w: f32, color: Color32, icon_src: Option<egui::ImageSource<'_>>, max_traits: usize, footer: impl FnOnce(&mut Ui)) {
         let cached = card_cache(ui, ("guild_card", p.id, &p.name, &p.description, p.online_count, p.member_count,
             w.to_bits(), t.header_primary, t.text_muted, t.text_normal));
         let (name, description, online, members, established) = cached.get_or_init(|| {
@@ -500,21 +499,9 @@ impl RustCord {
                 muted(est),
             )
         });
-        // Banner: the server's splash, else its brand colour.
         let (banner, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
         let top = egui::Rounding { nw: 12.0, ne: 12.0, sw: 0.0, se: 0.0 };
-        let brand = p.brand_color().map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)).unwrap_or(t.accent);
-        // Like Discord: the brand colour fading lighter downwards.
-        let light = brand.lerp_to_gamma(Color32::WHITE, 0.35);
-        ui.painter().rect_filled(banner, top, brand);
-        let mut mesh = egui::Mesh::default();
-        for (y, c) in [(banner.top() + 12.0, brand), (banner.bottom(), light)] {
-            mesh.colored_vertex(pos2(banner.left(), y), c);
-            mesh.colored_vertex(pos2(banner.right(), y), c);
-        }
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(1, 2, 3);
-        ui.painter().add(egui::Shape::mesh(mesh));
+        super::invite_card::paint_banner(ui, banner, color, top);
         if let Some(url) = p.banner_url() {
             super::paint_cover(ui, banner, &super::anim(&url), top);
         }

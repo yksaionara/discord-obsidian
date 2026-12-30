@@ -205,7 +205,7 @@ pub fn picker(ui: &mut Ui, t: &Theme, selected: &AppIcon) -> Option<Result<AppIc
         .clicked();
         if clicked {
             let filter = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
-            let file = rfd::FileDialog::new().set_title(crate::i18n::tr("Choose a Picture")).add_filter(crate::i18n::tr("Pictures"), &filter).pick_file();
+            let file = crate::file_dialog::new().set_title(crate::i18n::tr("Choose a Picture")).add_filter(crate::i18n::tr("Pictures"), &filter).pick_file();
             picked = file.map(|path| own_icon::take(&path).map(|id| AppIcon::from_id(&id)));
         }
     });

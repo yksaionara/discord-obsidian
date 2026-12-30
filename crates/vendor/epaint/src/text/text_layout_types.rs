@@ -287,6 +287,12 @@ pub struct TextFormat {
     /// around a common center-line, which is nice when mixining emojis
     /// and normal text in e.g. a button.
     pub valign: Align,
+
+    /// RustCord: the characters stand for one picture this wide (points),
+    /// which whoever shows the text draws over the room left for it: the
+    /// first character is as wide as the picture and the others have no
+    /// width, as with emoji (see [`crate::emoji`]). 0 (the default): text.
+    pub picture: f32,
 }
 
 impl Default for TextFormat {
@@ -302,6 +308,7 @@ impl Default for TextFormat {
             underline: Stroke::NONE,
             strikethrough: Stroke::NONE,
             valign: Align::BOTTOM,
+            picture: 0.0,
         }
     }
 }
@@ -319,6 +326,7 @@ impl std::hash::Hash for TextFormat {
             underline,
             strikethrough,
             valign,
+            picture,
         } = self;
         font_id.hash(state);
         emath::OrderedFloat(*extra_letter_spacing).hash(state);
@@ -331,6 +339,7 @@ impl std::hash::Hash for TextFormat {
         underline.hash(state);
         strikethrough.hash(state);
         valign.hash(state);
+        emath::OrderedFloat(*picture).hash(state);
     }
 }
 
@@ -711,6 +720,12 @@ impl Row {
             return self.char_at_bidi(desired_x);
         }
         for (i, glyph) in self.glyphs.iter().enumerate() {
+            // RustCord: a character without a width of its own (the rest of
+            // an emoji, or of a letter with its marks) goes with the one
+            // before it, so no click puts the cursor between them.
+            if i > 0 && glyph.advance_width == 0.0 {
+                continue;
+            }
             if desired_x < glyph.logical_rect().center().x {
                 return i;
             }
@@ -1148,20 +1163,40 @@ impl Galley {
         if cursor.ccursor.index == 0 {
             Default::default()
         } else {
+            // RustCord: an emoji of several characters is one step.
+            let before = cursor.ccursor.index - 1;
+            let index = crate::emoji::emoji_at(self.text(), before).map_or(before, |emoji| emoji.start);
             let ccursor = CCursor {
-                index: cursor.ccursor.index,
+                index,
                 prefer_next_row: true, // default to this when navigating. It is more often useful to put cursor at the begging of a row than at the end.
             };
-            self.from_ccursor(ccursor - 1)
+            self.from_ccursor(ccursor)
         }
     }
 
     pub fn cursor_right_one_character(&self, cursor: &Cursor) -> Cursor {
+        // RustCord: an emoji of several characters is one step.
+        let at = cursor.ccursor.index;
+        let index = crate::emoji::emoji_at(self.text(), at).map_or(at + 1, |emoji| emoji.end);
         let ccursor = CCursor {
-            index: cursor.ccursor.index,
+            index,
             prefer_next_row: true, // default to this when navigating. It is more often useful to put cursor at the begging of a row than at the end.
         };
-        self.from_ccursor(ccursor + 1)
+        self.from_ccursor(ccursor)
+    }
+
+    /// RustCord: `cursor`, or the place in front of the emoji it is inside
+    /// of: the same column or x of another row can be between two of the
+    /// characters that make one emoji.
+    fn beside_emoji(&self, cursor: Cursor) -> Cursor {
+        let index = cursor.ccursor.index;
+        match crate::emoji::emoji_at(self.text(), index) {
+            Some(emoji) if emoji.start < index => self.from_ccursor(CCursor {
+                index: emoji.start,
+                ..cursor.ccursor
+            }),
+            _ => cursor,
+        }
     }
 
     pub fn cursor_up_one_row(&self, cursor: &Cursor) -> Cursor {
@@ -1193,7 +1228,7 @@ impl Galley {
                     column,
                 }
             };
-            self.from_rcursor(new_rcursor)
+            self.beside_emoji(self.from_rcursor(new_rcursor))
         }
     }
 
@@ -1225,7 +1260,7 @@ impl Galley {
                 }
             };
 
-            self.from_rcursor(new_rcursor)
+            self.beside_emoji(self.from_rcursor(new_rcursor))
         } else {
             self.end()
         }

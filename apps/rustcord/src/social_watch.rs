@@ -206,7 +206,7 @@ impl RustCord {
         let quiet = !self.prefs.desktop_notifications || self.store.my_status == "dnd" || self.prefs.streaming_hides(|p| p.streamer_no_notifications);
         if !quiet && !self.ctx.input(|i| i.focused) {
             // (Nothing to open: a click only brings the window forward.)
-            crate::tray::notify(crate::tray::Notification { title: tr("Friends and servers").into(), text: lines.join("\n"), avatar: None, target: None });
+            crate::tray::notify(crate::tray::Notification { title: tr("Friends and servers").into(), text: lines.join("\n"), ..Default::default() });
         }
         for line in lines {
             self.toast(line, false);

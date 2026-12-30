@@ -6,16 +6,23 @@ members = ["crates/discord", "crates/dpdfnet", "crates/egui-d3d11", "crates/nowp
 default-members = ["crates/discord", "crates/dpdfnet", "crates/egui-d3d11", "crates/nowplaying", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
-version = "0.6.29"
+version = "0.6.30"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
 rust-version = "1.98"
 
+# Debug builds keep file names and line numbers for panics and logs, but not what a
+# debugger needs to show variables: that is most of what gets written and linked.
+# `CARGO_PROFILE_DEV_DEBUG=full cargo build` has it back.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies (egui, image and audio decoding, crypto) are optimised even in
 # debug builds, otherwise drawing, decoding and voice crawl.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 # Voice Isolation, for the same reason: it is one of ours, so the line above leaves it out.
 [profile.dev.package.dpdfnet]
@@ -36,6 +43,10 @@ hpke-rs = { path = "crates/voice/vendor/hpke-rs" }
 # that changes nothing (see pointer.rs there), and draws with Direct3D 11 on
 # Windows (see graphics.rs there and crates/egui-d3d11).
 eframe = { path = "crates/vendor/eframe" }
+# egui 0.29.1 that knows the words of every script, not only of English, so
+# Ctrl + Backspace takes one of them (see word_step in
+# crates/vendor/egui/src/text_selection/text_cursor_state.rs).
+egui = { path = "crates/vendor/egui" }
 # egui_glow 0.29.1 with text shaded like Chrome's (see crates/vendor/egui_glow/src/painter.rs).
 egui_glow = { path = "crates/vendor/egui_glow" }
 # egui-winit 0.29.1 that keeps text typed with AltGr as Ctrl + Alt on Windows,
@@ -54,5 +65,9 @@ egui-winit = { path = "crates/vendor/egui-winit" }
 epaint = { path = "crates/vendor/epaint" }
 # cpal 0.18.2 that gives silence for the microphone sound Windows flags as
 # silent, not what was left in the buffer (see process_input in
-# crates/vendor/cpal/src/host/wasapi/stream.rs; RustAudio/cpal#1376).
+# crates/vendor/cpal/src/host/wasapi/stream.rs; RustAudio/cpal#1376), and that
+# still opens the default speaker and microphone after a sound device was
+# unplugged (see DeviceNews there; RustAudio/cpal#1402); and with RustCord's
+# changes to its PulseAudio host (marked "RustCord" in
+# crates/vendor/cpal/src/host/pulseaudio).
 cpal = { path = "crates/vendor/cpal" }

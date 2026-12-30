@@ -1,16 +1,23 @@
 //! Port of Vencord's SilentTyping: stops sending typing indicators when you
-//! compose messages.
+//! compose messages. It can be switched on and off from the message box's
+//! right-click menu, or with a button of its own in the box.
 
 use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
 use discord::model::Id;
+
+pub const ID: &str = "SilentTyping";
+/// Whether typing stays silent now (the menu's and the button's switch).
+pub const ON: &str = "isEnabled";
+/// The button in the message box.
+pub const SHOW_BUTTON: &str = "showIcon";
 
 pub struct SilentTyping;
 
 impl Plugin for SilentTyping {
     fn meta(&self) -> PluginMeta {
         PluginMeta {
-            id: "SilentTyping",
-            name: "SilentTyping",
+            id: ID,
+            name: ID,
             description: "Prevents sending typing indicators so others don't see when you're typing.",
             authors: &["RustCord", "DevModee"],
             vencord_equivalent: Some("SilentTyping"),
@@ -20,16 +27,23 @@ impl Plugin for SilentTyping {
     }
 
     fn settings(&self) -> Vec<SettingDef> {
-        vec![SettingDef::text(
-            "ignoreChannels",
-            "Ignored channels",
-            "Channel IDs to still send typing indicators in, comma separated.",
-            "123456789012345678, …",
-            false,
-        )]
+        vec![
+            SettingDef::bool(ON, "Type silently", "Also in the message box's right-click menu.", true),
+            SettingDef::bool(SHOW_BUTTON, "Show a button in the message box", "Switches silent typing on and off.", false),
+            SettingDef::text(
+                "ignoreChannels",
+                "Ignored channels",
+                "Channel IDs to still send typing indicators in, comma separated.",
+                "123456789012345678, …",
+                false,
+            ),
+        ]
     }
 
     fn typing(&mut self, cx: &Cx, channel: Id) -> bool {
+        if !cx.settings.bool(ON) {
+            return true;
+        }
         let ch = channel.to_string();
         cx.settings.list("ignoreChannels").iter().any(|x| x == &ch)
     }
@@ -58,6 +72,14 @@ mod tests {
         let s = settings();
         let cx = Cx { me: None, settings: &s };
         assert!(!SilentTyping.typing(&cx, Id(123456)));
+    }
+
+    #[test]
+    fn typing_shows_while_switched_off() {
+        let mut s = settings();
+        s.set(ON, SettingValue::Bool(false));
+        let cx = Cx { me: None, settings: &s };
+        assert!(SilentTyping.typing(&cx, Id(123456)));
     }
 
     #[test]

@@ -168,9 +168,7 @@ impl RustCord {
 
     /// The button was pressed: start recording in `ch` (unless slowmode says to wait).
     pub fn start_voice_message(&mut self, ctx: &egui::Context, ch: Id, button: egui::Pos2) {
-        if self.slowmode_left(ch).is_some() {
-            // Like a message sent too soon: the timer flashes red.
-            self.slowmode_flash = Some((ch, Instant::now()));
+        if self.slowmode_holds(ch) {
             return;
         }
         self.voice_messages.tap_hint = None;
@@ -290,8 +288,7 @@ impl RustCord {
     /// Send a finished recording to `ch` as Discord's apps do: the file, an empty
     /// message with the voice message flag, its length and waveform.
     fn send_voice_message(&mut self, ch: Id, rec: voice::VoiceMessage) {
-        if self.slowmode_left(ch).is_some() {
-            self.slowmode_flash = Some((ch, Instant::now()));
+        if self.slowmode_holds(ch) {
             return;
         }
         log::info!("voice message: sending {} bytes, {:.2} s, {} waveform values", rec.ogg.len(), rec.duration_secs, rec.waveform.len());

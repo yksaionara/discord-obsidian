@@ -320,12 +320,18 @@ beside profile connections and in "Member Since") are from [Simple Icons](https:
 The logos themselves remain trademarks of their owners; RustCord only uses them
 to say which service an account is on, as Discord does.
 
-## eframe, egui_glow, egui-winit and epaint
+## egui, eframe, egui_glow, egui-winit and epaint
 
-`crates/vendor/eframe`, `crates/vendor/egui_glow`, `crates/vendor/egui-winit` and
-`crates/vendor/epaint` are [eframe, egui_glow, egui-winit and epaint](https://github.com/emilk/egui)
-0.29.1 (MIT OR Apache-2.0, Copyright (c) 2018-2021 Emil Ernerfeldt; their licence texts are in
+`crates/vendor/egui`, `crates/vendor/eframe`, `crates/vendor/egui_glow`,
+`crates/vendor/egui-winit` and `crates/vendor/epaint` are
+[egui, eframe, egui_glow, egui-winit and epaint](https://github.com/emilk/egui) 0.29.1
+(MIT OR Apache-2.0, Copyright (c) 2018-2021 Emil Ernerfeldt; their licence texts are in
 each folder), changed so text looks as it does in Chrome and so the window costs less CPU:
+
+- egui (`src/text_selection/text_cursor_state.rs`): the keyboard's steps by word and a
+  double-click find the words of every script, by the rule of Discord's message box. The hint
+  of an empty text field is weak too where the style has one colour for all text
+  (`src/widgets/text_edit/builder.rs`, `src/widget_text.rs`).
 
 - eframe (`src/native`): a frame that would look the same as the one on screen is not
   tessellated, drawn or presented again (and the next frame waits for the display's refresh),
@@ -352,8 +358,12 @@ each folder), changed so text looks as it does in Chrome and so the window costs
 ## cpal
 
 `crates/vendor/cpal` is [cpal](https://github.com/RustAudio/cpal) 0.18.2 (Apache-2.0, its licence
-text is in the folder), changed so that microphone sound Windows flags as silent is silence
-(`src/host/wasapi/stream.rs`), without its examples.
+text is in the folder), changed for Windows (`src/host/wasapi`) and without its examples: microphone sound Windows
+flags as silent is silence, a microphone also opens in formats it has to be converted to, a
+microphone Windows blocks is told apart from one that is missing, and the default speaker and
+microphone still open after a sound device was unplugged. For Linux (`src/host/pulseaudio`), PulseAudio
+is reached over one shared connection under RustCord's name, its default devices are the server's
+to place and a silent microphone doesn't hold up the call.
 
 ## Discord's artwork and fonts
 

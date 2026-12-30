@@ -416,7 +416,7 @@ impl Layer for MacLayer {
         Some(&mut self.pixels)
     }
 
-    fn show(&mut self, screen: &Screen, rect: [i32; 4]) {
+    fn show(&mut self, screen: &Screen, rect: [i32; 4], _: Option<[i32; 4]>) {
         let (w, h) = self.size;
         let Some(image) = image(&self.pixels, w, h) else { return };
         // From the screen's pixels (top down) to AppKit's points (bottom up).

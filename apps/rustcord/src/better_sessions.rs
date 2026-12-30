@@ -145,8 +145,7 @@ impl RustCord {
             crate::tray::notify(crate::tray::Notification {
                 title: plugin::ID.to_string(),
                 text: plugin::notification_text(&session),
-                avatar: None,
-                target: None,
+                ..Default::default()
             });
         }
     }

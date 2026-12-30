@@ -287,6 +287,16 @@ pub fn release_unused_memory() {
     unsafe {
         libc::malloc_trim(0);
     }
+    // The same on a Mac, for Apple's libraries (windows, OpenGL, sound).
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: with no zone and no goal it returns the free pages of every
+        // zone to the system, whichever thread asks.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
 }
 
 /// How much of RustCord is in RAM right now (its working set), in MB.

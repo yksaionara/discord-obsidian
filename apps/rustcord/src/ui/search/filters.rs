@@ -8,11 +8,18 @@
 //! label, a 14/18 subtle line under it and a 40 px box; "Clear Filters" on
 //! the left of the footer, Cancel and Apply Filters on the right.
 
-use super::{filter_value, parse_date, same, words, Filter, AUTHOR_TYPES, HAS};
+use super::days::{self, calendar};
+use super::names::{Person, Place};
+use super::parts::unquoted;
+use super::suggest::Held;
+use super::{filter_value, known_value, parse_date, same, today, words, Filter, AUTHOR_TYPES, HAS};
 use crate::app::RustCord;
+use crate::store::Store;
 use crate::style::{icon, icon_font, Theme};
+use chrono::NaiveDate;
 use discord::model::{Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, Frame, Key, Margin, Order, Rect, Sense, Stroke, Ui};
+use std::rc::Rc;
 
 /// What a date filter asks: Discord's Before, After and During.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,16 +56,15 @@ enum Field {
     Mentions,
     In,
     Has,
-    /// The Before / After / During of date row `n`.
+    /// The Before / After / During of date row `n`, and its day.
     When(usize),
+    Day(usize),
     Author,
     Pinned,
 }
 
 /// Discord lets a search name up to four dates.
 const MAX_DATES: usize = 4;
-/// The earliest day Discord's date picker offers (Discord's launch).
-const FIRST_DAY: (i32, u32, u32) = (2015, 5, 15);
 const W: f32 = 480.0;
 const PAD: f32 = 24.0;
 const ROW_H: f32 = 40.0;
@@ -72,18 +78,22 @@ pub struct SearchFilters {
     mentions: Vec<String>,
     in_: Vec<String>,
     has: Vec<String>,
-    dates: Vec<(When, chrono::NaiveDate)>,
+    dates: Vec<(When, NaiveDate)>,
     author: Vec<String>,
     pinned: Option<bool>,
-    /// The words that aren't filters, kept as they are.
+    /// The words (and filters the window has no field for), kept as they are.
     rest: String,
     /// The filters as they were opened: Apply waits for a change.
     start: String,
     open: Option<Field>,
     /// What's typed into the open box, narrowing its list.
     typed: String,
-    /// The member search last asked of the gateway for From / Mentions.
-    asked: Option<String>,
+    /// The option Enter takes: the first of what's typed, or the one the
+    /// arrow keys are on.
+    chosen: Option<usize>,
+    /// The month the open calendar shows.
+    month: Option<NaiveDate>,
+    shown: Option<Rc<Shown>>,
 }
 
 impl SearchFilters {
@@ -102,7 +112,9 @@ impl SearchFilters {
             start: String::new(),
             open: None,
             typed: String::new(),
-            asked: None,
+            chosen: None,
+            month: None,
+            shown: None,
         };
         let mut rest = Vec::new();
         let push = |list: &mut Vec<String>, v: String| {
@@ -117,13 +129,13 @@ impl SearchFilters {
                 Some(Filter::Mentions) => push(&mut f.mentions, v.trim_start_matches('@').to_string()),
                 Some(Filter::In) => push(&mut f.in_, v.trim_start_matches('#').to_string()),
                 Some(Filter::Has) => {
-                    if let Some((typed, _)) = HAS.iter().find(|(typed, _)| same(typed, &v)) {
-                        push(&mut f.has, typed.to_string());
+                    if known_value(&v, HAS).is_some() {
+                        push(&mut f.has, v.to_lowercase());
                     }
                 }
                 Some(Filter::AuthorType) => {
-                    if let Some(kind) = AUTHOR_TYPES.iter().find(|k| same(k, &v)) {
-                        push(&mut f.author, kind.to_string());
+                    if known_value(&v, AUTHOR_TYPES.map(|t| (t, t))).is_some() {
+                        push(&mut f.author, v.to_lowercase());
                     }
                 }
                 Some(Filter::Pinned) => match v.to_lowercase().as_str() {
@@ -137,6 +149,7 @@ impl SearchFilters {
                         f.dates.push((when, day));
                     }
                 }
+                Some(other @ (Filter::LinkFrom | Filter::FileType | Filter::FileName)) => rest.push(format!("{} {}", other.key(), filter_value(&v))),
             }
         }
         f.rest = rest.join(" ");
@@ -191,7 +204,17 @@ impl SearchFilters {
         self.dates.clear();
         self.author.clear();
         self.pinned = None;
-        self.open = None;
+        self.close_list();
+    }
+
+    fn open_list(&mut self, field: Field) {
+        self.close_list();
+        self.open = Some(field);
+    }
+
+    fn close_list(&mut self) {
+        (self.open, self.chosen, self.month) = (None, None, None);
+        self.typed.clear();
     }
 
     fn values(&mut self, field: Field) -> Option<&mut Vec<String>> {
@@ -201,7 +224,7 @@ impl SearchFilters {
             Field::In => &mut self.in_,
             Field::Has => &mut self.has,
             Field::Author => &mut self.author,
-            Field::Pinned | Field::When(_) => return None,
+            Field::Pinned | Field::When(_) | Field::Day(_) => return None,
         })
     }
 
@@ -214,6 +237,7 @@ impl SearchFilters {
             Field::Author => self.author.iter().any(|v| v == value),
             Field::Pinned => self.pinned.is_some_and(|p| (if p { "true" } else { "false" }) == value),
             Field::When(i) => self.dates.get(i).is_some_and(|(w, _)| w.label() == value),
+            Field::Day(_) => false,
         }
     }
 
@@ -223,13 +247,13 @@ impl SearchFilters {
         match field {
             Field::Pinned => {
                 self.pinned = Some(value == "true");
-                self.open = None;
+                self.close_list();
             }
             Field::When(i) => {
                 if let (Some(row), Some(when)) = (self.dates.get_mut(i), When::ALL.into_iter().find(|w| w.label() == value)) {
                     row.0 = when;
                 }
-                self.open = None;
+                self.close_list();
             }
             _ => {
                 let Some(list) = self.values(field) else { return };
@@ -239,6 +263,7 @@ impl SearchFilters {
                     list.push(value.to_string());
                 }
                 self.typed.clear();
+                self.chosen = None;
             }
         }
     }
@@ -249,6 +274,8 @@ impl SearchFilters {
 enum Lead {
     None,
     Avatar(Box<User>),
+    /// A channel, or a DM.
+    Room(Id),
     Glyph(&'static str),
 }
 
@@ -261,9 +288,28 @@ struct Opt {
     lead: Lead,
 }
 
-/// Discord's icon for a `has:` value.
-fn has_glyph(v: &str) -> &'static str {
-    match v {
+/// A value chosen, as its box shows it.
+struct Tag {
+    value: String,
+    label: String,
+    lead: Lead,
+}
+
+/// The tags and options the window shows, for what's in it and what the
+/// store holds: worked out when one of them changes.
+struct Shown {
+    of: (Held, String, Option<Field>, String),
+    from: Vec<Tag>,
+    mentions: Vec<Tag>,
+    in_: Vec<Tag>,
+    has: Vec<Tag>,
+    author: Vec<Tag>,
+    options: Vec<Opt>,
+}
+
+/// Discord's icon for a `has:` value (with or without a "-" in front).
+pub(super) fn has_glyph(v: &str) -> &'static str {
+    match v.trim_start_matches('-') {
         "image" => "\u{E8B9}",
         "video" => "\u{E714}",
         "link" => icon::LINK,
@@ -276,8 +322,8 @@ fn has_glyph(v: &str) -> &'static str {
     }
 }
 
-fn author_glyph(v: &str) -> &'static str {
-    match v {
+pub(super) fn author_glyph(v: &str) -> &'static str {
+    match v.trim_start_matches('-') {
         "bot" => icon::ROBOT,
         "webhook" => icon::WEBHOOK,
         _ => icon::USER,
@@ -306,6 +352,7 @@ enum Done {
 impl RustCord {
     /// Opens the Filters window on what's in the search box.
     pub(crate) fn open_search_filters(&mut self, ch: Id) {
+        self.search_suggest = Default::default();
         self.search_filters = Some(SearchFilters::new(ch, &self.search_input));
     }
 
@@ -323,10 +370,7 @@ impl RustCord {
             Done::Apply(query) => {
                 if query.is_empty() {
                     // Nothing left to look for: the results close, as on Discord.
-                    self.stop_search_players();
-                    self.search_input.clear();
-                    self.search = None;
-                    self.search_sent = None;
+                    self.clear_search();
                 } else {
                     self.search_input = query;
                     self.search_suggest.run = true;
@@ -343,47 +387,19 @@ impl RustCord {
         // people or DMs (Discord's eligible filters leave them out).
         let people = !crate::streamer::hides_personal();
         let show_in = in_guild || (self.cross_dm_search(ch) && people);
-        // Members not met yet: ask Discord for those matching what's typed.
-        if matches!(f.open, Some(Field::From | Field::Mentions)) && !f.typed.trim().is_empty() {
-            let q = f.typed.trim().trim_start_matches('@').to_string();
-            if let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) {
-                if f.asked.as_deref() != Some(q.as_str()) {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
-                    f.asked = Some(q);
-                }
-            }
+        // Members not met yet: Discord is asked for those matching what's typed.
+        if matches!(f.open, Some(Field::From | Field::Mentions)) {
+            self.search_lookup(ch, f.typed.trim());
         }
-        let options = f.open.map(|field| self.filter_options(f, field)).unwrap_or_default();
+        let shown = self.filters_shown(f);
         let me = self.store.me.as_ref().map(|u| u.username.clone()).unwrap_or_else(|| "username".into());
         let here = self.store.channels.get(&ch).and_then(|c| c.name.clone()).filter(|_| in_guild).unwrap_or_else(|| "general".into());
-        let tags = |field: Field, f: &SearchFilters| -> Vec<(String, String, Lead)> {
-            let list: &[String] = match field {
-                Field::From => &f.from,
-                Field::Mentions => &f.mentions,
-                Field::In => &f.in_,
-                Field::Has => &f.has,
-                Field::Author => &f.author,
-                _ => &[],
-            };
-            list.iter()
-                .map(|v| match field {
-                    Field::From | Field::Mentions => match self.search_user(ch, v).and_then(|id| self.store.users.get(&id)) {
-                        Some(u) => (v.clone(), u.display_name().to_string(), Lead::Avatar(Box::new(u.clone()))),
-                        None => (v.clone(), v.clone(), Lead::None),
-                    },
-                    Field::In if !self.cross_dm_search(ch) => (v.clone(), v.clone(), Lead::Glyph(icon::HASH)),
-                    Field::Has => (v.clone(), v.clone(), Lead::Glyph(has_glyph(v))),
-                    Field::Author => (v.clone(), v.clone(), Lead::Glyph(author_glyph(v))),
-                    _ => (v.clone(), v.clone(), Lead::None),
-                })
-                .collect()
-        };
         let mut done = Done::Keep;
         let mut list_at: Option<Rect> = None;
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         if escape {
             if f.open.is_some() {
-                f.open = None;
+                f.close_list();
             } else {
                 return Done::Close;
             }
@@ -422,8 +438,14 @@ impl RustCord {
                         heading(ui, &t, label, sub);
                     };
                     let field = |ui: &mut Ui, f: &mut SearchFilters, field: Field, placeholder: &str, opts_rect: &mut Option<Rect>| {
-                        let tags = tags(field, f);
-                        let r = multi_box(ui, &t, f, field, &tags, placeholder);
+                        let tags: &[Tag] = match field {
+                            Field::From => &shown.from,
+                            Field::Mentions => &shown.mentions,
+                            Field::In => &shown.in_,
+                            Field::Has => &shown.has,
+                            _ => &shown.author,
+                        };
+                        let r = multi_box(ui, &t, &self.store, f, field, tags, placeholder);
                         if f.open == Some(field) {
                             *opts_rect = Some(r);
                         }
@@ -489,67 +511,87 @@ impl RustCord {
                 });
             });
         });
+        let mut enter = ctx.input(|i| i.key_pressed(Key::Enter));
         if let (Some(field), Some(at)) = (f.open, list_at) {
-            let picked = options_list(ctx, &t, f, field, at, &options);
-            if let Some(v) = picked {
-                f.pick(field, &v);
+            if let Field::Day(row) = field {
+                if let Some(day) = day_list(ctx, &t, f, row, at) {
+                    f.dates[row].1 = day;
+                    f.close_list();
+                }
+            } else {
+                let mut picked = options_list(ctx, &t, &self.store, f, field, at, &shown.options);
+                if enter && picked.is_none() {
+                    picked = f.chosen.and_then(|i| shown.options.get(i)).map(|o| o.value.clone());
+                    enter = picked.is_none();
+                }
+                if let Some(v) = picked {
+                    f.pick(field, &v);
+                }
             }
             // A press anywhere but the box and its list closes the list.
             let list_rect = ctx.memory(|m| m.area_rect(egui::Id::new("search_filters_list")));
             let pressed_off = ctx.input(|i| i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !at.contains(p) && !list_rect.is_some_and(|r| r.contains(p))));
-            if pressed_off {
-                f.open = None;
+            if pressed_off && f.open == Some(field) {
+                f.close_list();
             }
         } else if f.open.is_some() && list_at.is_none() {
-            f.open = None;
+            f.close_list();
         }
         if closed || dimmed && f.open.is_none() {
             return Done::Close;
         }
+        // Enter with nothing left to pick applies what's set (a button the
+        // Tab key is on takes it itself).
+        if enter && f.filter_text() != f.start && ctx.memory(|m| m.focused()).is_none() {
+            return Done::Apply(f.query());
+        }
         done
     }
 
+    /// What the window shows for the values in `f`.
+    fn filters_shown(&self, f: &mut SearchFilters) -> Rc<Shown> {
+        let of = (self.search_held(f.ch), f.filter_text(), f.open, f.typed.clone());
+        if let Some(shown) = f.shown.as_ref().filter(|s| s.of == of) {
+            return shown.clone();
+        }
+        let place = self.search_from(f.ch);
+        let tags = |values: &[String], looks: &dyn Fn(&str) -> Option<(String, Lead)>| -> Vec<Tag> {
+            let tag = |v: &String| {
+                let (label, lead) = looks(v).unwrap_or_else(|| (v.clone(), Lead::None));
+                Tag { value: v.clone(), label, lead }
+            };
+            values.iter().map(tag).collect()
+        };
+        let person = |v: &str| place.named(v).map(|p| (p.name, Lead::Avatar(Box::new(p.user))));
+        let room = |v: &str| place.rooms(v).first().and_then(|id| self.store.channels.get(id)).map(|c| (self.store.label(c), Lead::Room(c.id)));
+        let shown = Rc::new(Shown {
+            from: tags(&f.from, &person),
+            mentions: tags(&f.mentions, &person),
+            in_: tags(&f.in_, &room),
+            has: tags(&f.has, &|v| Some((v.to_string(), Lead::Glyph(has_glyph(v))))),
+            author: tags(&f.author, &|v| Some((v.to_string(), Lead::Glyph(author_glyph(v))))),
+            options: f.open.map(|field| Self::filter_options(&place, f, field)).unwrap_or_default(),
+            of,
+        });
+        f.shown = Some(shown.clone());
+        shown
+    }
+
     /// The options of `field`'s list, narrowed to what's typed.
-    fn filter_options(&self, f: &SearchFilters, field: Field) -> Vec<Opt> {
+    fn filter_options(place: &Place, f: &SearchFilters, field: Field) -> Vec<Opt> {
         let q = f.typed.trim().to_lowercase();
         let plain = |v: &str, lead: Lead| Opt { value: v.to_string(), label: v.to_string(), trailing: None, lead };
         match field {
             Field::From | Field::Mentions => {
-                let q = q.trim_start_matches('@');
-                let rank = |u: &User, nick: &Option<String>| -> Option<u8> {
-                    let names = [Some(u.username.as_str()), u.global_name.as_deref(), nick.as_deref()];
-                    let names: Vec<String> = names.iter().flatten().map(|n| n.to_lowercase()).collect();
-                    if names.iter().any(|n| n.starts_with(q)) {
-                        Some(0)
-                    } else if names.iter().any(|n| n.contains(q)) {
-                        Some(1)
-                    } else {
-                        None
-                    }
-                };
-                let mut users: Vec<(u8, User, Option<String>)> = self.mention_pool(f.ch).into_iter().filter_map(|(u, nick)| Some((rank(&u, &nick)?, u, nick))).collect();
-                users.sort_by_key(|(r, _, _)| *r);
-                users
-                    .into_iter()
-                    .take(MAX_OPTIONS)
-                    .map(|(_, u, nick)| {
-                        let label = nick.clone().unwrap_or_else(|| u.display_name().to_string());
-                        Opt { value: u.username.clone(), label, trailing: Some(u.username.clone()), lead: Lead::Avatar(Box::new(u)) }
-                    })
-                    .collect()
+                let person = |p: Person| Opt { value: unquoted(&p.written), label: p.name, trailing: Some(p.user.username.clone()), lead: Lead::Avatar(Box::new(p.user)) };
+                place.people_like(f.typed.trim(), MAX_OPTIONS).into_iter().map(person).collect()
             }
-            Field::In if self.cross_dm_search(f.ch) => {
-                self.dm_pool().into_iter().map(|(_, n)| n).filter(|n| n.to_lowercase().contains(&q)).take(MAX_OPTIONS).map(|n| plain(&n, Lead::None)).collect()
-            }
-            Field::In => {
-                let q = q.trim_start_matches('#');
-                let names = self.channel_pool(f.ch).into_iter().filter_map(|c| c.name.clone()).filter(|n| n.to_lowercase().contains(q));
-                names.take(MAX_OPTIONS).map(|n| plain(&n, Lead::Glyph(icon::HASH))).collect()
-            }
+            Field::In => place.rooms_like(f.typed.trim(), MAX_OPTIONS).into_iter().map(|r| Opt { value: unquoted(&r.written), label: r.name, trailing: None, lead: Lead::Room(r.id) }).collect(),
             Field::Has => HAS.iter().map(|(v, _)| *v).filter(|v| v.contains(&q)).map(|v| plain(v, Lead::Glyph(has_glyph(v)))).collect(),
             Field::Author => AUTHOR_TYPES.iter().filter(|v| v.contains(&q)).map(|v| plain(v, Lead::Glyph(author_glyph(v)))).collect(),
             Field::Pinned => ["true", "false"].iter().map(|v| plain(v, Lead::None)).collect(),
             Field::When(_) => When::ALL.iter().map(|w| Opt { value: w.label().into(), label: crate::i18n::tr(w.label()).into(), trailing: None, lead: Lead::None }).collect(),
+            Field::Day(_) => Vec::new(),
         }
     }
 }
@@ -566,10 +608,11 @@ fn heading(ui: &mut Ui, t: &Theme, label: &str, sub: &str) {
 }
 
 /// Paints what leads an option or a tag, `size` px, centred at `at`.
-fn paint_lead(ui: &Ui, t: &Theme, lead: &Lead, at: egui::Pos2, size: f32, name: &str) {
+fn paint_lead(ui: &Ui, t: &Theme, store: &Store, lead: &Lead, at: egui::Pos2, size: f32, name: &str) {
     match lead {
         Lead::None => {}
         Lead::Avatar(u) => super::super::paint_avatar(ui, Rect::from_center_size(at, vec2(size, size)), Some(super::super::avatar_uri(u, 32, false)), name),
+        Lead::Room(id) => super::suggest::paint_room(ui, t, store, *id, Rect::from_center_size(at, vec2(size, size))),
         Lead::Glyph(g) => {
             ui.painter().text(at, Align2::CENTER_CENTER, *g, icon_font(size * 0.85), t.interactive_normal);
         }
@@ -578,11 +621,15 @@ fn paint_lead(ui: &Ui, t: &Theme, lead: &Lead, at: egui::Pos2, size: f32, name: 
 
 /// A box of chosen values (tags), what's being typed, and a chevron; a
 /// click opens its list. Returns the box.
-fn multi_box(ui: &mut Ui, t: &Theme, f: &mut SearchFilters, field: Field, tags: &[(String, String, Lead)], placeholder: &str) -> Rect {
+fn multi_box(ui: &mut Ui, t: &Theme, store: &Store, f: &mut SearchFilters, field: Field, tags: &[Tag], placeholder: &str) -> Rect {
     let open = f.open == Some(field);
     let w = ui.available_width();
     let id = egui::Id::new(("search_filters_box", format!("{field:?}")));
     let edit_id = id.with("edit");
+    // The box itself is under what's in it, so that takes the clicks meant
+    // for it (as tall as it was last frame).
+    let tall = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(ROW_H);
+    let resp = ui.interact(Rect::from_min_size(pos2(ui.max_rect().left(), ui.cursor().top()), vec2(w, tall)), id, Sense::click());
     let mut remove: Option<String> = None;
     // Laid out first to learn its height, then painted under.
     let bg = ui.painter().add(egui::Shape::Noop);
@@ -591,13 +638,13 @@ fn multi_box(ui: &mut Ui, t: &Theme, f: &mut SearchFilters, field: Field, tags: 
         ui.set_min_height(ROW_H - 8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            for (value, label, lead) in tags {
+            for Tag { value, label, lead } in tags {
                 let g = ui.painter().layout_no_wrap(label.clone(), crate::style::medium(14.0), t.text_normal);
                 let lead_w = if matches!(lead, Lead::None) { 0.0 } else { 20.0 };
                 let tw = 8.0 + lead_w + g.size().x + 4.0 + 16.0 + 4.0;
                 let (r, _) = ui.allocate_exact_size(vec2(tw, 30.0), Sense::hover());
                 ui.painter().rect_filled(r, 4.0, crate::style::overlay(0.12));
-                paint_lead(ui, t, lead, pos2(r.left() + 8.0 + 8.0, r.center().y), 16.0, label);
+                paint_lead(ui, t, store, lead, pos2(r.left() + 8.0 + 8.0, r.center().y), 16.0, label);
                 let gh = g.size().y;
                 ui.painter().galley(pos2(r.left() + 8.0 + lead_w, r.center().y - gh / 2.0), g, t.text_normal);
                 let x = Rect::from_center_size(pos2(r.right() - 4.0 - 8.0, r.center().y), vec2(16.0, 16.0));
@@ -623,9 +670,12 @@ fn multi_box(ui: &mut Ui, t: &Theme, f: &mut SearchFilters, field: Field, tags: 
                 if !resp.has_focus() && !resp.lost_focus() {
                     resp.request_focus();
                 }
+                if resp.changed() {
+                    f.chosen = (!f.typed.trim().is_empty()).then_some(0);
+                }
                 // Backspace in an empty box takes off the last tag.
                 if resp.has_focus() && f.typed.is_empty() && ui.input(|i| i.key_pressed(Key::Backspace)) {
-                    remove = tags.last().map(|(v, ..)| v.clone());
+                    remove = tags.last().map(|tag| tag.value.clone());
                 }
             } else if tags.is_empty() {
                 let (r, _) = ui.allocate_exact_size(vec2(room, ROW_H - 8.0), Sense::hover());
@@ -634,18 +684,18 @@ fn multi_box(ui: &mut Ui, t: &Theme, f: &mut SearchFilters, field: Field, tags: 
         });
     });
     let r = inner.response.rect.with_min_x(ui.max_rect().left()).with_max_x(ui.max_rect().left() + w);
-    let resp = ui.interact(r, id, Sense::click());
+    ui.data_mut(|d| d.insert_temp(id, r.height()));
     let (fill, edge) = box_colors(t, open, resp.hovered());
     ui.painter().set(bg, egui::Shape::rect_filled(r, 8.0, fill));
     ui.painter().rect_stroke(r.shrink(0.5), 8.0, Stroke::new(1.0_f32, edge));
     let chevron = Rect::from_center_size(pos2(r.right() - 20.0, r.top() + ROW_H / 2.0), vec2(20.0, 20.0));
     ui.painter().text(chevron.center(), Align2::CENTER_CENTER, icon::CHEVRON_DOWN, icon_font(14.0), t.interactive_normal);
-    if resp.on_hover_cursor(CursorIcon::Text).clicked() {
-        if open {
-            f.open = None;
-        } else {
-            f.open = Some(field);
-            f.typed.clear();
+    let on_chevron = resp.hover_pos().is_some_and(|p| p.x >= r.right() - 40.0);
+    if resp.on_hover_cursor(if on_chevron { CursorIcon::PointingHand } else { CursorIcon::Text }).clicked() {
+        if !open {
+            f.open_list(field);
+        } else if on_chevron {
+            f.close_list();
         }
     }
     if let Some(v) = remove {
@@ -659,6 +709,7 @@ fn multi_box(ui: &mut Ui, t: &Theme, f: &mut SearchFilters, field: Field, tags: 
 /// A one-choice box: `label` (or the placeholder), a × to clear it when
 /// `clearable`, and a chevron. Returns the box and whether × was clicked.
 fn single_box(ui: &mut Ui, t: &Theme, f: &mut SearchFilters, field: Field, w: f32, label: Option<&str>, placeholder: &str, clearable: bool) -> (Rect, bool) {
+    let mark = if matches!(field, Field::Day(_)) { icon::CALENDAR } else { icon::CHEVRON_DOWN };
     let open = f.open == Some(field);
     let id = egui::Id::new(("search_filters_box", format!("{field:?}")));
     let (r, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
@@ -679,10 +730,13 @@ fn single_box(ui: &mut Ui, t: &Theme, f: &mut SearchFilters, field: Field, w: f3
         ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
         cleared = xr.on_hover_cursor(CursorIcon::PointingHand).clicked();
     }
-    ui.painter().text(pos2(r.right() - 20.0, r.center().y), Align2::CENTER_CENTER, icon::CHEVRON_DOWN, icon_font(14.0), t.interactive_normal);
+    ui.painter().text(pos2(r.right() - 20.0, r.center().y), Align2::CENTER_CENTER, mark, icon_font(14.0), t.interactive_normal);
     if !cleared && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-        f.open = if open { None } else { Some(field) };
-        f.typed.clear();
+        if open {
+            f.close_list();
+        } else {
+            f.open_list(field);
+        }
     }
     (r, cleared)
 }
@@ -693,19 +747,17 @@ fn pinned_box(ui: &mut Ui, t: &Theme, f: &mut SearchFilters) -> Option<Rect> {
     let (r, cleared) = single_box(ui, t, f, Field::Pinned, w, label, crate::i18n::tr("ex. True"), true);
     if cleared {
         f.pinned = None;
-        f.open = None;
+        f.close_list();
     }
     (f.open == Some(Field::Pinned)).then_some(r)
 }
 
 /// The date rows (Before / After / During, a day, a bin) and "Add date".
-/// Returns the open Before / After / During box, if any.
+/// Returns the one of their boxes that is open, if any.
 fn date_rows(ui: &mut Ui, t: &Theme, f: &mut SearchFilters) -> Option<Rect> {
     let w = ui.available_width();
     let mut open_at = None;
     let mut remove = None;
-    let first = chrono::NaiveDate::from_ymd_opt(FIRST_DAY.0, FIRST_DAY.1, FIRST_DAY.2);
-    let today = chrono::Local::now().date_naive();
     for i in 0..f.dates.len() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -715,17 +767,11 @@ fn date_rows(ui: &mut Ui, t: &Theme, f: &mut SearchFilters) -> Option<Rect> {
                 open_at = Some(r);
             }
             let day_w = w - 136.0 - 8.0 - ROW_H - 8.0;
-            ui.scope(|ui| {
-                date_look(ui, t);
-                let mut day = f.dates[i].1;
-                let salt = format!("search_filters_day{i}");
-                let picker = egui_extras::DatePickerButton::new(&mut day).id_salt(&salt).calendar_week(false).show_icon(false).format("%-d %b %Y");
-                let r = ui.add_sized(vec2(day_w, ROW_H), picker);
-                ui.painter().text(pos2(r.rect.right() - 20.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CALENDAR, icon_font(15.0), t.interactive_normal);
-                // Discord's picker stops at its launch day and today.
-                let day = first.map_or(day, |first| day.max(first)).min(today);
-                f.dates[i].1 = day;
-            });
+            let day = crate::dates::format(&f.dates[i].1.and_time(chrono::NaiveTime::MIN), crate::dates::Format::ShortMonthDate);
+            let (r, _) = single_box(ui, t, f, Field::Day(i), day_w, Some(&day), "", false);
+            if f.open == Some(Field::Day(i)) {
+                open_at = Some(r);
+            }
             let (bin, resp) = ui.allocate_exact_size(vec2(ROW_H, ROW_H), Sense::click());
             super::super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Delete"));
             if resp.hovered() {
@@ -740,49 +786,67 @@ fn date_rows(ui: &mut Ui, t: &Theme, f: &mut SearchFilters) -> Option<Rect> {
     }
     if let Some(i) = remove {
         f.dates.remove(i);
-        f.open = None;
+        f.close_list();
         open_at = None;
     }
     if f.dates.len() < MAX_DATES {
         let add = super::super::button::Button::secondary("Add date").icon(icon::ADD).width(w).show(ui, t);
         if add.clicked() {
-            f.dates.push((When::Before, today));
+            f.dates.push((When::Before, today()));
         }
     }
     open_at
 }
 
-/// The date picker's button, as one of the window's boxes.
-fn date_look(ui: &mut Ui, t: &Theme) {
-    ui.style_mut().spacing.button_padding = vec2(12.0, 11.0);
-    ui.style_mut().override_font_id = Some(egui::FontId::proportional(16.0));
-    let w = &mut ui.visuals_mut().widgets;
-    for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-        s.weak_bg_fill = t.input_bg;
-        s.bg_fill = t.input_bg;
-        s.rounding = egui::Rounding::same(8.0);
-        s.expansion = 0.0;
-        s.fg_stroke.color = t.text_normal;
+/// Where something `h` tall goes that belongs to the box `at`: under it, or
+/// above it when there's no room.
+fn beside(ctx: &egui::Context, at: Rect, h: f32) -> f32 {
+    let below = at.bottom() + 4.0 + h <= ctx.screen_rect().bottom() - 8.0;
+    if below {
+        at.bottom() + 4.0
+    } else {
+        at.top() - 4.0 - h
     }
-    w.inactive.bg_stroke = Stroke::new(1.0_f32, t.border_subtle);
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, t.interactive_muted);
-    w.active.bg_stroke = Stroke::new(1.0_f32, t.accent);
-    w.open.bg_stroke = Stroke::new(1.0_f32, t.accent);
+}
+
+/// The calendar of date row `row`, whose box is `at`. The day clicked, if any.
+fn day_list(ctx: &egui::Context, t: &Theme, f: &mut SearchFilters, row: usize, at: Rect) -> Option<NaiveDate> {
+    let day = f.dates.get(row)?.1;
+    let mut month = f.month.unwrap_or(day);
+    let top = beside(ctx, at, days::SIZE.y + 2.0);
+    let area = egui::Area::new(egui::Id::new("search_filters_list")).order(Order::Tooltip).fixed_pos(pos2(at.right() - days::SIZE.x - 2.0, top)).show(ctx, |ui| {
+        let look = Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, crate::style::overlay(0.12))).shadow(t.toast.shadow);
+        look.show(ui, |ui| calendar(ui, t, egui::Id::new(("search_filters_days", row)), &mut month, day)).inner
+    });
+    ctx.move_to_top(area.response.layer_id);
+    f.month = Some(month);
+    area.inner
 }
 
 /// The open box's list under it (above it when there's no room): Mana's
 /// listbox, 4 px in, 40 px options with 4 px corners, a checkbox on the
 /// right of a list's options. The option clicked, if any.
-fn options_list(ctx: &egui::Context, t: &Theme, f: &SearchFilters, field: Field, at: Rect, options: &[Opt]) -> Option<String> {
+fn options_list(ctx: &egui::Context, t: &Theme, store: &Store, f: &mut SearchFilters, field: Field, at: Rect, options: &[Opt]) -> Option<String> {
     let multi = !matches!(field, Field::Pinned | Field::When(_));
     let h = (options.len().max(1) as f32 * ROW_H + 8.0).min(LIST_MAX_H);
-    let below = at.bottom() + 4.0 + h <= ctx.screen_rect().bottom() - 8.0;
-    let top = if below { at.bottom() + 4.0 } else { at.top() - 4.0 - h };
+    let top = beside(ctx, at, h);
+    let (down, up) = ctx.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp)));
+    let moved = (down || up) && !options.is_empty();
+    if moved {
+        let n = options.len();
+        f.chosen = Some(match f.chosen {
+            Some(at) => (at + if down { 1 } else { n - 1 }) % n,
+            None if down => 0,
+            None => n - 1,
+        });
+    }
     let mut picked = None;
     let area = egui::Area::new(egui::Id::new("search_filters_list")).order(Order::Tooltip).fixed_pos(pos2(at.left(), top)).show(ctx, |ui| {
         let shadow = egui::epaint::Shadow { offset: vec2(0.0, 2.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(41) };
         Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, crate::style::overlay(0.12))).shadow(shadow).inner_margin(4.0).show(ui, |ui| {
             ui.set_width(at.width() - 8.0);
+            // (As tall as its options need, whatever showed before.)
+            ui.set_max_height(h - 8.0);
             if options.is_empty() {
                 let (r, _) = ui.allocate_exact_size(vec2(at.width() - 8.0, ROW_H), Sense::hover());
                 ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("No results found"), egui::FontId::proportional(14.0), t.text_muted);
@@ -790,17 +854,21 @@ fn options_list(ctx: &egui::Context, t: &Theme, f: &SearchFilters, field: Field,
             }
             crate::ui::scroll::vertical().max_height(LIST_MAX_H - 8.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for o in options {
+                for (i, o) in options.iter().enumerate() {
                     let (r, resp) = ui.allocate_exact_size(vec2(at.width() - 8.0, ROW_H), Sense::click());
                     let on = f.picked(field, &o.value);
-                    if resp.hovered() {
+                    super::super::a11y(&resp, egui::WidgetType::SelectableLabel, &o.label);
+                    if resp.hovered() || f.chosen == Some(i) {
                         ui.painter().rect_filled(r, 4.0, crate::style::overlay(0.16));
+                    }
+                    if moved && f.chosen == Some(i) {
+                        ui.scroll_to_rect(r, None);
                     }
                     // A 32 px leading slot (a 24 px avatar or a 20 px icon), the
                     // label 4 px after it, the checkbox 4 px from the end.
                     let mut x = r.left() + 8.0;
                     if !matches!(o.lead, Lead::None) {
-                        paint_lead(ui, t, &o.lead, pos2(r.left() + 16.0, r.center().y), if matches!(o.lead, Lead::Avatar(_)) { 24.0 } else { 20.0 }, &o.label);
+                        paint_lead(ui, t, store, &o.lead, pos2(r.left() + 16.0, r.center().y), if matches!(o.lead, Lead::Avatar(_)) { 24.0 } else { 20.0 }, &o.label);
                         x = r.left() + 36.0;
                     }
                     let right = r.right() - if multi { 32.0 } else { 12.0 };
@@ -826,10 +894,6 @@ fn options_list(ctx: &egui::Context, t: &Theme, f: &SearchFilters, field: Field,
         });
     });
     ctx.move_to_top(area.response.layer_id);
-    // Enter takes the first option of what's typed.
-    if picked.is_none() && multi && !f.typed.trim().is_empty() && ctx.input(|i| i.key_pressed(Key::Enter)) {
-        picked = options.iter().find(|o| !f.picked(field, &o.value)).map(|o| o.value.clone());
-    }
     picked
 }
 
@@ -857,6 +921,9 @@ mod tests {
 
     #[test]
     fn picking_toggles_and_clearing_keeps_the_words() {
+        // (What the window has no field for is one of the words.)
+        let f = SearchFilters::new(Id(1), "cats filetype:pdf has:-link");
+        assert_eq!((f.query().as_str(), f.count()), ("has: -link cats fileType: pdf", 1));
         let mut f = SearchFilters::new(Id(1), "cats has:link");
         f.pick(Field::Has, "video");
         f.pick(Field::Has, "link");

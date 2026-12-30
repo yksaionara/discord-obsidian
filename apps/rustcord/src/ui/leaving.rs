@@ -35,9 +35,9 @@ const AT_ONCE: &str = "link_opened_at_once";
 /// it (asking first when it leaves Discord), a middle click opens it in a new
 /// tab of the browser straight away. True for either: the caller opens
 /// `url` as it always does. While the pointer is on it, the middle button
-/// is the link's rather than autoscroll's, unless it's the Push-to-Talk key.
+/// is the link's rather than autoscroll's, unless you talk or mute with it.
 pub fn link_clicked(resp: &egui::Response, url: &str) -> bool {
-    if crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON) {
+    if crate::hotkey::holds_middle_button() {
         return resp.clicked();
     }
     if resp.hovered() {

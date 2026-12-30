@@ -9,10 +9,14 @@
 //!
 //! The thread sleeps in its message loop, woken when RustCord sends what the
 //! overlay shows and for the pointer over the overlay (`thread.rs` draws).
-//! Its windows don't come to the front or take the keyboard, with one
-//! exception: a click in the overlay chat's message box takes the keyboard
-//! until the message is sent or Esc is pressed, and then it goes back to the
-//! window that had it (the game).
+//! Locked, its windows never come to the front or take the keyboard.
+//! Unlocked, the overlay comes to the front of the game: a game in front
+//! reads the mouse and the keys itself, whatever window they're for, so it
+//! would also get what's clicked and typed in the overlay. Locked again, the
+//! game is back in front. (Not over a game in exclusive fullscreen, or one
+//! that minimised itself for it: there only a click in the overlay chat's
+//! message box takes the keyboard, until the message is sent or Esc is
+//! pressed.)
 //!
 //! While a game is in front, the Toggle Overlay Lock shortcut is the
 //! overlay's alone (RegisterHotKey: the game doesn't get that one combination,
@@ -42,6 +46,7 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, UnregisterHotKey, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT,
 };
+use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// "Commands are waiting" (posted by RustCord's frame).
@@ -159,7 +164,7 @@ fn run(main: egui::Context, commands: Receiver<Cmd>, events: Sender<Event>, shar
         log::warn!("overlay: couldn't create its window");
         return;
     };
-    let win = Win { host, keyboard: None, surrogate: None };
+    let win = Win { host, keyboard: None, surrogate: None, moves: null_mut() };
     THREAD.with(|t| *t.borrow_mut() = Some(Thread { core: Core::new(win, main, events), commands }));
     shared.host.store(host as isize, SeqCst);
     HOST.store(host as isize, SeqCst);
@@ -213,6 +218,23 @@ struct Win {
     keyboard: Option<(HWND, HWND)>,
     /// The first half of a character typed as two UTF-16 units.
     surrogate: Option<u16>,
+    /// Tells of the game's window being moved (null: not followed).
+    moves: HWINEVENTHOOK,
+}
+
+impl Win {
+    fn stop_moves(&mut self) {
+        if !self.moves.is_null() {
+            unsafe { UnhookWinEvent(self.moves) };
+            self.moves = null_mut();
+        }
+    }
+}
+
+impl Drop for Win {
+    fn drop(&mut self) {
+        self.stop_moves();
+    }
 }
 
 impl Platform for Win {
@@ -279,6 +301,17 @@ impl Platform for Win {
         }
     }
 
+    /// (A game in exclusive fullscreen would minimise itself.)
+    fn comes_to_front(&self, _: isize) -> bool {
+        let mut state = 0;
+        // (Never for a test window: whoever is at the computer keeps the keyboard.)
+        super::thread::dev_game().is_none() && unsafe { SHQueryUserNotificationState(&mut state) != 0 || state != QUNS_RUNNING_D3D_FULL_SCREEN }
+    }
+
+    fn minimized(&self, game: isize) -> bool {
+        unsafe { IsIconic(game as HWND) != 0 }
+    }
+
     fn release_pointer(&mut self) {
         unsafe { ReleaseCapture() };
     }
@@ -304,12 +337,21 @@ impl Platform for Win {
         }
     }
 
-    fn follow(&mut self, on: bool) {
+    /// (Windows tells of every move of the game's window, from outside the
+    /// game; the timer is for what isn't a move.)
+    fn follow(&mut self, game: Option<isize>) {
+        self.stop_moves();
         unsafe {
-            if on {
-                SetTimer(self.host, FOLLOW_TIMER, super::thread::FOLLOW.as_millis() as u32, None);
-            } else {
+            let Some(game) = game else {
                 KillTimer(self.host, FOLLOW_TIMER);
+                return;
+            };
+            SetTimer(self.host, FOLLOW_TIMER, super::thread::FOLLOW.as_millis() as u32, None);
+            let mut pid = 0;
+            let thread = GetWindowThreadProcessId(game as HWND, &mut pid);
+            // (0 would mean every program's windows.)
+            if thread != 0 && pid != 0 {
+                self.moves = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, null_mut(), Some(on_moved), pid, thread, WINEVENT_OUTOFCONTEXT);
             }
         }
     }
@@ -393,12 +435,25 @@ impl Layer for WinLayer {
         self.bitmap.as_mut().map(Bitmap::pixels)
     }
 
-    fn show(&mut self, screen: &Screen, rect: [i32; 4]) {
+    fn show(&mut self, screen: &Screen, rect: [i32; 4], part: Option<[i32; 4]>) {
         let Some(b) = &self.bitmap else { return };
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         let at = POINT { x: screen.origin[0] + rect[0], y: screen.origin[1] + rect[1] };
         let size = SIZE { cx: rect[2] - rect[0], cy: rect[3] - rect[1] };
-        let ok = unsafe { UpdateLayeredWindow(self.hwnd, null_mut(), &at, &size, b.dc, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA) } != 0;
+        let dirty = part.map(|[l, t, r, b]| RECT { left: l.max(0), top: t.max(0), right: r.min(size.cx), bottom: b.min(size.cy) });
+        let update = UPDATELAYEREDWINDOWINFO {
+            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            hdcDst: null_mut(),
+            pptDst: &at,
+            psize: &size,
+            hdcSrc: b.dc,
+            pptSrc: &POINT { x: 0, y: 0 },
+            crKey: 0,
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: dirty.as_ref().map_or(null(), |d| d as *const RECT),
+        };
+        let ok = unsafe { UpdateLayeredWindowIndirect(self.hwnd, &update) } != 0;
         if !ok {
             log::warn!("overlay: UpdateLayeredWindow failed");
         }
@@ -488,7 +543,35 @@ fn modifiers() -> egui::Modifiers {
     egui::Modifiers { alt: m & super::MOD_ALT != 0, ctrl, shift: m & super::MOD_SHIFT != 0, mac_cmd: false, command: ctrl }
 }
 
+/// Hands out the mouse and the keys that are waiting. Windows gives a thread
+/// its posted messages first: while one frame asks for the next (a widget
+/// being dragged), the pointer's moves and the button's release would never
+/// come, and the overlay stood still until it was closed.
+fn input_first() {
+    let mut msg: MSG = unsafe { zeroed() };
+    unsafe {
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE | (QS_INPUT << 16)) != 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// The game's window moved (on the overlay's thread).
+unsafe extern "system" fn on_moved(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, child: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW && child == 0 {
+        with(|t| {
+            if t.core.target() == window as isize {
+                t.core.follow();
+            }
+        });
+    }
+}
+
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_FRAME {
+        input_first();
+    }
     let handled = match msg {
         WM_COMMANDS => with(Thread::commands).is_some(),
         WM_TOGGLE => with(|t| t.core.toggle()).is_some(),
@@ -535,7 +618,7 @@ unsafe extern "system" fn layer_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         })
         .is_some(),
         WM_MOUSEWHEEL => with(|t| t.core.wheel(vec2(0.0, f32::from(((wp >> 16) & 0xffff) as i16) / WHEEL_DELTA as f32), egui::MouseWheelUnit::Line)).is_some(),
-        // The message box's keys (only while it has the keyboard).
+        // The message box's keys, and Esc (only while the overlay has the keyboard).
         WM_KEYDOWN | WM_KEYUP => with(|t| {
             if let Some(key) = egui_key(wp as u32) {
                 t.core.key(key, msg == WM_KEYDOWN, (lp >> 30) & 1 != 0);
@@ -645,14 +728,16 @@ fn window_class(window: HWND) -> String {
 }
 
 /// A window that covers its whole screen without a frame (fullscreen or
-/// borderless), and isn't just a maximized app.
+/// borderless), and isn't just a maximized app. (Some borderless games are
+/// maximized too, but without any frame or title.)
 fn fills_screen(window: HWND) -> bool {
     let mut r: RECT = unsafe { zeroed() };
-    if unsafe { GetWindowRect(window, &mut r) == 0 || IsZoomed(window) != 0 } {
+    if unsafe { GetWindowRect(window, &mut r) } == 0 {
         return false;
     }
     let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
-    let framed = style & WS_THICKFRAME != 0 && style & WS_CAPTION != 0;
+    let (sized, titled) = (style & WS_THICKFRAME != 0, style & WS_CAPTION == WS_CAPTION);
+    let framed = (sized && style & WS_CAPTION != 0) || (unsafe { IsZoomed(window) } != 0 && (sized || titled));
     let Some(m) = monitor_rect(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }) else { return false };
     !framed && r.left <= m.left + 2 && r.top <= m.top + 2 && r.right >= m.right - 2 && r.bottom >= m.bottom - 2
 }
@@ -686,10 +771,12 @@ thread_local! {
     static PROGRAMS: RefCell<Vec<Program>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The watch on the window in front: a WinEvent hook on RustCord's main
-/// thread, whose message loop delivers it. Dropping it removes the hook.
+/// The watch on the window in front: WinEvent hooks on RustCord's main
+/// thread, whose message loop delivers them. Dropping it removes them.
 pub struct Watch {
     hook: HWINEVENTHOOK,
+    /// Alt + Tab let go, and windows no longer minimised.
+    back: HWINEVENTHOOK,
 }
 
 impl Watch {
@@ -702,8 +789,9 @@ impl Watch {
             log::warn!("overlay: couldn't watch the window in front; the overlay stays off");
             return None;
         }
+        let back = unsafe { SetWinEventHook(EVENT_SYSTEM_SWITCHEND, EVENT_SYSTEM_MINIMIZEEND, null_mut(), Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
         look(unsafe { GetForegroundWindow() });
-        Some(Self { hook })
+        Some(Self { hook, back })
     }
 
     /// The game window in front, if a game is in front.
@@ -728,14 +816,33 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        unsafe { UnhookWinEvent(self.hook) };
+        unsafe {
+            UnhookWinEvent(self.hook);
+            if !self.back.is_null() {
+                UnhookWinEvent(self.back);
+            }
+        }
         FRONT_GAME.store(0, SeqCst);
         PROGRAMS.with(|p| p.borrow_mut().clear());
     }
 }
 
-unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, event: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
+    // (The others say that something changed: what's in front now?)
+    let window = if event == EVENT_SYSTEM_FOREGROUND { window } else { unsafe { GetForegroundWindow() } };
     look(window);
+    // A game that Alt + Tab brings back comes to the front while it's still
+    // minimised: it's looked at again once it's there.
+    if !window.is_null() && unsafe { IsIconic(window) != 0 || IsWindowVisible(window) == 0 } {
+        unsafe { SetTimer(null_mut(), 0, 500, Some(look_again)) };
+    }
+}
+
+unsafe extern "system" fn look_again(_: HWND, _: u32, timer: usize, _: u32) {
+    unsafe {
+        KillTimer(null_mut(), timer);
+        look(GetForegroundWindow());
+    }
 }
 
 /// A window came to the front: RustCord's frame is woken only when that
@@ -813,4 +920,21 @@ fn program(window: HWND, pid: u32) -> Option<String> {
 const SHELL_CLASSES: &[&str] = &["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow"];
 
 /// Windows of game engines.
-const GAME_CLASSES: &[&str] = &["SDL_app", "UnityWndClass", "UnrealWindow", "GLFW30", "LWJGL", "Valve001", "RiotWindowClass", "CryENGINE", "grcWindow", "RobloxWin", "Cocos2dx"];
+const GAME_CLASSES: &[&str] = &[
+    "SDL_app",
+    "UnityWndClass",
+    "UnrealWindow",
+    "GLFW30",
+    "LWJGL",
+    "Valve001",
+    "RiotWindowClass",
+    "CryENGINE",
+    "grcWindow",
+    "RobloxWin",
+    "Cocos2dx",
+    // Path of Exile 1 and 2, World of Warcraft, Overwatch, Apex Legends.
+    "POEWindowClass",
+    "GxWindowClass",
+    "TankWindowClass",
+    "Respawn001",
+];

@@ -83,6 +83,8 @@ pub(crate) struct Controls {
     pub deafened: bool,
     /// Playback percentages (0..=200) per user; zero user IDs are unused slots.
     pub user_volumes: [(u64, u16); 64],
+    /// ... and of everyone without one of their own.
+    pub default_volume: u16,
     /// Outgoing Opus bitrate (bit/s): the voice channel's.
     pub bitrate: i32,
 }
@@ -92,6 +94,7 @@ impl Default for Controls {
             muted: false,
             deafened: false,
             user_volumes: [(0, 100); 64],
+            default_volume: 100,
             bitrate: OPUS_BITRATE,
         }
     }
@@ -353,9 +356,11 @@ fn receive_camera(
     if !receivers.has_source(rtp.ssrc) {
         return;
     }
-    reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, std::time::Instant::now());
-    receivers.orient(rtp.ssrc, rtp.sequence, rtp.rotation);
-    let first = receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload);
+    // (A repair doesn't undo the loss it repairs, and its number says nothing about others.)
+    if !rtp.recovered {
+        reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, std::time::Instant::now());
+    }
+    let first = receivers.receive(rtp);
     decode_cameras(receivers, dave, decoders, first);
 }
 
@@ -684,16 +689,16 @@ fn quality(packet: &[u8], ssrc: u32, crypto: &Encryption, next: &mut Instant) ->
 /// the voice server's answer, which carries the same sequence number. The signaling heartbeat
 /// can take a much slower route, so it is shown only while keepalives go unanswered.
 #[derive(Default)]
-struct UdpPing {
+pub(crate) struct UdpPing {
     sent: Option<(u32, Instant)>,
     answered: Option<Instant>,
 }
 impl UdpPing {
-    fn sent(&mut self, now: Instant, sequence: u32) {
+    pub(crate) fn sent(&mut self, now: Instant, sequence: u32) {
         self.sent = Some((sequence, now));
     }
     /// The round trip in milliseconds, when `packet` answers the latest keepalive.
-    fn arrived(&mut self, now: Instant, packet: &[u8]) -> Option<u32> {
+    pub(crate) fn arrived(&mut self, now: Instant, packet: &[u8]) -> Option<u32> {
         let (sequence, sent) = self.sent?;
         if packet.len() != 8 || packet[..4] != [0x13, 0x37, 0xf0, 0x0d] || packet[4..] != sequence.to_le_bytes() {
             return None;
@@ -706,7 +711,7 @@ impl UdpPing {
         self.answered = Some(now);
         Some(u32::try_from(rtt).unwrap_or(u32::MAX))
     }
-    fn fresh(&self, now: Instant) -> bool {
+    pub(crate) fn fresh(&self, now: Instant) -> bool {
         self.answered.is_some_and(|at| now.saturating_duration_since(at) < UDP_PING_FRESH)
     }
 }
@@ -1155,6 +1160,7 @@ pub(crate) async fn run(
                             emit(sample);
                         }
                         if let Some(ms) = udp_ping.arrived(Instant::now(), &packet[..length]) {
+                            receivers.set_round_trip(Duration::from_millis(ms.into()));
                             emit(Status::Ping(ms));
                             continue;
                         }
@@ -1350,7 +1356,9 @@ pub(crate) async fn run(
                         invalidate_camera(source);
                     }
                 }
-                let control = *controls.borrow();
+                let mut control = *controls.borrow();
+                // Push to Mute stops at once; the audio worker closes the microphone.
+                control.muted |= crate::settings::held_at(crate::settings::held_mute_turns());
                 if control.bitrate != encoder_bitrate {
                     encoder_bitrate = control.bitrate;
                     encoder.set_bitrate(Bitrate::Bits(encoder_bitrate)).map_err(|_| "Opus bitrate configuration failed")?;
@@ -1384,14 +1392,9 @@ pub(crate) async fn run(
                 };
                 local_activity = if (enabled || waiting) && !control.muted && !control.deafened && !stalled {
                     let energy = latest.as_ref().map_or(0.0, |frame| frame.iter().filter(|s| s.is_finite()).map(|s| s * s).sum());
-                    // The speaking indicator follows the send gate's sensitivity; with the
-                    // automatic one, or a soundboard sound through the mic, whatever the gate
-                    // let through (speech) counts.
-                    let threshold = if crate::mic_sound::playing() {
-                        -80
-                    } else {
-                        crate::settings::gate_threshold_db(false, crate::settings::auto_sensitivity().then_some(true))
-                    };
+                    // The speaking indicator follows the send gate; a soundboard sound through
+                    // the mic always counts.
+                    let threshold = if crate::mic_sound::playing() { -80 } else { crate::settings::speaking_threshold_db() };
                     crate::activity::hold_at(energy, local_activity, threshold)
                 } else {
                     0
@@ -1462,10 +1465,10 @@ pub(crate) async fn run(
                     if stalled {
                         mixer.clear();
                     }
-                    let (frame, remote_audio) = mixer.pop_with_volumes(&control.user_volumes);
+                    let (frame, remote_audio) = mixer.pop_with_volumes(&control.user_volumes, control.default_volume);
                     // Watched Go Live audio joins the participants' voices, lower while
                     // one of them is heard talking ("Stream Attenuation").
-                    let talking = mixer.heard_speaking(&control.user_volumes);
+                    let talking = mixer.heard_speaking(&control.user_volumes, control.default_volume);
                     if let Some(frame) = streams.mix(frame, true, stalled, talking) {
                         // A full playback queue drops this frame rather than stalling the clock.
                         let _ = playback.try_send(frame);
@@ -1516,6 +1519,7 @@ pub(crate) async fn run(
                     continue;
                 }
                 if let Some(ms) = udp_ping.arrived(Instant::now(), &packet[..length]) {
+                    receivers.set_round_trip(Duration::from_millis(ms.into()));
                     emit(Status::Ping(ms));
                     continue;
                 }
@@ -1808,8 +1812,11 @@ pub(crate) async fn run(
                                     for (media, rtx) in sources {
                                         if media != ssrc && media != video_ssrc && receivers.announce(user, media).is_ok() {
                                             bound = true;
-                                            if let Some(rtx) = rtx {
-                                                let _ = receivers.announce_rtx(media, rtx);
+                                            match rtx {
+                                                Some(rtx) => {
+                                                    let _ = receivers.announce_rtx(media, rtx);
+                                                }
+                                                None => receivers.assume_rtx(media),
                                             }
                                         }
                                     }

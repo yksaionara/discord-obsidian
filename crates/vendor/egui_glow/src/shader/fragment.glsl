@@ -145,7 +145,11 @@ vec4 srgba_gamma_from_linear(vec4 rgba) {
 // RustCord: the font texture holds coverage ^ 0.45 (the weight Chrome gives
 // Discord's text); this is the coverage itself.
 float glyph_coverage(vec2 tc) {
+#if OPACITY_FONT
+    return pow(texture2D(u_sampler, tc).r, 1.0 / 0.45);
+#else
     return pow(texture2D(u_sampler, tc).a, 1.0 / 0.45);
+#endif
 }
 
 void main() {
@@ -156,10 +160,17 @@ void main() {
     bool mask = v_tc.x >= 2.0;
     vec2 tc = vec2(mask ? v_tc.x - 2.0 : v_tc.x, abs(v_tc.y));
 
+    vec4 texel = texture2D(u_sampler, tc);
 #if SRGB_TEXTURES
-    vec4 texture_in_gamma = srgba_gamma_from_linear(texture2D(u_sampler, tc));
+    vec4 texture_in_gamma = srgba_gamma_from_linear(texel);
 #else
-    vec4 texture_in_gamma = texture2D(u_sampler, tc);
+    vec4 texture_in_gamma = texel;
+#endif
+#if OPACITY_FONT
+    // RustCord: the font texture is nothing but opacity, one number a texel.
+    if (u_font > 0.5) {
+        texture_in_gamma = texel.rrrr;
+    }
 #endif
 
     // We multiply the colors in gamma space, because that's the only way to get text to look right.

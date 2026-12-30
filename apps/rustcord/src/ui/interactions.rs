@@ -26,8 +26,8 @@ pub struct PendingInteraction {
 
 /// One input of a form.
 pub enum Field {
-    Text { custom_id: String, id: Option<u64>, label: String, description: Option<String>, paragraph: bool, placeholder: String, min: usize, max: usize, required: bool, value: String, in_label: bool },
-    Select { custom_id: String, id: Option<u64>, label: String, description: Option<String>, placeholder: String, options: Vec<SelectOption>, min: usize, max: usize, required: bool, picked: Vec<String>, open: bool },
+    Text { custom_id: String, label: String, description: Option<String>, paragraph: bool, placeholder: String, min: usize, max: usize, required: bool, value: String, in_label: bool },
+    Select { custom_id: String, label: String, description: Option<String>, placeholder: String, options: Vec<SelectOption>, min: usize, max: usize, required: bool, picked: Vec<String>, open: bool },
     Files(FileField),
     /// Plain text between the inputs.
     Display(String),
@@ -36,7 +36,6 @@ pub enum Field {
 /// Files for the app (`FILE_UPLOAD`): what may be picked, and what was.
 pub struct FileField {
     custom_id: String,
-    id: Option<u64>,
     label: String,
     description: Option<String>,
     min: usize,
@@ -59,7 +58,6 @@ impl FileField {
         let max = c.max_values.unwrap_or(1).clamp(1, 10) as usize;
         Self {
             custom_id: c.custom_id.clone().unwrap_or_default(),
-            id: raw["id"].as_u64(),
             label,
             description,
             min: (c.min_values.unwrap_or(1) as usize).min(max),
@@ -169,11 +167,6 @@ pub struct BotModal {
     focus: bool,
 }
 
-fn new_nonce() -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    Id::from_timestamp_ms(now).0.to_string()
-}
-
 /// Discord's three pulsing dots (a button or form waiting for its app).
 pub fn loading_dots(ui: &Ui, center: egui::Pos2, color: Color32) {
     let time = ui.input(|i| i.time);
@@ -218,9 +211,9 @@ impl RustCord {
         if self.interaction.is_some() || self.store.lurking_in(channel) {
             return;
         }
-        let Some(m) = self.store.message(channel, msg) else { return };
+        let Some(m) = self.any_copy(channel, msg) else { return };
         let (application, flags) = (m.application_id.unwrap_or(m.author.id), m.flags);
-        let nonce = new_nonce();
+        let nonce = crate::app::new_nonce().to_string();
         let Some(mut body) = self.interaction_base(channel, application, &nonce) else {
             self.toast(crate::i18n::tr("Not connected yet, try again in a moment."), true);
             return;
@@ -236,7 +229,7 @@ impl RustCord {
         body["data"] = data;
         self.interaction_failed = None;
         self.interaction = Some(PendingInteraction { nonce: nonce.clone(), msg: Some(msg), custom_id, at: Instant::now() });
-        self.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
+        self.api_in(channel, &format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
     }
 
     /// The app answered (`ok`) or failed to. True when `nonce` was one of
@@ -273,26 +266,22 @@ impl RustCord {
         let Some(application) = Id::from_value(&app["id"]) else { return };
         let comps: Vec<Component> = serde_json::from_value(d["components"].clone()).unwrap_or_default();
         let raw = d["components"].as_array().cloned().unwrap_or_default();
-        let id_of = |v: &Value| v["id"].as_u64();
         let mut fields = Vec::new();
         for (c, v) in comps.iter().zip(&raw) {
             match c.kind {
                 // The classic form: one text input per action row.
                 1 => {
-                    for (child, cv) in c.components.iter().zip(v["components"].as_array().into_iter().flatten()) {
-                        if child.kind == 4 {
-                            fields.push(text_field(child, id_of(cv), child.label.clone().unwrap_or_default(), None, false));
-                        }
+                    for child in c.components.iter().filter(|child| child.kind == 4) {
+                        fields.push(text_field(child, child.label.clone().unwrap_or_default(), None, false));
                     }
                 }
                 // A label around a text input or a select.
                 18 => {
                     let (label, description) = (c.label.clone().unwrap_or_default(), c.description.clone());
                     match c.component.as_deref() {
-                        Some(child) if child.kind == 4 => fields.push(text_field(child, id_of(&v["component"]), label, description, true)),
+                        Some(child) if child.kind == 4 => fields.push(text_field(child, label, description, true)),
                         Some(child) if child.kind == 3 => fields.push(Field::Select {
                             custom_id: child.custom_id.clone().unwrap_or_default(),
-                            id: id_of(&v["component"]),
                             label,
                             description,
                             placeholder: child.placeholder.clone().unwrap_or_else(|| crate::i18n::tr("Make a selection").into()),
@@ -428,48 +417,12 @@ impl RustCord {
     }
 
     fn submit_bot_modal(&mut self, modal: &mut BotModal) {
-        let nonce = new_nonce();
+        let nonce = crate::app::new_nonce().to_string();
         let Some(mut body) = self.interaction_base(modal.channel, modal.application, &nonce) else {
             modal.error = Some(crate::i18n::tr("Not connected yet, try again in a moment.").into());
             return;
         };
-        let with_id = |mut v: Value, id: &Option<u64>| {
-            if let Some(id) = id {
-                v["id"] = json!(id);
-            }
-            v
-        };
-        // Discord's client stores the files first; each file field then names
-        // its files by their place in the form's `attachments`.
-        let mut uploads = Vec::new();
-        let components: Vec<Value> = modal
-            .fields
-            .iter()
-            .filter_map(|f| match f {
-                // An unanswered input goes out as null, like Discord web's.
-                Field::Text { custom_id, id, value, in_label, .. } => {
-                    let value = (!value.is_empty()).then_some(value);
-                    let input = with_id(json!({ "type": 4, "custom_id": custom_id, "value": value }), id);
-                    Some(if *in_label { json!({ "type": 18, "component": input }) } else { json!({ "type": 1, "components": [input] }) })
-                }
-                Field::Select { custom_id, id, picked, .. } => {
-                    let values = (!picked.is_empty()).then_some(picked);
-                    Some(json!({ "type": 18, "component": with_id(json!({ "type": 3, "custom_id": custom_id, "values": values }), id) }))
-                }
-                Field::Files(f) => {
-                    let first = uploads.len();
-                    uploads.extend(f.files.iter().map(|p| Upload {
-                        description: None,
-                        filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into()),
-                        data: UploadData::Disk(p.clone()),
-                        anonymise: None,
-                    }));
-                    let values: Vec<usize> = (first..uploads.len()).collect();
-                    Some(json!({ "type": 18, "component": with_id(json!({ "type": 19, "custom_id": f.custom_id, "values": values }), &f.id) }))
-                }
-                Field::Display(_) => None,
-            })
-            .collect();
+        let (components, mut uploads) = answers(&modal.fields);
         body["type"] = json!(5);
         body["data"] = json!({ "id": modal.id, "custom_id": modal.custom_id, "components": components });
         modal.error = None;
@@ -517,10 +470,49 @@ impl RustCord {
     }
 }
 
-fn text_field(c: &Component, id: Option<u64>, label: String, description: Option<String>, in_label: bool) -> Field {
+/// What a filled-in form says, component by component as Discord web sends
+/// it (chunk 7e3e49b1b192bf7f), and its files. The files are stored first;
+/// each file field names its own by their place among them.
+fn answers(fields: &[Field]) -> (Vec<Value>, Vec<Upload>) {
+    let mut uploads = Vec::new();
+    let in_a_label = |input: Value| json!({ "type": 18, "component": input });
+    let components = fields
+        .iter()
+        .map(|f| match f {
+            // An input left empty goes out as null.
+            Field::Text { custom_id, value, in_label, .. } => {
+                let value = (!value.is_empty()).then_some(value);
+                let input = json!({ "type": 4, "custom_id": custom_id, "value": value });
+                if *in_label {
+                    in_a_label(input)
+                } else {
+                    json!({ "type": 1, "components": [input] })
+                }
+            }
+            Field::Select { custom_id, picked, .. } => {
+                let values = (!picked.is_empty()).then_some(picked);
+                in_a_label(json!({ "type": 3, "custom_id": custom_id, "values": values }))
+            }
+            Field::Files(f) => {
+                let first = uploads.len();
+                uploads.extend(f.files.iter().map(|p| Upload {
+                    description: None,
+                    filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into()),
+                    data: UploadData::Disk(p.clone()),
+                    anonymise: None,
+                }));
+                let values = (first < uploads.len()).then(|| (first..uploads.len()).collect::<Vec<usize>>());
+                in_a_label(json!({ "type": 19, "custom_id": f.custom_id, "values": values }))
+            }
+            Field::Display(_) => json!({ "type": 10 }),
+        })
+        .collect();
+    (components, uploads)
+}
+
+fn text_field(c: &Component, label: String, description: Option<String>, in_label: bool) -> Field {
     Field::Text {
         custom_id: c.custom_id.clone().unwrap_or_default(),
-        id,
         label,
         description,
         paragraph: c.style == Some(2),
@@ -763,7 +755,7 @@ fn files_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut FileField, busy: bool,
                     ui.painter().galley(pos2(x, r.top()), lead, t.text_muted);
                     ui.painter().galley(link_rect.min, link, t.text_link);
                     if browse.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        let mut dialog = rfd::FileDialog::new().set_title(if f.max == 1 { "Upload File" } else { "Upload Files" });
+                        let mut dialog = crate::file_dialog::new().set_title(if f.max == 1 { "Upload File" } else { "Upload Files" });
                         if !f.exts.is_empty() {
                             dialog = dialog.add_filter(f.types.as_deref().unwrap_or("Files"), &f.exts);
                         }
@@ -830,7 +822,31 @@ mod tests {
 
     fn input(v: Value) -> Field {
         let c: Component = serde_json::from_value(v).unwrap();
-        text_field(&c, None, String::new(), None, true)
+        text_field(&c, String::new(), None, true)
+    }
+
+    /// Text shown between the inputs keeps its place, and what was left empty
+    /// is null, as Discord web sends a form.
+    #[test]
+    fn a_form_is_answered_as_the_website_answers_it() {
+        let mut name = input(json!({ "type": 4, "custom_id": "name", "id": 7 }));
+        if let Field::Text { value, .. } = &mut name {
+            *value = "Rust".into();
+        }
+        let classic = text_field(&serde_json::from_value(json!({ "type": 4, "custom_id": "why" })).unwrap(), String::new(), None, false);
+        let mut picked = files(json!({ "type": 19, "custom_id": "pictures", "max_values": 3 }));
+        picked.add(vec!["a.png".into(), "b.png".into()]);
+        let none = files(json!({ "type": 19, "custom_id": "more" }));
+        let (said, uploads) = answers(&[Field::Display("Hello".into()), name, classic, Field::Files(none), Field::Files(picked)]);
+        let expected = json!([
+            { "type": 10 },
+            { "type": 18, "component": { "type": 4, "custom_id": "name", "value": "Rust" } },
+            { "type": 1, "components": [{ "type": 4, "custom_id": "why", "value": null }] },
+            { "type": 18, "component": { "type": 19, "custom_id": "more", "values": null } },
+            { "type": 18, "component": { "type": 19, "custom_id": "pictures", "values": [0, 1] } },
+        ]);
+        assert_eq!(Value::from(said), expected);
+        assert_eq!(uploads.len(), 2);
     }
 
     #[test]

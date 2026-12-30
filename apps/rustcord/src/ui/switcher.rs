@@ -8,7 +8,7 @@ use super::paint_avatar;
 use crate::app::RustCord;
 use crate::store::ChannelRow;
 use crate::style::{bold_font, icon, icon_font};
-use discord::model::{channel_kind, Id};
+use discord::model::{channel_kind, Channel, Guild, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Rect, RichText, Sense, TextEdit};
 
 /// Where the quick switcher keeps its highlighted result.
@@ -49,11 +49,37 @@ enum Look {
     Icon(&'static str),
 }
 
+impl Mode {
+    /// Is a channel of this kind looked for? (The picked mode's own; with
+    /// none picked, everything you can open.)
+    fn offers(self, kind: u8) -> bool {
+        let private = matches!(kind, channel_kind::DM | channel_kind::GROUP_DM);
+        let read = !private && (channel_kind::is_text(kind) || channel_kind::is_forum(kind));
+        match self {
+            Self::All => read || private || channel_kind::is_voice(kind),
+            Self::Users => kind == channel_kind::DM,
+            Self::Text => read,
+            Self::Voice => channel_kind::is_voice(kind),
+            Self::Servers | Self::Commands => false,
+        }
+    }
+}
+
 /// One row: a section header, or somewhere to go.
 #[derive(Clone)]
 enum Row {
     Header(String),
     Item { label: String, sub: String, avatar: Option<String>, look: Look, to: Target },
+}
+
+impl Row {
+    fn person(u: &User) -> Self {
+        Self::Item { label: crate::streamer::name(u).into_owned(), sub: crate::streamer::username(u).into_owned(), avatar: Some(u.avatar_or_default(64)), look: Look::Avatar, to: Target::User(u.id) }
+    }
+
+    fn server(g: &Guild) -> Self {
+        Self::Item { label: g.name.clone(), sub: crate::i18n::tr("Server").to_string(), avatar: g.icon_url(64), look: Look::Avatar, to: Target::Guild(g.id) }
+    }
 }
 
 /// The open switcher: what's typed and its rows (worked out again only when
@@ -176,6 +202,21 @@ impl RustCord {
         Some(Row::Item { label, sub, avatar, look, to })
     }
 
+    /// The channel, server or person with this ID, if you can go there.
+    fn switcher_named(&self, ctx: &egui::Context, mode: Mode, id: Id) -> Option<Row> {
+        if let Some(c) = self.store.channels.get(&id) {
+            return if mode.offers(c.kind) { self.channel_row(ctx, id) } else { None };
+        }
+        if let Some(g) = self.store.guilds.get(&id) {
+            return matches!(mode, Mode::All | Mode::Servers).then(|| Row::server(&g.guild));
+        }
+        let me = self.store.me.as_ref().map(|me| me.id);
+        let user = self.store.users.get(&id).filter(|_| matches!(mode, Mode::All | Mode::Users) && Some(id) != me)?;
+        let with = |c: &Channel| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == id);
+        let dm = self.store.dm_list().iter().copied().find(|c| self.store.channels.get(c).is_some_and(with));
+        dm.and_then(|dm| self.channel_row(ctx, dm)).or_else(|| Some(Row::person(user)))
+    }
+
     /// Nothing typed: Discord's sections.
     fn switcher_suggestions(&self, ctx: &egui::Context) -> Vec<Row> {
         let current = self.current_channel;
@@ -250,6 +291,10 @@ impl RustCord {
             return self.palette(q).into_iter().take(MAX_RESULTS).map(|c| Row::Item { label: c.label, sub: c.sub, avatar: None, look: Look::Icon(c.glyph), to: Target::Command(c.cmd) }).collect();
         }
         let mut found: Vec<(u8, Row)> = Vec::new();
+        // A pasted ID stands for what it names, as on Discord.
+        if let Ok(id) = q.parse() {
+            found.extend(self.switcher_named(ctx, mode, Id(id)).map(|row| (0, row)));
+        }
         if matches!(mode, Mode::All | Mode::Users) {
             for id in self.store.dm_list().iter().copied() {
                 let Some(c) = self.store.channels.get(&id) else { continue };
@@ -265,30 +310,26 @@ impl RustCord {
             let dm_with: Vec<Id> = self.store.dm_list().iter().filter_map(|c| self.store.channels.get(c)).filter(|c| c.kind == channel_kind::DM).filter_map(|c| c.recipients.first().map(|u| u.id)).collect();
             for r in self.store.relationships.values().filter(|r| r.kind == 1 && !dm_with.contains(&r.id)) {
                 if let Some(u) = self.store.users.get(&r.id) {
-                    let row = Row::Item { label: crate::streamer::name(u).into_owned(), sub: crate::streamer::username(u).into_owned(), avatar: Some(u.avatar_or_default(64)), look: Look::Avatar, to: Target::User(u.id) };
-                    add(&mut found, score(u.display_name(), &u.username, q), row);
+                    add(&mut found, score(u.display_name(), &u.username, q), Row::person(u));
                 }
             }
         }
         for gid in &self.store.guild_order {
             let Some(g) = self.store.guilds.get(gid) else { continue };
             if matches!(mode, Mode::All | Mode::Servers) {
-                let row = Row::Item { label: g.guild.name.clone(), sub: crate::i18n::tr("Server").to_string(), avatar: g.guild.icon_url(64), look: Look::Avatar, to: Target::Guild(*gid) };
-                add(&mut found, score(&g.guild.name, "", q), row);
+                add(&mut found, score(&g.guild.name, "", q), Row::server(&g.guild));
             }
             if mode == Mode::Servers || mode == Mode::Users {
                 continue;
             }
             for row in self.store.channel_rows(*gid) {
                 let ChannelRow::Channel { id, name, kind, .. } = row else { continue };
-                let wanted = match mode {
-                    Mode::Voice => channel_kind::is_voice(kind),
-                    _ => channel_kind::is_text(kind),
-                };
-                if !wanted {
+                if !mode.offers(kind) {
                     continue;
                 }
                 let Some(rank) = score(&name, &g.guild.name, q) else { continue };
+                // (A voice channel comes after what else fits as well.)
+                let rank = rank + u8::from(mode == Mode::All && channel_kind::is_voice(kind));
                 // (Not a channel ShowHiddenChannels lists locked.)
                 if let Some(row) = self.channel_row(ctx, id) {
                     found.push((rank, row));
@@ -474,5 +515,16 @@ mod tests {
         assert_eq!(score("off-general", "S", "gen"), Some(1));
         assert_eq!(score("lobby", "General Server", "gen"), Some(2));
         assert_eq!(score("lobby", "S", "gen"), None);
+    }
+
+    #[test]
+    fn each_mode_offers_its_own_channels() {
+        use channel_kind::*;
+        let offered = |mode: Mode| [GUILD_TEXT, PUBLIC_THREAD, GUILD_FORUM, GUILD_VOICE, DM, GROUP_DM, GUILD_CATEGORY].map(|k| mode.offers(k));
+        assert_eq!(offered(Mode::All), [true, true, true, true, true, true, false]);
+        assert_eq!(offered(Mode::Users), [false, false, false, false, true, false, false]);
+        assert_eq!(offered(Mode::Text), [true, true, true, false, false, false, false]);
+        assert_eq!(offered(Mode::Voice), [false, false, false, true, false, false, false]);
+        assert_eq!(offered(Mode::Servers), [false; 7]);
     }
 }

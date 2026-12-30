@@ -74,6 +74,15 @@ fn launch(uri: &str) -> bool {
     open(uri)
 }
 
+/// The page of the system's settings that decides whether programs may use
+/// the microphone (Windows and macOS).
+pub fn microphone_privacy() {
+    let page = if cfg!(windows) { "ms-settings:privacy-microphone" } else { "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" };
+    if !open(page) {
+        log::warn!("couldn't open the system's microphone settings");
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn open(uri: &str) -> bool {
     run(crate::linux::desktop_command("xdg-open"), uri)

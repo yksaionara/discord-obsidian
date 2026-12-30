@@ -18,14 +18,14 @@ use crate::features::{ForumView, PendingUpload};
 use crate::sensitive::Scan;
 use crate::store::Store;
 use super::chat::UploadAction;
-use crate::style::{bold_font, icon, icon_font, medium, overlay, Theme};
+use crate::i18n::tr;
+use crate::style::{bold_font, icon, icon_font, markup_family, medium, overlay, Theme};
 use discord::model::permissions::{ADMINISTRATOR, MANAGE_CHANNELS, MANAGE_THREADS, SEND_MESSAGES, VIEW_CHANNEL};
-use discord::model::{channel_kind, Channel, ForumTag, Id, Message};
+use discord::model::{channel_kind, read, Channel, ForumTag, Id, Message};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Rect, Response, RichText, Sense,
     Stroke, TextEdit, Ui,
 };
-use serde::Deserialize;
 use serde_json::json;
 
 /// Posts per request (Discord's page size).
@@ -351,9 +351,10 @@ fn paint_fade(p: &egui::Painter, r: Rect, color: Color32) {
 struct Card<'a> {
     title: &'a str,
     tags: Vec<&'a ForumTag>,
-    /// "Author" and the first message (inner None: it was deleted; outer
-    /// None: not known yet), custom emoji as `<:name:id>`.
-    preview: Option<Option<(String, String)>>,
+    /// The first message (inner None: it was deleted; outer None: not known
+    /// yet) and its author's name.
+    first: Option<Option<&'a Message>>,
+    author: String,
     /// The author's role colour, for "Author:" (as in Discord).
     author_color: Option<Color32>,
     /// The author's picture, for the gallery card.
@@ -367,6 +368,8 @@ struct Card<'a> {
     /// When the post was made, as the gallery card says it.
     posted: String,
     unread: bool,
+    /// Made since you last looked at the forum.
+    new: bool,
     pinned: bool,
     locked: bool,
     /// The post open beside the list.
@@ -418,87 +421,121 @@ fn paint_reaction(ui: &Ui, clip: &egui::Painter, t: &Theme, reaction: &(Option<S
     r.right()
 }
 
-fn post_card(ui: &mut Ui, t: &Theme, c: &Card) -> Response {
-    let has_tags = !c.tags.is_empty();
-    let h = 2.0 + 24.0 + if has_tags { 32.0 } else { 0.0 } + 24.0 + 6.0 + 18.0 + 8.0 + 20.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-    // (A translucent lift, so a client theme's gradient still shows through:
-    // Discord's card is a shade above the page, the open post's more so.)
-    let (fill, border) = if c.open {
-        (overlay(0.10), t.interactive_muted)
-    } else if resp.hovered() {
-        (overlay(0.08), t.interactive_muted)
-    } else {
-        (overlay(0.04), t.border_subtle)
-    };
-    ui.painter().rect(rect, 12.0, fill, Stroke::new(1.0_f32, border));
-
-    let left = rect.left() + 11.0;
-    let right = rect.right() - 11.0 - if c.thumb.is_some() { 84.0 } else { 0.0 };
-    let clip = ui.painter_at(Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())));
-    let dim = if c.unread { t.header_primary } else { t.text_muted };
-    let mut y = rect.top() + 13.0;
-
-    if has_tags {
-        paint_card_tags(ui, &clip, t, &c.tags, pos2(left, y), false, 3);
-        y += 32.0;
-    }
-
-    // Title: 20 px semibold on one line, a pin or padlock before it.
-    let mut x = left;
-    for (on, glyph) in [(c.pinned, icon::PIN), (c.locked, icon::TEXT_LOCK)] {
-        if on {
-            super::paint_icon(&clip, Rect::from_center_size(pos2(x + 9.0, y + 12.0), vec2(18.0, 18.0)), glyph, t.interactive_normal);
-            x += 24.0;
+impl RustCord {
+    /// What stands on a card in place of the first message's text (Discord
+    /// covers what people you blocked or ignore wrote).
+    fn card_note(&self, m: &Message, thumb: bool) -> Option<&'static str> {
+        match self.store.shunned(m.author.id) {
+            (true, _) => Some(tr("Post contains a blocked message")),
+            (_, true) => Some(tr("Post contains an ignored message")),
+            // (A picture on the card speaks for itself.)
+            _ => super::chat::reply_placeholder(super::quote_line::inside(m)).map(|note| if thumb { "" } else { note }),
         }
     }
-    let title_font = bold_font(20.0);
-    let title = super::elide_text_emoji(ui, c.title, &title_font, right - x - 8.0);
-    super::paint_text_emoji(ui, &clip, pos2(x, y + 12.0), &title, title_font, dim);
-    y += 30.0;
 
-    // "Author: the first message", on one line.
-    match &c.preview {
-        None => {}
-        Some(Some((author, text))) => {
-            let label = if text.is_empty() { author.clone() } else { format!("{author}:") };
-            let r = super::paint_text_emoji(ui, &clip, pos2(left, y + 9.0), &label, bold_font(14.0), c.author_color.unwrap_or(dim));
-            if !text.is_empty() {
-                let font = medium(14.0);
-                super::paint_topic(ui, &clip, pos2(r.right() + 4.0, y + 9.0), text, font, dim, right - r.right() - 4.0);
+    fn post_card(&self, ui: &mut Ui, t: &Theme, c: &Card) -> Response {
+        let has_tags = !c.tags.is_empty();
+        let h = 2.0 + 24.0 + if has_tags { 32.0 } else { 0.0 } + 24.0 + 6.0 + 18.0 + 8.0 + 20.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !ui.is_rect_visible(rect) {
+            return resp;
+        }
+        // (A translucent lift, so a client theme's gradient still shows through:
+        // Discord's card is a shade above the page, the open post's more so.)
+        let (fill, border) = if c.open {
+            (overlay(0.10), t.interactive_muted)
+        } else if resp.hovered() {
+            (overlay(0.08), t.interactive_muted)
+        } else {
+            (overlay(0.04), t.border_subtle)
+        };
+        ui.painter().rect(rect, 12.0, fill, Stroke::new(1.0_f32, border));
+
+        let left = rect.left() + 11.0;
+        let right = rect.right() - 11.0 - if c.thumb.is_some() { 84.0 } else { 0.0 };
+        let clip = ui.painter_at(Rect::from_min_max(pos2(left, rect.top()), pos2(right, rect.bottom())));
+        let dim = if c.unread { t.header_primary } else { t.text_muted };
+        let mut y = rect.top() + 13.0;
+
+        if has_tags {
+            paint_card_tags(ui, &clip, t, &c.tags, pos2(left, y), false, 3);
+            y += 32.0;
+        }
+
+        // Title: 20 px semibold on one line, a pin or padlock before it.
+        let mut x = left;
+        for (on, glyph) in [(c.pinned, icon::PIN), (c.locked, icon::TEXT_LOCK)] {
+            if on {
+                super::paint_icon(&clip, Rect::from_center_size(pos2(x + 9.0, y + 12.0), vec2(18.0, 18.0)), glyph, t.interactive_normal);
+                x += 24.0;
             }
         }
-        Some(None) => {
-            clip.text(pos2(left, y + 9.0), Align2::LEFT_CENTER, crate::i18n::tr("Original message was deleted"), FontId::proportional(14.0), t.text_muted);
+        let title_font = bold_font(20.0);
+        let badge = c.new.then(|| clip.layout_no_wrap(tr("NEW").to_uppercase(), bold_font(12.0), Color32::WHITE));
+        let room = badge.as_ref().map_or(0.0, |b| 8.0 + b.size().x + 16.0);
+        let title = super::elide_text_emoji(ui, c.title, &title_font, right - x - 8.0 - room);
+        let end = super::paint_text_emoji(ui, &clip, pos2(x, y + 12.0), &title, title_font, dim).right();
+        if let Some(b) = badge {
+            let r = Rect::from_min_size(pos2(end + 8.0, y + 2.0), vec2(b.size().x + 16.0, 16.0));
+            clip.rect_filled(r, 8.0, t.accent);
+            clip.galley(r.center() - b.size() / 2.0, b, Color32::WHITE);
         }
-    }
-    y += 26.0;
+        y += 30.0;
 
-    // Footer: the leading reaction, replies, "•", how long ago.
-    let mid = y + 10.0;
-    let mut x = left;
-    if let Some(reaction) = &c.reaction {
-        x = paint_reaction(ui, &clip, t, reaction, x, mid) + 12.0;
-    }
-    clip.text(pos2(x + 7.0, mid + 1.0), Align2::CENTER_CENTER, icon::CHAT, icon_font(14.0), t.text_normal);
-    let r = clip.text(pos2(x + 18.0, mid), Align2::LEFT_CENTER, c.messages.to_string(), medium(14.0), t.text_normal);
-    let r = clip.text(pos2(r.right() + 8.0, mid), Align2::LEFT_CENTER, "•", FontId::proportional(16.0), t.interactive_muted);
-    clip.text(pos2(r.right() + 8.0, mid), Align2::LEFT_CENTER, &c.when, FontId::proportional(14.0), t.text_normal);
-
-    if let Some((url, scan)) = &c.thumb {
-        let r = Rect::from_min_size(pos2(rect.right() - 11.0 - 72.0, rect.top() + 13.0), vec2(72.0, 72.0));
-        if *scan == Scan::Clear {
-            ui.painter().rect_filled(r, 8.0, overlay(0.12));
-            super::paint_cover(ui, r, url, egui::Rounding::same(8.0));
-        } else {
-            super::sensitive::covered_thumb(ui, t, r, *scan);
+        // "Author: the first message", on one line.
+        match c.first {
+            None => {}
+            Some(Some(m)) => {
+                let note = self.card_note(m, c.thumb.is_some());
+                let (blocked, ignored) = self.store.shunned(m.author.id);
+                let mut x = left;
+                if !blocked {
+                    let label = if note == Some("") { c.author.clone() } else { format!("{}:", c.author) };
+                    x = super::paint_text_emoji(ui, &clip, pos2(left, y + 9.0), &label, bold_font(14.0), c.author_color.unwrap_or(dim)).right() + 4.0;
+                }
+                let color = if c.unread { t.text_normal } else { t.text_muted };
+                match note {
+                    Some(note) if blocked || ignored => {
+                        clip.text(pos2(x, y + 9.0), Align2::LEFT_CENTER, note, FontId::new(14.0, markup_family(false, true)), t.text_muted);
+                    }
+                    Some(note) => {
+                        clip.text(pos2(x, y + 9.0), Align2::LEFT_CENTER, note, medium(14.0), color);
+                    }
+                    None => {
+                        let look = super::quote_line::Look { size: 14.0, color, face: medium(14.0).family, emoji: 18.0, marked: false, whole: true };
+                        self.quote_line(ui, m, right - x, &look).paint(ui, &clip, pos2(x, y + 9.0));
+                    }
+                }
+            }
+            Some(None) => {
+                clip.text(pos2(left, y + 9.0), Align2::LEFT_CENTER, crate::i18n::tr("Original message was deleted"), FontId::proportional(14.0), t.text_muted);
+            }
         }
+        y += 26.0;
+
+        // Footer: the leading reaction, replies, "•", how long ago.
+        let mid = y + 10.0;
+        let mut x = left;
+        if let Some(reaction) = &c.reaction {
+            x = paint_reaction(ui, &clip, t, reaction, x, mid) + 12.0;
+        }
+        clip.text(pos2(x + 7.0, mid + 1.0), Align2::CENTER_CENTER, icon::CHAT, icon_font(14.0), t.text_normal);
+        let r = clip.text(pos2(x + 18.0, mid), Align2::LEFT_CENTER, c.messages.to_string(), medium(14.0), t.text_normal);
+        let r = clip.text(pos2(r.right() + 8.0, mid), Align2::LEFT_CENTER, "•", FontId::proportional(16.0), t.interactive_muted);
+        clip.text(pos2(r.right() + 8.0, mid), Align2::LEFT_CENTER, &c.when, FontId::proportional(14.0), t.text_normal);
+
+        if let Some((url, scan)) = &c.thumb {
+            let r = Rect::from_min_size(pos2(rect.right() - 11.0 - 72.0, rect.top() + 13.0), vec2(72.0, 72.0));
+            if *scan == Scan::Clear {
+                ui.painter().rect_filled(r, 8.0, overlay(0.12));
+                super::paint_cover(ui, r, url, egui::Rounding::same(8.0));
+            } else {
+                super::sensitive::covered_thumb(ui, t, r, *scan);
+            }
+        }
+        resp
     }
-    resp
 }
 
 /// The height of a gallery card `w` wide (Discord's: 60 px above a 3:2
@@ -509,91 +546,94 @@ fn grid_card_height(w: f32) -> f32 {
 
 /// A post in the gallery: author and title, the first picture (or the
 /// first message) with the tags over its foot, replies and the reaction.
-fn grid_card(ui: &mut Ui, t: &Theme, c: &Card, w: f32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, grid_card_height(w)), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if !ui.is_rect_visible(rect) {
-        return resp;
-    }
-    let hovered = resp.hovered();
-    let fill = t.page(t.bg_secondary_alt);
-    ui.painter().rect(rect, 12.0, fill, Stroke::new(1.0_f32, t.border_subtle));
-    if hovered || c.open {
-        ui.painter().rect_filled(rect, 12.0, overlay(if c.open { 0.10 } else { 0.06 }));
-    }
-    let clip = ui.painter_at(rect.shrink(1.0));
-    let left = rect.left() + 13.0;
-    let right = rect.right() - 13.0;
-
-    // Author and when, then the title.
-    let mut y = rect.top() + 12.0;
-    let name = c.preview.as_ref().and_then(|p| p.as_ref()).map(|p| p.0.clone()).unwrap_or_default();
-    let mut x = left;
-    if !name.is_empty() {
-        let av = Rect::from_min_size(pos2(x, y + 1.0), vec2(16.0, 16.0));
-        super::paint_avatar(ui, av, c.avatar.clone(), &name);
-        x = av.right() + 6.0;
-        let r = clip.text(pos2(x, y + 9.0), Align2::LEFT_CENTER, &name, bold_font(14.0), t.header_primary);
-        x = r.right() + 8.0;
-    }
-    clip.text(pos2(x, y + 9.0), Align2::LEFT_CENTER, &c.posted, FontId::proportional(12.0), t.text_normal);
-    y += 22.0;
-    let mut x = left;
-    for (on, glyph) in [(c.pinned, icon::PIN), (c.locked, icon::TEXT_LOCK)] {
-        if on {
-            super::paint_icon(&clip, Rect::from_center_size(pos2(x + 8.0, y + 10.0), vec2(16.0, 16.0)), glyph, t.interactive_normal);
-            x += 20.0;
+impl RustCord {
+    fn grid_card(&self, ui: &mut Ui, t: &Theme, c: &Card, w: f32) -> Response {
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, grid_card_height(w)), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !ui.is_rect_visible(rect) {
+            return resp;
         }
-    }
-    let title_font = bold_font(16.0);
-    let title = super::elide_text_emoji(ui, c.title, &title_font, right - x);
-    super::paint_text_emoji(ui, &clip, pos2(x, y + 10.0), &title, title_font, if c.unread { t.header_primary } else { t.text_muted });
+        let hovered = resp.hovered();
+        let fill = t.page(t.bg_secondary_alt);
+        ui.painter().rect(rect, 12.0, fill, Stroke::new(1.0_f32, t.border_subtle));
+        if hovered || c.open {
+            ui.painter().rect_filled(rect, 12.0, overlay(if c.open { 0.10 } else { 0.06 }));
+        }
+        let clip = ui.painter_at(rect.shrink(1.0));
+        let left = rect.left() + 13.0;
+        let right = rect.right() - 13.0;
 
-    // The picture, or the first message in a box that fades out.
-    let media = Rect::from_min_size(pos2(left, rect.top() + 60.0), vec2(w - 26.0, ((w - 26.0).max(1.0) * 2.0 / 3.0).ceil()));
-    if let Some((url, scan)) = &c.thumb {
-        if *scan == Scan::Clear {
-            clip.rect_filled(media, 8.0, overlay(0.12));
-            super::paint_cover(ui, media, url, egui::Rounding::same(8.0));
+        // Author and when, then the title.
+        let mut y = rect.top() + 12.0;
+        let mut x = left;
+        if !c.author.is_empty() {
+            let av = Rect::from_min_size(pos2(x, y + 1.0), vec2(16.0, 16.0));
+            super::paint_avatar(ui, av, c.avatar.clone(), &c.author);
+            x = av.right() + 6.0;
+            let r = clip.text(pos2(x, y + 9.0), Align2::LEFT_CENTER, &c.author, bold_font(14.0), t.header_primary);
+            x = r.right() + 8.0;
+        }
+        clip.text(pos2(x, y + 9.0), Align2::LEFT_CENTER, &c.posted, FontId::proportional(12.0), t.text_normal);
+        y += 22.0;
+        let mut x = left;
+        for (on, glyph) in [(c.pinned, icon::PIN), (c.locked, icon::TEXT_LOCK)] {
+            if on {
+                super::paint_icon(&clip, Rect::from_center_size(pos2(x + 8.0, y + 10.0), vec2(16.0, 16.0)), glyph, t.interactive_normal);
+                x += 20.0;
+            }
+        }
+        let title_font = bold_font(16.0);
+        let title = super::elide_text_emoji(ui, c.title, &title_font, right - x);
+        super::paint_text_emoji(ui, &clip, pos2(x, y + 10.0), &title, title_font, if c.unread { t.header_primary } else { t.text_muted });
+
+        // The picture, or the first message in a box that fades out.
+        let media = Rect::from_min_size(pos2(left, rect.top() + 60.0), vec2(w - 26.0, ((w - 26.0).max(1.0) * 2.0 / 3.0).ceil()));
+        if let Some((url, scan)) = &c.thumb {
+            if *scan == Scan::Clear {
+                clip.rect_filled(media, 8.0, overlay(0.12));
+                super::paint_cover(ui, media, url, egui::Rounding::same(8.0));
+            } else {
+                super::sensitive::covered_thumb(ui, t, media, *scan);
+            }
+            if !c.tags.is_empty() {
+                paint_card_tags(ui, &clip, t, &c.tags, pos2(rect.left() + 18.0, media.bottom() + 2.0 - 24.0), true, 3);
+            }
         } else {
-            super::sensitive::covered_thumb(ui, t, media, *scan);
-        }
-        if !c.tags.is_empty() {
-            paint_card_tags(ui, &clip, t, &c.tags, pos2(rect.left() + 18.0, media.bottom() + 2.0 - 24.0), true, 3);
-        }
-    } else {
-        clip.rect(media, 8.0, fill, Stroke::new(1.0_f32, t.border_subtle));
-        let inner = media.shrink(12.0);
-        let body = ui.painter_at(inner.with_max_y(media.bottom()));
-        let color = if c.unread { t.header_primary } else { t.text_muted };
-        match &c.preview {
-            Some(Some((_, text))) if !text.is_empty() => {
-                let g = body.layout(super::chat::emoji_names(text), FontId::proportional(14.0), color, inner.width());
-                body.galley(inner.min, g, color);
+            clip.rect(media, 8.0, fill, Stroke::new(1.0_f32, t.border_subtle));
+            let inner = media.shrink(12.0);
+            let body = ui.painter_at(inner.with_max_y(media.bottom()));
+            match c.first {
+                Some(Some(m)) => {
+                    let (blocked, ignored) = self.store.shunned(m.author.id);
+                    let color = if c.unread && !blocked && !ignored { t.header_primary } else { t.text_muted };
+                    let text = self.card_note(m, false).map_or_else(|| super::chat::emoji_names(&self.quote_words(m)), str::to_string);
+                    let g = body.layout(text, FontId::proportional(14.0), color, inner.width());
+                    body.galley(inner.min, g, color);
+                }
+                Some(None) => {
+                    body.text(inner.min, Align2::LEFT_TOP, crate::i18n::tr("Original message was deleted"), FontId::proportional(14.0), t.text_muted);
+                }
+                _ => {}
             }
-            Some(None) => {
-                body.text(inner.min, Align2::LEFT_TOP, crate::i18n::tr("Original message was deleted"), FontId::proportional(14.0), t.text_muted);
+            let foot = if c.tags.is_empty() { 0.1 } else { 0.5 };
+            let fade = Rect::from_min_max(pos2(media.left() + 1.0, media.bottom() - media.height() * foot), pos2(media.right() - 1.0, media.bottom() - 1.0));
+            paint_fade(&clip, Rect::from_min_max(fade.min, pos2(fade.right(), fade.top() + fade.height() * 0.8)), fill);
+            clip.rect_filled(Rect::from_min_max(pos2(fade.left(), fade.top() + fade.height() * 0.8), fade.max), egui::Rounding { nw: 0.0, ne: 0.0, sw: 7.0, se: 7.0 }, fill);
+            if !c.tags.is_empty() {
+                paint_card_tags(ui, &clip, t, &c.tags, pos2(media.left() + 12.0, media.bottom() - 8.0 - 24.0), false, 3);
             }
-            _ => {}
         }
-        let foot = if c.tags.is_empty() { 0.1 } else { 0.5 };
-        let fade = Rect::from_min_max(pos2(media.left() + 1.0, media.bottom() - media.height() * foot), pos2(media.right() - 1.0, media.bottom() - 1.0));
-        paint_fade(&clip, Rect::from_min_max(fade.min, pos2(fade.right(), fade.top() + fade.height() * 0.8)), fill);
-        clip.rect_filled(Rect::from_min_max(pos2(fade.left(), fade.top() + fade.height() * 0.8), fade.max), egui::Rounding { nw: 0.0, ne: 0.0, sw: 7.0, se: 7.0 }, fill);
-        if !c.tags.is_empty() {
-            paint_card_tags(ui, &clip, t, &c.tags, pos2(media.left() + 12.0, media.bottom() - 8.0 - 24.0), false, 3);
-        }
-    }
 
-    // Replies on the left, the reaction on the right.
-    let mid = media.bottom() + 36.0;
-    clip.text(pos2(left + 8.0, mid + 1.0), Align2::CENTER_CENTER, icon::CHAT, icon_font(14.0), t.text_normal);
-    clip.text(pos2(left + 20.0, mid), Align2::LEFT_CENTER, c.messages.to_string(), medium(14.0), t.text_normal);
-    if let Some(reaction) = &c.reaction {
-        let w = if reaction.1 > 0 { 6.0 + 20.0 + 6.0 + clip.layout_no_wrap(reaction.1.to_string(), bold_font(14.0), t.interactive_normal).size().x + 8.0 } else { 32.0 };
-        paint_reaction(ui, &clip, t, reaction, right - w, mid);
+        // Replies on the left, the reaction on the right.
+        let mid = media.bottom() + 36.0;
+        clip.text(pos2(left + 8.0, mid + 1.0), Align2::CENTER_CENTER, icon::CHAT, icon_font(14.0), t.text_normal);
+        clip.text(pos2(left + 20.0, mid), Align2::LEFT_CENTER, c.messages.to_string(), medium(14.0), t.text_normal);
+        if let Some(reaction) = &c.reaction {
+            let w = if reaction.1 > 0 { 6.0 + 20.0 + 6.0 + clip.layout_no_wrap(reaction.1.to_string(), bold_font(14.0), t.interactive_normal).size().x + 8.0 } else { 32.0 };
+            paint_reaction(ui, &clip, t, reaction, right - w, mid);
+        }
+        resp
     }
-    resp
 }
 
 /// Discord's gallery columns for a list `w` wide: how many, and how wide.
@@ -725,7 +765,7 @@ impl RustCord {
         }
         let mut firsts = Vec::new();
         for m in v["first_messages"].as_array().into_iter().flatten() {
-            if let Ok(m) = Message::deserialize(m) {
+            if let Some(m) = read::<Message>(m) {
                 firsts.push((m.channel_id, m.id));
                 self.forum.first.insert(m.channel_id, m);
             }
@@ -804,7 +844,7 @@ impl RustCord {
                 Ok(v) => {
                     for (id, post) in v["threads"].as_object().into_iter().flatten() {
                         let Ok(post_id) = id.parse::<u64>().map(Id) else { continue };
-                        if let Ok(m) = Message::deserialize(&post["first_message"]) {
+                        if let Some(m) = read::<Message>(&post["first_message"]) {
                             let first = m.id;
                             self.forum.first.insert(post_id, m);
                             self.ask_scans(post_id, &[first], std::time::Duration::ZERO, true);
@@ -995,15 +1035,11 @@ impl RustCord {
     fn forum_card<'a>(&'a self, forum: &'a Channel, post: &'a Channel, title: &'a str, by_creation: bool, thumb_px: u32) -> Card<'a> {
         let first = self.forum.first.get(&post.id);
         let last = if by_creation { post.id } else { post.last_message_id.unwrap_or(post.id).max(post.id) };
-        let last_read = self.store.read_states.get(&post.id).and_then(|r| r.last_read);
         Card {
             title,
             tags: post.applied_tags.iter().filter_map(|id| forum.available_tags.iter().find(|g| g.id == *id)).collect(),
-            preview: match first {
-                Some(m) => Some(Some((crate::streamer::author(m).into_owned(), self.named_mentions(m, &m.content).split_whitespace().collect::<Vec<_>>().join(" ")))),
-                None if self.forum.listed.contains(&post.id) => Some(None),
-                None => None,
-            },
+            first: if first.is_none() && !self.forum.listed.contains(&post.id) { None } else { Some(first) },
+            author: first.map_or_else(String::new, |m| crate::streamer::author(m).into_owned()),
             author_color: first.and_then(|m| self.role_name_color(m)),
             avatar: first.map(|m| m.author.avatar_or_default(48)),
             thumb: first.and_then(|m| thumbnail(m, thumb_px, self.sensitive_mask(m), self.store.age.scan_version)),
@@ -1011,7 +1047,8 @@ impl RustCord {
             messages: post.message_count.unwrap_or(0),
             when: ago(last.timestamp_ms()),
             posted: ago(post.id.timestamp_ms()),
-            unread: last_read.is_some_and(|r| post.last_message_id.is_some_and(|l| l > r)),
+            unread: self.store.post_unread(post),
+            new: self.store.post_is_new(post),
             pinned: post.flags & Channel::FLAG_PINNED != 0,
             locked: post.locked(),
             open: self.thread_panel == Some(post.id),
@@ -1518,7 +1555,7 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing = vec2(GRID_GAP, 0.0);
                                 for post in row {
                                     let title = Store::channel_label(post);
-                                    let resp = grid_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px), w);
+                                    let resp = self.grid_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px), w);
                                     if ui.is_rect_visible(resp.rect) {
                                         unknown.push(post.id);
                                     }
@@ -1538,7 +1575,7 @@ impl RustCord {
                                 older_posts_divider(ui, &t);
                             }
                             let title = Store::channel_label(post);
-                            let resp = post_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px));
+                            let resp = self.post_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px));
                             if ui.is_rect_visible(resp.rect) {
                                 unknown.push(post.id);
                             }
@@ -1649,17 +1686,22 @@ impl RustCord {
             self.toast(crate::i18n::tr("Wait for compression to finish."), true);
         } else if submit {
             if let Some(d) = &self.forum.draft {
+                let (text, flags) = discord::model::message_text(d.message.trim());
+                let mut message = json!({ "content": text });
+                if flags != 0 {
+                    message["flags"] = flags.into();
+                }
                 let body = json!({
                     "name": self.forum.query.trim(),
                     "auto_archive_duration": channel.default_auto_archive_duration.unwrap_or(4320),
                     "applied_tags": d.tags.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
-                    "message": { "content": d.message.trim() },
+                    "message": message,
                 });
                 let mut uploads: Vec<_> = self.uploads.get(&ch).into_iter().flatten().map(crate::features::PendingUpload::to_upload).collect();
                 self.rencord.name_uploads(&mut uploads);
                 self.forum.media_open = false;
                 if uploads.is_empty() {
-                    self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads"), Some(body));
+                    self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads?use_nested_fields=true"), Some(body));
                 } else {
                     // The files are stored first, then the post names them (see
                     // `compose_tick`). They stay in the form until it's made.

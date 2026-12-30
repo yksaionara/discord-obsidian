@@ -3,7 +3,7 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     mem::discriminant,
-    sync::mpsc,
+    sync::{mpsc, Mutex},
     time::Duration,
 };
 
@@ -129,17 +129,34 @@ pub struct Host {
     client: pulseaudio::Client,
 }
 
+/// RustCord: the one connection, shared by every host. A client's thread and
+/// socket outlive it (pulseaudio 0.3), and RustCord makes hosts all the time.
+static CLIENT: Mutex<Option<pulseaudio::Client>> = Mutex::new(None);
+
 impl Host {
     pub fn new() -> Result<Self, Error> {
+        let mut shared = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = &*shared {
+            // (An error once the server has gone or restarted.)
+            if block_on(client.server_info()).is_ok() {
+                return Ok(Self { client: client.clone() });
+            }
+        }
+        *shared = None;
+        let client = Self::connect()?;
+        *shared = Some(client.clone());
+        Ok(Self { client })
+    }
+
+    fn connect() -> Result<pulseaudio::Client, Error> {
         // `Client::from_env` does a blocking auth handshake with no socket timeout. If this never
         // returns, fall through to the next host with no other option than to leak the thread.
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let name = CString::new(format!("cpal-pulseaudio-{}", std::process::id())).unwrap();
-            let _ = tx.send(pulseaudio::Client::from_env(&name));
+            // RustCord: the name sound settings show.
+            let _ = tx.send(pulseaudio::Client::from_env(c"RustCord"));
         });
-        let client = rx
-            .recv_timeout(INIT_TIMEOUT)
+        rx.recv_timeout(INIT_TIMEOUT)
             .map_err(|err| match err {
                 mpsc::RecvTimeoutError::Timeout => Error::with_message(
                     ErrorKind::HostUnavailable,
@@ -150,9 +167,7 @@ impl Host {
                     "PulseAudio is not available: initialization failed",
                 ),
             })
-            .and_then(|r| r.map_err(Error::from))?;
-
-        Ok(Self { client })
+            .and_then(|r| r.map_err(Error::from))
     }
 }
 
@@ -174,10 +189,12 @@ impl HostTrait for Host {
             .map(|sink_info| Device::Sink {
                 client: self.client.clone(),
                 info: sink_info,
+                default: false,
             })
             .chain(sources.into_iter().map(|source_info| Device::Source {
                 client: self.client.clone(),
                 info: source_info,
+                default: false,
             }))
             .collect::<Vec<_>>()
             .into_iter())
@@ -193,6 +210,7 @@ impl HostTrait for Host {
         Some(Device::Source {
             client: self.client.clone(),
             info: source_info,
+            default: true,
         })
     }
 
@@ -206,6 +224,7 @@ impl HostTrait for Host {
         Some(Device::Sink {
             client: self.client.clone(),
             info: sink_info,
+            default: true,
         })
     }
 }
@@ -216,10 +235,14 @@ pub enum Device {
     Sink {
         client: pulseaudio::Client,
         info: protocol::SinkInfo,
+        /// RustCord: got as the system's default. Its streams name no device, so the
+        /// server places them, also where the user moved RustCord's sound before.
+        default: bool,
     },
     Source {
         client: pulseaudio::Client,
         info: protocol::SourceInfo,
+        default: bool,
     },
 }
 
@@ -323,7 +346,7 @@ impl DeviceTrait for Device {
         D: FnMut(&Data, &InputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
-        let Device::Source { client, info } = self else {
+        let Device::Source { client, info, default } = self else {
             return Err(Error::with_message(
                 ErrorKind::UnsupportedOperation,
                 "Device does not support input",
@@ -360,7 +383,7 @@ impl DeviceTrait for Device {
         let params = protocol::RecordStreamParams {
             sample_spec,
             channel_map,
-            source_index: Some(info.index),
+            source_index: (!default).then_some(info.index),
             buffer_attr,
             flags: protocol::stream::StreamFlags {
                 // Start the stream suspended.
@@ -416,7 +439,7 @@ impl DeviceTrait for Device {
         D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
-        let Device::Sink { client, info } = self else {
+        let Device::Sink { client, info, default } = self else {
             return Err(Error::with_message(
                 ErrorKind::UnsupportedOperation,
                 "Device does not support output",
@@ -453,7 +476,7 @@ impl DeviceTrait for Device {
         let adjust_latency = matches!(config.buffer_size, BufferSize::Fixed(_));
 
         let params = protocol::PlaybackStreamParams {
-            sink_index: Some(info.index),
+            sink_index: (!default).then_some(info.index),
             sample_spec,
             channel_map,
             buffer_attr,
@@ -647,7 +670,7 @@ fn make_record_buffer_attr(
             protocol::stream::BufferAttr {
                 // fragment_size controls the delivery chunk size for record
                 // streams; target_length is playback-only and is ignored here.
-                max_length: len,
+                // (RustCord: `max_length` stays the server's, or sound read late is lost.)
                 fragment_size: len,
                 ..Default::default()
             }

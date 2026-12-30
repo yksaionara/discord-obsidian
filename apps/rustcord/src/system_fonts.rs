@@ -372,14 +372,20 @@ fn is_font_file(path: &Path) -> bool {
     matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc"))
 }
 
+/// How many faces a font file holds (up to 64, more than real ones do): none
+/// when a damaged one claims more than fit into it.
+pub fn face_count(data: &[u8]) -> u32 {
+    let count = ttf_parser::fonts_in_collection(data).unwrap_or(1);
+    if count as usize <= data.len() / 4 { count.min(64) } else { 0 }
+}
+
 /// The faces in one font file.
 fn read_faces(path: &Path, out: &mut Vec<Installed>) {
     let Ok(file) = std::fs::File::open(path) else { return };
     // SAFETY: the mapping is only read here and dropped before returning; a
     // font file being replaced meanwhile gives a parse error at worst.
     let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else { return };
-    let count = ttf_parser::fonts_in_collection(&map).unwrap_or(1).min(64);
-    for index in 0..count {
+    for index in 0..face_count(&map) {
         let Ok(face) = ttf_parser::Face::parse(&map, index) else { continue };
         let mut families: Vec<String> = Vec::new();
         for name in face.names() {

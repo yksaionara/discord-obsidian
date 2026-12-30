@@ -303,7 +303,7 @@ fn run(main: egui::Context, commands: Receiver<Cmd>, events: Sender<Event>, shar
             core.command(cmd);
         }
         if core.platform.follow_at.is_some_and(|t| t <= Instant::now()) {
-            core.platform.follow(true);
+            core.platform.follow_at = Some(Instant::now() + super::thread::FOLLOW);
             core.follow();
         }
         if core.frame_due() || core.platform.timer.is_some_and(|t| t <= Instant::now()) {
@@ -372,6 +372,8 @@ fn handle(core: &mut Core<X11>, event: XEvent) {
             core.keyboard_lost();
         }
         XEvent::Expose(e) if e.count == 0 && core.is_layer(e.window.into()) => core.request_frame(),
+        // The game's window moved.
+        XEvent::ConfigureNotify(e) if core.platform.followed == Some(e.window) => core.follow(),
         XEvent::MappingNotify(_) => {
             if let Some(keymap) = Keymap::load(&core.platform.link.conn) {
                 core.platform.keymap = keymap;
@@ -443,8 +445,10 @@ struct X11 {
     keyboard: Option<(Window, Window)>,
     /// When egui wants its next frame.
     timer: Option<Instant>,
-    /// When the game's window is looked at next (while there is one).
+    /// When the game's window is looked at next (while there is one), and
+    /// that window, whose moves the server tells.
     follow_at: Option<Instant>,
+    followed: Option<Window>,
     cursor_font: Option<xp::Font>,
     cursors: HashMap<u16, xp::Cursor>,
 }
@@ -470,7 +474,7 @@ impl X11 {
         let ppp = xft_dpi(conn, screen.root).map_or(1.0, |dpi| (dpi / 96.0).clamp(0.5, 4.0));
         let msb = setup.image_byte_order == xp::ImageOrder::MSB_FIRST;
         let keymap = Keymap::load(conn)?;
-        Some(Self { link, visual, colormap, ppp, msb, keymap, state: 0, released: None, hotkey: None, keyboard: None, timer: None, follow_at: None, cursor_font: None, cursors: HashMap::new() })
+        Some(Self { link, visual, colormap, ppp, msb, keymap, state: 0, released: None, hotkey: None, keyboard: None, timer: None, follow_at: None, followed: None, cursor_font: None, cursors: HashMap::new() })
     }
 
     /// One of the cursor font's glyphs, made once.
@@ -617,8 +621,15 @@ impl Platform for X11 {
         self.timer = delay.map(|d| Instant::now() + d);
     }
 
-    fn follow(&mut self, on: bool) {
-        self.follow_at = on.then(|| Instant::now() + super::thread::FOLLOW);
+    fn follow(&mut self, game: Option<isize>) {
+        self.follow_at = game.map(|_| Instant::now() + super::thread::FOLLOW);
+        let game = game.and_then(|g| Window::try_from(g).ok());
+        for (window, mask) in [(self.followed.filter(|w| Some(*w) != game), EventMask::NO_EVENT), (game.filter(|w| Some(*w) != self.followed), EventMask::STRUCTURE_NOTIFY)] {
+            if let Some(w) = window {
+                let _ = self.link.conn.change_window_attributes(w, &xp::ChangeWindowAttributesAux::new().event_mask(mask));
+            }
+        }
+        self.followed = game;
     }
 }
 
@@ -662,10 +673,16 @@ impl Layer for XLayer {
         Some(&mut self.pixels)
     }
 
-    fn show(&mut self, screen: &Screen, rect: [i32; 4]) {
+    fn show(&mut self, screen: &Screen, rect: [i32; 4], part: Option<[i32; 4]>) {
         let conn = &self.link.conn;
         let (w, h) = self.size;
         if w == 0 || h == 0 {
+            return;
+        }
+        // The rows that are new.
+        let part = part.filter(|_| self.visible && self.pixmap.is_some_and(|(_, size)| size == (w, h)));
+        let (top, bottom) = part.map_or((0, h), |[_, t, _, b]| ((t.max(0) as usize).min(h), (b.max(0) as usize).min(h)));
+        if top >= bottom {
             return;
         }
         if self.pixmap.is_none_or(|(_, size)| size != (w, h)) {
@@ -680,15 +697,24 @@ impl Layer for XLayer {
             let _ = conn.change_window_attributes(self.window, &xp::ChangeWindowAttributesAux::new().background_pixmap(p));
         }
         let Some((pixmap, _)) = self.pixmap else { return };
+        let row = w * 4;
+        let new = &mut self.pixels[top * row..bottom * row];
         if self.msb {
             // ARGB from the most significant byte: each pixel's bytes the other way round.
-            self.pixels.chunks_exact_mut(4).for_each(<[u8]>::reverse);
+            new.chunks_exact_mut(4).for_each(<[u8]>::reverse);
         }
         // In strips the server takes in one request each.
-        let row = w * 4;
         let rows = (conn.maximum_request_bytes().saturating_sub(64) / row).max(1);
-        for (i, strip) in self.pixels.chunks(rows * row).enumerate() {
-            let _ = conn.put_image(xp::ImageFormat::Z_PIXMAP, pixmap, self.gc, w as u16, (strip.len() / row) as u16, 0, (i * rows) as i16, 0, 32, strip);
+        for (i, strip) in new.chunks(rows * row).enumerate() {
+            let _ = conn.put_image(xp::ImageFormat::Z_PIXMAP, pixmap, self.gc, w as u16, (strip.len() / row) as u16, 0, (top + i * rows) as i16, 0, 32, strip);
+        }
+        if self.msb {
+            // (The next frame may draw over a part of it.)
+            new.chunks_exact_mut(4).for_each(<[u8]>::reverse);
+        }
+        if part.is_some() {
+            let _ = conn.clear_area(false, self.window, 0, top as i16, 0, (bottom - top) as u16);
+            return;
         }
         let place = xp::ConfigureWindowAux::new().x(screen.origin[0] + rect[0]).y(screen.origin[1] + rect[1]).width(w as u32).height(h as u32).stack_mode(xp::StackMode::ABOVE);
         let _ = conn.configure_window(self.window, &place);

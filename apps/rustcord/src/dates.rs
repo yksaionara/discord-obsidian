@@ -482,6 +482,25 @@ pub fn weekday(t: &impl Datelike) -> &'static str {
     nth(calendar_of(locale()).weekdays, ENGLISH_WEEKDAYS, t.weekday().num_days_from_sunday() as usize)
 }
 
+/// `day`'s month as a calendar heads it: "December 2026", in every language
+/// the month's name, then the year (Discord's calendar has it so).
+pub fn month_title(day: NaiveDate) -> String {
+    let mut out = String::with_capacity(16);
+    render(&mut out, "LLLL y", &Moment::of(&day.and_time(chrono::NaiveTime::MIN)), locale());
+    out
+}
+
+/// A weekday (0 for Sunday) as a calendar heads its columns: "Su", "\u{65e5}".
+pub fn weekday_letters(day: usize) -> String {
+    let loc = locale();
+    let name = nth(loc.weekdays_short_alone, if loc.weekdays_short.is_empty() { ENGLISH_WEEKDAYS } else { loc.weekdays_short }, day);
+    // (Chinese short names all start with "week".)
+    match name.strip_prefix(['\u{5468}', '\u{9031}']) {
+        Some(rest) => rest.to_string(),
+        None => name.chars().take(2).collect(),
+    }
+}
+
 // ---- Shared strings for what is drawn every frame ------------------------------
 
 /// What [`cached`] makes of a moment.

@@ -108,7 +108,7 @@ impl RustCord {
         // Your last message Discord lets you edit.
         let me = self.store.me_id();
         let last = self.store.messages.get(&channel).and_then(|cm| {
-            cm.list.iter().rev().find(|m| Some(m.author.id) == me && matches!(m.kind, 0 | 19) && !m.meta.failed && !m.meta.pending && !m.meta.deleted).map(|m| (m.id, m.content.clone(), m.attachments.is_empty()))
+            cm.list.iter().rev().find(|m| Some(m.author.id) == me && matches!(m.kind, 0 | 19) && m.is_live()).map(|m| (m.id, m.content.clone(), m.attachments.is_empty()))
         });
         if let Some((msg, content, bare)) = last {
             let text = apply(&content, &r);
@@ -121,12 +121,12 @@ impl RustCord {
         true
     }
 
-    /// "+:name:": react to the channel's last message with the emoji of that
-    /// name (this server's, a standard one, then another server's you may
-    /// use). False when there's no such emoji or no message, so the text is
-    /// sent as it is, as on Discord.
+    /// "+:name:": react to the channel's last message (that others see too)
+    /// with the emoji of that name (this server's, a standard one, then
+    /// another server's you may use). False when there's no such emoji or no
+    /// message, so the text is sent as it is, as on Discord.
     fn react_by_name(&mut self, channel: Id, name: &str) -> bool {
-        let Some(msg) = self.store.messages.get(&channel).and_then(|cm| cm.list.last()).map(|m| m.id) else { return false };
+        let Some(msg) = self.store.messages.get(&channel).and_then(|cm| cm.list.iter().rev().find(|m| m.is_live())).map(|m| m.id) else { return false };
         let rules = self.emoji_rules(Some(channel));
         let usable = |g: Id, e: &discord::model::GuildEmoji| e.available != Some(false) && rules.access(g, e.animated, e.managed) == crate::features::EmojiAccess::Usable;
         let custom = |g: Id| {

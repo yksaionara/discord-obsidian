@@ -10,7 +10,7 @@
 //! subpixel, averaged here.
 
 use eframe::egui::epaint::textures::TexturesDelta;
-use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive, TextureId, Vertex};
+use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive, Rect, TextureId, Vertex};
 use std::collections::HashMap;
 
 /// A texture's texels, as the overlay keeps them.
@@ -79,6 +79,46 @@ pub struct Target<'a> {
     pub width: usize,
     pub height: usize,
     pub origin: [i32; 2],
+    /// The part to draw, in the target's pixels ([left, top, right, bottom]);
+    /// the rest keeps what it had. `None`: all of it.
+    pub part: Option<[i32; 4]>,
+}
+
+/// A triangle of a frame: its clip rectangle, texture and corners.
+type Corners<'a> = (Rect, TextureId, [&'a Vertex; 3]);
+
+/// The part of the picture (in its pixels) that differs between two frames,
+/// from their triangles: a widget dragged over a screen is a small part of
+/// it. `[0; 4]`: nothing does. `None` when that can't be told.
+pub fn changed(old: &[ClippedPrimitive], new: &[ClippedPrimitive], ppp: f32) -> Option<[i32; 4]> {
+    fn triangles(all: &[ClippedPrimitive]) -> Option<Vec<Corners<'_>>> {
+        let mut out = Vec::new();
+        for p in all {
+            let Primitive::Mesh(m) = &p.primitive else { return None };
+            for t in m.indices.as_chunks::<3>().0 {
+                let v = |i: usize| m.vertices.get(t[i] as usize);
+                out.push((p.clip_rect, m.texture_id, [v(0)?, v(1)?, v(2)?]));
+            }
+        }
+        Some(out)
+    }
+    let (old, new) = (triangles(old)?, triangles(new)?);
+    let shorter = old.len().min(new.len());
+    let same = |(a, b): (&Corners, &Corners)| a == b;
+    let first = old.iter().zip(&new).take_while(|p| same(*p)).count();
+    let last = old.iter().rev().zip(new.iter().rev()).take(shorter - first).take_while(|p| same(*p)).count();
+    let mut part = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+    for (clip, _, corners) in old[first..old.len() - last].iter().chain(&new[first..new.len() - last]) {
+        let bounds = corners.iter().fold(Rect::NOTHING, |r, v| r.union(Rect::from_min_max(v.pos, v.pos))).intersect(*clip);
+        if bounds.min.x > bounds.max.x || bounds.min.y > bounds.max.y {
+            continue;
+        }
+        // (`as` keeps an unbounded rectangle in range.)
+        let (l, t) = ((bounds.min.x * ppp).floor() as i32, (bounds.min.y * ppp).floor() as i32);
+        let (r, b) = ((bounds.max.x * ppp).ceil() as i32, (bounds.max.y * ppp).ceil() as i32);
+        part = [part[0].min(l.saturating_sub(1)), part[1].min(t.saturating_sub(1)), part[2].max(r.saturating_add(1)), part[3].max(b.saturating_add(1))];
+    }
+    Some(if part[0] > part[2] { [0; 4] } else { part })
 }
 
 /// Gamma tables for glyphs (see the module docs).
@@ -107,10 +147,26 @@ fn gamma() -> &'static Gamma {
     })
 }
 
-/// Draw `primitives` (laid out at `ppp` pixels per point) onto `target`,
-/// which is cleared first.
+/// Draw `primitives` (laid out at `ppp` pixels per point) onto `target`
+/// (its `part`), which is cleared first.
 pub fn draw(primitives: &[ClippedPrimitive], textures: &Textures, ppp: f32, target: &mut Target) {
-    target.bgra.fill(0);
+    let (width, height) = (target.width as i32, target.height as i32);
+    let part = match target.part {
+        None => {
+            target.bgra.fill(0);
+            [0, 0, width, height]
+        }
+        Some([l, t, r, b]) => {
+            let part = [l.max(0), t.max(0), r.min(width), b.min(height)];
+            if part[0] >= part[2] || part[1] >= part[3] {
+                return;
+            }
+            for row in target.bgra.chunks_exact_mut(target.width * 4).skip(part[1] as usize).take((part[3] - part[1]) as usize) {
+                row[part[0] as usize * 4..part[2] as usize * 4].fill(0);
+            }
+            part
+        }
+    };
     let [ox, oy] = target.origin;
     for p in primitives {
         let Primitive::Mesh(mesh) = &p.primitive else { continue };
@@ -118,7 +174,7 @@ pub fn draw(primitives: &[ClippedPrimitive], textures: &Textures, ppp: f32, targ
         // it (saturating: an unbounded one, `Rect::EVERYTHING`, is infinite).
         let c = p.clip_rect;
         let px = |v: f32, o: i32| ((v * ppp).round() as i32).saturating_sub(o);
-        let clip = [px(c.min.x, ox).max(0), px(c.min.y, oy).max(0), px(c.max.x, ox).min(target.width as i32), px(c.max.y, oy).min(target.height as i32)];
+        let clip = [px(c.min.x, ox).max(part[0]), px(c.min.y, oy).max(part[1]), px(c.max.x, ox).min(part[2]), px(c.max.y, oy).min(part[3])];
         if clip[0] >= clip[2] || clip[1] >= clip[3] {
             continue;
         }
@@ -357,7 +413,7 @@ fn blend(dst: &mut [u8], src: [u8; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::epaint::{Color32, ColorImage, ImageDelta, Mesh, Pos2, Rect};
+    use eframe::egui::epaint::{Color32, ColorImage, ImageDelta, Mesh, Pos2};
     use eframe::egui::TextureOptions;
 
     fn textures_with_white() -> Textures {
@@ -382,7 +438,7 @@ mod tests {
         let mut px = vec![0u8; w * h * 4];
         let rect = Rect::from_min_max(Pos2::new(3.3, 2.0), Pos2::new(37.0, 27.6));
         let scrim = Color32::from_black_alpha(184);
-        draw(&[quad(rect, scrim)], &textures, 1.0, &mut Target { bgra: &mut px, width: w, height: h, origin: [0, 0] });
+        draw(&[quad(rect, scrim)], &textures, 1.0, &mut Target { bgra: &mut px, width: w, height: h, origin: [0, 0], part: None });
         // Every pixel inside has exactly the scrim's alpha (the diagonal too).
         for y in 3..27 {
             for x in 4..36 {
@@ -399,8 +455,36 @@ mod tests {
         let textures = textures_with_white();
         let mut px = vec![0u8; 10 * 10 * 4];
         let red = quad(Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(105.0, 105.0)), Color32::RED);
-        draw(&[red], &textures, 2.0, &mut Target { bgra: &mut px, width: 10, height: 10, origin: [200, 200] });
+        draw(&[red], &textures, 2.0, &mut Target { bgra: &mut px, width: 10, height: 10, origin: [200, 200], part: None });
         // Points 100..105 at 2 px per point are pixels 200..210: all of this target, BGRA.
         assert!(px.chunks_exact(4).all(|p| p == [0, 0, 255, 255]));
+    }
+
+    /// #improve-rustcord: a widget dragged over the whole screen draws only
+    /// where it was and where it is, and the picture is the same as if all of
+    /// it had been drawn.
+    #[test]
+    fn a_dragged_widget_draws_only_what_changed() {
+        let textures = textures_with_white();
+        let (w, h) = (200usize, 100usize);
+        let frame = |x: f32| {
+            let at = |x: f32, y: f32| Rect::from_min_size(Pos2::new(x, y), eframe::egui::vec2(20.0, 10.0));
+            vec![quad(Rect::from_min_max(Pos2::ZERO, Pos2::new(200.0, 100.0)), Color32::from_black_alpha(184)), quad(at(x, 20.0), Color32::RED), quad(at(150.0, 80.0), Color32::BLUE)]
+        };
+        let all = |f: &[ClippedPrimitive]| {
+            let mut px = vec![0u8; w * h * 4];
+            draw(f, &textures, 1.0, &mut Target { bgra: &mut px, width: w, height: h, origin: [0, 0], part: None });
+            px
+        };
+        let (before, after) = (frame(30.0), frame(40.5));
+        assert_eq!(changed(&before, &before, 1.0), Some([0; 4]));
+        let part = changed(&before, &after, 1.0);
+        assert_eq!(part, Some([29, 19, 62, 31]));
+        let mut px = all(&before);
+        draw(&after, &textures, 1.0, &mut Target { bgra: &mut px, width: w, height: h, origin: [0, 0], part });
+        assert!(px == all(&after));
+        // One more or one less at the end.
+        assert_eq!(changed(&before, &before[..2], 1.0), Some([149, 79, 171, 91]));
+        assert_eq!(changed(&before[..2], &before, 1.0), Some([149, 79, 171, 91]));
     }
 }

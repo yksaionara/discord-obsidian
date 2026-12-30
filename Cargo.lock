@@ -1362,6 +1362,7 @@ dependencies = [
  "block2 0.6.2",
  "coreaudio-rs",
  "dasp_sample",
+ "futures",
  "jni 0.22.4",
  "js-sys",
  "libc",
@@ -1377,6 +1378,8 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "portable-atomic",
+ "pulseaudio",
  "web-sys",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -1771,11 +1774,12 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.6.29"
+version = "0.6.30"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "flate2",
  "futures-util",
  "log",
@@ -1990,8 +1994,6 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.29.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53eafabcce0cb2325a59a98736efe0bf060585b437763f8c476957fb274bb974"
 dependencies = [
  "accesskit",
  "ahash",
@@ -2003,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "egui-d3d11"
-version = "0.6.29"
+version = "0.6.30"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2165,6 +2167,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f282cfdfe92516eb26c2af8589c274c7c17681f5ecc03c18255fe741c6aa64eb"
 dependencies = [
  "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "enum-primitive-derive"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba7795da175654fe16979af73f81f26a8ea27638d8d9823d317016888a63dc4c"
+dependencies = [
+ "num-traits",
  "quote",
  "syn 2.0.119",
 ]
@@ -2437,12 +2450,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -2510,6 +2539,7 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
+ "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
@@ -4072,6 +4102,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys 0.61.2",
 ]
@@ -4208,7 +4239,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying"
-version = "0.6.29"
+version = "0.6.30"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -4222,7 +4253,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying-mac-helper"
-version = "0.6.29"
+version = "0.6.30"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -5421,6 +5452,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "pulseaudio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ba79a4c6904c987cc31fa50e9b750539404511c2dbd9ce95e5e58444177a21e"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "enum-primitive-derive",
+ "futures",
+ "log",
+ "mio",
+ "num-traits",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5747,7 +5794,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.6.29"
+version = "0.6.30"
 dependencies = [
  "chrono",
  "discord",
@@ -5936,7 +5983,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.6.29"
+version = "0.6.30"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -5991,6 +6038,7 @@ dependencies = [
  "voice",
  "wayland-client",
  "wayland-protocols",
+ "webkit2gtk",
  "webview2-com",
  "whatlang",
  "windows 0.58.0",
@@ -5999,6 +6047,7 @@ dependencies = [
  "winit",
  "wry",
  "wuff",
+ "x11-dl",
  "x11rb",
  "xkeysym",
  "zbus 5.19.0",
@@ -6313,6 +6362,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

@@ -1,54 +1,78 @@
-//! When to tell Discord you're typing, as Discord web does: a moment after
-//! you start (a message sent before then never says it), then again every
-//! few seconds while you keep typing.
+//! When to tell Discord you're typing, as its web client does: a moment after
+//! you start (a message sent before then never says it), then again every few
+//! seconds while you keep typing.
 
 use discord::model::Id;
 use std::time::{Duration, Instant};
 
 /// How long after the first key the signal goes.
 const DELAY: Duration = Duration::from_millis(1500);
-/// Others see "is typing" for about ten seconds: say it again a little before.
+/// Others see "is typing" for about ten seconds: said again a little before.
 const REPEAT: Duration = Duration::from_secs(8);
 
-/// The signal waiting to go, and the last one sent: where and when.
-#[derive(Default)]
-pub struct TypingSignal {
-    due: Option<(Id, Instant)>,
-    sent: Option<(Id, Instant)>,
+/// The signal of the message you're writing.
+#[derive(Clone, Copy)]
+struct Signal {
+    channel: Id,
+    /// The key it was planned at (the next one counts from there).
+    typed: Instant,
+    /// When it goes; None once it has gone.
+    due: Option<Instant>,
 }
 
+#[derive(Default)]
+pub struct TypingSignal(Option<Signal>);
+
 impl TypingSignal {
-    /// You typed in `channel`. (Another channel's waiting signal is dropped.)
+    /// You typed in `channel`. (Another channel's signal is forgotten.)
     pub fn typed(&mut self, channel: Id, now: Instant) {
-        let fresh = self.sent.is_some_and(|(c, at)| c == channel && now.saturating_duration_since(at) < REPEAT);
-        if !fresh && !self.due.is_some_and(|(c, _)| c == channel) {
-            self.due = Some((channel, now + DELAY));
+        let last = self.0.filter(|s| s.channel == channel);
+        let since = last.map(|s| now.saturating_duration_since(s.typed));
+        if last.is_some_and(|s| s.due.is_some()) || since.is_some_and(|t| t < REPEAT) {
+            return;
         }
+        // After a pause in the same message it is said at once.
+        let wait = if since.is_some_and(|t| t >= REPEAT * 2) { Duration::ZERO } else { DELAY };
+        self.0 = Some(Signal { channel, typed: now, due: Some(now + wait) });
     }
 
     /// The channel to say it in now, if its signal is due (noted as sent).
     pub fn due(&mut self, now: Instant) -> Option<Id> {
-        let (channel, at) = self.due.filter(|&(_, at)| at <= now)?;
-        self.due = None;
-        self.sent = Some((channel, at));
-        Some(channel)
+        let signal = self.0.as_mut().filter(|s| s.due.is_some_and(|at| at <= now))?;
+        signal.due = None;
+        Some(signal.channel)
     }
 
     /// When the waiting signal goes.
     pub fn next(&self) -> Option<Instant> {
-        self.due.map(|(_, at)| at)
+        self.0?.due
+    }
+
+    /// You took back all you had written in `channel`: a signal still waiting
+    /// doesn't go.
+    pub fn emptied(&mut self, channel: Id) {
+        self.0 = self.0.filter(|s| s.channel != channel || s.due.is_none());
     }
 
     /// You sent a message in `channel`: it ends "is typing" for everyone, so
     /// the next one starts afresh, and a signal still waiting doesn't go.
     pub fn message_sent(&mut self, channel: Id) {
-        if self.due.is_some_and(|(c, _)| c == channel) {
-            self.due = None;
-        }
-        if self.sent.is_some_and(|(c, _)| c == channel) {
-            self.sent = None;
-        }
+        self.0 = self.0.filter(|s| s.channel != channel);
     }
+}
+
+/// Whether `text` is something you say to the others: not a command, nor a
+/// reaction to the newest message ("+:tada:").
+pub fn says_something(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with('/') && !is_reaction(text)
+}
+
+/// "+", "+:", "+:ta", "+:tada:" (but not "+1").
+fn is_reaction(text: &str) -> bool {
+    let Some(name) = text.strip_prefix('+') else { return false };
+    let Some(name) = name.strip_prefix(':') else { return name.is_empty() };
+    let word = name.strip_suffix(':').unwrap_or(name);
+    name != ":" && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 #[cfg(test)]
@@ -80,10 +104,21 @@ mod tests {
     }
 
     #[test]
-    fn one_long_message_says_it_after_a_moment_then_every_eight_seconds() {
+    fn one_long_message_says_it_after_a_moment_then_every_few_seconds() {
         let times: Vec<u64> = (0..=20).map(|s| s * 1000).collect();
-        // Due at 1.5 s (seen at 2 s), again at 1.5 s + 8 s (11 s, seen at 12 s).
-        assert_eq!(run(&times, false), [2000, 12000]);
+        // Due at 1.5 s (seen at 2 s), again from the key at 8 s, 1.5 s later
+        // (seen at 10 s), and from the one at 16 s.
+        assert_eq!(run(&times, false), [2000, 10000, 18000]);
+    }
+
+    #[test]
+    fn after_a_pause_it_is_said_at_once() {
+        let (mut signal, t0) = (TypingSignal::default(), Instant::now());
+        let at = |s| t0 + Duration::from_secs(s);
+        signal.typed(Id(1), at(0));
+        assert_eq!(signal.due(at(2)), Some(Id(1)));
+        signal.typed(Id(1), at(16));
+        assert_eq!(signal.due(at(16)), Some(Id(1)));
     }
 
     #[test]
@@ -94,5 +129,29 @@ mod tests {
         assert_eq!(signal.due(t0 + Duration::from_secs(1)), None);
         assert_eq!(signal.due(t0 + Duration::from_secs(2)), Some(Id(2)));
         assert_eq!(signal.next(), None);
+    }
+
+    #[test]
+    fn an_emptied_message_box_says_nothing() {
+        let (mut signal, t0) = (TypingSignal::default(), Instant::now());
+        signal.typed(Id(1), t0);
+        signal.emptied(Id(1));
+        assert_eq!(signal.next(), None);
+        // Said already: still said, and not again for a while.
+        signal.typed(Id(1), t0);
+        assert!(signal.due(t0 + Duration::from_secs(2)).is_some());
+        signal.emptied(Id(1));
+        signal.typed(Id(1), t0 + Duration::from_secs(3));
+        assert_eq!(signal.next(), None);
+    }
+
+    #[test]
+    fn commands_and_reactions_are_not_typing() {
+        for text in ["", "/", "/shrug hi", "+", "+:", "+:ta", "+:tada:"] {
+            assert!(!says_something(text), "{text}");
+        }
+        for text in ["h", "+1", "+::", "+:ta da:", "a/b", ":tada:"] {
+            assert!(says_something(text), "{text}");
+        }
     }
 }

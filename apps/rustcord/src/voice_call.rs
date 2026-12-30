@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 /// Ping samples kept for the stats graph: five minutes at the voice UDP ping's 5 s.
 const PING_HISTORY: usize = 60;
+/// What asking whether someone takes calls is filed under, before the DM's ID.
+const CALL_CHECK: &str = "call-check:";
 /// How long a plugin's settings rest before your presence shows them: at most five updates in
 /// 20 seconds, as for games.
 const SETTLE: Duration = Duration::from_secs(4);
@@ -59,6 +61,8 @@ const REJOIN_BACKOFF: [Duration; 5] =
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
 /// How long a call Discord dropped (close 4014) waits to hear where you went.
 const MOVE_WAIT: Duration = Duration::from_secs(5);
+/// How long a join waits for its answer once a lost connection to Discord is back.
+const RESUME_WAIT: Duration = Duration::from_secs(5);
 /// A call that stayed up this long starts its next drop from the first attempt again.
 const STABLE_AFTER: Duration = Duration::from_secs(30);
 
@@ -183,6 +187,116 @@ pub struct VoiceSession {
     pub bitrate_sent: Option<u32>,
 }
 
+/// What a call that isn't up has to do now ([`VoiceSession::step`]).
+#[derive(Debug, PartialEq)]
+enum Step {
+    Nothing,
+    /// Look again after this long.
+    Wait(Duration),
+    /// Rejoining: tell Discord you left, then join again.
+    Leave,
+    Join,
+    /// Nobody answered in time.
+    TimedOut,
+}
+
+impl VoiceSession {
+    /// The call in `channel`, about to be joined.
+    fn new(guild: Option<Id>, channel: Id, gateway_session: Option<String>) -> Self {
+        Self {
+            guild,
+            channel,
+            gen: next_gen(),
+            joined_at: Instant::now(),
+            attempt: 0,
+            rejoin: None,
+            retried: false,
+            leave_pending: false,
+            up_since: None,
+            session_id: None,
+            server: None,
+            started: false,
+            connected: false,
+            encrypted: false,
+            secured: false,
+            dropped: false,
+            ping: None,
+            speaking: HashSet::new(),
+            pings: VecDeque::with_capacity(PING_HISTORY),
+            stats_open: false,
+            alone_since: None,
+            quality: Default::default(),
+            connected_at: None,
+            phase: "",
+            gateway_session,
+            bitrate_sent: None,
+        }
+    }
+
+    /// `asking`: Discord can be asked. Without a connection to it nothing here can go on,
+    /// so nothing is asked and no time runs out until there is one again.
+    fn step(&mut self, now: Instant, asking: bool) -> Step {
+        if let Some(r) = self.rejoin.as_mut() {
+            return match r.left_at {
+                _ if !asking => Step::Nothing,
+                None if now >= r.due => {
+                    r.left_at = Some(now);
+                    self.leave_pending = true;
+                    Step::Leave
+                }
+                None => Step::Wait(r.due - now),
+                Some(at) if r.departed || now >= at + LEAVE_WAIT => {
+                    log::info!("voice: rejoining ({})", r.why);
+                    self.rejoin = None;
+                    self.joined_at = now;
+                    // (What came since the call ended was still about the old one.)
+                    (self.session_id, self.server) = (None, None);
+                    Step::Join
+                }
+                Some(_) => Step::Wait(Duration::from_millis(200)),
+            };
+        }
+        if self.connected {
+            if self.up_since.is_some_and(|at| now >= at + STABLE_AFTER) {
+                (self.attempt, self.retried) = (0, false);
+            }
+            return Step::Nothing;
+        }
+        if !asking {
+            self.joined_at = now;
+            return Step::Nothing;
+        }
+        // (A moderator's disconnect brings a voice state with no channel, which has
+        // ended the call already: a move that found no server in time joins again.)
+        let wait = match self.phase {
+            _ if self.dropped => MOVE_WAIT,
+            "securing" if self.started => SECURE_TIMEOUT,
+            _ => JOIN_TIMEOUT,
+        };
+        match (self.joined_at + wait).checked_duration_since(now) {
+            Some(left) if !left.is_zero() => Step::Wait(left),
+            _ => Step::TimedOut,
+        }
+    }
+
+    /// Whether another of your devices joining voice takes the call from here. Not before
+    /// Discord has answered the join: until then it is news from before it.
+    fn gives_way(&self) -> bool {
+        self.session_id.is_some() || self.dropped || self.rejoin.is_some()
+    }
+
+    /// The connection to Discord was lost and is back with the same session: what was
+    /// asked for meanwhile may never have arrived.
+    fn resumed(&mut self, now: Instant) {
+        if let Some(r) = self.rejoin.as_mut() {
+            (r.due, r.left_at, r.departed) = (now, None, false);
+        } else if !(self.connected || self.started || self.dropped) {
+            // (A join that waited for the connection is answered at once, a lost one never.)
+            self.joined_at = now.checked_sub(JOIN_TIMEOUT - RESUME_WAIT).unwrap_or(now);
+        }
+    }
+}
+
 /// The most a voice channel's bitrate counts for at each server boost level, in bit/s
 /// (Discord: 96 kbit/s unboosted, 128 / 256 / 384 at levels 1-3; VIP servers 384).
 fn bitrate_limit(premium_tier: u8, vip: bool) -> u32 {
@@ -195,13 +309,16 @@ fn bitrate_limit(premium_tier: u8, vip: bool) -> u32 {
     }
 }
 
+/// How long alone in a one-to-one call RustCord stays in it, in minutes.
+const ALONE_MINUTES: u32 = 5;
+
 fn alone_remaining(since: &mut Option<Instant>, alone: bool, now: Instant) -> Option<Duration> {
     if !alone {
         *since = None;
         return None;
     }
     let elapsed = now.saturating_duration_since(*since.get_or_insert(now));
-    Some(Duration::from_secs(300).saturating_sub(elapsed))
+    Some(Duration::from_secs(60 * u64::from(ALONE_MINUTES)).saturating_sub(elapsed))
 }
 
 #[test]
@@ -383,6 +500,14 @@ pub struct OverlayGame {
     pub name: String,
 }
 
+/// Voice & Video's Input Profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputProfile {
+    VoiceIsolation,
+    Studio,
+    Custom,
+}
+
 /// Voice & Video choices, saved in `<config>/voice.json` (per device, like Discord's).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -401,8 +526,12 @@ pub struct VoicePrefs {
     pub voices_volume: f32,
     pub streams_volume: f32,
     pub leave_when_alone: bool,
-    /// Input profile: Voice Isolation (noise suppression) or Studio (none).
+    /// Noise suppression: the Voice Isolation profile, or Custom's switch. Without it, and
+    /// without `studio`, the call's Noise Suppression switch was turned off.
     pub voice_isolation: bool,
+    /// Input profile: Studio, an open microphone. Stored by itself, so only picking it opens
+    /// the microphone, not turning noise suppression off (now, or before Studio was open).
+    pub studio: bool,
     /// Input Profile → Custom's "Automatic Gain Control"; the other profiles decide it
     /// (on with Voice Isolation, off in Studio), as in Discord.
     pub automatic_gain_control: bool,
@@ -411,13 +540,20 @@ pub struct VoicePrefs {
     pub echo_cancellation: bool,
     /// "Listen to Microphone": hear your own microphone while a call captures it.
     pub listen_to_mic: bool,
-    /// Input sensitivity: the level (dBFS, -70 to 0) above which your microphone is sent.
+    /// Input sensitivity: the level (dBFS, -100 to 0) above which your microphone is sent.
     pub input_sensitivity: f32,
     /// "Automatically determine input sensitivity" (on, as in Discord): a speech detector
     /// decides, and `input_sensitivity` waits until it's turned off.
     pub auto_sensitivity: bool,
     /// Chimes on mute, deafen, join and leave (Discord's "Sounds").
     pub sounds: bool,
+    /// How loud those chimes are by kind (0–100 %), on top of Notification Volume: people and
+    /// streams coming and going, your own mute, deafen and Push to Talk, and calls ringing.
+    pub join_sounds_volume: f32,
+    pub mute_sounds_volume: f32,
+    pub ring_sounds_volume: f32,
+    /// The "User Volume" of everyone you haven't set one for (0–200 %).
+    pub default_user_volume: f32,
     /// "User Volume" per person (0–500 %), like Discord's right-click slider.
     pub user_volumes: std::collections::HashMap<u64, f32>,
     /// "Stream Volume" per streamer (0–500 %), kept for their next stream like Discord's.
@@ -451,10 +587,12 @@ pub struct VoicePrefs {
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
-    /// System > Custom Keybinds: Toggle Mute, Toggle Deafen, Toggle Screen
-    /// Share and Toggle Streamer Mode (Windows), a virtual key (a mouse button
-    /// too) with `overlay::MOD_*` modifier bits, as recorded by
+    /// System > Custom Keybinds: Push to Mute, Toggle Mute, Toggle Deafen,
+    /// Toggle Screen Share and Toggle Streamer Mode (Windows), a virtual key (a
+    /// mouse button too) with `overlay::MOD_*` modifier bits, as recorded by
     /// `hotkey::toggle_combo_pressed`; key 0: not set.
+    pub push_to_mute_key: u32,
+    pub push_to_mute_mods: u32,
     pub toggle_mute_key: u32,
     pub toggle_mute_mods: u32,
     pub toggle_deafen_key: u32,
@@ -465,6 +603,8 @@ pub struct VoicePrefs {
     pub toggle_streamer_mode_mods: u32,
     /// Input Profile → Custom: the processing switches are yours to set.
     pub custom_profile: bool,
+    /// Custom's "Always Open": everything is sent, whatever the input sensitivity.
+    pub always_open: bool,
     /// Chosen camera (`voice::CameraDevice::id`) and its name; `None`: the first one.
     pub camera_device: Option<String>,
     pub camera_device_name: Option<String>,
@@ -534,12 +674,17 @@ impl Default for VoicePrefs {
             streams_volume: 100.0,
             leave_when_alone: true,
             voice_isolation: true,
+            studio: false,
             automatic_gain_control: true,
             echo_cancellation: true,
             listen_to_mic: false,
             input_sensitivity: voice::SPEAKING_THRESHOLD_DB,
             auto_sensitivity: true,
             sounds: true,
+            join_sounds_volume: 100.0,
+            mute_sounds_volume: 100.0,
+            ring_sounds_volume: 100.0,
+            default_user_volume: 100.0,
             user_volumes: Default::default(),
             stream_volumes: Default::default(),
             stream_mutes: Default::default(),
@@ -556,6 +701,8 @@ impl Default for VoicePrefs {
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
+            push_to_mute_key: 0,
+            push_to_mute_mods: 0,
             toggle_screen_share_key: 0,
             toggle_screen_share_mods: 0,
             toggle_streamer_mode_key: 0,
@@ -565,6 +712,7 @@ impl Default for VoicePrefs {
             toggle_deafen_key: 0,
             toggle_deafen_mods: 0,
             custom_profile: false,
+            always_open: false,
             camera_device: None,
             camera_device_name: None,
             always_preview_video: false,
@@ -625,6 +773,8 @@ impl VoicePrefs {
         // (Keybinds, chat previews and the hide-camera question aren't voice settings.)
         self.message_previews_off = old.message_previews_off;
         self.skip_hide_own_video_alert = old.skip_hide_own_video_alert;
+        self.push_to_mute_key = old.push_to_mute_key;
+        self.push_to_mute_mods = old.push_to_mute_mods;
         self.toggle_mute_key = old.toggle_mute_key;
         self.toggle_mute_mods = old.toggle_mute_mods;
         self.toggle_deafen_key = old.toggle_deafen_key;
@@ -653,6 +803,7 @@ impl VoicePrefs {
     /// A toggle keybind as (key, modifiers), `None` while not set.
     pub fn toggle_key(&self, which: crate::hotkey::Toggle) -> Option<(u32, u32)> {
         let (key, mods) = match which {
+            crate::hotkey::Toggle::PushToMute => (self.push_to_mute_key, self.push_to_mute_mods),
             crate::hotkey::Toggle::Mute => (self.toggle_mute_key, self.toggle_mute_mods),
             crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods),
             crate::hotkey::Toggle::ScreenShare => (self.toggle_screen_share_key, self.toggle_screen_share_mods),
@@ -665,6 +816,7 @@ impl VoicePrefs {
     pub fn set_toggle_key(&mut self, which: crate::hotkey::Toggle, combo: Option<(u32, u32)>) {
         let (key, mods) = combo.unwrap_or((0, 0));
         match which {
+            crate::hotkey::Toggle::PushToMute => (self.push_to_mute_key, self.push_to_mute_mods) = (key, mods),
             crate::hotkey::Toggle::Mute => (self.toggle_mute_key, self.toggle_mute_mods) = (key, mods),
             crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods) = (key, mods),
             crate::hotkey::Toggle::ScreenShare => (self.toggle_screen_share_key, self.toggle_screen_share_mods) = (key, mods),
@@ -714,17 +866,73 @@ impl VoicePrefs {
 
     /// Automatic input sensitivity decides (a speech detector of its own runs
     /// when noise suppression is off).
+    /// The volume chosen for `cue`'s kind of sound, as a gain (0.0–1.0).
+    fn cue_gain(&self, cue: crate::audio::Cue) -> f32 {
+        use crate::audio::Cue;
+        let percent = match cue {
+            Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen | Cue::PttStart | Cue::PttStop => self.mute_sounds_volume,
+            Cue::Join | Cue::Leave | Cue::UserJoin | Cue::UserLeave | Cue::UserMoved => self.join_sounds_volume,
+            Cue::StreamStarted | Cue::StreamEnded | Cue::StreamUserJoined | Cue::StreamUserLeft => self.join_sounds_volume,
+            Cue::Calling | Cue::Ringing => self.ring_sounds_volume,
+            Cue::Message => 100.0,
+        };
+        (percent / 100.0).clamp(0.0, 1.0)
+    }
+
     pub fn auto_sensitivity_on(&self) -> bool {
         self.auto_sensitivity
     }
 
-    /// The level marked on the microphone meters: the input sensitivity, or nothing
-    /// (-100) while automatic sensitivity decides.
-    pub fn meter_mark(&self) -> f32 {
-        if self.auto_sensitivity_on() {
-            -100.0
+    /// An open microphone, without a send gate: the Studio profile, or Custom's Always Open.
+    /// (Never with Push to Talk: until it has a key, the input sensitivity still applies.)
+    pub fn open_mic(&self) -> bool {
+        !self.push_to_talk
+            && match self.input_profile() {
+                Some(InputProfile::Studio) => true,
+                Some(InputProfile::Custom) => self.always_open,
+                Some(InputProfile::VoiceIsolation) | None => false,
+            }
+    }
+
+    /// The chosen input profile; `None` while the call's Noise Suppression switch is off,
+    /// which keeps the input sensitivity.
+    pub fn input_profile(&self) -> Option<InputProfile> {
+        if self.custom_profile {
+            Some(InputProfile::Custom)
+        } else if self.voice_isolation {
+            Some(InputProfile::VoiceIsolation)
         } else {
+            self.studio.then_some(InputProfile::Studio)
+        }
+    }
+
+    /// Pick an input profile. Custom starts from the noise suppression there is.
+    pub fn set_input_profile(&mut self, profile: InputProfile) {
+        self.custom_profile = profile == InputProfile::Custom;
+        self.studio = profile == InputProfile::Studio;
+        if !self.custom_profile {
+            self.voice_isolation = profile == InputProfile::VoiceIsolation;
+        }
+    }
+
+    /// The Noise Suppression switch (in a call, or Custom's). It never leads to Studio.
+    fn set_noise_suppression(&mut self, on: bool) {
+        self.voice_isolation = on;
+        self.studio = false;
+    }
+
+    /// The input sensitivity slider is what decides now (not an open microphone, nor automatic).
+    pub fn manual_sensitivity(&self) -> bool {
+        !self.open_mic() && !self.auto_sensitivity_on()
+    }
+
+    /// The level marked on the microphone meters: the input sensitivity, or nothing
+    /// (-100) while it doesn't decide.
+    pub fn meter_mark(&self) -> f32 {
+        if self.manual_sensitivity() {
             self.input_sensitivity
+        } else {
+            -100.0
         }
     }
 
@@ -735,10 +943,11 @@ impl VoicePrefs {
 
     /// The input profile picked, in English.
     pub fn profile_name(&self) -> &'static str {
-        match (self.custom_profile, self.voice_isolation) {
-            (true, _) => "Custom",
-            (_, true) => "Voice Isolation",
-            _ => "Studio",
+        match self.input_profile() {
+            Some(InputProfile::Custom) => "Custom",
+            Some(InputProfile::VoiceIsolation) => "Voice Isolation",
+            Some(InputProfile::Studio) => "Studio",
+            None => "Voice Isolation without noise suppression",
         }
     }
 
@@ -757,6 +966,7 @@ impl VoicePrefs {
             listen_to_mic: self.listen_to_mic,
             input_sensitivity_db: self.input_sensitivity,
             auto_sensitivity: self.auto_sensitivity,
+            open_mic: self.open_mic(),
             stream_attenuation: if self.stream_attenuation { self.stream_attenuation_strength.clamp(0.0, 100.0) / 100.0 } else { 0.0 },
         }
     }
@@ -835,7 +1045,7 @@ impl VoiceUi {
     /// Whether the mic test is running. One that stopped by itself (its idle
     /// stop) is dropped; one that failed is kept, for its error.
     pub fn mic_testing(&mut self) -> bool {
-        if self.mic_test.as_ref().is_some_and(|m| !m.is_running() && m.error().is_none()) {
+        if self.mic_test.as_ref().is_some_and(|m| !m.is_running() && m.problem().is_none()) {
             self.mic_test = None;
         }
         self.mic_test.as_ref().is_some_and(|m| m.is_running())
@@ -976,7 +1186,7 @@ impl VoiceUi {
 
     pub fn set_voice_isolation(&mut self, on: bool) {
         if self.prefs.voice_isolation != on {
-            self.prefs.voice_isolation = on;
+            self.prefs.set_noise_suppression(on);
             self.changed();
         }
     }
@@ -988,13 +1198,13 @@ impl VoiceUi {
         }
     }
 
-    /// Someone's "User Volume" (percent, 100 unless changed).
+    /// Someone's "User Volume" (percent, the default one unless changed).
     pub fn user_volume(&self, user: Id) -> f32 {
         self.saved_volume(user).clamp(0.0, f32::from(voice::volume_limit()))
     }
 
     fn saved_volume(&self, user: Id) -> f32 {
-        self.prefs.user_volumes.get(&user.0).copied().unwrap_or(100.0)
+        self.prefs.user_volumes.get(&user.0).copied().unwrap_or(self.prefs.default_user_volume)
     }
 
     pub fn locally_muted(&self, user: Id) -> bool {
@@ -1010,12 +1220,13 @@ impl VoiceUi {
     }
 
     /// What the call plays them at: their volume up to `max` percent (see
-    /// [`RustCord::volume_max`]), or 0 while muted for you.
-    pub fn playback_gain(&self, user: Id, max: f32) -> f32 {
+    /// [`RustCord::volume_max`]), or 0 while muted for you; `None` for the
+    /// default volume.
+    pub fn playback_gain(&self, user: Id, max: f32) -> Option<f32> {
         if self.locally_muted(user) {
-            0.0
+            Some(0.0)
         } else {
-            self.user_volume(user).min(max) / 100.0
+            self.prefs.user_volumes.get(&user.0).map(|percent| percent.min(max) / 100.0)
         }
     }
 }
@@ -1032,16 +1243,16 @@ impl RustCord {
         wanted.min(limit).max(8_000)
     }
 
-    /// How loud Discord's sounds play before each sound's own level (`Cue::gain`): the
-    /// output volume times Notifications → Notification Volume.
-    pub fn cue_volume(&self) -> f32 {
-        self.voice_ui.prefs.output_volume / 100.0 * self.prefs.notification_gain()
+    /// How loud `cue` plays before Discord's own level for it (`Cue::gain`): the output
+    /// volume times Notifications → Notification Volume times its kind's volume.
+    pub fn cue_volume(&self, cue: crate::audio::Cue) -> f32 {
+        self.voice_ui.prefs.output_volume / 100.0 * self.prefs.notification_gain() * self.voice_ui.prefs.cue_gain(cue)
     }
 
     /// Discord's voice cue for `cue`, if sounds are on.
     pub fn voice_cue(&mut self, cue: crate::audio::Cue) {
         if self.voice_ui.prefs.sounds && self.prefs.sounds_allowed() && !self.prefs.muted_cues.iter().any(|c| c == cue.name()) {
-            self.audio.cue(cue, self.cue_volume());
+            self.audio.cue(cue, self.cue_volume(cue));
         }
     }
 
@@ -1068,13 +1279,18 @@ impl RustCord {
         log::info!("call: {name} in {channel}, ringing {} ({})", ringing.len(), if me.is_some_and(|m| ringing.contains(&m)) { "including you" } else { "not you" });
         let region = d["region"].as_str().map(str::to_string);
         self.calls.insert(channel, DmCall { ringing, region });
+        // The call you started exists now: ring the others (Discord's client
+        // does it here too).
+        if name == "CALL_CREATE" && self.ring_when_connected == Some(channel) {
+            self.ring_call(channel);
+        }
     }
 
     /// The DM header's video call button: the call, with the camera on once
-    /// you're connected (Windows only, where RustCord has a camera).
-    pub fn start_dm_video_call(&mut self, channel: Id) {
+    /// you're connected. `ring` as in [`Self::start_dm_call`].
+    pub fn start_dm_video_call(&mut self, channel: Id, ring: bool) {
         let already_in = self.voice.as_ref().is_some_and(|v| v.channel == channel);
-        self.start_dm_call(channel);
+        self.start_dm_call(channel, ring);
         if self.demo {
             return;
         }
@@ -1087,9 +1303,15 @@ impl RustCord {
         }
     }
 
-    /// The DM header's call button: start the call (Discord rings the others once your
-    /// side is up), or join / show the one that's running.
-    pub fn start_dm_call(&mut self, channel: Id) {
+    /// Is there a call in this DM or group already?
+    pub fn dm_call_running(&self, channel: Id) -> bool {
+        self.calls.contains_key(&channel) || self.store.voice.get(&channel).is_some_and(|l| !l.is_empty())
+    }
+
+    /// The DM header's call button: start the call, or join / show the one
+    /// that's running. Without `ring` nobody's phone rings: the others only see
+    /// that you're in a call (Shift held on the button, as in Discord's client).
+    pub fn start_dm_call(&mut self, channel: Id, ring: bool) {
         if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
             self.open_call_view();
             return;
@@ -1098,16 +1320,52 @@ impl RustCord {
             self.toast(crate::i18n::tr("Voice needs a real account (this is the demo)."), true);
             return;
         }
-        let running = self.calls.contains_key(&channel) || self.store.voice.get(&channel).is_some_and(|l| !l.is_empty());
+        let running = self.dm_call_running(channel);
         self.dismissed_calls.remove(&channel);
+        // (A voice call after all, while a video call still waited for
+        // Discord's answer: the camera stays off.)
+        self.camera_when_connected = None;
         if running {
             self.join_voice(channel);
             return;
         }
-        // As Discord's client does: ask whether the DM can be rung, then join and ring.
+        // Someone who isn't your friend may not take calls from you: Discord's
+        // client asks before it joins, and only then.
+        if self.store.dm_with_stranger(channel).is_none() {
+            self.join_and_ring(channel, ring);
+            return;
+        }
         log::info!("call: asking Discord whether {channel} can be rung");
-        self.call_check = Some(channel);
-        self.api("call-check", reqwest::Method::GET, format!("/channels/{channel}/call"), None);
+        self.call_check = Some((channel, ring));
+        self.api(&format!("{CALL_CHECK}{channel}"), reqwest::Method::GET, format!("/channels/{channel}/call"), None);
+    }
+
+    fn join_and_ring(&mut self, channel: Id, ring: bool) {
+        self.join_voice(channel);
+        self.ring_when_connected = ring.then_some(channel);
+    }
+
+    /// Ring the others in the call you started.
+    fn ring_call(&mut self, channel: Id) {
+        self.ring_when_connected = None;
+        log::info!("call: ringing the others in {channel}");
+        self.api("call-ring", reqwest::Method::POST, format!("/channels/{channel}/call/ring"), Some(serde_json::json!({ "recipients": null })));
+    }
+
+    /// Discord's "Start Call" window: this person takes calls from friends only.
+    pub fn call_refused_ui(&mut self, ctx: &egui::Context) {
+        let Some(user) = self.call_refused else { return };
+        let t = self.theme.clone();
+        let name = self.store.users.get(&user).map(|u| u.username.clone()).unwrap_or_default();
+        let text = crate::i18n::trf("You need to be friends with {username} to start a call", &[("username", &name)]);
+        let add = crate::ui::button::Button::primary("Send Friend Request");
+        let answer = crate::ui::button::Alert::new("call_refused", crate::i18n::tr("Start Call"), add).subtitle(&text).enter_confirms().show(ctx, &t, |_| {});
+        if answer.confirm {
+            self.call_refused = None;
+            self.relationship(user, true, "Call");
+        } else if answer.cancel {
+            self.call_refused = None;
+        }
     }
 
     /// Someone is calling: the DM whose call rings you (not one you're in or dismissed).
@@ -1138,6 +1396,13 @@ impl RustCord {
         self.api("call-stop-ringing", reqwest::Method::POST, format!("/channels/{channel}/call/stop-ringing"), Some(serde_json::json!({})));
     }
 
+    /// Ignore: RustCord stops ringing, and neither Discord nor the caller hears of it. (Your
+    /// other devices ring on.)
+    pub fn ignore_call(&mut self, channel: Id) {
+        log::info!("call: ignoring the call in {channel}");
+        self.dismissed_calls.insert(channel);
+    }
+
     /// A DM shows its call area: a call is running there, or you're in voice there.
     pub fn dm_call_visible(&self, channel: Id) -> bool {
         self.calls.contains_key(&channel) || self.voice.as_ref().is_some_and(|v| v.channel == channel) || self.store.voice.get(&channel).is_some_and(|l| !l.is_empty())
@@ -1153,34 +1418,10 @@ impl RustCord {
         // Nothing is sent, and joins stay blocked.
         if let (Ok("connected"), None, Some(channel)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL").as_deref(), self.voice.as_ref(), self.current_channel) {
             let now = Instant::now();
-            self.voice = Some(VoiceSession {
-                guild: self.current_guild,
-                channel,
-                gen: next_gen(),
-                joined_at: now,
-                attempt: 0,
-                rejoin: None,
-                retried: false,
-                leave_pending: false,
-                up_since: Some(now),
-                session_id: None,
-                server: None,
-                started: true,
-                connected: true,
-                encrypted: !self.is_stage(channel),
-                secured: false,
-                dropped: false,
-                ping: Some(30),
-                speaking: HashSet::new(),
-                pings: VecDeque::new(),
-                stats_open: false,
-                alone_since: None,
-                quality: Default::default(),
-                connected_at: Some(now),
-                phase: "",
-                gateway_session: None,
-                bitrate_sent: None,
-            });
+            let mut v = VoiceSession::new(self.current_guild, channel, None);
+            (v.started, v.connected, v.encrypted) = (true, true, !self.is_stage(channel));
+            (v.up_since, v.connected_at, v.ping) = (Some(now), Some(now), Some(30));
+            self.voice = Some(v);
             #[cfg(debug_assertions)]
             if let Ok(what) = crate::diagnostics::dev_var("RUSTCORD_DEV_SHARE") {
                 self.dev_share_picker(&what);
@@ -1200,11 +1441,7 @@ impl RustCord {
         }
         if let Some(channel) = self.ring_when_connected {
             match self.voice.as_ref() {
-                Some(v) if v.channel == channel && v.connected => {
-                    self.ring_when_connected = None;
-                    log::info!("call: ringing the others in {channel}");
-                    self.api("call-ring", reqwest::Method::POST, format!("/channels/{channel}/call/ring"), Some(serde_json::json!({ "recipients": null })));
-                }
+                Some(v) if v.channel == channel && v.connected => self.ring_call(channel),
                 Some(v) if v.channel == channel => {}
                 _ => self.ring_when_connected = None,
             }
@@ -1218,23 +1455,24 @@ impl RustCord {
                     }
                 }
                 Some(v) if v.channel == channel => {}
+                // (Not joined yet: Discord is being asked first.)
+                _ if self.call_check.is_some_and(|(asked, _)| asked == channel) => {}
                 _ => self.camera_when_connected = None,
             }
         }
-        if let Some(answer) = self.api_take("call-check") {
-            if let Some(channel) = self.call_check.take() {
+        if let Some((channel, ring)) = self.call_check {
+            if let Some(answer) = self.api_take(&format!("{CALL_CHECK}{channel}")) {
+                self.call_check = None;
                 match answer {
                     Ok(v) => {
                         let ringable = v["ringable"].as_bool().unwrap_or(false);
                         log::info!("call: {channel} ringable: {ringable}");
-                        self.join_voice(channel);
-                        if ringable {
-                            self.ring_when_connected = Some(channel);
-                        }
+                        self.join_and_ring(channel, ring && ringable);
                     }
                     Err(e) => {
                         log::warn!("call: Discord refused the call in {channel}: {e}");
-                        self.toast(crate::i18n::trf("You can't call this person: {e}", &[("e", &e)]), true);
+                        self.camera_when_connected = None;
+                        self.call_refused = self.store.dm_with_stranger(channel);
                     }
                 }
             }
@@ -1263,7 +1501,7 @@ impl RustCord {
         // Notifications → Sounds: Incoming Ring, and the switch for all sounds.
         let ring = ring.filter(|c| *c != crate::audio::Cue::Ringing || self.prefs.quiet.calls || !self.prefs.quiet.now());
         let ring = ring.filter(|c| self.prefs.sounds_allowed() && (*c != crate::audio::Cue::Ringing || self.prefs.sound_ring) && !self.prefs.muted_cues.iter().any(|m| m == c.name()));
-        self.audio.set_ring(ring, self.cue_volume());
+        self.audio.set_ring(ring, ring.map_or(0.0, |cue| self.cue_volume(cue)));
         self.check_alone();
     }
 
@@ -1276,14 +1514,23 @@ impl RustCord {
             && self.store.channels.get(&v.channel).is_some_and(|c| c.kind == discord::model::channel_kind::DM)
             && self.calls.get(&v.channel).is_some_and(|call| call.ringing.is_empty())
             && self.store.me_id().is_some_and(|me| self.store.voice.get(&v.channel).is_some_and(|users| users.as_slice() == [me]));
+        let channel = v.channel;
         match alone_remaining(&mut v.alone_since, eligible, Instant::now()) {
             Some(Duration::ZERO) => {
                 self.leave_voice();
                 self.toast(crate::i18n::tr("Discord Obsidian left the call because you were alone for 5 minutes."), false);
+                self.clyde_left_the_call(channel);
             }
             Some(after) => self.ctx.request_repaint_after(after),
             None => {}
         }
+    }
+
+    /// Discord's note from Clyde in the chat of a call it ended because you
+    /// were alone in it (the toast is long gone when you're back).
+    pub(crate) fn clyde_left_the_call(&mut self, channel: Id) {
+        let text = "It appears you've been by yourself in this call for more than {number} minutes. The bandwidth patrol has asked me to disconnect you to save bandwidth. That stuff doesn't grow on trees!";
+        self.only_you_see(channel, discord::model::User::clyde(), crate::i18n::trf(text, &[("number", &ALONE_MINUTES)]));
     }
 
     /// Every five seconds while online: what Spotify is playing goes into your
@@ -1299,8 +1546,7 @@ impl RustCord {
         // but not Spotify, which only the connection's "Display Spotify as
         // your status" hides (the poll checks it). So GameActivityToggle can
         // hide the game and keep the music showing (#466).
-        let fresh = std::mem::take(&mut self.spotify_fresh);
-        self.backend.send(Command::SpotifyPoll { user, fresh });
+        self.backend.send(Command::SpotifyPoll(user));
     }
 
     /// What SoundCloud plays in a browser goes into your presence ("Listening
@@ -1355,11 +1601,12 @@ impl RustCord {
         self.backend.send(Command::MusicRichPresence { config: wanted });
     }
 
-    /// Discord's "Share my activity" is on, as far as is known: not until the
-    /// account's settings have arrived (READY doesn't carry them), so a game
-    /// already running at start-up isn't shown while the answer is on its way.
+    /// Discord's "Share my activity" is on, as far as is known: not until this
+    /// session's settings have arrived (READY brings them), so a game already
+    /// running at start-up isn't shown on the strength of last time's.
     pub fn sharing_activity(&self) -> bool {
-        !self.do_not_track() && matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+        let known = self.demo || (self.gateway_session.is_some() && !self.account_proto.is_empty());
+        known && !self.do_not_track() && self.discord_setting("show_current_game", true)
     }
 
     /// Rencord's DoNotTrack is on: nothing about your activity is looked up or shared.
@@ -1497,11 +1744,6 @@ impl RustCord {
         if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
             self.sync_rpc_presence();
         }
-        // Your settings didn't load (see `sharing_activity`): ask again. (The
-        // answer sets the next try, or clears it.)
-        if self.conn == crate::app::ConnState::Online && self.settings_retry.is_some_and(|(at, _)| at <= Instant::now()) && !self.api_busy("us:settings") {
-            self.api("us:settings", reqwest::Method::GET, "/users/@me/settings", None);
-        }
     }
 
     // The audio worker caps saved values at playback, so switching the plugin
@@ -1519,7 +1761,8 @@ impl RustCord {
     pub fn set_user_volume(&mut self, user: Id, percent: f32, save: bool) {
         let max = self.volume_max();
         let percent = percent.clamp(0.0, max);
-        if (percent - 100.0).abs() < 0.5 {
+        // (At the default volume they follow it.)
+        if (percent - self.voice_ui.prefs.default_user_volume).abs() < 0.5 {
             self.voice_ui.prefs.user_volumes.remove(&user.0);
         } else {
             self.voice_ui.prefs.user_volumes.insert(user.0, percent);
@@ -1528,6 +1771,11 @@ impl RustCord {
         if save {
             self.voice_ui.changed();
         }
+    }
+
+    /// Tell the call the "Default User Volume" (as chosen now).
+    pub(crate) fn send_default_volume(&self) {
+        self.backend.send(Command::VoiceDefaultVolume(self.voice_ui.prefs.default_user_volume.clamp(0.0, 200.0) / 100.0));
     }
 
     /// Discord's local "Mute": you stop hearing them; nobody else is affected.
@@ -1617,34 +1865,9 @@ impl RustCord {
             self.end_streams();
             self.backend.send(Command::VoiceDisconnect);
         }
-        self.voice = Some(VoiceSession {
-            guild,
-            channel,
-            gen: next_gen(),
-            joined_at: Instant::now(),
-            attempt: 0,
-            rejoin: None,
-            retried: false,
-            leave_pending: false,
-            up_since: None,
-            session_id: None,
-            server: None,
-            started: false,
-            connected: false,
-            encrypted: false,
-            secured: false,
-            dropped: false,
-            ping: None,
-            speaking: HashSet::new(),
-            pings: VecDeque::with_capacity(PING_HISTORY),
-            stats_open: false,
-            alone_since: None,
-            quality: Default::default(),
-            connected_at: None,
-            phase: "",
-            gateway_session: self.store.session_id.clone(),
-            bitrate_sent: None,
-        });
+        // (Nor is a call to somebody else, which Discord was still asked about, wanted any more.)
+        self.call_check = None;
+        self.voice = Some(VoiceSession::new(guild, channel, self.store.session_id.clone()));
         // Who's there already isn't news to a "Leave voice?".
         self.voice_warning_watch();
         // The call's server sends its voice changes one by one from here on,
@@ -1652,6 +1875,7 @@ impl RustCord {
         if let Some(guild) = guild {
             self.backend.send(Command::SubscribeGuild(guild));
         }
+        self.send_default_volume();
         // Saved per-person volumes and local mutes ride along with every call.
         let people: HashSet<u64> = self.voice_ui.prefs.user_volumes.keys().chain(self.voice_ui.prefs.local_mutes.iter()).copied().collect();
         let max = self.volume_max();
@@ -1716,8 +1940,8 @@ impl RustCord {
                         let meter = self.voice_ui.test_meter(ui.input(|i| i.stable_dt));
                         crate::ui::mic_meter(ui, meter, self.voice_ui.prefs.meter_mark(), ui.available_width());
                     });
-                    if let Some(e) = self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
-                        ui.label(RichText::new(crate::i18n::tr(e)).size(12.0).color(t.danger));
+                    if let Some(problem) = self.voice_ui.mic_test.as_ref().and_then(|m| m.problem()) {
+                        ui.label(RichText::new(crate::ui::mic_notice::test_text(problem)).size(12.0).color(t.danger));
                     }
                     ui.label(RichText::new(crate::i18n::tr("Powered by")).font(strong.clone()).color(t.header_primary));
                     ui.label(RichText::new("DPDFNet").size(14.0).color(t.text_normal));
@@ -1838,6 +2062,25 @@ impl RustCord {
         (f.server_mute || f.server_deaf, f.server_deaf)
     }
 
+    /// Nothing goes out of your microphone: you muted or deafened yourself, or
+    /// hold Push to Mute in a call. For what shows it; what Discord is told
+    /// leaves the held one out, as its own app does.
+    pub fn mic_off(&self) -> bool {
+        self.self_mute || self.self_deaf || (self.voice.is_some() && crate::hotkey::push_to_mute_held())
+    }
+
+    /// What the mic button does, for its tooltip. (Holding Push to Mute
+    /// doesn't change it: a click still mutes you.)
+    pub fn mic_button_tip(&self) -> &'static str {
+        if self.server_muted_me().0 {
+            "Server Muted"
+        } else if self.self_mute || self.self_deaf {
+            "Unmute"
+        } else {
+            "Mute"
+        }
+    }
+
     /// The mic button (user panel, call view): unmuting while deafened
     /// undeafens too, like Discord.
     pub fn toggle_self_mute(&mut self) {
@@ -1875,7 +2118,7 @@ impl RustCord {
                 match own_voice_state(v.guild, v.channel, v.session_id.is_some(), my_session.as_deref(), d) {
                     OwnState::Ignore => return,
                     OwnState::OtherDevice { joined } => {
-                        if joined && (v.connected || v.dropped) {
+                        if joined && v.gives_way() {
                             // Joined voice elsewhere: Discord moves the call there (like the official app).
                             log::info!("voice: joined on another device; leaving here");
                             self.backend.send(Command::VoiceDisconnect);
@@ -2043,6 +2286,13 @@ impl RustCord {
         self.schedule_rejoin(crate::i18n::tr("the connection to Discord was renewed").into());
     }
 
+    /// The connection to Discord is back with the session it had (RESUMED).
+    pub fn voice_after_resume(&mut self) {
+        if let Some(v) = self.voice.as_mut() {
+            v.resumed(Instant::now());
+        }
+    }
+
     /// Drives rejoins and the join timeout; cheap, runs every frame.
     pub fn voice_tick(&mut self) {
         let now = Instant::now();
@@ -2056,71 +2306,33 @@ impl RustCord {
                 }
             }
         }
-        let mut wake: Option<Duration> = None;
-        let mut timed_out = false;
-        let mut unheard = false;
-        // Joins and moves are answered on the main gateway: while it reconnects,
-        // their clocks wait for it rather than giving up on the call.
-        let online = self.conn == crate::app::ConnState::Online;
-        if let Some(v) = self.voice.as_mut() {
-            if !online && v.rejoin.is_none() && (v.dropped || !v.connected) {
-                v.joined_at = now;
+        let asking = !matches!(self.conn, crate::app::ConnState::Connecting | crate::app::ConnState::Reconnecting(_));
+        let Some(v) = self.voice.as_mut() else { return };
+        let (guild, channel) = (v.guild, v.channel);
+        let state = |channel, mute, deaf| Command::VoiceState { guild, channel, mute: mute || deaf, deaf };
+        let wake = match v.step(now, asking) {
+            Step::Nothing => return,
+            Step::Wait(left) => left,
+            Step::Leave => {
+                self.backend.send(state(None, self.self_mute, self.self_deaf));
+                Duration::from_millis(200)
             }
-            if let Some(r) = v.rejoin.as_mut() {
-                match r.left_at {
-                    None if now >= r.due => {
-                        r.left_at = Some(now);
-                        v.leave_pending = true;
-                        self.backend.send(Command::VoiceState { guild: v.guild, channel: None, mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
-                        wake = Some(Duration::from_millis(200));
-                    }
-                    None => wake = Some(r.due - now),
-                    Some(at) if r.departed || now >= at + LEAVE_WAIT => {
-                        log::info!("voice: rejoining ({})", r.why);
-                        v.rejoin = None;
-                        v.joined_at = now;
-                        self.backend.send(Command::VoiceState { guild: v.guild, channel: Some(v.channel), mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
-                        wake = Some(Duration::from_millis(500));
-                    }
-                    Some(_) => wake = Some(Duration::from_millis(200)),
-                }
-            } else if v.dropped {
-                if now >= v.joined_at + MOVE_WAIT {
-                    unheard = true;
-                } else {
-                    wake = Some(v.joined_at + MOVE_WAIT - now);
-                }
-            } else if !v.connected {
-                let timeout = if v.started && v.phase == "securing" { SECURE_TIMEOUT } else { JOIN_TIMEOUT };
-                if now >= v.joined_at + timeout {
-                    timed_out = true;
-                } else {
-                    wake = Some(v.joined_at + timeout - now);
-                }
-            } else if (v.attempt > 0 || v.retried) && v.up_since.is_some_and(|at| now >= at + STABLE_AFTER) {
-                v.attempt = 0;
-                v.retried = false;
+            Step::Join => {
+                self.backend.send(state(Some(channel), self.self_mute, self.self_deaf));
+                Duration::from_millis(500)
             }
-        }
-        if unheard {
-            // A moderator's disconnect brings a voice state with no channel, which
-            // has ended the call already; still here, the move found no server
-            // in time, so the call joins again.
-            self.schedule_rejoin(crate::i18n::tr("Discord didn't assign a voice server").to_string());
-            wake = Some(Duration::from_millis(500));
-        }
-        if timed_out {
-            let why = match self.voice.as_ref() {
-                Some(v) if v.session_id.is_none() => crate::i18n::tr("Discord didn't answer the join (no permission, or the channel is full?)"),
-                Some(v) if v.server.is_none() => crate::i18n::tr("Discord didn't assign a voice server"),
-                _ => crate::i18n::tr("the voice server didn't answer"),
-            };
-            self.schedule_rejoin(why.to_string());
-            wake = Some(Duration::from_millis(500));
-        }
-        if let Some(w) = wake {
-            self.ctx.request_repaint_after(w.max(Duration::from_millis(16)));
-        }
+            Step::TimedOut => {
+                let why = match (&v.session_id, &v.server) {
+                    (None, _) => crate::i18n::tr("Discord didn't answer the join (no permission, or the channel is full?)"),
+                    (_, None) => crate::i18n::tr("Discord didn't assign a voice server"),
+                    _ => crate::i18n::tr("the voice server didn't answer"),
+                };
+                self.backend.send(Command::CheckConnection);
+                self.schedule_rejoin(why.to_string());
+                Duration::from_millis(500)
+            }
+        };
+        self.ctx.request_repaint_after(wake.max(Duration::from_millis(16)));
     }
 
     pub fn on_voice_event(&mut self, gen: u64, e: voice::VoiceEvent) {
@@ -2211,7 +2423,9 @@ impl RustCord {
                         self.leave_voice();
                     }
                     // Everything else (server restart, timeouts, network change…): rejoin.
+                    // (A network that changed took the connection to Discord with it.)
                     Some(r) => {
+                        self.backend.send(Command::CheckConnection);
                         if !self.reconnect_in_place(&r) {
                             self.schedule_rejoin(r);
                         }
@@ -2476,7 +2690,7 @@ impl RustCord {
             self.open_profile(user, guild, at);
         }
         if share_clicked {
-            // Watching streams: Discord's menu with "Stop Watching — name" for each.
+            // Live or watching streams: Discord's menu for them.
             if self.offers_stop_watching() {
                 self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::ManageStreams, share);
             } else if live {
@@ -2680,6 +2894,10 @@ fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
 mod tests {
     use super::*;
 
+    fn voice_ui() -> VoiceUi {
+        VoiceUi { prefs: VoicePrefs::default(), devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None }
+    }
+
     #[test]
     fn keybinds_saved_by_0_6_18_become_the_toggles() {
         use crate::overlay::{MOD_CONTROL, MOD_SHIFT};
@@ -2739,6 +2957,66 @@ mod tests {
     }
 
     #[test]
+    fn a_join_waits_for_the_connection_to_discord() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut v = VoiceSession::new(None, Id(1), None);
+        v.joined_at = t;
+        assert_eq!(v.step(at(19), true), Step::Wait(Duration::from_secs(1)));
+        assert_eq!(v.step(at(20), true), Step::TimedOut);
+        // No time runs out while no answer could come.
+        assert_eq!(v.step(at(60), false), Step::Nothing);
+        assert_eq!(v.step(at(61), true), Step::Wait(Duration::from_secs(19)));
+        // Back with the same session: a join that got lost isn't waited for as long.
+        v.resumed(at(61));
+        assert_eq!(v.step(at(61), true), Step::Wait(RESUME_WAIT));
+        // The voice server is being asked already, or answered.
+        v.joined_at = at(61);
+        v.started = true;
+        v.resumed(at(62));
+        assert_eq!(v.step(at(62), true), Step::Wait(Duration::from_secs(19)));
+        (v.connected, v.attempt, v.up_since) = (true, 3, Some(at(63)));
+        assert_eq!((v.step(at(92), true), v.attempt), (Step::Nothing, 3));
+        assert_eq!((v.step(at(93), true), v.attempt), (Step::Nothing, 0));
+        // Discord ended the call and says nothing more.
+        (v.connected, v.started, v.dropped, v.joined_at) = (false, false, true, at(100));
+        assert_eq!(v.step(at(104), true), Step::Wait(Duration::from_secs(1)));
+        assert_eq!(v.step(at(105), true), Step::TimedOut);
+    }
+
+    #[test]
+    fn a_rejoin_asks_again_once_the_connection_is_back() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut v = VoiceSession::new(None, Id(1), None);
+        v.rejoin = Some(Rejoin { due: at(1), left_at: None, departed: false, why: String::new() });
+        assert_eq!(v.step(at(1), false), Step::Nothing);
+        assert_eq!(v.step(at(2), true), Step::Leave);
+        assert!(v.leave_pending);
+        assert!(matches!(v.step(at(3), true), Step::Wait(_)));
+        // It breaks before Discord said anything.
+        assert_eq!(v.step(at(9), false), Step::Nothing);
+        v.resumed(at(10));
+        assert_eq!(v.step(at(10), true), Step::Leave);
+        v.rejoin.as_mut().unwrap().departed = true;
+        // The old call's voice server, named late, isn't the new one's.
+        (v.session_id, v.server) = (Some("old".into()), Some(("old".into(), "old".into())));
+        assert_eq!(v.step(at(11), true), Step::Join);
+        assert!(v.rejoin.is_none() && v.joined_at == at(11) && v.session_id.is_none() && v.server.is_none());
+    }
+
+    #[test]
+    fn a_call_taken_up_on_another_device_is_not_taken_back() {
+        let mut v = VoiceSession::new(None, Id(1), None);
+        assert!(!v.gives_way(), "you left it there to join here");
+        v.session_id = Some("here".into());
+        assert!(v.gives_way(), "answered, and still connecting");
+        v.session_id = None;
+        v.rejoin = Some(Rejoin { due: Instant::now(), left_at: None, departed: false, why: String::new() });
+        assert!(v.gives_way(), "about to be joined again");
+    }
+
+    #[test]
     fn your_own_voice_state_is_read_against_the_call() {
         let (guild, here, there) = (Some(Id(1)), Id(10), Id(11));
         let state = |g: u64, c: Option<u64>, session: &str| serde_json::json!({ "guild_id": g.to_string(), "channel_id": c.map(|c| c.to_string()), "session_id": session });
@@ -2790,21 +3068,38 @@ mod tests {
     #[test]
     fn prefs_survive_missing_fields_and_map_to_gains() {
         let p: VoicePrefs = serde_json::from_str(r#"{"output_volume": 150}"#).unwrap();
+        // (Automatic sensitivity is on by default; without it the slider decides.)
+        assert!(p.auto_sensitivity && !p.manual_sensitivity() && p.meter_mark() == -100.0);
+        let p = VoicePrefs { auto_sensitivity: false, ..p };
         assert!(p.voice_isolation && p.input_device.is_none() && p.sounds);
         let a = p.audio();
         assert_eq!((a.input_volume, a.output_volume), (1.0, 1.5));
         // Echo Cancellation: on with Voice Isolation (the default), off in Studio, and
         // Custom's own switch.
         assert!(a.echo_cancellation);
-        let studio = VoicePrefs { voice_isolation: false, ..p.clone() };
+        let studio = VoicePrefs { voice_isolation: false, studio: true, ..p.clone() };
         assert!(!studio.audio().echo_cancellation);
+        // Only Studio is an open microphone: Custom keeps the input sensitivity, also with
+        // every switch off.
+        assert!(studio.audio().open_mic && !studio.manual_sensitivity() && studio.meter_mark() == -100.0);
+        assert!(!a.open_mic);
+        // Push to Talk without a key yet isn't an open microphone.
+        let keyless = VoicePrefs { push_to_talk: true, ptt_key: 0, ..studio.clone() };
+        assert!(!keyless.audio().open_mic && keyless.manual_sensitivity());
         let custom = VoicePrefs { custom_profile: true, voice_isolation: false, echo_cancellation: true, ..p };
         assert!(custom.audio().echo_cancellation);
+        // Always Open is Custom's: with noise suppression too, and left alone by the others.
+        let open = VoicePrefs { always_open: true, voice_isolation: true, ..custom.clone() };
+        assert!(open.audio().open_mic && open.audio().voice_isolation && !open.manual_sensitivity());
+        assert!(!VoicePrefs { custom_profile: false, ..open.clone() }.audio().open_mic);
+        assert!(!VoicePrefs { custom_profile: false, voice_isolation: false, ..open.clone() }.audio().open_mic);
+        assert!(!VoicePrefs { push_to_talk: true, ptt_key: 0, ..open }.audio().open_mic);
+        assert!(!custom.audio().open_mic && custom.manual_sensitivity() && custom.meter_mark() == custom.input_sensitivity);
     }
 
     #[test]
     fn the_default_device_row_names_the_device_like_discord() {
-        let mut ui = VoiceUi { prefs: VoicePrefs::default(), devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None };
+        let mut ui = voice_ui();
         let word = system_default_name();
         assert_eq!(ui.device_subtitle(true), word);
         let mic = voice::AudioDevice { id: "mic".into(), name: "Микрофон (HK2)".into() };
@@ -2817,5 +3112,56 @@ mod tests {
         // A chosen device is named as it is.
         ui.prefs.input_device = Some("mic".into());
         assert_eq!(ui.device_subtitle(true), "Микрофон (HK2)");
+    }
+
+    #[test]
+    fn only_picking_studio_opens_the_microphone() {
+        // Noise suppression turned off before Studio was stored: the input sensitivity stays.
+        let mut p: VoicePrefs = serde_json::from_str(r#"{"voice_isolation": false, "auto_sensitivity": false}"#).unwrap();
+        assert!(p.input_profile().is_none() && !p.audio().open_mic && p.manual_sensitivity());
+        // The switch in a call: off keeps the gate, on again is Voice Isolation as before.
+        p.set_input_profile(InputProfile::VoiceIsolation);
+        let before = p.clone();
+        p.set_noise_suppression(false);
+        assert!(!p.audio().open_mic && p.manual_sensitivity());
+        p.set_noise_suppression(true);
+        assert_eq!(p, before);
+        // Studio is picked, and survives a restart; the switch leaves it for good.
+        p.set_input_profile(InputProfile::Studio);
+        p = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(p.audio().open_mic);
+        p.set_noise_suppression(true);
+        p.set_noise_suppression(false);
+        assert!(!p.audio().open_mic);
+        // Custom stays Custom, with its other switches untouched.
+        p.set_input_profile(InputProfile::Custom);
+        (p.echo_cancellation, p.automatic_gain_control) = (true, false);
+        let before = p.clone();
+        p.set_noise_suppression(true);
+        p.set_noise_suppression(false);
+        assert!(p == before && p.input_profile() == Some(InputProfile::Custom) && !p.audio().open_mic);
+    }
+
+    #[test]
+    fn people_without_a_volume_follow_the_default() {
+        let mut ui = voice_ui();
+        assert_eq!((ui.user_volume(Id(1)), ui.playback_gain(Id(1), 200.0)), (100.0, None));
+        ui.prefs.user_volumes.insert(2, 100.0);
+        ui.prefs.local_mutes.insert(3);
+        ui.prefs.default_user_volume = 60.0;
+        assert_eq!((ui.user_volume(Id(1)), ui.playback_gain(Id(1), 200.0)), (60.0, None));
+        assert_eq!((ui.user_volume(Id(2)), ui.playback_gain(Id(2), 200.0)), (100.0, Some(1.0)), "set by hand");
+        assert_eq!(ui.playback_gain(Id(3), 200.0), Some(0.0), "muted");
+    }
+
+    #[test]
+    fn each_kind_of_call_sound_has_its_own_volume() {
+        use crate::audio::Cue;
+        // A settings file from before these volumes: everything as loud as it was.
+        let p: VoicePrefs = serde_json::from_str("{}").unwrap();
+        assert!(Cue::FILES.iter().all(|cue| p.cue_gain(*cue) == 1.0));
+        let p = VoicePrefs { join_sounds_volume: 50.0, mute_sounds_volume: 0.0, ring_sounds_volume: 20.0, ..p };
+        let gains = [Cue::UserJoin, Cue::StreamStarted, Cue::Deafen, Cue::PttStart, Cue::Ringing, Cue::Calling, Cue::Message].map(|cue| p.cue_gain(cue));
+        assert_eq!(gains, [0.5, 0.5, 0.0, 0.0, 0.2, 0.2, 1.0]);
     }
 }

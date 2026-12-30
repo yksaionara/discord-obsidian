@@ -65,6 +65,8 @@ const INVITE_CHATS: usize = 3;
 const INVITE_WINDOW: Duration = Duration::from_secs(600);
 /// A kind warns again only after this long.
 const COOLDOWN: Duration = Duration::from_secs(180);
+/// How many of the last requests [`log_trail`] names.
+const TRAIL: usize = 40;
 
 #[derive(Default)]
 struct State {
@@ -79,6 +81,35 @@ struct State {
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 static PENDING: AtomicBool = AtomicBool::new(false);
+/// The last requests: what kind each was (`http::path_shape`), and when.
+static LATEST: Mutex<VecDeque<(String, Instant)>> = Mutex::new(VecDeque::new());
+
+/// Discord ended the login: write down which kinds of requests went out
+/// before. Accounts were locked for "spam" after one ordinary message, and
+/// Discord never says what it took for spam; this is what a report can show.
+/// Without IDs, codes or texts, and only in the log on this PC.
+pub(crate) fn log_trail() {
+    let latest = std::mem::take(&mut *LATEST.lock().unwrap_or_else(|e| e.into_inner()));
+    if !latest.is_empty() {
+        log::warn!("http: the last requests before that: {}", trail(&latest, Instant::now()));
+    }
+}
+
+/// "GET /channels/:id/messages 9.1 s ago, GET /users/:id/profile x3 0.4 s ago".
+fn trail(latest: &VecDeque<(String, Instant)>, now: Instant) -> String {
+    let mut runs: Vec<(&str, usize, Instant)> = Vec::new();
+    for (what, at) in latest {
+        match runs.last_mut().filter(|r| r.0 == what) {
+            Some(run) => (run.1, run.2) = (run.1 + 1, *at),
+            None => runs.push((what, 1, *at)),
+        }
+    }
+    let run = |(what, n, at): &(&str, usize, Instant)| {
+        let times = if *n > 1 { format!(" x{n}") } else { String::new() };
+        format!("{what}{times} {:.1} s ago", now.saturating_duration_since(*at).as_secs_f32())
+    };
+    runs.iter().map(run).collect::<Vec<_>>().join(", ")
+}
 
 /// What kinds an API request counts as (besides ApiBurst, which every one is).
 fn kinds(method: &Method, path: &str) -> Vec<Kind> {
@@ -217,6 +248,11 @@ pub fn note(method: &Method, path: &str, body: Option<&Value>) {
 }
 
 fn note_at(method: &Method, path: &str, body: Option<&Value>, now: Instant) {
+    if let Ok(mut latest) = LATEST.lock() {
+        latest.push_back((format!("{method} {}", crate::http::path_shape(path)), now));
+        let extra = latest.len().saturating_sub(TRAIL);
+        latest.drain(..extra);
+    }
     let Ok(mut st) = STATE.lock() else { return };
     st.count(Kind::ApiBurst, now);
     for kind in kinds(method, path) {
@@ -257,6 +293,24 @@ mod tests {
         assert_eq!(kinds(&Method::POST, "/invites/abc"), vec![Kind::Joins]);
         assert_eq!(kinds(&Method::PUT, "/users/@me/relationships/5"), vec![Kind::FriendList]);
         assert!(kinds(&Method::GET, "/channels/1/messages?limit=50").is_empty());
+    }
+
+    /// What the log says went out before a login ended: kinds of requests and
+    /// when, the same one in a row counted, and nothing that says who or what.
+    #[test]
+    fn the_trail_names_kinds_only() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let shape = |method: &str, path: &str| format!("{method} {}", crate::http::path_shape(path));
+        let latest = VecDeque::from([
+            (shape("GET", "/channels/123456789012345678/messages?limit=30"), at(0)),
+            (shape("GET", "/users/123456789012345678/profile?with_mutual_guilds=true"), at(1000)),
+            (shape("GET", "/users/223456789012345678/profile"), at(1500)),
+            (shape("POST", "/channels/123456789012345678/messages"), at(9000)),
+        ]);
+        let told = trail(&latest, at(9400));
+        assert_eq!(told, "GET /channels/:id/messages 9.4 s ago, GET /users/:id/profile x2 7.9 s ago, POST /channels/:id/messages 0.4 s ago");
+        assert_eq!(trail(&VecDeque::new(), t0), "");
     }
 
     #[test]

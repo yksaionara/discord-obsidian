@@ -387,7 +387,7 @@ impl RustCord {
                         }
                         if let Some(&id) = welcome.author_ids.first() {
                             if !self.store.users.contains_key(&id) && self.store.members_requested.insert((gid, id)) {
-                                self.backend.send(crate::backend::Command::RequestMembers { guild: gid, users: vec![id] });
+                                self.backend.send(crate::backend::Command::RequestMembers { guild: gid, users: vec![id], presences: true });
                             }
                         }
                     }

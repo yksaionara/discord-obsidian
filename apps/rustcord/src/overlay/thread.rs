@@ -69,6 +69,7 @@ impl Screen {
 }
 
 /// How often a game's window is looked at, to follow it when it moves.
+#[cfg(any(windows, target_os = "linux"))]
 pub const FOLLOW: Duration = Duration::from_millis(200);
 
 /// One of the system's see-through, always-on-top windows.
@@ -78,8 +79,10 @@ pub trait Layer {
     /// Its picture: `width` × `height` premultiplied BGRA pixels, rows top
     /// down, kept between frames (`None` if it couldn't be made).
     fn pixels(&mut self, width: usize, height: usize) -> Option<&mut [u8]>;
-    /// Puts its picture at `rect` (pixels from the screen's top left) and shows it.
-    fn show(&mut self, screen: &Screen, rect: [i32; 4]);
+    /// Puts its picture at `rect` (pixels from the screen's top left) and
+    /// shows it. `part`: only this part of the picture is new, and the window
+    /// is where it was.
+    fn show(&mut self, screen: &Screen, rect: [i32; 4], part: Option<[i32; 4]>);
     fn hide(&mut self);
     /// Takes the pointer (else clicks go through to the game); `shell`: the
     /// unlocked overlay's whole-screen window.
@@ -103,6 +106,16 @@ pub trait Platform {
     fn take_keyboard(&mut self, layer: &Self::Layer) -> bool;
     /// The keyboard goes back to the window that had it (the game).
     fn give_back_keyboard(&mut self);
+    /// Whether the unlocked overlay comes to the front of `game` (Windows: a
+    /// game in front reads the mouse and the keys itself, also what's clicked
+    /// in the overlay).
+    fn comes_to_front(&self, _game: isize) -> bool {
+        false
+    }
+    /// The game's window is minimised.
+    fn minimized(&self, _game: isize) -> bool {
+        false
+    }
     /// The pointer goes back to the game (the overlay locked mid-drag).
     fn release_pointer(&mut self) {}
     fn set_cursor(&mut self, icon: egui::CursorIcon, layers: &[Slot<Self::Layer>]);
@@ -112,15 +125,18 @@ pub trait Platform {
     fn frame_soon(&mut self) {}
     /// egui wants a frame after `delay`; `None` cancels it.
     fn frame_in(&mut self, delay: Option<Duration>);
-    /// Calls [`Core::follow`] every [`FOLLOW`] while `on` (where a game's window is followed).
-    fn follow(&mut self, _on: bool) {}
+    /// Calls [`Core::follow`] when the game's window moves, and every
+    /// `FOLLOW`, until told of another one or `None` (where a game's window
+    /// is followed).
+    fn follow(&mut self, _game: Option<isize>) {}
 }
 
 /// A window and what it shows.
 pub struct Slot<L> {
     pub layer: L,
-    /// Where it is, in the screen's pixels (from its top left).
+    /// Where it is, in the screen's pixels (from its top left), and that screen.
     pub rect: [i32; 4],
+    screen: Option<Screen>,
     pub clickable: bool,
     pub shell: bool,
     pub shown: bool,
@@ -186,10 +202,21 @@ pub struct Core<P: Platform> {
     hotkey: Option<(u32, u32)>,
     /// The game fills its screen (it may be in exclusive fullscreen).
     fullscreen: bool,
-    /// The message box has the keyboard.
+    /// The overlay has the keyboard: for its message box, or because it's in front.
     keyboard: bool,
+    /// The message box is being typed in.
+    typing: bool,
+    /// Unlocked, it came to the front of the game (see [`Platform::comes_to_front`]).
+    front: bool,
+    /// Tried already since it was unlocked, or clicked.
+    front_tried: bool,
+    /// A game that minimised itself when the overlay came to the front: it
+    /// stays in front from then on.
+    stays: Option<isize>,
     /// The system wouldn't give the overlay the keyboard (until it locks).
     refused: bool,
+    /// The last frame drawn while unlocked.
+    drawn: Option<Vec<egui::ClippedPrimitive>>,
     /// The pointer's egui cursor, as the last frame wanted it.
     pub cursor: egui::CursorIcon,
 }
@@ -213,7 +240,12 @@ impl<P: Platform> Core<P> {
             hotkey: None,
             fullscreen: false,
             keyboard: false,
+            typing: false,
+            front: false,
+            front_tried: false,
+            stays: None,
             refused: false,
+            drawn: None,
             cursor: egui::CursorIcon::Default,
         }
     }
@@ -235,7 +267,7 @@ impl<P: Platform> Core<P> {
                 self.fullscreen = game != 0 && self.platform.fills_screen(game);
                 self.update_shortcut();
                 self.follow();
-                self.platform.follow(game != 0);
+                self.platform.follow((game != 0).then_some(game));
             }
             Cmd::Model(m) => {
                 self.model = Some(m);
@@ -257,6 +289,10 @@ impl<P: Platform> Core<P> {
 
     /// The game's window may have moved, or gone fullscreen.
     pub fn follow(&mut self) {
+        if self.front && self.platform.minimized(self.target) {
+            self.stays = Some(self.target);
+            self.give_back_keyboard();
+        }
         let fullscreen = self.target != 0 && self.platform.fills_screen(self.target);
         let screen = self.platform.screen(self.target);
         if screen != self.screen || fullscreen != self.fullscreen {
@@ -300,6 +336,12 @@ impl<P: Platform> Core<P> {
         self.frame_due
     }
 
+    /// The game the overlay is over (0: none).
+    #[cfg(windows)]
+    pub fn target(&self) -> isize {
+        self.target
+    }
+
     pub fn toggle(&mut self) {
         self.set_unlocked(!self.unlocked);
     }
@@ -315,7 +357,7 @@ impl<P: Platform> Core<P> {
         if !on {
             self.platform.release_pointer();
             self.give_back_keyboard();
-            self.refused = false;
+            (self.refused, self.front_tried, self.typing) = (false, false, false);
         }
         self.emit(Event::Unlocked(on));
         self.request_frame();
@@ -356,8 +398,12 @@ impl<P: Platform> Core<P> {
         let image = |key: ImageKey| images.get(&key).map(egui::TextureHandle::id);
         let input = ui::Input { model: &model, unlocked, image: &image, now, refused: self.refused, fullscreen: self.fullscreen };
         let full = ctx.run(raw, |ctx| out = ui::show(ctx, state, &input));
+        // (Glyphs added to the font's texture change no picture; a texture made anew might.)
+        let redraw = full.textures_delta.set.iter().any(|(_, d)| d.pos.is_none());
         gui.textures.set(&full.textures_delta);
         let primitives = gui.ctx.tessellate(full.shapes, full.pixels_per_point);
+        // Unlocked, the picture is the whole screen: only what changed is drawn.
+        let part = self.drawn.take().filter(|_| unlocked && !redraw).and_then(|old| raster::changed(&old, &primitives, full.pixels_per_point));
         self.cursor = full.platform_output.cursor_icon;
 
         // Where the picture goes, in the screen's pixels.
@@ -368,7 +414,7 @@ impl<P: Platform> Core<P> {
         };
         while self.layers.len() < rects.len() {
             match self.platform.layer() {
-                Some(layer) => self.layers.push(Slot { layer, rect: [0; 4], clickable: false, shell: false, shown: false }),
+                Some(layer) => self.layers.push(Slot { layer, rect: [0; 4], screen: None, clickable: false, shell: false, shown: false }),
                 None => {
                     // (Nothing shows; the game is left alone.)
                     log::warn!("overlay: couldn't create a window");
@@ -385,12 +431,17 @@ impl<P: Platform> Core<P> {
                 (slot.clickable, slot.shell) = (clickable, shell);
                 slot.layer.set_mode(clickable, shell);
             }
+            let part = part.filter(|_| shell && slot.shown && slot.rect == rect && slot.screen == Some(screen));
+            if part == Some([0; 4]) {
+                continue;
+            }
             let (pw, ph) = ((rect[2] - rect[0]) as usize, (rect[3] - rect[1]) as usize);
             let Some(pixels) = slot.layer.pixels(pw, ph) else { continue };
-            raster::draw(&primitives, &gui.textures, full.pixels_per_point, &mut raster::Target { bgra: pixels, width: pw, height: ph, origin: [rect[0], rect[1]] });
-            slot.layer.show(&screen, rect);
-            (slot.rect, slot.shown) = (rect, true);
+            raster::draw(&primitives, &gui.textures, full.pixels_per_point, &mut raster::Target { bgra: pixels, width: pw, height: ph, origin: [rect[0], rect[1]], part });
+            slot.layer.show(&screen, rect, part);
+            (slot.rect, slot.screen, slot.shown) = (rect, Some(screen), true);
         }
+        self.drawn = unlocked.then_some(primitives);
         // (Layers beyond what's on screen go; one stays for the next frame.)
         let keep = rects.len().max(1);
         if self.layers.len() > keep {
@@ -409,16 +460,25 @@ impl<P: Platform> Core<P> {
         if !out.actions.is_empty() {
             self.emit(Event::Actions(out.actions));
         }
+        // Unlocked over a game: to the front, so that nothing clicked or typed
+        // in the overlay also happens in the game.
+        if self.unlocked && self.target != 0 && !self.keyboard && !self.front_tried {
+            self.front_tried = true;
+            if self.stays != Some(self.target) && self.platform.comes_to_front(self.target) {
+                self.front = self.take_keyboard();
+            }
+        }
         // The message box was clicked: it takes the keyboard. Sent, Esc,
         // clicked away or locked: the keyboard goes back.
         let typing = out.typing && self.unlocked;
+        self.typing = typing;
         if typing && !self.keyboard && !self.refused {
             if !self.take_keyboard() {
                 log::info!("overlay: the system didn't give the message box the keyboard");
                 self.refused = true;
                 self.release_box();
             }
-        } else if !typing && self.keyboard {
+        } else if !typing && self.keyboard && !self.front {
             self.give_back_keyboard();
         }
         if delay.is_zero() {
@@ -432,7 +492,7 @@ impl<P: Platform> Core<P> {
         self.layers.iter_mut().for_each(hide);
     }
 
-    /// Only ever for a click in the message box.
+    /// Only ever for a click in the message box, or to come to the front.
     fn take_keyboard(&mut self) -> bool {
         let Some(slot) = self.layers.iter().find(|s| s.shell && s.shown) else { return false };
         self.keyboard = self.platform.take_keyboard(&slot.layer);
@@ -440,11 +500,13 @@ impl<P: Platform> Core<P> {
     }
 
     fn give_back_keyboard(&mut self) {
+        self.front = false;
         if std::mem::take(&mut self.keyboard) {
             self.platform.give_back_keyboard();
         }
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn has_keyboard(&self) -> bool {
         self.keyboard
     }
@@ -452,6 +514,7 @@ impl<P: Platform> Core<P> {
     /// Another window took the keyboard (the game was clicked): the message
     /// box lets go, and nothing is given back.
     pub fn keyboard_lost(&mut self) {
+        self.front = false;
         if std::mem::take(&mut self.keyboard) {
             self.release_box();
         }
@@ -465,9 +528,16 @@ impl<P: Platform> Core<P> {
         self.request_frame();
     }
 
-    /// A key went down or up while the message box has the keyboard.
+    /// A key went down or up while the overlay has the keyboard.
     pub fn key(&mut self, key: egui::Key, pressed: bool, repeat: bool) {
         if !self.keyboard {
+            return;
+        }
+        // In front with nothing being typed: Esc locks it, back to the game.
+        if key == egui::Key::Escape && self.front && !self.typing {
+            if pressed && !repeat {
+                self.set_unlocked(false);
+            }
             return;
         }
         let modifiers = self.platform.modifiers();
@@ -509,8 +579,8 @@ impl<P: Platform> Core<P> {
         self.layers.iter_mut().find(|s| s.layer.id() == id).map(|s| &mut s.layer)
     }
 
-    /// (Windows finds its layers by their window procedure.)
-    #[cfg_attr(windows, allow(dead_code))]
+    /// (Elsewhere a window's events come with its layer.)
+    #[cfg(target_os = "linux")]
     pub fn is_layer(&self, id: u64) -> bool {
         self.layers.iter().any(|s| s.layer.id() == id)
     }
@@ -522,6 +592,8 @@ impl<P: Platform> Core<P> {
         let pos = pos2((slot.rect[0] + x) as f32, (slot.rect[1] + y) as f32) / screen.ppp;
         self.input(egui::Event::PointerMoved(pos));
         if let Some((button, pressed)) = button {
+            // (Windows lets a program come to the front once it's clicked.)
+            self.front_tried &= !pressed;
             let modifiers = self.platform.modifiers();
             self.input(egui::Event::PointerButton { pos, button, pressed, modifiers });
         }
@@ -546,6 +618,7 @@ impl<P: Platform> Core<P> {
         }
         self.layers.clear();
         self.gui = None;
+        self.drawn = None;
         crate::hotkey::set_overlay_lock_key(None);
     }
 }

@@ -65,6 +65,9 @@ impl From<windows::core::Error> for Error {
 
             Audio::AUDCLNT_E_DEVICE_IN_USE => ErrorKind::DeviceBusy,
 
+            // (RustCord: the microphone is switched off for apps in Windows' privacy settings.)
+            windows::Win32::Foundation::E_ACCESSDENIED => ErrorKind::PermissionDenied,
+
             Audio::AUDCLNT_E_RESOURCES_INVALIDATED => ErrorKind::StreamInvalidated,
 
             Audio::AUDCLNT_E_UNSUPPORTED_FORMAT

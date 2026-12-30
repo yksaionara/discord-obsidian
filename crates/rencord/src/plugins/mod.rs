@@ -31,8 +31,8 @@ mod reverse_image_search;
 mod send_timestamps;
 pub mod server_details;
 mod show_hidden_channels;
-mod silent_message_toggle;
-mod silent_typing;
+pub mod silent_message_toggle;
+pub mod silent_typing;
 pub mod spotify_controls;
 pub mod staff_tag;
 mod text_replace;
@@ -96,6 +96,7 @@ pub mod force_owner_crown;
 pub mod better_role_dot;
 pub mod plain_folder_icon;
 pub mod no_server_emojis;
+pub mod preview_message;
 pub mod quick_mention;
 pub mod no_typing_animation;
 pub mod image_link;
@@ -184,6 +185,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(no_mosaic::NoMosaic),
         Box::new(show_all_message_buttons::ShowAllMessageButtons),
         Box::new(view_raw::ViewRaw),
+        Box::new(preview_message::PreviewMessage),
         Box::new(message_latency::MessageLatency),
         Box::new(copy_message_timestamp::CopyMessageTimestamp),
         Box::new(copy_message_quote::CopyMessageQuote),

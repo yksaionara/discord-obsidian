@@ -35,7 +35,7 @@ use super::{
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc::sync_channel,
+    mpsc::{RecvTimeoutError, sync_channel},
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -76,6 +76,8 @@ const FRONT_CHECK: Duration = Duration::from_millis(100);
 /// between modes refuses for a moment, as one does while a game in full screen takes it.
 const OPEN_TRIES: u32 = 20;
 const OPEN_RETRY: Duration = Duration::from_millis(100);
+/// How long all that may take: Windows can leave a call unanswered for good.
+const ANSWER_WAIT: Duration = Duration::from_secs(6);
 
 /// Why the screen can't be duplicated (now).
 enum Error {
@@ -131,11 +133,18 @@ pub(super) fn start(monitor: HMONITOR, mut flags: Flags) -> Result<Duplication, 
                     }
                 }
             };
-            let _ = opened.send(Ok(()));
-            run(screen, target, &mut flags, &thread_quit);
+            // (Nobody waits for it any more when Windows took too long.)
+            if opened.send(Ok(())).is_ok() {
+                run(screen, target, &mut flags, &thread_quit);
+            }
         })
         .map_err(|_| "no thread could be started")?;
-    match outcome.recv() {
+    match outcome.recv_timeout(ANSWER_WAIT) {
+        Err(RecvTimeoutError::Timeout) => {
+            // The thread stays behind in Windows' call, and ends if that ever returns.
+            quit.store(true, Ordering::Release);
+            Err("Windows isn't responding")
+        }
         Ok(Ok(())) => Ok(Duplication { quit, thread: Some(thread) }),
         refused => {
             let _ = thread.join();

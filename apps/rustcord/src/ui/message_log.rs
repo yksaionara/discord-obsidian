@@ -6,6 +6,7 @@ use super::moderation::pills;
 use crate::app::RustCord;
 use crate::i18n::tr;
 use crate::style::bold;
+use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Context, Key, LayerId, Margin, Order, RichText, Stroke};
 use rencord::plugins::MessageLogger;
 
@@ -34,11 +35,32 @@ pub(super) fn is_open(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp::<Search>(id()).is_some())
 }
 
+/// MessageLogger's id.
+const PLUGIN: &str = "MessageLogger";
+
 impl RustCord {
+    /// MessageLogger holds something of this channel, in the chat or in its
+    /// log: the channel's menu offers "Clear Message Log".
+    pub(super) fn has_message_log(&self, channel: Id) -> bool {
+        let Some(entry) = self.rencord.enabled(PLUGIN) else { return false };
+        let plugin: &dyn std::any::Any = &*entry.plugin;
+        let logged = self.store.me_id().zip(plugin.downcast_ref::<MessageLogger>()).is_some_and(|(me, log)| log.has_channel(me, channel));
+        logged || self.store.has_logged(channel)
+    }
+
+    pub(super) fn clear_message_log(&mut self, channel: Id) {
+        self.store.forget_logged(channel);
+        let Some(me) = self.store.me_id() else { return };
+        if let Some(log) = self.rencord.plugin_mut::<MessageLogger>(PLUGIN) {
+            log.clear_channel(me, channel);
+            self.rencord.save();
+        }
+    }
+
     pub(crate) fn message_log(&mut self, ctx: &Context) {
         let Some(mut search) = ctx.data(|d| d.get_temp::<Search>(id())) else { return };
         let Some(me) = self.store.me_id() else { return };
-        let Some(entry) = self.rencord.enabled("MessageLogger") else { return };
+        let Some(entry) = self.rencord.enabled(PLUGIN) else { return };
         let plugin: &dyn std::any::Any = &*entry.plugin;
         let Some(log) = plugin.downcast_ref::<MessageLogger>() else { return };
         let t = &self.theme;
@@ -93,7 +115,7 @@ impl RustCord {
                             ui.add_space(4.0);
                             ui.add(egui::Label::new(RichText::new(&*r.text).size(14.0).color(t.text_normal)).wrap());
                         });
-                        if channel.is_some() && super::members::jump_pill(ui, t, card.response.rect, id().with((r.message, r.time))) {
+                        if channel.is_some() && super::search::jump_pill(ui, t, card.response.rect, id().with((r.message, r.time))) {
                             jump = Some((r.channel, r.message));
                         }
                     }

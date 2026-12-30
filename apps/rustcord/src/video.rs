@@ -769,6 +769,9 @@ pub fn install(ctx: &egui::Context) {
                     decode_apng(&bytes, decode_limits_within(&key, EFFECT_MAX))
                 } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
                     decode_webp(&bytes, decode_limits_within(&key, EFFECT_MAX))
+                } else if bytes.starts_with(b"\xff\xd8\xff") {
+                    // (A JPEG: a USRBG banner that doesn't move.)
+                    Err("a still picture".into())
                 } else {
                     decode_mp4(&bytes, decode_limits(&key))
                 }
@@ -938,6 +941,50 @@ fn tick_at(t: u64, due: u64) -> u64 {
     let tick = due.div_ceil(TICK_MS) * TICK_MS;
     // Just drawn for something else: don't add an extra frame.
     if tick < t + TICK_MS / 3 { tick + TICK_MS } else { tick }
+}
+
+/// Whether RustCord can play video clips here: always on Windows, not yet on
+/// macOS, and on Linux when GStreamer has what they take. That is found out
+/// in the background the first time it matters (until then: yes).
+pub fn clips_play() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+        const ASKED: u8 = 1;
+        const NO: u8 = 2;
+        static ANSWER: AtomicU8 = AtomicU8::new(0);
+        if ANSWER.compare_exchange(0, ASKED, Relaxed, Relaxed).is_ok() {
+            let _ = std::thread::Builder::new().name("rustcord-decoders".into()).spawn(|| {
+                if !has_decoders() {
+                    log::info!("video: GStreamer can't play H.264 clips here (no Good plugins or no decoder); GIFs play as pictures");
+                    ANSWER.store(NO, Relaxed);
+                    if let Some(ctx) = CTX.get() {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
+        ANSWER.load(Relaxed) != NO
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(windows)
+    }
+}
+
+/// GStreamer has the parts an H.264 clip takes: its MP4 reader (one of the
+/// Good plugins) and a decoder (Libav's, OpenH264, the graphics card's).
+#[cfg(target_os = "linux")]
+pub fn has_decoders() -> bool {
+    use gstreamer::{Caps, ElementFactory, ElementFactoryType, Rank};
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| {
+        if gst_init().is_err() || ElementFactory::find("qtdemux").is_none() {
+            return false;
+        }
+        let h264 = Caps::new_empty_simple("video/x-h264");
+        ElementFactory::factories_with_type(ElementFactoryType::DECODER, Rank::MARGINAL).iter().any(|f| f.can_sink_any_caps(&h264))
+    })
 }
 
 /// The clip could not be decoded (a codec Windows doesn't have, a broken file).
@@ -1740,6 +1787,43 @@ pub fn mp4_frames_ctl<Picture>(
     read_frames(src, Decoder::Processor, at.take(), scale, seek, on_duration, on_frame)
 }
 
+/// Starts the error of a video this PC has no decoder for; its format's name follows.
+pub const NO_DECODER: &str = "no decoder for ";
+
+/// `error` from the reader when it was asked for pictures: [`NO_DECODER`] and
+/// the video's format, or Windows' own words.
+#[cfg(windows)]
+unsafe fn why_no_pictures(reader: &windows::Win32::Media::MediaFoundation::IMFSourceReader, stream: u32, error: windows::core::Error) -> String {
+    use windows::Win32::Media::MediaFoundation::{MF_E_TOPO_CODEC_NOT_FOUND, MF_MT_SUBTYPE};
+    if error.code() != MF_E_TOPO_CODEC_NOT_FOUND {
+        return error.message().to_string();
+    }
+    let format = reader.GetNativeMediaType(stream, 0).and_then(|t| t.GetGUID(&MF_MT_SUBTYPE)).map_or(0, |id| id.data1);
+    format!("{NO_DECODER}{}", format_name(format.to_le_bytes()))
+}
+
+/// [`FrameRows::turns`] of the pictures `reader` gives: Windows reads it from
+/// the file, and leaves the turning to whoever shows them.
+#[cfg(windows)]
+unsafe fn quarter_turns(reader: &windows::Win32::Media::MediaFoundation::IMFSourceReader, stream: u32) -> u8 {
+    use windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_ROTATION;
+    let degrees = reader.GetCurrentMediaType(stream).and_then(|t| t.GetUINT32(&MF_MT_VIDEO_ROTATION));
+    degrees.map_or(0, |degrees| (degrees / 90 % 4) as u8)
+}
+
+/// The name of the video format with this four-letter code.
+#[cfg(windows)]
+fn format_name(code: [u8; 4]) -> String {
+    match &code.map(|c| c.to_ascii_uppercase()) {
+        b"HEVC" | b"HVC1" | b"HEV1" | b"H265" => "HEVC (H.265)".into(),
+        b"AV01" => "AV1".into(),
+        b"VP90" | b"VP09" => "VP9".into(),
+        b"VP80" => "VP8".into(),
+        code if code.iter().all(u8::is_ascii_alphanumeric) => String::from_utf8_lossy(code).into(),
+        _ => "?".into(),
+    }
+}
+
 /// What decodes a video.
 #[cfg(windows)]
 #[derive(Clone, Copy, PartialEq)]
@@ -1868,13 +1952,14 @@ fn read_frames<Picture>(
                     // (Its converter's colours needn't be Windows' own.)
                     return Err("colours only Windows' converter has right".into());
                 }
-                ask(&MFVideoFormat_RGB32).map_err(e)?;
+                ask(&MFVideoFormat_RGB32).map_err(|error| why_no_pictures(&reader, stream_ix, error))?;
                 layout = format(&reader, false)?;
             }
             // (Should the colours change on the way, they are converted
             // all the same: by the standard's numbers.)
             let nv12 = layout.7.is_some();
             let (mut w, mut h, mut stride, mut ax, mut ay, mut aw, mut ah, mut yuv) = layout;
+            let turns = quarter_turns(&reader, stream_ix);
             if matches!(src, MediaSrc::Bytes(_)) {
                 limit_decoder_threads(&reader, stream_ix, (w, h));
             }
@@ -1951,7 +2036,7 @@ fn read_frames<Picture>(
                     };
                     let own = |y: usize, out: &mut [u8]| out.copy_from_slice(&line(nv12_line(y), w)[ax..ax + aw]);
                     // (Locked until `scale` is done.)
-                    let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row, nv12: colors.map(|colors| Nv12 { colors, row: &own }) });
+                    let img = scale(&FrameRows { size: [aw, ah], turns, at: ts, row: &row, nv12: colors.map(|colors| Nv12 { colors, row: &own }) });
                     let _ = b2.Unlock2D();
                     img
                 } else {
@@ -1984,7 +2069,7 @@ fn read_frames<Picture>(
                     let own = |y: usize, out: &mut [u8]| out.copy_from_slice(&line(nv12_line(y), w)[ax..ax + aw]);
                     // (Not for one that has less than it should.)
                     let colors = colors.filter(|_| line(nv12_line(ah / 2 * 3 - 1), w).len() == w);
-                    let img = scale(&FrameRows { size: [aw, ah], at: ts, row: &row, nv12: colors.map(|colors| Nv12 { colors, row: &own }) });
+                    let img = scale(&FrameRows { size: [aw, ah], turns, at: ts, row: &row, nv12: colors.map(|colors| Nv12 { colors, row: &own }) });
                     let _ = buf.Unlock();
                     img
                 };
@@ -2003,7 +2088,7 @@ fn read_frames<Picture>(
 
 /// A video's sound, decoded by Media Foundation (every AAC flavour, MP3,
 /// AC-3…) as it is needed: `on_format` gets (channels, sample rate) once,
-/// then `on_chunk` each block of interleaved samples, with the time it
+/// before the first block, then `on_chunk` each block of interleaved samples, with the time it
 /// starts at (100 ns), until it returns false. `seek` is asked before
 /// every block for a position to jump to (100 ns); at the end it is polled
 /// until it gives one (a replay) or `on_chunk` (called with an empty block)
@@ -2037,13 +2122,19 @@ pub fn mp4_audio_stream(
             if reader.SetCurrentMediaType(ix, None, &want).is_err() {
                 return Ok(false);
             }
-            let got = reader.GetCurrentMediaType(ix).map_err(e)?;
-            let channels = got.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).map_err(e)?;
-            let rate = got.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).map_err(e)?;
-            if got.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(16) != 16 || channels == 0 || rate == 0 {
-                return Err("unexpected audio format".into());
-            }
-            on_format(channels as u16, rate);
+            let format = || -> Result<(u16, u32), String> {
+                let got = reader.GetCurrentMediaType(ix).map_err(e)?;
+                let channels = got.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).map_err(e)?;
+                let rate = got.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).map_err(e)?;
+                if got.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(16) != 16 || !(1..=16).contains(&channels) || rate == 0 {
+                    return Err("unexpected audio format".into());
+                }
+                Ok((channels as u16, rate))
+            };
+            // Only the first block settles it: the AAC decoder says 48000 Hz stereo for a
+            // 24000 Hz mono track, which might turn out to be HE-AAC, and corrects itself then.
+            let mut now = format()?;
+            let mut told = None;
             let mut ended = false;
             loop {
                 if let Some(pos) = seek() {
@@ -2063,6 +2154,9 @@ pub fn mp4_audio_stream(
                 let mut ts = 0i64;
                 let mut sample: Option<IMFSample> = None;
                 reader.ReadSample(ix, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).map_err(e)?;
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    now = format()?;
+                }
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     ended = true;
                     continue;
@@ -2075,6 +2169,11 @@ pub fn mp4_audio_stream(
                 let data = std::slice::from_raw_parts(ptr, len as usize);
                 let pcm: Vec<f32> = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
                 let _ = buf.Unlock();
+                let told = *told.get_or_insert_with(|| {
+                    on_format(now.0, now.1);
+                    now
+                });
+                let pcm = if now == told { pcm } else { in_format(&pcm, now, told) };
                 if !on_chunk(ts, pcm) {
                     return Ok(true);
                 }
@@ -2084,6 +2183,26 @@ pub fn mp4_audio_stream(
         drop(loan);
         result
     }
+}
+
+/// Interleaved samples of one (channels, sample rate) in another: sound that
+/// changes on the way goes on in the format it started with.
+#[cfg(windows)]
+fn in_format(pcm: &[f32], from: (u16, u32), to: (u16, u32)) -> Vec<f32> {
+    let (have, want) = (from.0 as usize, to.0 as usize);
+    let frames = pcm.len() / have;
+    let count = (frames as u64 * to.1 as u64 / from.1 as u64) as usize;
+    let mut out = Vec::with_capacity(count * want);
+    for n in 0..count {
+        let at = n as f64 * from.1 as f64 / to.1 as f64;
+        let (first, part) = (at as usize, at.fract() as f32);
+        let (a, b) = (&pcm[first * have..][..have], &pcm[(first + 1).min(frames - 1) * have..][..have]);
+        for channel in 0..want {
+            let of = |frame: &[f32]| if want == 1 { frame.iter().sum::<f32>() / have as f32 } else { frame[channel.min(have - 1)] };
+            out.push(of(a) + (of(b) - of(a)) * part);
+        }
+    }
+    out
 }
 
 /// A looping clip from decoded frames: `frames` are those stored, `times`
@@ -2156,7 +2275,370 @@ fn mp4_frame_count(bytes: &[u8]) -> Option<usize> {
     })
 }
 
-#[cfg(not(windows))]
+/// Linux video decoding with GStreamer: a `decodebin` (from an `appsrc` fed
+/// with the file's bytes, or a `uridecodebin` reading an address or a
+/// downloaded file) feeding an `appsink`, the same shape as Go Live's screen
+/// capture in `crates/voice`. Pictures come out as RGBA (converted there,
+/// honouring the file's colour space) and sound as S16LE; timestamps are
+/// turned into the 100 ns units the rest of this file (and the player) use.
+/// GStreamer's own error text can carry the address being played, so it is
+/// never shown: errors here are RustCord's own.
+#[cfg(target_os = "linux")]
+fn gst_init() -> Result<(), String> {
+    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
+    INIT.get_or_init(|| gstreamer::init().map_err(|_| "GStreamer couldn't start".to_string())).clone()
+}
+
+#[cfg(target_os = "linux")]
+fn gst_element(name: &str) -> Result<gstreamer::Element, String> {
+    gstreamer::ElementFactory::make(name).build().map_err(|_| "GStreamer couldn't build the playback pipeline".to_string())
+}
+
+/// Nanoseconds → 100 ns units (saturating).
+#[cfg(target_os = "linux")]
+fn gst_to_100ns(ns: u64) -> i64 {
+    (ns / 100).min(i64::MAX as u64) as i64
+}
+
+/// 100 ns units → nanoseconds, capped below `u64::MAX` (GStreamer's "none").
+#[cfg(target_os = "linux")]
+fn gst_from_100ns(at: i64) -> u64 {
+    (at.max(0) as u64).saturating_mul(100).min(u64::MAX - 1)
+}
+
+/// The address a GStreamer source element reads: an https URL as it is, a
+/// file path (a downloaded copy) as a `file://` URI.
+#[cfg(target_os = "linux")]
+fn gst_uri(source: &str) -> String {
+    if source.starts_with("http://") || source.starts_with("https://") || source.starts_with("file://") {
+        return source.to_string();
+    }
+    let mut uri = String::from("file://");
+    for c in source.chars() {
+        match c {
+            '%' => uri.push_str("%25"),
+            ' ' => uri.push_str("%20"),
+            '#' => uri.push_str("%23"),
+            '?' => uri.push_str("%3F"),
+            _ => uri.push(c),
+        }
+    }
+    uri
+}
+
+/// What a [`GstSource`] pulls out of its pipeline.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GstKind {
+    Video,
+    Audio,
+}
+
+/// One decoding pipeline running, its `appsink`, and the thread feeding it
+/// when it starts from bytes in memory.
+#[cfg(target_os = "linux")]
+struct GstSource {
+    pipeline: gstreamer::Pipeline,
+    sink: gstreamer_app::AppSink,
+    feed: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl GstSource {
+    fn start(src: MediaSrc, kind: GstKind) -> Result<Self, String> {
+        gst_init()?;
+        let (want, convert, caps, buffers) = match kind {
+            GstKind::Video => ("video/", "videoconvert", "video/x-raw,format=RGBA", 3u32),
+            GstKind::Audio => ("audio/", "audioconvert", "audio/x-raw,format=S16LE,layout=interleaved", 32),
+        };
+        let decode = match src {
+            MediaSrc::Url(url) => {
+                let el = gst_element("uridecodebin")?;
+                el.set_property("uri", gst_uri(url));
+                el
+            }
+            MediaSrc::Bytes(_) => gst_element("decodebin")?,
+        };
+        let queue = gst_element("queue")?;
+        queue.set_property("max-size-buffers", buffers);
+        let convert = gst_element(convert)?;
+        let capsfilter = gst_element("capsfilter")?;
+        let caps = <gstreamer::Caps as std::str::FromStr>::from_str(caps).map_err(|_| "GStreamer couldn't build the playback pipeline".to_string())?;
+        capsfilter.set_property("caps", &caps);
+        let app_sink = gst_element("appsink")?;
+        app_sink.set_property("sync", false);
+        app_sink.set_property("async", false);
+        app_sink.set_property("max-buffers", buffers);
+        app_sink.set_property("drop", false);
+        app_sink.set_property("enable-last-sample", false);
+        let pipeline = gstreamer::Pipeline::new();
+        let fail = || "GStreamer couldn't build the playback pipeline".to_string();
+        let mut chain = vec![queue.clone(), convert, capsfilter];
+        // A phone's recording lies on its side, and says so: this turns it.
+        if let (GstKind::Video, Ok(turn)) = (kind, gst_element("videoflip")) {
+            turn.set_property_from_str("video-direction", "auto");
+            chain.push(turn);
+        }
+        chain.push(app_sink.clone());
+        pipeline.add(&decode).map_err(|_| fail())?;
+        pipeline.add_many(&chain).map_err(|_| fail())?;
+        gstreamer::Element::link_many(&chain).map_err(|_| fail())?;
+        // `decodebin`/`uridecodebin` expose the decoded pads as they appear:
+        // link the first one of the kind being pulled (a file's other sound
+        // tracks are left unplayed; unlike Windows, which reads the enabled
+        // track from the file, GStreamer doesn't say which one that is).
+        let linked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        decode.connect_pad_added({
+            let linked = linked.clone();
+            move |_, pad| {
+                let caps = pad.current_caps().unwrap_or_else(|| pad.query_caps(None));
+                let Some(structure) = caps.structure(0) else { return };
+                if !structure.name().starts_with(want) || linked.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let Some(target) = queue.static_pad("sink") else { return };
+                if pad.link(&target).is_err() {
+                    // Another pad (the next track) may still link.
+                    linked.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        });
+        let mut feed = None;
+        if let MediaSrc::Bytes(bytes) = src {
+            let appsrc = gst_element("appsrc")?;
+            appsrc.set_property("block", false);
+            pipeline.add(&appsrc).map_err(|_| fail())?;
+            appsrc.link(&decode).map_err(|_| fail())?;
+            let appsrc: gstreamer_app::AppSrc = appsrc.downcast().map_err(|_| fail())?;
+            let bytes: Arc<[u8]> = Arc::from(bytes);
+            feed = Some(std::thread::Builder::new().name("rustcord-video-feed".into()).spawn(move || {
+                for piece in bytes.chunks(64 << 10) {
+                    if appsrc.push_buffer(gstreamer::Buffer::from_slice(piece.to_vec())).is_err() {
+                        return;
+                    }
+                }
+                let _ = appsrc.end_of_stream();
+            }).map_err(|_| fail())?);
+        }
+        let sink: gstreamer_app::AppSink = app_sink.downcast().map_err(|_| fail())?;
+        pipeline.set_state(gstreamer::State::Playing).map_err(|_| fail())?;
+        Ok(Self { pipeline, sink, feed })
+    }
+
+    /// Stop the pipeline and the feeding thread (joining it: setting the
+    /// pipeline to NULL makes its pushes fail, so it ends).
+    fn stop(&mut self) {
+        let _ = self.pipeline.set_state(gstreamer::State::Null);
+        if let Some(feed) = self.feed.take() {
+            let _ = feed.join();
+        }
+    }
+
+    fn seek(&self, at: i64) {
+        let _ = self.pipeline.seek_simple(
+            gstreamer::SeekFlags::FLUSH | gstreamer::SeekFlags::KEY_UNIT,
+            gstreamer::ClockTime::from_nseconds(gst_from_100ns(at)),
+        );
+    }
+
+    fn duration(&self) -> Option<i64> {
+        let seconds = gst_to_100ns(self.pipeline.query_duration::<gstreamer::ClockTime>()?.nseconds());
+        (seconds > 0).then_some(seconds)
+    }
+
+    /// The next sample, waiting [`GST_POLL`] at most. An error anywhere in
+    /// the pipeline (no decoder for the file, a broken file, the network)
+    /// never reaches the sink, which would wait for good: it is read off
+    /// the bus here, which is drained so its messages don't pile up.
+    fn pull(&self) -> Result<GstPulled, String> {
+        if let Some(sample) = self.sink.try_pull_sample(gstreamer::ClockTime::from_nseconds(GST_POLL.as_nanos() as u64)) {
+            return Ok(GstPulled::Sample(sample));
+        }
+        if self.sink.is_eos() {
+            return Ok(GstPulled::End);
+        }
+        if let Some(bus) = self.pipeline.bus() {
+            while let Some(msg) = bus.pop() {
+                match msg.view() {
+                    gstreamer::MessageView::Error(_) => return Err("couldn't decode the video".into()),
+                    gstreamer::MessageView::Eos(_) => return Ok(GstPulled::End),
+                    _ => {}
+                }
+            }
+        }
+        Ok(GstPulled::Waiting)
+    }
+}
+
+/// How long [`GstSource::pull`] waits for a sample before the caller gets
+/// to check for a seek or a stop.
+#[cfg(target_os = "linux")]
+const GST_POLL: Duration = Duration::from_millis(100);
+
+/// No sample for this long, with no error or end either: the pipeline is
+/// stuck (or the network gone), and the decode gives up.
+#[cfg(target_os = "linux")]
+const GST_STALL: Duration = Duration::from_secs(15);
+
+/// What [`GstSource::pull`] got.
+#[cfg(target_os = "linux")]
+enum GstPulled {
+    Sample(gstreamer::Sample),
+    /// The end of the stream.
+    End,
+    /// Nothing yet.
+    Waiting,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for GstSource {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// [`mp4_frames_ctl`] on Linux: frames in showing order, as RGBA, each with
+/// its timestamp (100 ns) from the file (or counted at ~30 a second when it
+/// has none); `seek` is asked before every frame, like on Windows.
+#[cfg(target_os = "linux")]
+fn gst_read_frames<Picture>(
+    src: MediaSrc,
+    scale: &dyn Fn(&FrameRows) -> Picture,
+    seek: &mut dyn FnMut() -> Option<i64>,
+    on_duration: &mut dyn FnMut(i64),
+    on_frame: &mut dyn FnMut(i64, Picture) -> bool,
+) -> Result<(), String> {
+    let mut play = GstSource::start(src, GstKind::Video)?;
+    let mut told_duration = false;
+    let mut seen = 0usize;
+    let mut delivered = false;
+    let mut failed = None;
+    let mut last_sample = Instant::now();
+    loop {
+        if let Some(at) = seek() {
+            play.seek(at);
+            last_sample = Instant::now();
+        }
+        if !told_duration {
+            if let Some(d) = play.duration() {
+                on_duration(d);
+                told_duration = true;
+            }
+        }
+        let sample = match play.pull() {
+            Ok(GstPulled::Sample(sample)) => sample,
+            Ok(GstPulled::End) => break,
+            Ok(GstPulled::Waiting) if last_sample.elapsed() < GST_STALL => continue,
+            Ok(GstPulled::Waiting) => {
+                failed = Some("the video stopped arriving".to_string());
+                break;
+            }
+            Err(e) => {
+                failed = Some(e);
+                break;
+            }
+        };
+        last_sample = Instant::now();
+        let (Some(buffer), Some(caps)) = (sample.buffer(), sample.caps()) else { continue };
+        let ts = buffer.pts().map_or((seen as i64).saturating_mul(333_000), |p| gst_to_100ns(p.nseconds()));
+        seen += 1;
+        let Ok(info) = gstreamer_video::VideoInfo::from_caps(caps) else { continue };
+        if info.format() != gstreamer_video::VideoFormat::Rgba {
+            continue;
+        }
+        let (w, h) = (info.width() as usize, info.height() as usize);
+        if w == 0 || h == 0 || w.saturating_mul(h) > 7680 * 4320 {
+            return Err("the video is too big to play".into());
+        }
+        let Ok(frame) = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info) else { continue };
+        let (Ok(stride), Ok(data)) = (usize::try_from(frame.plane_stride()[0]), frame.plane_data(0)) else { continue };
+        let row = |y: usize, out: &mut [u8]| {
+            let take = (w * 4).min(out.len());
+            if let Some(from) = y.checked_mul(stride).and_then(|at| data.get(at..at + take)) {
+                out[..take].copy_from_slice(from);
+            }
+        };
+        // (Upright already, see `GstSource::start`.)
+        let img = scale(&FrameRows { size: [w, h], turns: 0, at: ts, row: &row, nv12: None });
+        delivered = true;
+        if !on_frame(ts, img) {
+            break;
+        }
+    }
+    play.stop();
+    // (A broken end still leaves the frames before it.)
+    if delivered { Ok(()) } else { Err(failed.unwrap_or_else(|| "couldn't decode the video".into())) }
+}
+
+/// [`mp4_audio_stream`] on Linux (see it for the contract): the first sound
+/// track `decodebin` exposes, as S16LE converted to floats here. `Ok(false)`:
+/// the file has no sound track (or none GStreamer can decode).
+#[cfg(target_os = "linux")]
+pub fn mp4_audio_stream(
+    src: MediaSrc,
+    seek: &mut dyn FnMut() -> Option<i64>,
+    on_format: &mut dyn FnMut(u16, u32),
+    on_chunk: &mut dyn FnMut(i64, Vec<f32>) -> bool,
+) -> Result<bool, String> {
+    let play = GstSource::start(src, GstKind::Audio)?;
+    let mut format = false;
+    let mut ended = false;
+    let mut last_sample = Instant::now();
+    loop {
+        if let Some(at) = seek() {
+            play.seek(at);
+            ended = false;
+            last_sample = Instant::now();
+        }
+        if ended {
+            // Wait for a replay (or to be told to stop), as on Windows.
+            if !on_chunk(0, Vec::new()) {
+                return Ok(format);
+            }
+            std::thread::sleep(Duration::from_millis(30));
+            continue;
+        }
+        let sample = match play.pull() {
+            Ok(GstPulled::Sample(s)) => s,
+            // Nothing yet: still wanted?
+            Ok(GstPulled::Waiting) if last_sample.elapsed() < GST_STALL => {
+                if !on_chunk(0, Vec::new()) {
+                    return Ok(format);
+                }
+                continue;
+            }
+            // The end, a broken file or a stuck pipeline: with no sound
+            // yet, there is none.
+            _ => {
+                if !format {
+                    return Ok(false);
+                }
+                ended = true;
+                continue;
+            }
+        };
+        last_sample = Instant::now();
+        if !format {
+            let Some(structure) = sample.caps().and_then(|c| c.structure(0)) else { continue };
+            let (Ok(channels), Ok(rate)) = (structure.get::<i32>("channels"), structure.get::<i32>("rate")) else { continue };
+            let (Ok(channels), Ok(rate)) = (u16::try_from(channels), u32::try_from(rate)) else { return Err("unexpected audio format".into()) };
+            if channels == 0 || rate == 0 {
+                return Err("unexpected audio format".into());
+            }
+            on_format(channels, rate);
+            format = true;
+        }
+        let Some(buffer) = sample.buffer() else { continue };
+        let ts = buffer.pts().map_or(0, |p| gst_to_100ns(p.nseconds()));
+        let Ok(mapped) = buffer.map_readable() else { continue };
+        let pcm: Vec<f32> = mapped.as_slice().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        if !on_chunk(ts, pcm) {
+            return Ok(format);
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn decode_mp4(_bytes: &[u8], _limits: (usize, usize, usize)) -> Result<Clip, String> {
     Err("video decoding is only available on Windows".into())
 }
@@ -2366,16 +2848,22 @@ pub fn scale_within(w: usize, h: usize, rgba: Vec<u8>, max_w: usize, max_h: usiz
 /// copied whole first (1.6 MB a frame, two decoders at a time while the GIF
 /// picker fills).
 pub fn fit_within(frame: &FrameRows, max_w: usize, max_h: usize) -> ColorImage {
-    match shrunk_size(frame.size, max_w, max_h) {
+    let (max_w, max_h) = if frame.turns % 2 == 1 { (max_h, max_w) } else { (max_w, max_h) };
+    let lying = match shrunk_size(frame.size, max_w, max_h) {
         Some(to) => crate::net_images::rgba_into_image(to, shrink_rows(frame.size, to, frame.row)),
         None => crate::net_images::rgba_into_image(frame.size, frame.rgba()),
-    }
+    };
+    upright(lying, frame.turns)
 }
 
 /// A decoded video frame of `size` pixels, still in the decoder's memory:
 /// `row(y, out)` puts row `y` into `out` as RGBA (`out` comes zeroed).
 pub struct FrameRows<'a> {
     pub size: [usize; 2],
+    /// How many quarter turns clockwise it takes to stand upright: a phone
+    /// films the way its camera lies, and the file says how it was held.
+    /// (What this gives is upright.)
+    pub turns: u8,
     /// Its time in the video (100 ns).
     pub at: i64,
     pub row: &'a dyn Fn(usize, &mut [u8]),
@@ -2407,24 +2895,39 @@ impl FrameRows<'_> {
         if halved && (w % 4 != 0 || h % 4 != 0) {
             return None;
         }
-        let size = if halved { [w / 2, h / 2] } else { [w, h] };
+        let mut size = if halved { [w / 2, h / 2] } else { [w, h] };
         let len = size[0] * size[1] / 2 * 3;
         let free = memory.iter_mut().position(|bytes| Arc::get_mut(bytes).is_some_and(|bytes| bytes.len() == len));
         let mut bytes = free.map_or_else(|| Arc::new(vec![0; len]), |at| memory.swap_remove(at));
         let out = Arc::get_mut(&mut bytes)?;
-        if halved {
-            let (mut above, mut below) = (vec![0; w], vec![0; w]);
-            for (y, out) in out.chunks_exact_mut(size[0]).enumerate() {
-                row(2 * y, &mut above);
-                row(2 * y + 1, &mut below);
-                if y < size[1] {
-                    halve::<2, 1>(&above, &below, out);
-                } else {
-                    halve::<4, 2>(&above, &below, out);
+        let read = |out: &mut [u8]| {
+            if halved {
+                let (mut above, mut below) = (vec![0; w], vec![0; w]);
+                for (y, out) in out.chunks_exact_mut(size[0]).enumerate() {
+                    row(2 * y, &mut above);
+                    row(2 * y + 1, &mut below);
+                    if y < size[1] {
+                        halve::<2, 1>(&above, &below, out);
+                    } else {
+                        halve::<4, 2>(&above, &below, out);
+                    }
                 }
+            } else {
+                out.chunks_exact_mut(w).enumerate().for_each(|(y, out)| row(y, out));
             }
+        };
+        if self.turns == 0 {
+            read(out);
         } else {
-            out.chunks_exact_mut(w).enumerate().for_each(|(y, out)| row(y, out));
+            let mut lying = vec![0; len];
+            read(&mut lying);
+            let ((luma, chroma), (to_luma, to_chroma)) = (lying.split_at(size[0] * size[1]), out.split_at_mut(size[0] * size[1]));
+            turn(luma, size, self.turns, to_luma);
+            // (A pair of colours for every two by two.)
+            turn(chroma.as_chunks::<2>().0, size.map(|n| n / 2), self.turns, to_chroma.as_chunks_mut::<2>().0);
+            if self.turns % 2 == 1 {
+                size.reverse();
+            }
         }
         // (One being shown, one waiting, one to fill.)
         memory.truncate(2);
@@ -2432,8 +2935,13 @@ impl FrameRows<'_> {
         Some(VideoImage { size, format: VideoFormat::Nv12(*colors), bytes })
     }
 
-    /// The whole frame, RGBA.
-    pub fn rgba(&self) -> Vec<u8> {
+    /// The whole frame.
+    pub fn picture(&self) -> ColorImage {
+        upright(crate::net_images::rgba_into_image(self.size, self.rgba()), self.turns)
+    }
+
+    /// The whole frame as it lies in the decoder's memory, RGBA.
+    fn rgba(&self) -> Vec<u8> {
         let [w, h] = self.size;
         let mut rgba = vec![0u8; w * h * 4];
         for (y, out) in rgba.chunks_exact_mut(w * 4).enumerate().take(h) {
@@ -2456,7 +2964,47 @@ impl FrameRows<'_> {
         let rows = h.div_ceil(nh as usize) + 2;
         let view = RowView { frame: self, lines: std::cell::RefCell::new(vec![(usize::MAX, vec![0; w * 4]); rows]) };
         let small = image::imageops::thumbnail(&view, nw, nh);
-        Some(crate::net_images::rgba_into_image([nw as usize, nh as usize], small.into_raw()))
+        Some(upright(crate::net_images::rgba_into_image([nw as usize, nh as usize], small.into_raw()), self.turns))
+    }
+}
+
+/// `picture` after `turns` quarter turns clockwise.
+fn upright(picture: ColorImage, turns: u8) -> ColorImage {
+    if turns == 0 {
+        return picture;
+    }
+    let [w, h] = picture.size;
+    let mut pixels = vec![egui::Color32::TRANSPARENT; picture.pixels.len()];
+    turn(&picture.pixels, [w, h], turns, &mut pixels);
+    ColorImage { size: if turns % 2 == 1 { [h, w] } else { [w, h] }, pixels }
+}
+
+/// `from`, a picture `w` × `h` with its rows one after the other, turned
+/// clockwise by `turns` quarter turns into `out`.
+fn turn<T: Copy>(from: &[T], [w, h]: [usize; 2], turns: u8, out: &mut [T]) {
+    if turns.is_multiple_of(2) {
+        let half = turns % 4 == 2;
+        out.iter_mut().enumerate().for_each(|(i, out)| *out = from[if half { w * h - 1 - i } else { i }]);
+        return;
+    }
+    // A square at a time, as every pixel along a row comes from another row:
+    // that way they stay in the processor's own memory meanwhile.
+    const SIDE: usize = 32;
+    let (to_w, to_h) = (h, w);
+    for (top, left) in (0..to_h).step_by(SIDE).flat_map(|top| (0..to_w).step_by(SIDE).map(move |left| (top, left))) {
+        let run = SIDE.min(to_w - left);
+        for y in top..(top + SIDE).min(to_h) {
+            let out = &mut out[y * to_w + left..][..run];
+            if turns % 4 == 1 {
+                // Column `y`, from the bottom up.
+                let column = from[(h - left - run) * w + y..].iter().step_by(w);
+                out.iter_mut().rev().zip(column).for_each(|(out, from)| *out = *from);
+            } else {
+                // The last column but `y`, from the top down.
+                let column = from[left * w + w - 1 - y..].iter().step_by(w);
+                out.iter_mut().zip(column).for_each(|(out, from)| *out = *from);
+            }
+        }
     }
 }
 
@@ -2522,7 +3070,7 @@ fn shrink_rgba(rgba: &[u8], from: [usize; 2], to: [usize; 2]) -> Vec<u8> {
 fn shrink_rows(from: [usize; 2], to: [usize; 2], row: &dyn Fn(usize, &mut [u8])) -> Vec<u8> {
     let ([w, h], [nw, nh]) = (from, to);
     if from == to {
-        return FrameRows { size: from, at: 0, row, nv12: None }.rgba();
+        return FrameRows { size: from, turns: 0, at: 0, row, nv12: None }.rgba();
     }
     let (columns, rows) = (triangle_taps(w, nw), triangle_taps(h, nh));
     // The input rows read lately, each kept until one `at_once` rows on
@@ -2601,6 +3149,197 @@ mod tests {
         assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-first-enabled.mp4")), 22050);
         assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-second-enabled.mp4")), 44100);
         assert_eq!(rate_played(include_bytes!("../testdata/video-and-four-audio-tracks-third-enabled.mp4")), 48000);
+    }
+
+    /// #feature-submissions: a video with 24000 Hz mono sound played it four
+    /// times too fast, as the 48000 Hz stereo Windows announces for it at first.
+    #[cfg(windows)]
+    #[test]
+    fn sound_plays_at_the_speed_it_was_recorded() {
+        let (mut formats, mut samples, mut waves, mut low, mut last) = (Vec::new(), 0usize, 0usize, true, 0i64);
+        let bytes = include_bytes!("../testdata/sound-24khz-mono.m4a");
+        let heard = mp4_audio_stream(MediaSrc::Bytes(bytes), &mut || None, &mut |channels, rate| formats.push((channels, rate)), &mut |ts, pcm| {
+            // (From well below to well above: the silence before the tone isn't quite one.)
+            for sample in &pcm {
+                if *sample > 0.02 && std::mem::take(&mut low) {
+                    waves += 1;
+                }
+                low |= *sample < -0.02;
+            }
+            samples += pcm.len();
+            last = last.max(ts);
+            // (The empty one asks for a replay, at the end.)
+            !pcm.is_empty()
+        });
+        assert_eq!(heard, Ok(true));
+        assert_eq!(formats, [(1, 24000)]);
+        // A second of 440 Hz, at that rate.
+        let seconds = samples as f64 / 24000.0;
+        assert!((1.0..1.1).contains(&seconds), "{seconds} s");
+        assert!((0.9..1.1).contains(&(last as f64 / 10_000_000.0)), "the last block starts at {last}");
+        assert!(waves.abs_diff(440) < 6, "{waves} waves");
+    }
+
+    /// #improve-rustcord: a recording from a phone lay on its side. The file
+    /// says how its pictures are turned (the matrix in `tkhd`); these have
+    /// red, green, blue and white corners, and the second one colours that
+    /// Windows' converter turns into RGB.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn videos_stand_upright() {
+        // (Where a corner is, which colours it has: red, green, blue.)
+        let corners = |[w, h]: [usize; 2], at: &dyn Fn(usize, usize) -> [u8; 3]| {
+            [(8, 8), (w - 9, 8), (8, h - 9), (w - 9, h - 9)].map(|(x, y)| at(x, y).map(|c| c > 128))
+        };
+        let (red, green, blue, white) = ([true, false, false], [false, true, false], [false, false, true], [true; 3]);
+        const ONE: i32 = 1 << 16;
+        for (matrix, size, shown) in [
+            ([ONE, 0, 0, ONE, 0, 0], [128, 96], [red, green, blue, white]),
+            ([0, ONE, -ONE, 0, 96, 0], [96, 128], [blue, red, white, green]),
+            ([-ONE, 0, 0, -ONE, 128, 96], [128, 96], [white, blue, green, red]),
+            ([0, -ONE, ONE, 0, 0, 128], [96, 128], [green, white, red, blue]),
+        ] {
+            let turned = |file: &[u8]| {
+                let mut file = file.to_vec();
+                let at = file.windows(4).position(|kind| kind == b"tkhd").unwrap() + 44;
+                for (place, value) in [0, 1, 3, 4, 6, 7].into_iter().zip(matrix) {
+                    let value = if place > 5 { value * ONE } else { value };
+                    file[at + place * 4..][..4].copy_from_slice(&value.to_be_bytes());
+                }
+                file
+            };
+            let file = turned(include_bytes!("../testdata/four-corners.mp4"));
+            let check = |img: ColorImage, how: &str| {
+                assert_eq!(img.size, size, "{how}");
+                let [w, _] = size;
+                let pixel = |x: usize, y: usize| img.pixels[y * w + x].to_array().first_chunk().copied().unwrap();
+                assert_eq!(corners(size, &pixel), shown, "{how}");
+            };
+            #[cfg(windows)]
+            for (decoder, how) in [(Decoder::Processor, "processor"), (Decoder::LowLatency, "low latency"), (Decoder::GraphicsCard, "graphics card")] {
+                let mut first = None;
+                let scale = |f: &FrameRows| (f.picture(), f.thumbnail(64), fit_within(f, 48, 48), f.video(&mut Vec::new()));
+                let result = read_frames(MediaSrc::Bytes(&file), decoder, None, &scale, &mut || None, &mut |_| {}, &mut |_, img| {
+                    first = Some(img);
+                    false
+                });
+                let Some((whole, small, fitted, own)) = first else {
+                    // (Not every PC has a graphics card that decodes.)
+                    assert!(decoder == Decoder::GraphicsCard, "{how}: {result:?}");
+                    continue;
+                };
+                check(whole, how);
+                let half = size.map(|n| n / 2);
+                assert_eq!((small.unwrap().size, fitted.size), (half, size.map(|n| n * 48 / 128)), "{how}");
+                // The decoder's own numbers: the brightest corner is white, then green, red and blue.
+                let own = own.unwrap();
+                assert_eq!(own.size, size, "{how}");
+                let luma = [(8, 8), (size[0] - 9, 8), (8, size[1] - 9), (size[0] - 9, size[1] - 9)].map(|(x, y)| own.bytes[y * size[0] + x]);
+                let rank = |of: [bool; 3]| [blue, red, green, white].iter().position(|c| *c == of).unwrap();
+                let mut order = [0, 1, 2, 3];
+                order.sort_by_key(|&i| luma[i]);
+                assert_eq!(order.map(|i| rank(shown[i])), [0, 1, 2, 3], "{how}: {luma:?}");
+                // And its colours are turned with it: blue's pair is far from grey in the first number.
+                let pairs = own.bytes[size[0] * size[1]..].as_chunks::<2>().0;
+                let bluest = shown.iter().position(|c| *c == blue).unwrap();
+                let (x, y) = [(4, 4), (half[0] - 5, 4), (4, half[1] - 5), (half[0] - 5, half[1] - 5)][bluest];
+                assert!(pairs[y * half[0] + x][0] > 200, "{how}: {:?}", pairs[y * half[0] + x]);
+            }
+            #[cfg(windows)]
+            check(mp4_first_frame(&turned(include_bytes!("../testdata/four-corners-full-range.mp4")), &|f| f.picture()).unwrap().unwrap(), "Windows' converter");
+            #[cfg(target_os = "linux")]
+            match mp4_first_frame(&file, &|f| f.picture()) {
+                Ok(first) => check(first.unwrap(), "GStreamer"),
+                Err(e) => eprintln!("skipping the Linux decode assertions: {e}"),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_format_goes_by_its_name() {
+        assert_eq!(format_name(*b"HEVC"), "HEVC (H.265)");
+        assert_eq!(format_name(*b"hvc1"), "HEVC (H.265)");
+        assert_eq!(format_name(*b"AV01"), "AV1");
+        assert_eq!(format_name(*b"mp4v"), "MP4V");
+        assert_eq!(format_name([0, 0, 0, 1]), "?");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sound_that_changes_goes_on_as_it_started() {
+        // Twice the rate and both channels alike; the other way round, the middle of the two.
+        assert_eq!(in_format(&[0.0, 1.0], (1, 24000), (2, 48000)), [0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(in_format(&[0.0, 1.0, 0.5, 0.5, 1.0, 0.0, 0.5, 0.5], (2, 48000), (1, 24000)), [0.5, 0.5]);
+        assert_eq!(in_format(&[0.25, -0.25], (2, 48000), (6, 48000)), [0.25, -0.25, -0.25, -0.25, -0.25, -0.25]);
+        assert!(in_format(&[], (1, 24000), (2, 48000)).is_empty());
+    }
+
+    /// (Linux) Timestamps turn into the 100 ns units the player counts in,
+    /// and a downloaded copy's path into the URI its source reads.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_time_and_uri_conversion() {
+        assert_eq!(gst_to_100ns(1_500_000_000), 15_000_000);
+        assert_eq!(gst_from_100ns(15_000_000), 1_500_000_000);
+        assert_eq!(gst_from_100ns(-5), 0);
+        assert!(gst_from_100ns(i64::MAX) < u64::MAX);
+        assert_eq!(gst_uri("https://cdn.example/x.mp4?token=a&b=c"), "https://cdn.example/x.mp4?token=a&b=c");
+        assert_eq!(gst_uri("/tmp/a video.mp4"), "file:///tmp/a%20video.mp4");
+    }
+
+    /// (Linux) The 64×64 fixture decodes to a clip and to a first frame.
+    /// Where the machine has no GStreamer decoders the decode simply fails,
+    /// and the test says so instead of failing with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_clip_and_still_decode_from_the_fixture() {
+        let bytes = include_bytes!("../testdata/video-and-four-audio-tracks-third-enabled.mp4");
+        match decode_mp4(bytes, (400, 300, 150)) {
+            Ok(clip) => {
+                assert!(clip.len() >= 1);
+                assert_eq!(clip.image(0).size, [64, 64]);
+                assert!(clip.ends_ms.last().is_some_and(|&last| last > 0));
+            }
+            Err(e) => {
+                eprintln!("skipping the Linux decode assertions: {e}");
+                return;
+            }
+        }
+        let still = mp4_first_frame(bytes, &|f| fit_within(f, 256, 256)).unwrap().expect("a first frame");
+        assert_eq!(still.size, [64, 64]);
+    }
+
+    /// (Linux) Sound decodes from the same bytes: one format reported once,
+    /// then plain samples with their timestamps.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_sound_decodes_from_the_fixture() {
+        let bytes = include_bytes!("../testdata/two-audio-tracks-first-enabled.mp4");
+        let mut heard = None;
+        let mut chunks = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let heard_all = mp4_audio_stream(MediaSrc::Bytes(bytes), &mut || None, &mut |ch, rate| heard = Some((ch, rate)), &mut |ts, pcm| {
+            // An empty chunk asks whether to keep waiting (for the first
+            // sound, or for a replay after the end).
+            if pcm.is_empty() {
+                return chunks == 0 && Instant::now() < deadline;
+            }
+            assert!(ts >= 0);
+            chunks += 1;
+            chunks < 3
+        });
+        match heard_all {
+            Ok(true) => {
+                let (channels, rate) = heard.expect("a sound format");
+                assert_eq!(channels, 1);
+                // The first track `decodebin` exposes (Windows picks the
+                // file's enabled one; see the test above).
+                assert!(rate == 22050 || rate == 44100, "rate {rate}");
+                assert!(chunks >= 1);
+            }
+            other => eprintln!("skipping the Linux audio assertions: {other:?}"),
+        }
     }
 
     #[test]
@@ -2938,11 +3677,11 @@ mod tests {
             let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(from[0] as u32, from[1] as u32, px.clone()).unwrap());
             let theirs = img.thumbnail(max, max).into_rgba8();
             let row = |y: usize, out: &mut [u8]| out.copy_from_slice(&px[y * from[0] * 4..][..from[0] * 4]);
-            let ours = FrameRows { size: from, at: 0, row: &row, nv12: None }.thumbnail(max).unwrap();
+            let ours = FrameRows { size: from, turns: 0, at: 0, row: &row, nv12: None }.thumbnail(max).unwrap();
             assert_eq!(ours.size, [theirs.width() as usize, theirs.height() as usize], "{from:?}");
             assert!(ours.pixels == crate::net_images::rgba_into_image(ours.size, theirs.into_raw()).pixels, "{from:?}");
         }
-        assert!(FrameRows { size: [256, 10], at: 0, row: &|_, _| {}, nv12: None }.thumbnail(256).is_none());
+        assert!(FrameRows { size: [256, 10], turns: 0, at: 0, row: &|_, _| {}, nv12: None }.thumbnail(256).is_none());
     }
 
     #[test]

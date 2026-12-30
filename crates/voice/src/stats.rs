@@ -4,8 +4,8 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Mutex,
-        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -22,6 +22,8 @@ pub(crate) enum Engine {
     Nvenc = 4,
     /// Linux Go Live on an Intel or AMD GPU (GStreamer's VA-API encoders).
     VaApi = 5,
+    /// A Mac's video hardware.
+    VideoToolbox = 6,
 }
 impl Engine {
     pub fn name(self) -> &'static str {
@@ -32,6 +34,7 @@ impl Engine {
             Self::OpenH264 => "OpenH264",
             Self::Nvenc => "NVENC (hardware)",
             Self::VaApi => "VA-API (hardware)",
+            Self::VideoToolbox => "VideoToolbox (hardware)",
         }
     }
     fn from_u8(value: u8) -> Self {
@@ -41,6 +44,7 @@ impl Engine {
             3 => Self::OpenH264,
             4 => Self::Nvenc,
             5 => Self::VaApi,
+            6 => Self::VideoToolbox,
             _ => Self::Unknown,
         }
     }
@@ -81,7 +85,39 @@ pub(crate) struct Counters {
     late: AtomicU64,
     keyframe_requests: AtomicU64,
     keyframes: AtomicU64,
+    /// The share was to have sound, and it can't be recorded.
+    pub no_sound: Arc<AtomicBool>,
+    /// Why the share is captured in a slower way than Windows has, when a setting would help.
+    pub held_back: Told,
     rates: Mutex<Rates>,
+}
+
+/// A share's [`crate::HeldBack`], told to the application once.
+#[derive(Default)]
+pub(crate) struct Told(Mutex<(Option<crate::HeldBack>, bool)>);
+
+impl Told {
+    pub fn found(&self, why: crate::HeldBack) {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0 = Some(why);
+    }
+    pub fn tell(&self) -> Option<crate::HeldBack> {
+        let mut held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let why = held.0.filter(|_| !held.1);
+        held.1 |= why.is_some();
+        why
+    }
+}
+
+#[test]
+fn what_holds_a_share_back_is_told_once() {
+    let held = Told::default();
+    assert_eq!(held.tell(), None);
+    for _ in 0..2 {
+        held.found(crate::HeldBack::Service);
+    }
+    assert_eq!(held.tell(), Some(crate::HeldBack::Service));
+    held.found(crate::HeldBack::Service);
+    assert_eq!(held.tell(), None);
 }
 
 impl Counters {

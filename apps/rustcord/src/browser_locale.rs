@@ -167,12 +167,11 @@ fn browser_languages(pc: &[String]) -> Vec<String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(windows)]
     fn browser_languages_are_webview2s() {
         let l = |v: &str| v.split(',').map(String::from).collect::<Vec<_>>();
         // What the login page itself reported for these (2026-12-06).

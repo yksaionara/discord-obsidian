@@ -96,7 +96,7 @@ impl RustCord {
         let parent = self.store.channels.get(&channel).filter(|c| channel_kind::is_thread(c.kind)).and_then(|c| c.parent_id);
         match pick(&self.prefs.message_sounds, guild, channel, parent, author, reading).cloned() {
             Some(sound) => self.play_own_sound(&sound),
-            None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume()),
+            None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message)),
         }
     }
 
@@ -137,7 +137,7 @@ impl RustCord {
             return volume * self.voice_ui.prefs.soundboard_volume / 100.0 * self.voice_ui.prefs.output_volume / 100.0;
         }
         // (As loud as Discord plays its own message sound.)
-        crate::audio::Cue::Message.gain(self.cue_volume()) * volume
+        crate::audio::Cue::Message.gain(self.cue_volume(crate::audio::Cue::Message)) * volume
     }
 
     /// Settings → Voice & Video → Soundboard: that sound.
@@ -154,7 +154,7 @@ impl RustCord {
             return;
         }
         // Gone from the folder: Discord's sound rather than none.
-        let Some(bytes) = self.sound_bytes(&sound.file) else { return self.audio.cue(crate::audio::Cue::Message, self.cue_volume()) };
+        let Some(bytes) = self.sound_bytes(&sound.file) else { return self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message)) };
         self.audio.own_sound(bytes, self.own_volume(sound));
     }
 
@@ -263,10 +263,10 @@ impl RustCord {
                 None if own => {
                     match self.prefs.message_sounds.iter().find(|s| s.of == SoundFor::All).cloned() {
                         Some(s) => self.play_own_sound(&s),
-                        None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume()),
+                        None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message)),
                     }
                 }
-                None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume()),
+                None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message)),
             }
         }
     }
@@ -297,7 +297,7 @@ impl RustCord {
     /// Lets you choose a file and copies it into RustCord's folder: (its name
     /// there, what it was called), or why it can't be used.
     fn pick_sound_file(&self) -> Option<Result<(String, String), String>> {
-        let path = rfd::FileDialog::new().set_title(tr("Choose a sound")).add_filter(tr("Sounds"), &AUDIO_EXTS).pick_file()?;
+        let path = crate::file_dialog::new().set_title(tr("Choose a sound")).add_filter(tr("Sounds"), &AUDIO_EXTS).pick_file()?;
         let name = path.file_name()?.to_string_lossy().into_owned();
         Some(self.keep_sound(&path, name))
     }

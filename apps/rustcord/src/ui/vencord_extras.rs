@@ -53,7 +53,7 @@ impl RustCord {
             let p = &i.pointer;
             (p.button_clicked(PointerButton::Primary), p.button_double_clicked(PointerButton::Primary), i.key_down(Key::Backspace), i.modifiers.command || i.modifiers.shift)
         });
-        if !clicked || m.meta.deleted || m.meta.pending || m.meta.failed || m.meta.fake || super::chat::is_system(m) {
+        if !clicked || !m.is_live() || super::chat::is_system(m) {
             return;
         }
         let mine = Some(m.author.id) == self.store.me_id();
@@ -150,7 +150,7 @@ impl RustCord {
             return;
         }
         let Some(cm) = self.store.messages.get(&ch) else { return };
-        let answerable = |m: &&Message| !m.meta.deleted && !m.meta.pending && !m.meta.failed && !m.is_ephemeral() && !super::chat::is_system(m);
+        let answerable = |m: &&Message| m.is_live() && !super::chat::is_system(m);
         let now = self.reply.as_ref().filter(|r| r.channel == ch).map(|r| r.msg);
         let next = match now {
             Some(now) if up => cm.list.iter().rev().filter(answerable).find(|m| m.id < now),
@@ -185,10 +185,11 @@ impl RustCord {
         self.store.role_color(guild, roles).map(crate::style::rgb)
     }
 
-    /// SortFriendRequests: when the request with `user` came, for sorting the
-    /// newest first ("" without the plugin: by name, as Discord does).
+    /// When the friend request with `user` came, for sorting the newest
+    /// first: the received ones, as Discord does; with SortFriendRequests
+    /// the sent ones too ("" otherwise: by name).
     pub(super) fn request_age(&self, user: Id) -> std::cmp::Reverse<&str> {
         let on = self.rencord.enabled(more::SORT_FRIEND_REQUESTS_ID).is_some();
-        std::cmp::Reverse(self.store.relationships.get(&user).filter(|r| on && r.kind != 1).and_then(|r| r.since.as_deref()).unwrap_or(""))
+        std::cmp::Reverse(self.store.relationships.get(&user).filter(|r| r.kind == 3 || on && r.kind != 1).and_then(|r| r.since.as_deref()).unwrap_or(""))
     }
 }

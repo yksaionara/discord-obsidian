@@ -1,9 +1,12 @@
 //! Settings → Account → Account Standing, as Discord's: the row on the
 //! Account page, and the page it opens with your standing on Discord's five
-//! steps (All good … Suspended) and the violations Discord lists. Read-only:
-//! a violation's details and its appeal stay on discord.com.
+//! steps (All good … Suspended) and the violations Discord lists. A violation
+//! opens in a window with what it means for you, from here and from its notice
+//! in Discord's official DM; asking for a review stays on discord.com.
 
+use super::chat::UiAction;
 use crate::app::RustCord;
+use discord::model::{Attachment, Id, Message};
 use crate::style::{bold_font, icon, icon_font, medium, overlay, Theme};
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Color32, CursorIcon, FontId, Galley, Rect, Sense, Shape, Stroke, TextFormat, Ui};
 use serde_json::Value;
@@ -22,6 +25,14 @@ const TAG: &str = "us:standing";
 const PATH: &str = "/safety-hub/@me";
 const TOS: &str = "https://discord.com/terms";
 const GUIDELINES: &str = "https://discord.com/guidelines";
+/// Where a review is asked for: Discord's own page of this, and its form for
+/// who can't ask there.
+const REVIEW: &str = "https://discord.com/settings/account/account-standing";
+const REVIEW_FORM: &str = "https://support.discord.com/hc/requests/new?ticket_form_id=360000029731";
+/// A review can be asked for this long after a violation (Discord web's 182 days).
+const REVIEW_DAYS: i64 = 182;
+/// The violation window's width.
+const WINDOW: f32 = 600.0;
 /// Discord's All good text (its links: `[text](target)`).
 const ALL_GOOD_TEXT: &str = "Thank you for upholding Discord's [Terms of Service](termsOfService) and [Community Guidelines](communityGuidelines). If you have a violation, it will appear here.";
 /// Violations a group shows at first, and more at a time.
@@ -116,7 +127,7 @@ impl Standing {
 }
 
 /// One of Discord's classifications (yours, or a server's you own or joined).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Violation {
     id: u64,
     description: String,
@@ -124,6 +135,18 @@ struct Violation {
     guild: Option<(String, bool)>,
     /// When it stops counting (`max_expiration_time`).
     expires: Option<chrono::DateTime<chrono::Utc>>,
+    /// It has no end: a ban, or a suspension without one.
+    endless: bool,
+    /// What Discord did, a line each.
+    means: Vec<String>,
+    /// The page about the rule.
+    policy: Option<String>,
+    /// The message it's about: its id, text and pictures or videos.
+    written: Option<(u64, String, Vec<Attachment>)>,
+    /// A review was asked for.
+    reviewed: bool,
+    /// It's about being too young, which can be put right at any time.
+    age: bool,
 }
 
 impl Violation {
@@ -131,7 +154,37 @@ impl Violation {
         let id = v["id"].as_str().and_then(|s| s.parse().ok()).or_else(|| v["id"].as_u64())?;
         let guild = v["guild_metadata"].as_object().map(|g| (g.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), g.get("member_type").and_then(Value::as_u64) == Some(1)));
         let expires = v["max_expiration_time"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&chrono::Utc));
-        Some(Violation { id, description: v["description"].as_str().unwrap_or_default().to_string(), guild, expires })
+        let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+        let actions = v["actions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let means = actions.iter().filter_map(|a| a["descriptions"].as_array()).flatten().filter_map(text).collect();
+        let endless = v["has_indefinite_suspension"].as_bool() == Some(true) || actions.iter().any(|a| a["action_type"].as_u64() == Some(0));
+        Some(Violation {
+            id,
+            description: v["description"].as_str().unwrap_or_default().to_string(),
+            guild,
+            expires,
+            endless,
+            means,
+            policy: text(&v["explainer_link"]).filter(|l| l.starts_with("https://")),
+            written: v["flagged_content"].as_array().and_then(|c| c.first()).and_then(written),
+            reviewed: !v["appeal_status"].is_null(),
+            age: v["is_coppa"].as_bool() == Some(true),
+        })
+    }
+
+    /// The window's title ("You broke Discord's rules for [Spam]").
+    fn title(&self) -> String {
+        let d = self.description.as_str();
+        match &self.guild {
+            Some((name, true)) => crate::i18n::trf("Your server {guildName} broke Discord's rules for [{classification_type}]", &[("guildName", name), ("classification_type", &d)]),
+            Some((name, false)) => crate::i18n::trf("A server you joined, {guildName}, broke Discord's rules for [{classification_type}]", &[("guildName", name), ("classification_type", &d)]),
+            None => crate::i18n::trf("You broke Discord's rules for [{classification_type}]", &[("classification_type", &d)]),
+        }
+    }
+
+    /// Too long ago to ask for a review?
+    fn too_late(&self, now_ms: i64) -> bool {
+        !self.age && now_ms - self.created_ms() > REVIEW_DAYS * 86_400_000
     }
 
     /// When Discord made it (its id is a snowflake), in Unix milliseconds.
@@ -150,11 +203,29 @@ impl Violation {
     }
 }
 
+/// The message a violation is about, as Discord web keeps it: with its
+/// pictures and videos only, and none when nothing of it is left.
+fn written(v: &Value) -> Option<(u64, String, Vec<Attachment>)> {
+    if v["type"].as_str() != Some("message") {
+        return None;
+    }
+    let files = v["attachments"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let shown = files.iter().filter_map(|a| serde_json::from_value::<Attachment>(a.clone()).ok()).filter(|a| a.is_image() || crate::video_player::is_video(&a.filename, a.content_type.as_deref()));
+    let files: Vec<Attachment> = shown
+        // (They come without a size, and stay covered until clicked.)
+        .map(|a| Attachment { width: a.width.or(Some(372)), height: a.height.or(Some(279)), filename: format!("SPOILER_{}", a.filename), ..a })
+        .collect();
+    let text = v["content"].as_str().unwrap_or_default().to_string();
+    (!text.is_empty() || !files.is_empty()).then(|| (Id::from_value(&v["id"]).map_or(0, |i| i.0), text, files))
+}
+
 /// What Discord said: your standing and the violations, newest first,
 /// split into those still counting and those expired.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 struct Report {
     standing: Standing,
+    /// Reviews can be asked for in Discord (else by its support form).
+    reviews: bool,
     active: Vec<Violation>,
     expired: Vec<Violation>,
 }
@@ -166,7 +237,11 @@ impl Report {
         let mut all: Vec<Violation> = ["classifications", "guild_classifications"].iter().filter_map(|k| v[k].as_array()).flatten().filter_map(Violation::parse).collect();
         all.sort_by_key(|c| std::cmp::Reverse(c.created_ms()));
         let (active, expired) = all.into_iter().partition(|c| c.expires.is_some_and(|t| t > now));
-        Report { standing, active, expired }
+        Report { standing, reviews: v["is_appeal_eligible"].as_bool() == Some(true), active, expired }
+    }
+
+    fn violation(&self, id: u64) -> Option<&Violation> {
+        self.active.iter().chain(&self.expired).find(|v| v.id == id)
     }
 }
 
@@ -256,6 +331,14 @@ fn svg(ui: &Ui, key: &str, bytes: &'static [u8], color: Color32, rect: Rect) {
     egui::Image::new(super::add_server::tinted_svg(key, bytes, color)).paint_at(ui, rect);
 }
 
+/// [`marked_text`] as the next thing in `ui`.
+#[allow(clippy::too_many_arguments)]
+fn marked_row(ui: &mut Ui, key: &str, text: &str, width: f32, plain: TextFormat, hook: TextFormat, link: Color32, urls: &[(&str, &str)]) {
+    let at = ui.cursor().min;
+    let (h, _) = marked_text(ui, ui.id().with(key), at, text, width, plain, hook, link, urls);
+    ui.allocate_exact_size(vec2(width, h), Sense::hover());
+}
+
 /// Which group a violation is in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Group {
@@ -272,6 +355,16 @@ pub(super) fn page_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(page_id())).unwrap_or(false)
 }
 
+/// The violation whose window is open.
+fn window_id() -> egui::Id {
+    egui::Id::new("violation_window")
+}
+
+/// Is a violation's window open (it takes Escape before what's under it)?
+pub(super) fn window_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(window_id())).is_some()
+}
+
 /// Back to the Account page (or anywhere else in Settings).
 pub(super) fn close_page(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<bool>(page_id()));
@@ -283,6 +376,8 @@ impl RustCord {
         if self.demo {
             static STATE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
             let state = *STATE.get_or_init(|| std::env::var("RUSTCORD_DEV_STANDING").ok().and_then(|v| v.parse().ok()).unwrap_or(100));
+            // (The demo's notice has its violation whatever the standing.)
+            let state = if window_open(&self.ctx) { state.max(200) } else { state };
             return Some(Ok(Report::parse(&demo_report(state), chrono::Utc::now())));
         }
         match self.api_results.get(TAG)? {
@@ -517,9 +612,8 @@ impl RustCord {
                 ui.painter().rect_filled(tag_rect, 8.0, tag_bg);
                 ui.painter().galley(pos2(tag_rect.left() + 6.0, tag_rect.center().y - tg.size().y / 2.0), tg, tag_fg);
                 ui.painter().galley(pos2(card.left() + 16.0, tag_rect.bottom() + 8.0), line, t.text_normal);
-                // Its details and appeal are on discord.com.
                 if cr.clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.com/channels/@me"));
+                    ui.data_mut(|d| d.insert_temp(window_id(), v.id));
                 }
                 y = card.bottom();
             }
@@ -550,6 +644,186 @@ impl RustCord {
         ui.add_space(8.0);
     }
 
+    /// Opens the window of the violation `id`, which a notice in Discord's
+    /// official DM is about.
+    pub(super) fn open_violation(&mut self, id: u64) {
+        // (Read again when the last answer didn't have it yet.)
+        if !matches!(self.standing(), Some(Ok(r)) if r.violation(id).is_some()) {
+            self.api_results.remove(TAG);
+        }
+        self.ctx.data_mut(|d| d.insert_temp(window_id(), id));
+    }
+
+    /// A violation's window (Discord web's ClassificationDetailModal): the rule,
+    /// the message it's about, what it means for you and what you can do.
+    pub(super) fn violation_ui(&mut self, ctx: &egui::Context) {
+        let Some(id) = ctx.data(|d| d.get_temp::<u64>(window_id())) else { return };
+        if !self.demo {
+            self.api_get_once(TAG, PATH);
+        }
+        let report = match self.standing() {
+            Some(Ok(r)) if r.violation(id).is_some() => Some(r),
+            None => None,
+            // Discord knows of no such violation (any more): its web client
+            // shows Account Standing instead.
+            Some(_) => {
+                self.settings_tab = crate::app::SettingsTab::Account;
+                self.settings_open = true;
+                ctx.data_mut(|d| {
+                    d.remove::<u64>(window_id());
+                    d.insert_temp(page_id(), true);
+                });
+                return;
+            }
+        };
+        let t = self.theme.clone();
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut actions = Vec::new();
+        let room = ctx.screen_rect().size() - vec2(32.0, 80.0);
+        // (Above Settings, which raises itself every frame.)
+        close |= super::guild_pages::modal_frame_on(ctx, &t, "violation", egui::Order::Tooltip, WINDOW.min(room.x), |ui| {
+            // (An area is as tall as it was last: without this the page would
+            // scroll in the little window it was loading in.)
+            ui.set_max_height(room.y);
+            let top = ui.cursor().min;
+            let width = ui.available_width();
+            match report.as_ref().and_then(|r| r.violation(id).map(|v| (r, v))) {
+                Some((r, v)) => {
+                    // (Opened again, it starts at the top again.)
+                    let opened = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(window_id().with("shown"), 0_u64), id)) != id;
+                    let mut page = crate::ui::scroll::vertical().id_salt(("violation", id)).max_height(room.y).auto_shrink([false, true]);
+                    if opened {
+                        page = page.vertical_scroll_offset(0.0);
+                    }
+                    page.show(ui, |ui| {
+                        egui::Frame::none().inner_margin(egui::Margin { left: 24.0, right: 24.0, top: 16.0, bottom: 8.0 }).show(ui, |ui| self.violation_page(ui, &t, r, v, &mut actions));
+                    });
+                }
+                None => {
+                    let (r, _) = ui.allocate_exact_size(vec2(width, 200.0), Sense::hover());
+                    ui.put(Rect::from_center_size(r.center(), vec2(32.0, 32.0)), egui::Spinner::new().size(32.0).color(t.text_muted));
+                }
+            }
+            close |= super::guild_pages::close_button(ui, &t, pos2(top.x + width - 30.0, top.y + 30.0), "violation");
+        });
+        if close {
+            ctx.data_mut(|d| {
+                d.remove::<u64>(window_id());
+                d.remove::<u64>(window_id().with("shown"));
+            });
+        }
+        // (Its pictures can be uncovered; as on Discord they don't open any larger.)
+        for a in actions {
+            if matches!(a, UiAction::Reveal(..)) {
+                self.apply_action(a);
+            }
+        }
+    }
+
+    fn violation_page(&self, ui: &mut Ui, t: &Theme, report: &Report, v: &Violation, actions: &mut Vec<UiAction>) {
+        let width = ui.available_width();
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let links = [("termsOfService", TOS), ("communityGuidelines", GUIDELINES)];
+        // (The title keeps clear of the close button.)
+        marked_row(ui, "title", &v.title(), width - 40.0, format(medium(24.0), t.header_primary, 30.0), format(bold_font(24.0), t.header_primary, 30.0), t.text_link, &[]);
+        ui.add_space(24.0);
+        let head = |ui: &mut Ui, text: &str| {
+            ui.label(egui::RichText::new(crate::i18n::tr(text)).font(medium(14.0)).line_height(Some(18.0)).color(t.text_muted));
+        };
+        if let Some((id, text, files)) = &v.written {
+            head(ui, "YOUR RECENT ACTIVITY");
+            ui.add_space(12.0);
+            self.violation_message(ui, t, *id, text, files, actions);
+            ui.add_space(24.0);
+        }
+        let until = v.expires.filter(|_| !v.endless).map(|d| crate::i18n::trf("This violation affects your account status until {expirationDate}", &[("expirationDate", &super::popups::long_date(d.timestamp_millis().max(0) as u64))]));
+        if !v.means.is_empty() || until.is_some() {
+            head(ui, "What this means for you");
+            for line in v.means.iter().chain(until.as_ref()) {
+                ui.add_space(10.0);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(8.0);
+                    let (dot, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                    ui.painter().circle_filled(dot.left_center() + vec2(3.0, 0.0), 2.5, t.text_normal);
+                    ui.add(egui::Label::new(egui::RichText::new(line).font(medium(14.0)).line_height(Some(18.0)).color(t.text_normal)).wrap());
+                });
+            }
+            ui.add_space(24.0);
+        }
+        head(ui, "What you can do");
+        ui.add_space(10.0);
+        let small = format(FontId::proportional(14.0), t.text_normal, 18.0);
+        let stay = crate::i18n::tr("To keep your account in good standing, get familiar with our [Terms of Service](termsOfService) and [Community Guidelines](communityGuidelines).");
+        marked_row(ui, "stay", stay, width, small.clone(), small, t.text_link, &links);
+        if let Some(policy) = &v.policy {
+            ui.add_space(14.0);
+            let (card, resp) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter().rect_filled(card, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_primary });
+            let well = Rect::from_min_size(card.min + vec2(16.0, 12.0), vec2(40.0, 40.0));
+            ui.painter().circle_filled(well.center(), 20.0, t.bg_tertiary);
+            ui.painter().text(well.center(), egui::Align2::CENTER_CENTER, icon::SHIELD, icon_font(24.0), t.accent);
+            let text = crate::i18n::trf("Learn about our {classificationDescription} policy.", &[("classificationDescription", &v.description)]);
+            super::a11y(&resp, egui::WidgetType::Link, &text);
+            super::settings::text_line(ui, well.right() + 12.0, card.center().y, &text, FontId::proportional(16.0), t.text_normal, card.right() - 48.0 - well.right() - 12.0);
+            ui.painter().text(pos2(card.right() - 28.0, card.center().y), egui::Align2::CENTER_CENTER, icon::CHEVRON_SMALL_RIGHT, icon_font(24.0), t.interactive_normal);
+            if resp.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(policy));
+            }
+        }
+        ui.add_space(22.0);
+        ui.vertical_centered(|ui| {
+            let line = |ui: &mut Ui, text: &str, font: FontId, color: Color32| {
+                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(text)).font(font).color(color)).wrap());
+            };
+            if v.reviewed {
+                line(ui, "You requested a review of this violation.", FontId::proportional(16.0), t.text_muted);
+            } else if v.too_late(chrono::Utc::now().timestamp_millis()) {
+                line(ui, "It's too late to request a review", medium(16.0), t.text_normal);
+                ui.add_space(4.0);
+                line(ui, "This violation is no longer eligible for review because too much time has passed.", FontId::proportional(14.0), t.text_muted);
+            } else {
+                let plain = format(FontId::proportional(16.0), t.text_muted, 20.0);
+                let ask = crate::i18n::tr("Did we make a mistake? [Let us know](letUsKnow)");
+                let (g, _) = marked(ui, ask, width, plain.clone(), plain.clone(), t.text_link, None);
+                let at = pos2(ui.max_rect().center().x - g.size().x / 2.0, ui.cursor().top());
+                let (h, _) = marked_text(ui, ui.id().with("ask"), at, ask, width, plain.clone(), plain, t.text_link, &[("letUsKnow", if report.reviews { REVIEW } else { REVIEW_FORM })]);
+                ui.allocate_exact_size(vec2(width, h), Sense::hover());
+            }
+        });
+        ui.add_space(22.0);
+    }
+
+    /// The message a violation is about, on its card: as you wrote it.
+    fn violation_message(&self, ui: &mut Ui, t: &Theme, id: u64, text: &str, files: &[Attachment], actions: &mut Vec<UiAction>) {
+        let when = chrono::DateTime::from_timestamp_millis(((id >> 22) + 1_420_070_400_000) as i64).unwrap_or_default().to_rfc3339();
+        let me = self.store.me.clone().unwrap_or_default();
+        let m = Message { id: Id(id), author: me, content: text.to_string(), timestamp: when.clone(), ..Default::default() };
+        egui::Frame::none().fill(t.input_bg).stroke(Stroke::new(1.0_f32, t.bg_tertiary)).rounding(8.0).inner_margin(egui::Margin { left: 16.0, right: 16.0, top: 20.0, bottom: 20.0 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                super::paint_avatar(ui, r, Some(m.author.avatar_or_default(80)), m.author.display_name());
+                ui.add_space(16.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(m.author.display_name()).font(medium(16.0)).color(t.header_primary));
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(&*crate::dates::cached_iso(&when, crate::dates::Shown::Relative(crate::dates::Relative::Calendar))).font(medium(12.0)).color(t.text_muted));
+                    });
+                    if !text.is_empty() {
+                        self.render_markdown_sized(ui, &m, text, 16.0, t.text_normal, actions);
+                    }
+                    if !files.is_empty() {
+                        ui.add_space(4.0);
+                        ui.set_max_width(ui.available_width().min(372.0));
+                        self.attachments_ui(ui, files, 0, (Id(0), m.id), actions);
+                    }
+                });
+            });
+        });
+    }
+
     /// An open group with nothing in it: for active ones Discord's trophy
     /// under its stars; for expired ones a line. Where it ends.
     fn no_violations(&self, ui: &Ui, t: &Theme, group: Group, left: f32, w: f32, y: f32) -> f32 {
@@ -575,20 +849,33 @@ impl RustCord {
     }
 }
 
+/// The violation the demo's notices in the official DM are about, five days old.
+pub(crate) fn demo_violation() -> u64 {
+    static ID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| (((chrono::Utc::now() - chrono::Duration::days(5)).timestamp_millis() - 1_420_070_400_000) as u64) << 22)
+}
+
 /// The demo's standing: all good, or with `RUSTCORD_DEV_STANDING=<state>`
 /// (200 … 500) that standing with some violations to look at.
 fn demo_report(state: u64) -> Value {
     if state < 200 {
         return serde_json::json!({ "account_standing": { "state": 100 }, "classifications": [], "guild_classifications": [] });
     }
-    // Snowflakes of a few hours, a few weeks and a year ago.
-    let now = chrono::Utc::now();
+    // Snowflakes of a few hours, a few weeks and a year ago (the same ones
+    // each time: a violation's window finds it by its ID).
+    static NOW: std::sync::OnceLock<chrono::DateTime<chrono::Utc>> = std::sync::OnceLock::new();
+    let now = *NOW.get_or_init(chrono::Utc::now);
     let flake = |ago: chrono::Duration| ((((now - ago).timestamp_millis() - 1_420_070_400_000) as u64) << 22).to_string();
     let until = |d: chrono::Duration| (now + d).to_rfc3339();
     serde_json::json!({
         "account_standing": { "state": state },
         "classifications": [
             { "id": flake(chrono::Duration::hours(3)), "description": "Spam", "max_expiration_time": until(chrono::Duration::days(90)) },
+            {
+                "id": demo_violation().to_string(), "description": "Spam", "max_expiration_time": until(chrono::Duration::days(85)), "explainer_link": "https://discord.com/safety/platform-manipulation-policy-explainer",
+                "actions": [{ "id": "1", "action_type": 4, "descriptions": ["Your account got a warning", "You can't send friend requests for 7 days"] }],
+                "flagged_content": [{ "type": "message", "id": demo_violation().to_string(), "content": "Free crabs! Get **your free crab** now, everyone gets one", "attachments": [] }],
+            },
             { "id": flake(chrono::Duration::days(20)), "description": "Harassment", "max_expiration_time": until(chrono::Duration::days(70)) },
             { "id": flake(chrono::Duration::days(400)), "description": "Spam", "max_expiration_time": until(-chrono::Duration::days(300)) },
         ],
@@ -611,10 +898,42 @@ mod tests {
         let now = chrono::Utc::now();
         let r = Report::parse(&demo_report(400), now);
         assert_eq!(r.standing, Standing::AtRisk);
-        assert_eq!((r.active.len(), r.expired.len()), (4, 1));
+        assert_eq!((r.active.len(), r.expired.len()), (5, 1));
         // Newest first, the servers' among yours.
         assert!(r.active.windows(2).all(|p| p[0].created_ms() >= p[1].created_ms()));
         assert_eq!(r.active[0].description, "Spam");
-        assert_eq!(r.active[2].guild, Some(("Rustacean Station".into(), true)));
+        assert_eq!(r.active[3].guild, Some(("Rustacean Station".into(), true)));
+    }
+
+    #[test]
+    fn a_violations_window_says_what_discord_did() {
+        let now = chrono::Utc::now();
+        let report = |v: Value| Report::parse(&serde_json::json!({ "account_standing": { "state": 200 }, "is_appeal_eligible": true, "classifications": [v] }), now);
+        let r = Report::parse(&demo_report(200), now);
+        let v = r.violation(demo_violation()).unwrap();
+        assert_eq!(v.title(), "You broke Discord's rules for [Spam]");
+        assert_eq!(v.means, ["Your account got a warning", "You can't send friend requests for 7 days"]);
+        assert!(!v.endless && !v.reviewed && !v.too_late(now.timestamp_millis()));
+        assert!(v.written.as_ref().is_some_and(|(_, text, files)| text.starts_with("Free crabs!") && files.is_empty()));
+
+        // A ban has no end, whatever date comes with it; only pictures and
+        // videos of the message are kept, covered.
+        let r = report(serde_json::json!({
+            "id": "1", "description": "Spam", "max_expiration_time": now.to_rfc3339(), "appeal_status": { "status": 1 }, "explainer_link": "javascript:x",
+            "actions": [{ "action_type": 0, "descriptions": ["Your account is suspended"] }],
+            "flagged_content": [{ "type": "message", "id": "9", "content": "", "attachments": [
+                { "id": "2", "filename": "a.png", "url": "https://cdn.discordapp.com/a.png" }, { "id": "3", "filename": "a.zip", "url": "https://cdn.discordapp.com/a.zip" }
+            ] }],
+        }));
+        assert!(r.reviews);
+        let v = r.violation(1).unwrap();
+        assert!(v.endless && v.reviewed && v.policy.is_none());
+        // (Its id is from 2015: too long ago for a review.)
+        assert!(v.too_late(now.timestamp_millis()));
+        let (id, text, files) = v.written.as_ref().unwrap();
+        assert_eq!((*id, text.as_str(), files.len()), (9, "", 1));
+        assert_eq!((files[0].filename.as_str(), files[0].width), ("SPOILER_a.png", Some(372)));
+        // A message with nothing left of it isn't shown.
+        assert!(report(serde_json::json!({ "id": "1", "flagged_content": [{ "type": "message", "content": "" }] })).violation(1).unwrap().written.is_none());
     }
 }

@@ -415,6 +415,86 @@ pub fn discord_reaction(mut emoji: discord::model::ReactionEmoji) -> discord::mo
     emoji
 }
 
+/// Discord's emoticons and the emoji each becomes (its own table, read
+/// 2026-12-27).
+#[rustfmt::skip]
+const EMOTICONS: &[(&str, &[&str])] = &[
+    ("angry", &[">:(", ">:-(", ">=(", ">=-("]),
+    ("blush", &[":\")", ":-\")", "=\")", "=-\")"]),
+    ("broken_heart", &["</3", "<\\3"]),
+    ("confused", &[":-\\", ":-/", "=-\\", "=-/"]),
+    ("cry", &[":'(", ":'-(", ":,(", ":,-(", "='(", "='-(", "=,(", "=,-("]),
+    ("slight_frown", &[":(", ":-(", "=(", "=-("]),
+    ("heart", &["<3", "♡"]),
+    ("imp", &["]:(", "]:-(", "]=(", "]=-("]),
+    ("innocent", &["o:)", "O:)", "o:-)", "O:-)", "0:)", "0:-)", "o=)", "O=)", "o=-)", "O=-)", "0=)", "0=-)"]),
+    ("joy", &[":'D", ":'-D", ":,D", ":,-D", "='D", "='-D", "=,D", "=,-D"]),
+    ("kissing", &[":*", ":-*", "=*", "=-*"]),
+    ("laughing", &["x-)", "X-)"]),
+    ("neutral_face", &[":|", ":-|", "=|", "=-|"]),
+    ("open_mouth", &[":o", ":-o", ":O", ":-O", "=o", "=-o", "=O", "=-O"]),
+    ("rage", &[":@", ":-@", "=@", "=-@"]),
+    ("smile", &[":D", ":-D", "=D", "=-D"]),
+    ("smiling_face_with_tear", &[":')", ":'-)", ":,)", ":,-)", "=')", "='-)", "=,)", "=,-)"]),
+    ("slight_smile", &[":)", ":-)", "=)", "=-)"]),
+    ("smiling_imp", &["]:)", "]:-)", "]=)", "]=-)"]),
+    ("sob", &[":,'(", ":,'-(", ";(", ";-(", "=,'(", "=,'-("]),
+    ("stuck_out_tongue", &[":P", ":-P", "=P", "=-P"]),
+    ("sunglasses", &["8-)", "B-)"]),
+    ("sweat", &[",:(", ",:-(", ",=(", ",=-("]),
+    ("sweat_smile", &[",:)", ",:-)", ",=)", ",=-)"]),
+    ("unamused", &[":s", ":-S", ":z", ":-Z", ":$", ":-$", "=s", "=-S", "=z", "=-Z", "=$", "=-$"]),
+    ("wink", &[";)", ";-)"]),
+];
+
+/// The emoji an emoticon stands for: ":)" → 🙂.
+fn from_emoticon(text: &str) -> Option<&'static str> {
+    let (name, _) = EMOTICONS.iter().find(|(_, all)| all.contains(&text))?;
+    by_any_name(name)
+}
+
+/// `text` with the emoticons standing alone (between spaces, or at either
+/// end) made emoji, as Discord does it when a message is sent. Code stays as
+/// it was typed.
+pub fn emoticons(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    // (`kept`: how far `out` has the text.)
+    let (mut kept, mut at) = (0, 0);
+    while let Some(c) = text[at..].chars().next() {
+        if c == '`' {
+            // Code: from a run of backticks to the next one as long.
+            let run = text[at..].bytes().take_while(|b| *b == b'`').count();
+            let mut end = at + run;
+            at = loop {
+                let Some(i) = text[end..].find('`') else { break at + run };
+                let closing = text[end + i..].bytes().take_while(|b| *b == b'`').count();
+                end += i + closing;
+                if closing == run {
+                    break end;
+                }
+            };
+            continue;
+        }
+        let alone = text[..at].chars().next_back().is_none_or(char::is_whitespace);
+        if !c.is_whitespace() && alone {
+            let word = &text[at..text[at..].find([' ', '\n']).map_or(text.len(), |i| at + i)];
+            if let Some(emoji) = from_emoticon(word) {
+                out.push_str(&text[kept..at]);
+                out.push_str(emoji);
+                at += word.len();
+                kept = at;
+                continue;
+            }
+        }
+        at += c.len_utf8();
+    }
+    if kept == 0 {
+        return text.into();
+    }
+    out.push_str(&text[kept..]);
+    out.into()
+}
+
 /// The shortcode for an emoji (👍 → "thumbsup"), for tooltips like
 /// Discord's "reacted with :tada:".
 pub fn shortcode_of(emoji: &str) -> Option<&'static str> {
@@ -504,6 +584,25 @@ mod tests {
     fn first(s: &str) -> Option<String> {
         let chars: Vec<char> = s.chars().collect();
         emoji_len(&chars, 0).map(|n| chars[..n].iter().collect())
+    }
+
+    #[test]
+    fn emoticons_become_emoji_as_on_discord() {
+        for (name, all) in EMOTICONS {
+            assert!(by_any_name(name).is_some(), "no emoji called {name}");
+            for e in *all {
+                assert_eq!(emoticons(e), by_any_name(name).unwrap(), "{e}");
+            }
+        }
+        assert_eq!(emoticons("hi :) there <3\n:D"), "hi 🙂 there ❤️\n😄");
+        // Only on their own: not in words, addresses or before a full stop.
+        for text in ["a:)", ":).", "https://example.com/x:/y", "(:", "10:30", "C:\\", ":)\tx"] {
+            assert_eq!(emoticons(text), text);
+        }
+        // Code stays as typed; a lone backtick is no code.
+        assert_eq!(emoticons("`:) :)` :)"), "`:) :)` 🙂");
+        assert_eq!(emoticons("```\n:)\n``` :)"), "```\n:)\n``` 🙂");
+        assert_eq!(emoticons("it`s :)"), "it`s 🙂");
     }
 
     #[test]

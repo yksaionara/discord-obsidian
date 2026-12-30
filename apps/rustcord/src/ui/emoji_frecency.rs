@@ -12,15 +12,74 @@
 //! the command list and of a message's Apps menu.
 
 use crate::app::RustCord;
-use discord::model::Id;
+use crate::features::EmojiAccess;
+use discord::model::{Id, ReactionEmoji};
 use discord::settings_proto::encode_emoji_frecency_patch;
+use eframe::egui;
 use reqwest::Method;
 use serde_json::json;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long after your last emoji RustCord waits before telling Discord:
 /// one request for a burst of uses.
 const SYNC_AFTER: Duration = Duration::from_secs(30);
+
+/// Where a message offers emoji to react with at one click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QuickPlace {
+    /// The bar over the message you point at.
+    HoverBar,
+    /// The row at the top of its right-click menu.
+    Menu,
+    /// That menu's "Add Reaction" ▸.
+    Submenu,
+}
+
+/// One of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickReaction {
+    pub emoji: ReactionEmoji,
+    /// Its name, without the colons.
+    pub name: String,
+}
+
+impl QuickReaction {
+    pub fn picture(&self) -> String {
+        match (self.emoji.id, self.emoji.name.as_deref()) {
+            (Some(id), _) => super::emoji_img(id, self.emoji.animated, 48),
+            (None, e) => crate::emoji::twemoji_url(e.unwrap_or_default()),
+        }
+    }
+}
+
+/// The quick reactions for `place`, as Discord picks them: from the emoji you
+/// react with most (`used`, best first), your `favorites` before them in the
+/// right-click menu. `usable`: the emoji with this key, if you may react with
+/// it there.
+fn pick_quick(favorites: &[String], used: &[String], place: QuickPlace, usable: impl Fn(&str) -> Option<QuickReaction>) -> Vec<QuickReaction> {
+    // The bar is filled up with Discord's own: 💯 😆 💖.
+    const STARTERS: [&str; 3] = ["100", "laughing", "sparkling_heart"];
+    // Smileys Discord leaves out of the menu's row.
+    const NOT_IN_ROW: [&str; 5] = ["slight_smile", "frowning", "smile", "stuck_out_tongue", "wink"];
+    let (most, first, last): (usize, &[String], &[&str]) = match place {
+        QuickPlace::HoverBar => (3, &[], &STARTERS),
+        QuickPlace::Menu => (4, favorites, &[]),
+        QuickPlace::Submenu => (12, favorites, &[]),
+    };
+    let mut seen = std::collections::HashSet::new();
+    first
+        .iter()
+        .chain(used)
+        .map(String::as_str)
+        .chain(last.iter().copied())
+        .filter(|key| place != QuickPlace::Menu || !NOT_IN_ROW.contains(key))
+        .filter(|key| seen.insert(*key))
+        .filter_map(usable)
+        .take(most)
+        .collect()
+}
 
 /// Which of Discord's lists a use counts in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,15 +274,11 @@ impl RustCord {
         if let Some(r) = self.api_take("expr:emoji-sync") {
             let sent = std::mem::take(&mut self.compose.emoji_sent);
             match r {
-                Ok(v) if v["out_of_date"].as_bool() == Some(true) => {
-                    // Changed elsewhere meanwhile: fetch it, RustCord's go on top, try again.
-                    log::info!("emoji frecency: changed elsewhere, merging");
-                    self.compose.frecency_at = None;
-                    self.want_frecency();
-                    self.compose.emoji_sync_at = Some(Instant::now() + SYNC_AFTER);
-                }
                 Ok(v) => {
-                    let n = sent.min(self.compose.emoji_pending.len());
+                    // (Changed elsewhere meanwhile: Discord took none, and says
+                    // what it has now. They go with the next one you use.)
+                    let took = if v["out_of_date"].as_bool() == Some(true) { 0 } else { sent };
+                    let n = took.min(self.compose.emoji_pending.len());
                     self.compose.emoji_pending.drain(..n);
                     if let Some(f) = v["settings"].as_str().and_then(|s| discord::settings_proto::decode_frecency(s).ok()) {
                         self.compose.frecency = Some(f);
@@ -231,10 +286,7 @@ impl RustCord {
                     }
                     log::info!("emoji frecency: sent {n} uses");
                 }
-                Err(e) => {
-                    log::warn!("emoji frecency: {e}");
-                    self.compose.emoji_sync_at = Some(Instant::now() + SYNC_AFTER * 4);
-                }
+                Err(e) => log::warn!("emoji frecency: {e}"),
             }
         }
         let due = self.compose.emoji_sync_at.is_some_and(|t| Instant::now() >= t);
@@ -278,17 +330,39 @@ impl RustCord {
         }
     }
 
-    /// The Unicode emoji you use most, for the quick reactions on a
-    /// message: Discord's reaction ranking once it has arrived, else the
-    /// local list.
-    pub fn quick_reactions(&self, n: usize) -> Vec<String> {
-        if let Some(f) = &self.compose.frecency {
-            let list: Vec<String> = f.frequent_reactions(crate::app::now_ms()).iter().filter_map(|k| unicode_from_key(k)).take(n).collect();
-            if list.len() >= n {
-                return list;
-            }
+    /// The emoji offered on `channel`'s messages to react with at one click
+    /// (see [`pick_quick`]). They're those of the reaction picker's
+    /// Frequently Used: Discord counts the emoji you react with apart from
+    /// the ones you write.
+    pub fn quick_reactions(&self, channel: Id, place: QuickPlace) -> Arc<[QuickReaction]> {
+        let now = crate::app::now_ms();
+        let rules = self.emoji_rules(Some(channel));
+        let frecency = self.compose.frecency.as_ref();
+        // Worked out again when one of these changes (the rankings age: every
+        // minute), as looking a server emoji up goes through every server's.
+        let mut h = std::hash::DefaultHasher::new();
+        (rules, frecency.map(|f| (f.version, &f.favorite_emoji)), self.compose.emoji_pending.len(), self.store.emoji_rev, self.store.guilds.len(), &self.frequent, now / 60_000).hash(&mut h);
+        let (sig, slot) = (h.finish(), egui::Id::new(("quick_reactions", place)));
+        if let Some((_, kept)) = self.ctx.data(|d| d.get_temp::<(u64, Arc<[QuickReaction]>)>(slot)).filter(|(s, _)| *s == sig) {
+            return kept;
         }
-        self.frequent.iter().take(n).cloned().collect()
+        // A key from Discord's lists: a server emoji's ID or a Unicode name.
+        let usable = |key: &str| -> Option<QuickReaction> {
+            let Some(id) = key.parse::<u64>().ok().filter(|id| *id > 1 << 32).map(Id) else {
+                return Some(QuickReaction { emoji: ReactionEmoji::unicode(&unicode_from_key(key)?), name: key.to_string() });
+            };
+            let (guild, e) = self.store.guilds.iter().find_map(|(g, gs)| gs.guild.emojis.iter().find(|e| e.id == Some(id)).map(|e| (*g, e)))?;
+            let name = e.name.clone().filter(|_| e.available != Some(false) && rules.access(guild, e.animated, e.managed) == EmojiAccess::Usable)?;
+            Some(QuickReaction { emoji: ReactionEmoji { id: Some(id), name: Some(name.clone()), animated: e.animated }, name })
+        };
+        // (Until Discord's lists arrive, or in the demo: the local one.)
+        let picked = match frecency.filter(|_| !self.demo) {
+            Some(f) => pick_quick(&f.favorite_emoji, &f.frequent_reactions(now), place, usable),
+            None => pick_quick(&[], &self.frequent.iter().filter_map(|e| unicode_key(e)).collect::<Vec<_>>(), place, usable),
+        };
+        let picked: Arc<[QuickReaction]> = picked.into();
+        self.ctx.data_mut(|d| d.insert_temp(slot, (sig, picked.clone())));
+        picked
     }
 }
 
@@ -306,6 +380,22 @@ mod tests {
         assert_eq!(back("pray_tone1").as_deref(), Some("🙏🏻"));
         assert_eq!(back("thumbsup").as_deref(), Some("👍"));
         assert_eq!(unicode_from_key("no_such_emoji_name"), None);
+    }
+
+    #[test]
+    fn quick_reactions_are_picked_as_discord_picks_them() {
+        let keys = |list: &[&str]| list.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        // (A server emoji you may not use there is passed over.)
+        let usable = |key: &str| (key != "1000000000000").then(|| QuickReaction { emoji: ReactionEmoji::unicode(key), name: key.to_string() });
+        let names = |favorites: &[&str], used: &[&str], place| pick_quick(&keys(favorites), &keys(used), place, usable).into_iter().map(|q| q.name).collect::<Vec<_>>();
+        let used = ["1000000000000", "2000000000000", "wink", "thumbsup", "joy", "fire"];
+        // The bar has what you react with most, server emoji too, no favourites.
+        assert_eq!(names(&["skull"], &used, QuickPlace::HoverBar), ["2000000000000", "wink", "thumbsup"]);
+        assert_eq!(names(&["skull"], &["laughing"], QuickPlace::HoverBar), ["laughing", "100", "sparkling_heart"]);
+        // The menu starts with your favourites.
+        assert_eq!(names(&["skull", "joy"], &used, QuickPlace::Menu), ["skull", "joy", "2000000000000", "thumbsup"]);
+        assert_eq!(names(&["skull"], &used, QuickPlace::Submenu), ["skull", "2000000000000", "wink", "thumbsup", "joy", "fire"]);
+        assert!(names(&[], &[], QuickPlace::Menu).is_empty());
     }
 
     #[test]

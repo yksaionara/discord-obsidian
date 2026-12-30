@@ -139,7 +139,8 @@ impl Player {
         self.mix_playing(frame)
     }
 
-    /// Run the send gate over `frame` (the processed microphone) at `threshold`, then add
+    /// Run the send gate over `frame` (the processed microphone) at `threshold` (as
+    /// [`InputGate::apply`] takes it, `None` sending everything), then add
     /// the sounds playing; true if the frame goes out. A sound goes out whatever the gate
     /// says, but the microphone only where the gate lets it through: a closed gate left
     /// silence, so the sound plays alone.
@@ -148,10 +149,10 @@ impl Player {
         &mut self,
         gate: &mut InputGate,
         frame: &mut Frame,
-        threshold: i16,
+        threshold: Option<i16>,
         speech: Option<bool>,
     ) -> bool {
-        let open = gate.apply(frame, Some(threshold), speech);
+        let open = gate.apply(frame, threshold, speech);
         if self.mix(frame) && !open {
             // (The frames the gate kept as a word's lead-in have had their turn, under the
             // sound: they aren't sent again when the gate opens.)
@@ -350,7 +351,7 @@ mod tests {
         // Push to Talk up (the gate's i16::MAX): the microphone stays home, the sound goes.
         let mut frame = [0.5; 960];
         assert!(send.play(sound(&[0.1; 1920])));
-        assert!(play.mix_after_gate(&mut gate, &mut frame, i16::MAX, None));
+        assert!(play.mix_after_gate(&mut gate, &mut frame, Some(i16::MAX), None));
         assert!(
             frame.iter().all(|s| (*s - 0.1).abs() < 1e-6),
             "the sound, not the mic"
@@ -358,13 +359,17 @@ mod tests {
         // Speech opens the gate mid-sound: both, and the frame the gate kept from before
         // isn't sent again as a lead-in (it went out under the sound).
         let mut frame = [0.5; 960];
-        assert!(play.mix_after_gate(&mut gate, &mut frame, -55, None));
+        assert!(play.mix_after_gate(&mut gate, &mut frame, Some(-55), None));
         assert!(gate.take_lead().is_empty());
         assert!(frame[959] > 0.55, "the microphone ramps in under the sound");
         // Without a sound a closed gate sends nothing, as before.
         let mut frame = [0.5; 960];
-        assert!(!play.mix_after_gate(&mut InputGate::default(), &mut frame, i16::MAX, None));
+        assert!(!play.mix_after_gate(&mut InputGate::default(), &mut frame, Some(i16::MAX), None));
         assert_eq!(frame, [0.0; 960]);
+        // An open microphone (Studio) goes out untouched, however quiet.
+        let mut frame = [0.0001; 960];
+        assert!(play.mix_after_gate(&mut InputGate::default(), &mut frame, None, None));
+        assert_eq!(frame, [0.0001; 960]);
     }
 
     #[test]

@@ -277,7 +277,7 @@ impl RustCord {
                     }
                     let name = self.favorite_name(c);
                     let glyph = if private { " " } else { super::channel_icon(c.kind) };
-                    let (resp, _) = super::sidebar::channel_row(ui, t, selected, unread, muted, mentions, glyph, &name, super::sidebar::RowRight::default());
+                    let (resp, ..) = super::sidebar::channel_row(ui, t, selected, unread, muted, mentions, glyph, &name, super::sidebar::RowRight::default());
                     let r = resp.rect;
                     if private {
                         // A DM's picture where a channel's icon goes.
@@ -658,7 +658,7 @@ impl RustCord {
             FavAct::MarkRead => {
                 let inside: Vec<Id> = self.store.favorites.channels.iter().filter(|f| cat.is_some() && f.parent_id == cat).map(|f| f.id).collect();
                 for c in inside {
-                    self.mark_channel_read(c);
+                    self.mark_read_from_menu(c);
                 }
             }
             FavAct::Rename => {
@@ -969,7 +969,7 @@ impl RustCord {
         for p in picked.iter() {
             if let Pick::User(u) = p {
                 self.pending_favorite_dms.push((*u, parent));
-                self.api(&format!("favorites:dm:{u}"), Method::POST, "/users/@me/channels", Some(json!({ "recipients": [u.to_string()] })));
+                self.api_context(&format!("favorites:dm:{u}"), Method::POST, "/users/@me/channels", Some(json!({ "recipients": [u.to_string()] })), json!({}));
             }
         }
         self.add_to_favorites(&channels, target);

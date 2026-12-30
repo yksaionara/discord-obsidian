@@ -42,12 +42,15 @@ pub struct AudioSettings {
     /// Play your own microphone (after processing, before the send gate) on the speakers
     /// while a call captures it: off while muted or deafened.
     pub listen_to_mic: bool,
-    /// Input sensitivity: the microphone level (dBFS, `-80.0..=0.0`) above which you are sent
+    /// Input sensitivity: the microphone level (dBFS, `-100.0..=0.0`) above which you are sent
     /// and shown as speaking. Quieter sound, such as headphone bleed, is dropped.
     pub input_sensitivity_db: f32,
     /// "Automatically determine input sensitivity" (Discord's default): a speech detector
     /// (RNNoise's) decides when you're talking, instead of `input_sensitivity_db`.
     pub auto_sensitivity: bool,
+    /// An open microphone ("Studio", or Custom without its gate). The send gate lets everything through, whatever the
+    /// input sensitivity; mute and Push to Talk still decide.
+    pub open_mic: bool,
     /// Discord's "Stream Attenuation": how much (`0.0..=1.0`) watched Go Live audio is
     /// lowered while someone else in the call talks; `0.0` leaves it alone.
     pub stream_attenuation: f32,
@@ -68,6 +71,7 @@ impl Default for AudioSettings {
             listen_to_mic: false,
             input_sensitivity_db: f32::from(crate::audio::SEND_THRESHOLD_DB),
             auto_sensitivity: true,
+            open_mic: false,
             stream_attenuation: 0.0,
         }
     }
@@ -75,6 +79,7 @@ impl Default for AudioSettings {
 
 static SENSITIVITY: std::sync::atomic::AtomicI16 =
     std::sync::atomic::AtomicI16::new(crate::audio::SEND_THRESHOLD_DB);
+static OPEN_MIC: AtomicBool = AtomicBool::new(false);
 static LISTEN: AtomicBool = AtomicBool::new(false);
 static DEVICES: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
 /// Bumped when a chosen device changes, so the worker only reopens on real changes.
@@ -118,11 +123,12 @@ pub fn set_audio_settings(settings: &AudioSettings) {
     LISTEN.store(settings.listen_to_mic, Ordering::Release);
     AUTO_SENSITIVITY.store(settings.auto_sensitivity, Ordering::Release);
     let sensitivity = if settings.input_sensitivity_db.is_finite() {
-        settings.input_sensitivity_db.clamp(-80.0, 0.0).round() as i16
+        settings.input_sensitivity_db.clamp(-100.0, 0.0).round() as i16
     } else {
         crate::audio::SEND_THRESHOLD_DB
     };
     SENSITIVITY.store(sensitivity, Ordering::Release);
+    OPEN_MIC.store(settings.open_mic, Ordering::Release);
     let attenuation = if settings.stream_attenuation.is_finite() {
         settings.stream_attenuation.clamp(0.0, 1.0)
     } else {
@@ -154,6 +160,7 @@ pub fn audio_settings() -> AudioSettings {
         listen_to_mic: listen_to_mic(),
         input_sensitivity_db: f32::from(send_threshold_db()),
         auto_sensitivity: auto_sensitivity(),
+        open_mic: open_mic(),
         stream_attenuation: stream_attenuation(),
     }
 }
@@ -161,6 +168,12 @@ pub fn audio_settings() -> AudioSettings {
 /// How much watched streams are lowered while others talk (`0.0..=1.0`).
 pub(crate) fn stream_attenuation() -> f32 {
     f32::from_bits(STREAM_ATTENUATION.load(Ordering::Acquire))
+}
+
+/// The microphone is sent as it is, without a send gate ("Studio", or Custom
+/// without its gate).
+pub(crate) fn open_mic() -> bool {
+    OPEN_MIC.load(Ordering::Acquire)
 }
 
 /// "Video Hardware Acceleration" (on unless turned off).
@@ -223,6 +236,25 @@ pub fn set_push_to_talk(mode: Option<bool>) {
     PUSH_TO_TALK.store(value, Ordering::Release);
 }
 
+/// How often Push to Mute's shortcut went down or up: odd while it is held. (A count, so
+/// the audio worker also notices a press that came and went between two of its looks.)
+static HELD_MUTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Push to Mute: `true` while its shortcut is held. Calls send nothing meanwhile, as
+/// while you are muted; nobody is told, as with Discord's.
+pub fn set_held_mute(held: bool) {
+    let _ = HELD_MUTE.try_update(Ordering::AcqRel, Ordering::Acquire, |turns| (held_at(turns) != held).then_some(turns + 1));
+}
+
+/// Whether the shortcut is held after going down or up `turns` times.
+pub(crate) fn held_at(turns: u64) -> bool {
+    turns % 2 == 1
+}
+
+pub(crate) fn held_mute_turns() -> u64 {
+    HELD_MUTE.load(Ordering::Acquire)
+}
+
 /// The call's send threshold: the input sensitivity, or with Push to Talk a level
 /// nothing reaches (key up) or everything does (key held). With automatic sensitivity
 /// the speech detector has already decided what is sent, so anything audible counts.
@@ -254,6 +286,17 @@ pub(crate) fn gate_threshold_db(mic_test: bool, speech: Option<bool>) -> i16 {
 
 /// With automatic sensitivity: the level a frame the detector passed counts as sound.
 const AUDIBLE_DB: i16 = -80;
+
+/// The level your own speaking indicator lights up at. With automatic sensitivity whatever
+/// the gate let through counts; an open microphone sends all the time, so there it is the
+/// level others are shown as speaking at.
+pub(crate) fn speaking_threshold_db() -> i16 {
+    if open_mic() && !push_to_talk_on() {
+        crate::activity::SPEAKING_DB
+    } else {
+        gate_threshold_db(false, auto_sensitivity().then_some(true))
+    }
+}
 
 pub(crate) fn auto_sensitivity() -> bool {
     AUTO_SENSITIVITY.load(Ordering::Acquire)
@@ -527,7 +570,8 @@ pub fn audio_devices() -> AudioDevices {
             id: id.to_string(),
             name,
         };
-        if device.supports_input() {
+        // (PulseAudio's "Monitor of …" sources are what the speakers play, not microphones.)
+        if device.supports_input() && !(cfg!(target_os = "linux") && entry.id.ends_with(".monitor")) {
             out.inputs.push(entry.clone());
         }
         if device.supports_output() {
@@ -563,13 +607,20 @@ impl MicTest {
         self.failure.get().is_none() && self.audio.running()
     }
     /// Why the test cannot hear anything, if it cannot.
-    pub fn error(&self) -> Option<&'static str> {
-        self.failure.get().copied().or_else(|| {
-            self.audio
-                .microphone_missing()
-                .then_some("No microphone is available")
-        })
+    pub fn problem(&self) -> Option<MicTestProblem> {
+        if self.failure.get().is_some() {
+            return Some(MicTestProblem::Speakers);
+        }
+        self.audio.microphone_problem().map(MicTestProblem::Microphone)
     }
+}
+
+/// What stops a [`MicTest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicTestProblem {
+    /// The speakers to play your voice on didn't open.
+    Speakers,
+    Microphone(crate::MicrophoneProblem),
 }
 
 /// The preferences are process-wide: tests that change them take turns.
@@ -647,16 +698,18 @@ mod tests {
             listen_to_mic: true,
             input_sensitivity_db: -200.0,
             auto_sensitivity: true,
+            open_mic: true,
             stream_attenuation: 7.0,
         });
         let now = audio_settings();
         assert!((now.microphone_boost - 24.0).abs() < 0.001);
         assert_eq!((now.voices, now.streams), (0.75, 0.0));
         assert!(now.listen_to_mic && now.echo_cancellation);
-        assert_eq!(now.input_sensitivity_db, -80.0);
+        assert_eq!(now.input_sensitivity_db, -100.0);
         assert_eq!(now.input_device.as_deref(), Some("wasapi:mic"));
         assert_eq!((now.input_volume, now.output_volume), (1.0, 1.0));
         assert!(now.voice_isolation && now.automatic_gain_control && now.auto_sensitivity);
+        assert!(now.open_mic);
         assert_eq!(now.stream_attenuation, 1.0);
         assert!(device_revision() > before);
         // Changing only volumes keeps the device revision (no device reopen).
@@ -667,6 +720,21 @@ mod tests {
         });
         assert_eq!(device_revision(), revision);
         assert_eq!(output_gain(), 1.5);
+        set_audio_settings(&AudioSettings::default());
+    }
+
+    #[test]
+    fn an_open_mic_lights_up_like_others_and_yields_to_push_to_talk() {
+        let _serial = test_serial();
+        set_audio_settings(&AudioSettings { open_mic: true, input_sensitivity_db: -20.0, ..AudioSettings::default() });
+        assert_eq!(speaking_threshold_db(), -45, "not the input sensitivity, which it ignores");
+        set_push_to_talk(Some(false));
+        assert_eq!(speaking_threshold_db(), i16::MAX);
+        set_push_to_talk(Some(true));
+        assert_eq!(speaking_threshold_db(), i16::MIN);
+        set_push_to_talk(None);
+        set_audio_settings(&AudioSettings { input_sensitivity_db: -20.0, auto_sensitivity: false, ..AudioSettings::default() });
+        assert_eq!(speaking_threshold_db(), -20);
         set_audio_settings(&AudioSettings::default());
     }
 
@@ -819,6 +887,228 @@ mod tests {
         }
         assert!(processing.isolation_speech() == Some(false), "steady noise isn't speech");
         ISOLATION.store(false, Ordering::Release);
+    }
+
+    /// Just above the 15 dB the automatic gain starts with: noise must not raise it further.
+    const AGC_START: f32 = 15.5;
+
+    /// Broadband + 400 Hz low-pass fan noise, optionally with a tonal motor hum and overtones.
+    fn fan_noise(level_db: f32, hum_hz: f32, hum_ratio: f32) -> impl FnMut(usize) -> f32 {
+        let amp = 10f32.powf(level_db / 20.0);
+        let mut seed = 1u32;
+        let mut lp = 0.0f32;
+        move |i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let w = seed as i32 as f32 / i32::MAX as f32;
+            lp += 0.05 * (w - lp);
+            let hum = if hum_hz > 0.0 {
+                let p = std::f32::consts::TAU * hum_hz * i as f32 / 48_000.0;
+                hum_ratio * (p.sin() + 0.35 * (2.0 * p).sin() + 0.15 * (3.0 * p).sin())
+            } else {
+                0.0
+            };
+            amp * (0.6 * w + 1.8 * lp + hum)
+        }
+    }
+
+    #[test]
+    fn a_steady_or_tonal_fan_is_not_speech() {
+        let _serial = test_serial();
+        for (level_db, hum_hz, hum_ratio, agc_on, leading_zeros) in [
+            (-45.0, 0.0, 0.0, false, 0usize),
+            (-30.0, 0.0, 0.0, false, 0),
+            (-45.0, 180.0, 0.5, false, 0),
+            (-35.0, 180.0, 0.5, true, 0),
+            (-45.0, 220.0, 0.4, true, 0),
+            (-30.0, 220.0, 0.4, true, 3),
+            (-35.0, 250.0, 0.3, true, 0),
+        ] {
+            ISOLATION.store(true, Ordering::Release);
+            GAIN_CONTROL.store(agc_on, Ordering::Release);
+            ECHO_CANCELLATION.store(false, Ordering::Release);
+            let mut processing = Processing::default();
+            let mut gate = crate::activity::InputGate::default();
+            let mut fan = fan_noise(level_db, hum_hz, hum_ratio);
+            let mut speech_true = 0usize;
+            let mut gate_open = 0usize;
+            let mut max_agc = 0.0f32;
+            for n in 0..(500 + leading_zeros) {
+                let mut frame: Frame = if n < leading_zeros {
+                    [0.0; 960]
+                } else {
+                    std::array::from_fn(|i| fan(n * 960 + i))
+                };
+                max_agc = max_agc.max(processing.apply(&mut frame));
+                // (DPDFNet takes the first second to learn a tone.)
+                let learned = n >= 50;
+                if learned && processing.isolation_speech() == Some(true) {
+                    speech_true += 1;
+                }
+                if gate.apply(&mut frame, Some(-80), processing.isolation_speech()) && learned {
+                    gate_open += 1;
+                }
+            }
+            assert_eq!(
+                (speech_true, gate_open),
+                (0, 0),
+                "fan ({level_db} dB, {hum_hz} Hz, agc={agc_on}) opened the gate: speech={speech_true}, open={gate_open}",
+            );
+            assert!(max_agc < AGC_START, "fan ({level_db} dB, {hum_hz} Hz) raised AGC by {max_agc} dB");
+        }
+        // A fan ramping smoothly up from a quiet room stays below the speech gate too.
+        ISOLATION.store(true, Ordering::Release);
+        GAIN_CONTROL.store(true, Ordering::Release);
+        let mut processing = Processing::default();
+        let mut gate = crate::activity::InputGate::default();
+        let mut fan = fan_noise(0.0, 200.0, 0.4);
+        let mut open = 0usize;
+        let mut max_agc = 0.0f32;
+        for n in 0..600 {
+            let db = if n < 100 {
+                -65.0
+            } else if n < 500 {
+                -65.0 + 30.0 * (n - 100) as f32 / 400.0
+            } else {
+                -35.0
+            };
+            let gain = 10f32.powf(db / 20.0);
+            let mut frame: Frame = std::array::from_fn(|i| fan(n * 960 + i) * gain);
+            max_agc = max_agc.max(processing.apply(&mut frame));
+            if gate.apply(&mut frame, Some(-80), processing.isolation_speech()) {
+                open += 1;
+            }
+        }
+        ISOLATION.store(false, Ordering::Release);
+        GAIN_CONTROL.store(false, Ordering::Release);
+        assert_eq!(open, 0, "ramping fan opened the gate in {open} of 600 frames");
+        assert!(max_agc < AGC_START, "ramping fan raised AGC by {max_agc} dB");
+    }
+
+    #[test]
+    fn a_voice_over_a_tonal_fan_opens_and_closes_without_buildup() {
+        let _serial = test_serial();
+        ISOLATION.store(true, Ordering::Release);
+        GAIN_CONTROL.store(true, Ordering::Release);
+        ECHO_CANCELLATION.store(true, Ordering::Release);
+        let mut processing = Processing::default();
+        let mut gate = crate::activity::InputGate::default();
+        let mut fan = fan_noise(-40.0, 220.0, 0.4);
+        let mut ring = std::collections::VecDeque::from([[0.0; 960]; 10]);
+        let (mut pre_open, mut voice_open, mut post_open) = (0usize, 0usize, 0usize);
+        for n in 0..450 {
+            let played = ring.pop_front().unwrap();
+            processing.played(&played);
+            let speaking = (150..300).contains(&n);
+            let mut frame: Frame = std::array::from_fn(|i| {
+                let idx = n * 960 + i;
+                let voice = if speaking { deep_voice(idx) } else { 0.0 };
+                (fan(idx) + voice + 0.1 * played[i]).clamp(-1.0, 1.0)
+            });
+            processing.apply(&mut frame);
+            let open = gate.apply(&mut frame, Some(-80), processing.isolation_speech());
+            if open {
+                if n < 150 {
+                    pre_open += 1;
+                } else if n < 300 {
+                    voice_open += 1;
+                } else if n >= 315 {
+                    post_open += 1;
+                }
+                ring.push_back(frame);
+            } else {
+                ring.push_back([0.0; 960]);
+            }
+        }
+        ISOLATION.store(false, Ordering::Release);
+        GAIN_CONTROL.store(false, Ordering::Release);
+        ECHO_CANCELLATION.store(false, Ordering::Release);
+        assert_eq!(pre_open, 0, "fan before speech opened the gate in {pre_open} frames");
+        assert!(voice_open >= 100, "voice over fan opened only {voice_open} of 150 frames");
+        assert_eq!(post_open, 0, "fan after speech kept the gate open in {post_open} frames");
+    }
+
+    #[test]
+    fn dropouts_wobble_inverted_array_and_non_finite_samples_stay_safe() {
+        let _serial = test_serial();
+        ISOLATION.store(true, Ordering::Release);
+        GAIN_CONTROL.store(true, Ordering::Release);
+        ECHO_CANCELLATION.store(false, Ordering::Release);
+
+        // 1. Mid-call 60 ms digital-zero dropout during a steady tonal fan must not collapse
+        // the floor and trigger false opens or AGC pumping.
+        {
+            let mut processing = Processing::default();
+            let mut gate = crate::activity::InputGate::default();
+            let mut fan = fan_noise(-35.0, 220.0, 0.4);
+            let (mut open, mut max_agc) = (0usize, 0.0f32);
+            for n in 0..300 {
+                let mut frame: Frame = if (100..103).contains(&n) {
+                    [0.0; 960]
+                } else {
+                    std::array::from_fn(|i| fan(n * 960 + i))
+                };
+                max_agc = max_agc.max(processing.apply(&mut frame));
+                if gate.apply(&mut frame, Some(-80), processing.isolation_speech()) {
+                    open += 1;
+                }
+            }
+            assert_eq!(open, 0, "mid-call dropout reopened gate on fan ({open} frames)");
+            assert!(max_agc < AGC_START, "mid-call dropout raised AGC by {max_agc} dB");
+        }
+
+        // 2. +/- 3 dB turbulent airflow wobble on a tonal fan stays closed.
+        {
+            let mut processing = Processing::default();
+            let mut gate = crate::activity::InputGate::default();
+            let mut fan = fan_noise(-38.0, 220.0, 0.4);
+            let (mut open, mut max_agc) = (0usize, 0.0f32);
+            for n in 0..500 {
+                let gain = 10f32.powf((3.0 * (std::f32::consts::TAU * 0.6 * n as f32 * 0.02).sin()) / 20.0);
+                let mut frame: Frame = std::array::from_fn(|i| (fan(n * 960 + i) * gain).clamp(-1.0, 1.0));
+                max_agc = max_agc.max(processing.apply(&mut frame));
+                if gate.apply(&mut frame, Some(-80), processing.isolation_speech()) {
+                    open += 1;
+                }
+            }
+            assert_eq!(open, 0, "wobbling fan opened gate ({open} frames)");
+            assert!(max_agc < AGC_START, "wobbling fan raised AGC by {max_agc} dB");
+        }
+
+        // 3. Inverted 2-channel mic array through Downmix (+26 dB jump at 100 ms when the
+        // opposing channel is dropped) settles and closes cleanly instead of staying open.
+        {
+            let mut mix = crate::mic::Downmix::new(2, 48_000);
+            let mut processing = Processing::default();
+            let mut gate = crate::activity::InputGate::default();
+            let mut fan = fan_noise(-38.0, 220.0, 0.4);
+            let mut late_open = 0usize;
+            for n in 0..250 {
+                let mut frame: Frame = std::array::from_fn(|i| {
+                    let x = fan(n * 960 + i);
+                    mix.mix(&[x, -x * 0.9])
+                });
+                processing.apply(&mut frame);
+                if gate.apply(&mut frame, Some(-80), processing.isolation_speech()) && n >= 100 {
+                    late_open += 1;
+                }
+            }
+            assert_eq!(late_open, 0, "inverted 2-channel array stayed open after settling ({late_open} frames)");
+        }
+
+        // 4. Non-finite samples are sanitised first (no panic or NaN goes on).
+        {
+            let mut processing = Processing::default();
+            let mut bad = [f32::NAN; 960];
+            bad[0] = f32::INFINITY;
+            bad[1] = f32::NEG_INFINITY;
+            processing.apply(&mut bad);
+            assert!(bad.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+            ISOLATION.store(false, Ordering::Release);
+            processing.apply(&mut [0.0; 960]);
+        }
+
+        ISOLATION.store(false, Ordering::Release);
+        GAIN_CONTROL.store(false, Ordering::Release);
     }
 
     #[test]

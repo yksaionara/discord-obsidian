@@ -1,5 +1,6 @@
 //! A code block in a window of its own: the whole block with line numbers,
 //! laid out at once, so that comments over several lines keep their colours.
+//! ViewRaw shows a message's data in it, under the message's own text.
 
 use super::button::{icon_button, Button, Size};
 use crate::app::RustCord;
@@ -18,6 +19,8 @@ const LANGUAGES: [&str; 24] = [
 
 pub(super) struct Code {
     source: String,
+    /// The text of the message whose data `source` is (ViewRaw).
+    message: Option<String>,
     lang: String,
     wrap: bool,
     size: u8,
@@ -38,7 +41,34 @@ fn text_id() -> Id {
 
 impl Code {
     pub(super) fn new(lang: String, source: String) -> Self {
-        Self { source, lang, size: 14, wrap: true, layout: None }
+        Self { source, message: None, lang, size: 14, wrap: true, layout: None }
+    }
+
+
+    /// The message's text, over its data.
+    fn message_text(&self, ui: &mut Ui, t: &Theme) {
+        let Some(text) = self.message.as_ref().filter(|m| !m.is_empty()) else { return };
+        ui.horizontal(|ui| {
+            ui.set_height(24.0);
+            ui.label(RichText::new(tr("Message Content")).font(crate::style::medium(14.0)).color(t.header_primary));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Button::secondary("Copy").size(Size::Xs).show(ui, t).clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+            });
+        });
+        ui.add_space(4.0);
+        Frame::none().fill(t.bg_primary).rounding(8.0).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            super::scroll::vertical().id_salt("raw_message_text").max_height(120.0).show(ui, |ui| {
+                let width = ui.available_width();
+                let galley = ui.fonts(|f| f.layout(text.clone(), FontId::monospace(14.0), t.text_normal, width));
+                super::text_preview::selectable_text(ui, Id::new("raw_message_text"), galley, text, t);
+            });
+        });
+        ui.add_space(12.0);
+        ui.label(RichText::new(tr("Message Data")).font(crate::style::medium(14.0)).color(t.header_primary));
+        ui.add_space(4.0);
     }
 
     fn body(&mut self, ui: &mut Ui, t: &Theme) {
@@ -124,6 +154,12 @@ impl Code {
 }
 
 impl RustCord {
+    /// ViewRaw's window: a message's text and its data (JSON), as Discord
+    /// sent them.
+    pub(crate) fn show_raw_message(&mut self, text: String, data: String) {
+        self.text_previews.code = Some(Code { message: Some(text), ..Code::new("json".into(), data) });
+    }
+
     pub(super) fn code_window(&mut self, ctx: &egui::Context) {
         let Some(mut code) = self.text_previews.code.take() else { return };
         let t = &self.theme;
@@ -136,8 +172,10 @@ impl RustCord {
             Frame::none().fill(t.surface_high).rounding(12.0).stroke(Stroke::new(1.0_f32, super::modal_border(t))).inner_margin(16.0).show(ui, |ui| {
                 ui.set_width(size.x - 32.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let top = ui.cursor().top();
                 ui.horizontal(|ui| {
-                    ui.label(crate::style::bold(tr("Code")).size(20.0).color(t.header_primary));
+                    let title = if code.message.is_some() { "Raw Message Data" } else { "Code" };
+                    ui.label(crate::style::bold(tr(title)).size(20.0).color(t.header_primary));
                     ui.add_space(4.0);
                     let lines = code.source.lines().count();
                     ui.label(RichText::new(trf("{lines} lines", &[("lines", &lines)])).size(14.0).color(t.text_muted));
@@ -146,9 +184,12 @@ impl RustCord {
                     });
                 });
                 ui.add_space(12.0);
+                let above = ui.cursor().top() - top;
+                code.message_text(ui, t);
+                let text = ui.cursor().top() - top - above;
                 Frame::none().fill(t.bg_primary).rounding(8.0).inner_margin(8.0).show(ui, |ui| {
                     ui.set_width(size.x - 48.0);
-                    ui.set_height((size.y - 156.0).max(80.0));
+                    ui.set_height((size.y - 156.0 - text).max(80.0));
                     code.body(ui, t);
                 });
                 ui.add_space(12.0);

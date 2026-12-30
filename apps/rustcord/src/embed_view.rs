@@ -125,6 +125,13 @@ fn is_wrapper(url: &str) -> bool {
     })
 }
 
+#[cfg(target_os = "linux")]
+impl Drop for EmbedView {
+    fn drop(&mut self) {
+        crate::linux::close_page(&self.view);
+    }
+}
+
 impl EmbedView {
     /// A hidden webview showing `html`, at `b` (physical pixels).
     fn create(parent: &impl HasWindowHandle, channel: Id, html: String, bg: egui::Color32, b: [i32; 4]) -> Result<Self, String> {

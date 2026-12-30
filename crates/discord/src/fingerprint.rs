@@ -39,7 +39,8 @@
 //! So the build number is looked up from discord.com now and then
 //! ([`fetch_client_build_number`], kept between runs by the app), and on
 //! Windows the Chrome version follows the PC's own WebView2, which updates
-//! along with Chrome. The constants below are only the floor.
+//! along with Chrome. The constants below are only the floor. What else the
+//! web client changes is noticed by `.github/web-client/look.mjs`, once a day.
 //!
 //! Language and time zone are the PC's, as a browser on it reports them
 //! ([`set_languages`], [`set_timezone`]), because Discord's own login page
@@ -391,6 +392,57 @@ pub const WEBSOCKET_HEADER_ORDER: [&str; 11] = [
     "Sec-WebSocket-Key",
 ];
 
+/// The same for a request to the API: recorded from Chromium 159 on
+/// 2026-12-28 for every kind of request the web client makes (they all fit
+/// this one order). Left to itself the HTTP library writes the names in
+/// lower case, in the order they were added and the host near the end, which
+/// no browser does; RustCord's requests looked like that from 0.4.54 (when
+/// they went back to HTTP/1.1) to 0.4.62. (`X-Installation-ID` is only ever
+/// the login page's own, should Discord give out such IDs.)
+pub const REQUEST_HEADER_ORDER: [&str; 31] = [
+    "Host",
+    "Connection",
+    "Content-Length",
+    "X-Captcha-Rqtoken",
+    "sec-ch-ua-platform",
+    "Authorization",
+    "X-Installation-ID",
+    "X-Debug-Options",
+    "sec-ch-ua",
+    "X-Failed-Requests",
+    "sec-ch-ua-mobile",
+    "X-Discord-Timezone",
+    "X-Context-Properties",
+    "X-Captcha-Key",
+    "X-Discord-MFA-Authorization",
+    "X-Super-Properties",
+    "X-Captcha-Session-Id",
+    "X-Audit-Log-Reason",
+    "X-Discord-Locale",
+    "User-Agent",
+    "Content-Type",
+    "X-Fingerprint",
+    "Accept",
+    "Origin",
+    "Sec-Fetch-Site",
+    "Sec-Fetch-Mode",
+    "Sec-Fetch-Dest",
+    "Referer",
+    "Accept-Encoding",
+    "Accept-Language",
+    "Cookie",
+];
+
+/// `names` as the HTTP library takes an order and spelling. (A name a request
+/// doesn't have is passed over.)
+pub(crate) fn header_order(names: &[&'static str]) -> wreq::header::OrigHeaderMap {
+    let mut order = wreq::header::OrigHeaderMap::with_capacity(names.len());
+    for name in names {
+        order.insert(*name);
+    }
+    order
+}
+
 /// The TLS handshake and HTTP/2 settings of the browser [`user_agent`]
 /// names, for connections to discord.com: Chrome's on Windows and Linux,
 /// Safari's on macOS. The profile's own headers are left out: RustCord sends
@@ -411,24 +463,92 @@ pub(crate) fn browser_emulation() -> wreq_util::Emulation {
     Emulation::builder().profile(profile).platform(platform).headers(false).build()
 }
 
+/// The order and spelling of the headers with which a browser opens a page
+/// from its address bar, and of those with which that page then loads one of
+/// its scripts: recorded from Chromium 159 on 2026-12-30.
+const PAGE_HEADER_ORDER: [&str; 15] = [
+    "Host",
+    "Connection",
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "sec-ch-ua-platform",
+    "Upgrade-Insecure-Requests",
+    "User-Agent",
+    "Accept",
+    "Sec-Fetch-Site",
+    "Sec-Fetch-Mode",
+    "Sec-Fetch-User",
+    "Sec-Fetch-Dest",
+    "Accept-Encoding",
+    "Accept-Language",
+    "Cookie",
+];
+const SCRIPT_HEADER_ORDER: [&str; 14] = [
+    "Host",
+    "Connection",
+    "sec-ch-ua-platform",
+    "User-Agent",
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "Accept",
+    "Sec-Fetch-Site",
+    "Sec-Fetch-Mode",
+    "Sec-Fetch-Dest",
+    "Referer",
+    "Accept-Encoding",
+    "Accept-Language",
+    "Cookie",
+];
+
+/// The request for one of Discord's pages, or for a script `of` one, the way
+/// a browser makes it.
+pub(crate) fn page_load(client: &wreq::Client, url: &str, of: Option<&str>) -> wreq::RequestBuilder {
+    let mut req = client.get(url).header("user-agent", user_agent()).header("accept-language", accept_language()).header("accept-encoding", accept_encoding());
+    for (name, value) in client_hints().into_iter().flatten() {
+        req = req.header(name, value);
+    }
+    let what = match of {
+        Some(page) => [("accept", "*/*"), ("sec-fetch-site", "same-origin"), ("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "script"), ("referer", page)],
+        None => {
+            let accept = if cfg!(target_os = "macos") {
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            } else {
+                "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+            };
+            [("accept", accept), ("sec-fetch-site", "none"), ("sec-fetch-mode", "navigate"), ("sec-fetch-dest", "document"), ("upgrade-insecure-requests", "1")]
+        }
+    };
+    for (name, value) in what {
+        req = req.header(name, value);
+    }
+    if cfg!(target_os = "macos") {
+        return req;
+    }
+    if of.is_none() {
+        req = req.header("sec-fetch-user", "?1");
+    }
+    let order: &[&str] = if of.is_some() { &SCRIPT_HEADER_ORDER } else { &PAGE_HEADER_ORDER };
+    req.header("connection", "keep-alive").orig_headers(header_order(order))
+}
+
 /// The current stable web client's build number, read the way a browser
 /// loading Discord gets it: the app page names its scripts, and the small
 /// error-reporting one carries the build number. No token, nothing about
 /// the account; about 80 KB. On the run's one connection to discord.com, as
 /// a browser loads the page in the tab it then uses.
 pub async fn fetch_client_build_number() -> anyhow::Result<u64> {
+    const PAGE: &str = "https://discord.com/app";
     let client = crate::http::discord_client();
-    let get = |url: String| {
-        let req = client
-            .get(url)
-            .header("user-agent", user_agent())
-            .header("accept-language", accept_language())
-            .timeout(std::time::Duration::from_secs(20));
-        async move { anyhow::Ok(req.send().await?.error_for_status()?.text().await?) }
+    let get = |url: String, of: Option<&'static str>| {
+        let req = page_load(&client, &url, of).timeout(std::time::Duration::from_secs(20));
+        async move {
+            let _connection = crate::http::connection().await;
+            anyhow::Ok(req.send().await?.error_for_status()?.text().await?)
+        }
     };
-    let html = get("https://discord.com/app".into()).await?;
+    let html = get(PAGE.into(), None).await?;
     let script = asset_path(&html, "sentry.").ok_or_else(|| anyhow::anyhow!("the app page names no build-info script"))?;
-    let js = get(format!("https://discord.com{script}")).await?;
+    let js = get(format!("https://discord.com{script}"), Some(PAGE)).await?;
     build_number_in(&js).filter(|b| plausible_build(*b)).ok_or_else(|| anyhow::anyhow!("no build number in {script}"))
 }
 
@@ -461,6 +581,16 @@ pub(crate) fn identity_turn() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The web client's build can be looked up, without an account:
+    /// `cargo test -p discord --lib -- --ignored`.
+    #[tokio::test]
+    #[ignore = "asks Discord"]
+    async fn the_web_clients_build_is_found() {
+        let build = fetch_client_build_number().await.unwrap();
+        println!("the web client is on build {build}");
+        assert!(plausible_build(build));
+    }
 
     #[test]
     fn the_connection_is_the_named_browsers() {

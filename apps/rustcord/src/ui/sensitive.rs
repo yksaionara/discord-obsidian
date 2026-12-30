@@ -133,16 +133,13 @@ impl RustCord {
         self.cover(filters::component(media, mask), (m.id, KEY + COMPONENT + slot(&media.url, COMPONENT)))
     }
 
-    /// A spoiler, or covered media's eye, clicked: spoilers open for good,
-    /// the eye shows and covers again.
+    /// A spoiler, or an eye, clicked: opened, or covered again.
     pub(crate) fn reveal(&mut self, id: Id, k: usize) {
         if k == LOCKED {
             self.toast(crate::i18n::tr("Confirm your age group on discord.com to see this."), false);
-        } else if k >= KEY && !self.revealed.insert((id, k)) {
+        } else if !self.revealed.insert((id, k)) {
             self.revealed.remove(&(id, k));
             self.stop_covered_video(id);
-        } else {
-            self.revealed.insert((id, k));
         }
     }
 
@@ -221,6 +218,15 @@ impl RustCord {
         }
     }
 
+    /// The same eye over a picture or video whose spoiler you opened, while
+    /// the pointer is on it: it covers it again. (Asked for; on Discord a
+    /// spoiler closes only when you leave its chat.)
+    pub(super) fn spoiler_eye(&self, ui: &mut Ui, rect: Rect, key: (Id, usize), video: bool, actions: &mut Vec<UiAction>) {
+        if self.revealed.contains(&key) && eframe::pointer_over(ui, rect) {
+            self.sensitive_eye(ui, rect, &Cover { scan: Scan::Flagged, key, shown: true, eye: Eye::Toggle, cell: 0, video }, actions);
+        }
+    }
+
     // ---- scans ---------------------------------------------------------------
 
     /// Every copy of a message RustCord holds: the channel's, a forum card's,
@@ -244,6 +250,12 @@ impl RustCord {
             .chain(self.inbox.as_ref().and_then(|i| i.message(channel, id)))
             .chain(self.saved.message(channel, id))
             .chain(self.request_previews.get(&channel).filter(is))
+    }
+
+    /// The message, from wherever RustCord holds it (the channel's own copy
+    /// first).
+    pub(crate) fn any_copy(&self, channel: Id, id: Id) -> Option<&Message> {
+        self.copies(channel, id).next()
     }
 
     /// `f` on each copy but the channel's and the saved one (those an edit

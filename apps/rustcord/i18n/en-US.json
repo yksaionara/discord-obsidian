@@ -323,7 +323,6 @@
   "Add a Colour": "Add a Color",
   "Change one colour at a time, over whatever theme is picked.": "Change one color at a time, over whatever theme is picked.",
   "Colour the names in the member list as well.": "Color the names in the member list as well.",
-  "Colours that move, your own background picture, fonts and app icons: Settings → Appearance.": "Colors that move, your own background picture, fonts and app icons: Settings → Appearance.",
   "Customise Look": "Customize Look",
   "Gives everyone's name in chat a colour of its own, always the same one, as IRC clients do.": "Gives everyone's name in chat a color of its own, always the same one, as IRC clients do.",
   "Hide Colours": "Hide Colors",
@@ -347,5 +346,31 @@
   "Write a colour as #1abc9c.": "Write a color as #1abc9c.",
   "Your Own Colours": "Your Own Colors",
   "Your favourite emoji come first in the list that opens when you type a colon.": "Your favorite emoji come first in the list that opens when you type a colon.",
-  "Your theme, colours and font as one line of text to send to a friend, who pastes it here. Theme files and pictures aren't part of it.": "Your theme, colors and font as one line of text to send to a friend, who pastes it here. Theme files and pictures aren't part of it."
+  "Your theme, colours and font as one line of text to send to a friend, who pastes it here. Theme files and pictures aren't part of it.": "Your theme, colors and font as one line of text to send to a friend, who pastes it here. Theme files and pictures aren't part of it.",
+  "Discord now recognises your device after a restart or an update, instead of seeing a new one each time.": "Discord now recognizes your device after a restart or an update, instead of seeing a new one each time.",
+  "Hide {count} messages from blocked users": {
+    "plural": "count",
+    "one": "Hide {count} message from blocked users",
+    "other": "Hide {count} messages from blocked users"
+  },
+  "Hide {count} messages from ignored users": {
+    "plural": "count",
+    "one": "Hide {count} message from ignored users",
+    "other": "Hide {count} messages from ignored users"
+  },
+  "We've hidden {count} results from users you've blocked.": {
+    "plural": "count",
+    "one": "We've hidden {count} result from users you've blocked.",
+    "other": "We've hidden {count} results from users you've blocked."
+  },
+  "We've hidden {count} results from users you've ignored.": {
+    "plural": "count",
+    "one": "We've hidden {count} result from users you've ignored.",
+    "other": "We've hidden {count} results from users you've ignored."
+  },
+  "in {filterCount} DMs": {
+    "plural": "filterCount",
+    "one": "in {filterCount} DM",
+    "other": "in {filterCount} DMs"
+  }
 }

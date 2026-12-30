@@ -18,7 +18,7 @@ impl RustCord {
         }
         let desc = "Replace Discord Obsidian's settings with the ones in such a file. Discord Obsidian restarts, and you stay logged in.";
         if button_row(ui, t, "Restore Settings", desc, "Choose File…", ButtonKind::Secondary) {
-            if let Some(path) = rfd::FileDialog::new().set_title(tr("Restore Settings")).add_filter("JSON", &["json"]).pick_file() {
+            if let Some(path) = crate::file_dialog::new().set_title(tr("Restore Settings")).add_filter("JSON", &["json"]).pick_file() {
                 match backup::read(&path) {
                     Ok(backup) => self.restoring = Some(backup),
                     Err(e) => self.toast(e, true),
@@ -51,7 +51,7 @@ impl RustCord {
         self.rencord.save();
         let Some(bytes) = self.config_dir.as_deref().and_then(backup::make) else { return };
         let name = format!("Discord Obsidian settings {}.json", chrono::Local::now().format("%Y-%m-%d"));
-        let Some(path) = rfd::FileDialog::new().set_title(tr("Back Up Settings")).add_filter("JSON", &["json"]).set_file_name(name).save_file() else { return };
+        let Some(path) = crate::file_dialog::new().set_title(tr("Back Up Settings")).add_filter("JSON", &["json"]).set_file_name(name).save_file() else { return };
         match std::fs::write(&path, bytes) {
             Ok(()) => self.toast_success(tr("Settings saved to the file.")),
             Err(e) => self.toast(trf("Couldn't save the file: {error}", &[("error", &e)]), true),

@@ -187,9 +187,31 @@ impl RustCord {
         }
         let (scopes, perms) = install_params(app);
         let id = app["id"].as_str().unwrap_or_default();
-        let scope: String = url::form_urlencoded::byte_serialize(scopes.as_bytes()).collect();
-        let body = json!({ "permissions": perms, "authorize": true, "guild_id": guild.to_string(), "integration_type": 0 });
-        self.api(AUTHORIZE, Method::POST, format!("/oauth2/authorize?client_id={id}&scope={scope}&integration_type=0"), Some(body));
+        // (Spaces as Discord web writes them.)
+        let scope = url::form_urlencoded::byte_serialize(scopes.as_bytes()).collect::<String>().replace('+', "%20");
+        let body = self.authorize_body(Some(guild), &perms);
+        self.api(AUTHORIZE, Method::POST, format!("/oauth2/authorize?client_id={id}&scope={scope}"), Some(body));
+    }
+
+    /// What "Authorise" sends, as Discord web writes it: `guild` is where a
+    /// bot is added to, the place at the end is the chat behind the window.
+    pub(crate) fn authorize_body(&self, guild: Option<Id>, permissions: &str) -> Value {
+        const NOWHERE: &str = "10000";
+        let chat = self.current_channel.and_then(|id| self.store.channels.get(&id));
+        let place = json!({
+            "guild_id": chat.and_then(|c| c.guild_id).map_or(NOWHERE.to_string(), |id| id.to_string()),
+            "channel_id": chat.map_or(NOWHERE.to_string(), |c| c.id.to_string()),
+            "channel_type": chat.map_or(10000, |c| u32::from(c.kind)),
+        });
+        let mut body = serde_json::Map::new();
+        if let Some(guild) = guild {
+            body.insert("guild_id".into(), json!(guild.to_string()));
+        }
+        body.insert("permissions".into(), json!(permissions));
+        body.insert("authorize".into(), json!(true));
+        body.insert("integration_type".into(), json!(0));
+        body.insert("location_context".into(), place);
+        Value::Object(body)
     }
 }
 

@@ -12,6 +12,7 @@
 use super::SizedOffScreen;
 use crate::app::{RustCord, SettingsTab};
 use crate::style::{icon, icon_font, overlay, rgba, Theme};
+use crate::voice_call::InputProfile;
 use discord::model::{permissions, Id};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, Rounding, Sense, Stroke, Ui};
 
@@ -84,8 +85,7 @@ pub struct VoiceMenu {
 /// What a click in the menu asks for (applied after drawing).
 enum Act {
     PickDevice { input: bool, id: Option<String>, name: Option<String> },
-    Isolation(bool),
-    CustomProfile,
+    InputProfile(InputProfile),
     InputVolume(f32, bool),
     OutputVolume(f32, bool),
     ToggleDeafen,
@@ -297,6 +297,40 @@ pub fn paint_slider(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value: &m
 }
 
 pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value: &mut f32, max: f32, text: impl Fn(f32) -> String) -> (bool, bool) {
+    paint_slider_bar(ui, id, track, value, max, text, |p, bar, x| {
+        p.rect_filled(bar, 2.0, t.bg_tertiary.lerp_to_gamma(Color32::WHITE, 0.08));
+        p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
+    })
+}
+
+/// The quietest level the input sensitivity and its meters go to, in dBFS (Discord's).
+pub const QUIETEST_DB: f32 = -100.0;
+
+/// The input sensitivity (dBFS) on a slider that shows the microphone's `level` in its bar,
+/// like Discord's: yellow is not sent, green is, bright up to the level right now.
+pub fn paint_sensitivity(ui: &mut Ui, id: egui::Id, track: Rect, db: &mut f32, level: f32) -> (bool, bool) {
+    let mut v = db.clamp(QUIETEST_DB, 0.0) - QUIETEST_DB;
+    let done = paint_slider_bar(ui, id, track, &mut v, -QUIETEST_DB, |v| format!("{:.0} dB", v + QUIETEST_DB), |p, bar, x| {
+        let bar = bar.expand2(vec2(0.0, 2.0));
+        let travel = bar.shrink2(vec2(5.0, 0.0));
+        let lit = travel.left() + ((level - QUIETEST_DB) / -QUIETEST_DB).clamp(0.0, 1.0) * travel.width();
+        for (part, color) in [(bar.with_max_x(x), SENS_DROPPED), (bar.with_min_x(x), crate::voice_call::VOICE_GREEN)] {
+            p.rect_filled(part, 4.0, color.gamma_multiply(0.35));
+            if level > QUIETEST_DB && lit > part.left() {
+                p.rect_filled(part.with_max_x(lit.min(part.right())), 4.0, color);
+            }
+        }
+    });
+    if done.0 {
+        *db = v + QUIETEST_DB;
+    }
+    done
+}
+
+/// The part of the sensitivity slider that isn't sent (Discord's yellow).
+const SENS_DROPPED: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
+
+fn paint_slider_bar(ui: &mut Ui, id: egui::Id, track: Rect, value: &mut f32, max: f32, text: impl Fn(f32) -> String, paint: impl FnOnce(&egui::Painter, Rect, f32)) -> (bool, bool) {
     let resp = ui.interact(track, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
     // The grabber travels 5 px short of each end, like Discord's.
     let travel = track.shrink2(vec2(5.0, 0.0));
@@ -314,8 +348,7 @@ pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value
     let bar = Rect::from_center_size(track.center(), vec2(track.width(), 4.0));
     let x = travel.left() + frac * travel.width();
     let p = ui.painter();
-    p.rect_filled(bar, 2.0, t.bg_tertiary.lerp_to_gamma(Color32::WHITE, 0.08));
-    p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
+    paint(p, bar, x);
     let knob = pos2(x, track.center().y);
     p.circle_filled(knob + vec2(0.0, 1.0), 8.5, Color32::from_black_alpha(70));
     p.circle_filled(knob, 8.0, Color32::WHITE);
@@ -336,11 +369,15 @@ fn level_row(ui: &mut Ui, t: &Theme, level_db: f32, threshold_db: f32) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
     ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, crate::i18n::tr("Input Level"), label_font(), t.text_normal);
     let meter = Rect::from_min_max(pos2(row.left() + 8.0, row.top() + 34.0), pos2(row.right() - 8.0, row.top() + 50.0));
-    // -70 dBFS (silence) to 0 (full scale).
-    let frac = ((level_db + 70.0) / 70.0).clamp(0.0, 1.0);
+    if level_db > QUIETEST_DB {
+        ui.painter().text(pos2(row.right() - 8.0, row.top() + 17.0), Align2::RIGHT_CENTER, format!("{level_db:.0} dB"), label_font(), t.text_muted);
+    }
+    // -100 dBFS (silence) to 0 (full scale).
+    let norm = |db: f32| ((db - QUIETEST_DB) / -QUIETEST_DB).clamp(0.0, 1.0);
+    let frac = norm(level_db);
     let ticks = ((meter.width() + 2.0) / 4.0).floor() as usize;
     let lit = (frac * ticks as f32).round() as usize;
-    let sent = (((threshold_db + 70.0) / 70.0).clamp(0.0, 1.0) * ticks as f32).round() as usize;
+    let sent = (norm(threshold_db) * ticks as f32).round() as usize;
     for i in 0..ticks {
         let x = meter.left() + i as f32 * 4.0;
         let r = Rect::from_min_size(pos2(x, meter.top()), vec2(2.0, meter.height()));
@@ -423,18 +460,16 @@ impl RustCord {
             self.voice_ui.want_devices(ctx);
         }
         let in_call = self.voice.as_ref().is_some_and(|v| v.connected);
-        let level = if in_call && !self.self_mute && !self.self_deaf { voice::call_input_level_db() } else { -100.0 };
+        let level = if in_call && !self.mic_off() { voice::call_input_level_db() } else { -100.0 };
         if in_call && matches!(kind, VoiceMenuKind::Input | VoiceMenuKind::CallMic) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         let in_sub = self.voice_ui.device_subtitle(true);
         let out_sub = self.voice_ui.device_subtitle(false);
-        let iso = self.voice_ui.prefs.voice_isolation;
-        let custom = self.voice_ui.prefs.custom_profile;
+        let input_profile = self.voice_ui.prefs.input_profile();
         let listen = self.voice_ui.prefs.listen_to_mic;
-        let auto_sens = self.voice_ui.prefs.auto_sensitivity;
-        // (With automatic sensitivity the whole meter is lit: the detector decides.)
-        let sens = if auto_sens { -70.0 } else { self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) };
+        let sens = self.voice_ui.prefs.input_sensitivity.clamp(QUIETEST_DB, 0.0);
+        let (manual_sens, meter_mark) = (self.voice_ui.prefs.manual_sensitivity(), self.voice_ui.prefs.meter_mark());
         let mut in_vol = self.voice_ui.prefs.input_volume;
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
@@ -511,7 +546,7 @@ impl RustCord {
         let notify_state = match kind {
             VoiceMenuKind::Notify(ch) => {
                 let level = if self.is_thread(ch) { self.thread_level(ch) } else { self.store.channel_notify.get(&ch).copied().unwrap_or(3) };
-                let muted = if self.is_thread(ch) { self.store.thread_muted(ch) } else { self.store.muted_channels.contains(&ch) };
+                let muted = self.store.muted_itself(ch);
                 Some((ch, muted, level))
             }
             _ => None,
@@ -527,10 +562,10 @@ impl RustCord {
             .order(if matches!(kind, VoiceMenuKind::Stream(_)) { Order::Tooltip } else { Order::Foreground })
             .pivot(pivot)
             .fixed_pos(pos)
-            .constrain(true)
+            .constrain_to(ctx.screen_rect().shrink(8.0))
             .sized_off_screen(ctx)
             .show(ctx, |ui| {
-                menu_frame(&t).show(ui, |ui| {
+                super::scroll::menu(ui, menu_frame(&t), |ui| {
                     // Discord's "More Options" is a little wider (its labels are long).
                     let width = if kind == VoiceMenuKind::CallMore { 256.0 } else { MENU_W };
                     ui.set_width(width - 2.0 * PAD);
@@ -541,7 +576,12 @@ impl RustCord {
                             new_sub = Some((which, r.rect.top()));
                         }
                     };
-                    let profile = crate::i18n::tr(if custom { "Custom" } else if iso { "Voice Isolation" } else { "Studio" });
+                    let profile = crate::i18n::tr(match input_profile {
+                        Some(InputProfile::Custom) => "Custom",
+                        Some(InputProfile::VoiceIsolation) => "Voice Isolation",
+                        Some(InputProfile::Studio) => "Studio",
+                        None => "Noise Suppression off",
+                    });
                     match kind {
                         VoiceMenuKind::Input | VoiceMenuKind::CallMic => {
                             sub(ui, Sub::InputDevice, "Input Device", &in_sub);
@@ -606,16 +646,16 @@ impl RustCord {
                                     acts.push(Act::InputVolume(in_vol, done));
                                 }
                                 if in_call {
-                                    level_row(ui, &t, level, sens);
+                                    level_row(ui, &t, level, meter_mark);
                                 }
-                                // Same scale as the meter above: -70 dB at the left, 0 at the
-                                // right. (Hidden while automatic sensitivity decides.)
-                                if !auto_sens {
-                                    let mut v = sens + 70.0;
+                                // Same scale as the meter above: -100 dB at the left, 0 at the
+                                // right. (Hidden while automatic sensitivity decides, and with an open microphone.)
+                                if manual_sens {
+                                    let mut v = sens - QUIETEST_DB;
                                     let (changed, done) =
-                                        slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+                                        slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, -QUIETEST_DB, |v| format!("{:.0} dB", v + QUIETEST_DB));
                                     if changed || done {
-                                        acts.push(Act::Sensitivity(v - 70.0, done));
+                                        acts.push(Act::Sensitivity(v + QUIETEST_DB, done));
                                     }
                                 }
                             }
@@ -946,16 +986,15 @@ impl RustCord {
                             }
                         }
                         None => {
-                            for (on, title) in [(true, "Voice Isolation"), (false, "Studio")] {
-                                let r = radio_row(ui, &t, title, !custom && iso == on);
-                                let r = r.on_hover_text(crate::i18n::tr(if on { "Cuts background noise (DPDFNet)." } else { "No processing: your microphone as it is." }));
-                                if r.clicked() {
-                                    acts.push(Act::Isolation(on));
+                            // (Custom, as in Discord's menu and the settings page: the switches you set yourself.)
+                            for (pick, title, hover) in [
+                                (InputProfile::VoiceIsolation, "Voice Isolation", "Cuts background noise (DPDFNet)."),
+                                (InputProfile::Studio, "Studio", "No processing: your microphone as it is."),
+                                (InputProfile::Custom, "Custom", "Your own processing switches (Settings → Voice & Video)."),
+                            ] {
+                                if radio_row(ui, &t, title, input_profile == Some(pick)).on_hover_text(crate::i18n::tr(hover)).clicked() {
+                                    acts.push(Act::InputProfile(pick));
                                 }
-                            }
-                            // As in Discord's menu and the settings page: the switches you set yourself.
-                            if radio_row(ui, &t, "Custom", custom).on_hover_text(crate::i18n::tr("Your own processing switches (Settings → Voice & Video).")).clicked() {
-                                acts.push(Act::CustomProfile);
                             }
                         }
                     }
@@ -984,15 +1023,8 @@ impl RustCord {
                     self.voice_ui.choose_device(input, id, name);
                     close = true;
                 }
-                Act::Isolation(on) => {
-                    // A profile picked here replaces Custom, as on the settings page.
-                    self.voice_ui.prefs.custom_profile = false;
-                    self.voice_ui.prefs.voice_isolation = on;
-                    self.voice_ui.changed();
-                    close = true;
-                }
-                Act::CustomProfile => {
-                    self.voice_ui.prefs.custom_profile = true;
+                Act::InputProfile(pick) => {
+                    self.voice_ui.prefs.set_input_profile(pick);
                     self.voice_ui.changed();
                     close = true;
                 }
@@ -1032,7 +1064,7 @@ impl RustCord {
                 }
                 Act::Invite => {
                     if let Some(c) = call_channel {
-                        self.open_invite(c);
+                        self.open_invite(c, "Voice Channel Call Menu Item");
                     }
                     close = true;
                 }

@@ -332,7 +332,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
   Discord's colours (Rust, JS/TS, Python, the C family, Lua, shell, SQL, JSON/YAML/TOML, CSS, diff, HTML)
 - Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments;
   Spotify links drawn as Spotify's player, which only loads when you press play
-- Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers
+- Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers, the emoji and sticker
+  ones also with the arrow keys; `/gif` and `/sticker` search from the message box
 - Uploads by button, drag and drop or paste (screenshots, copied pictures and files); pasted text
   too long for one message goes as message.txt
 - Discord's message menu and hover toolbar (hold Shift for its extra buttons and a Delete that
@@ -342,7 +343,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Search with Discord's Filters window, sort, history and DM search; keyboard navigation of
   messages (Tab in the message box) and Discord's shortcuts (Ctrl + / lists them)
 - The star on any picture, GIF or video in a message keeps it in your favourite GIFs
-- Forum channels, threads and the Threads list
+- Forum channels, with how many of their posts are new, threads and the Threads list. A forum's
+  open posts fold away under it
 - Slash commands as in Discord: each app's commands as you type `/`, options as pills with member,
   role and channel pickers, a bot's own suggestions, and Discord's checks before sending
 
@@ -359,7 +361,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - DMs and group DMs, unread state and mention badges synced with Discord
 - Friends page (online, all, pending, blocked), quick switcher, invites, muting and notification levels
 - Remembers where you were in every server and chat, also after a restart
-- Desktop notifications, and a tray icon: closing the window leaves Discord Obsidian running there, as in
+- Desktop notifications (on Windows you can answer, react or mark as read right in them), and a
+  tray icon: closing the window leaves Discord Obsidian running there, as in
   Discord (System → General → Minimize Discord Obsidian to System Tray). In a call it turns into
   Discord's circle: grey, green while you talk, red while you're muted or deafened
 - Opens on the monitor, at the place and size it was closed at (Windows)
@@ -398,9 +401,9 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Join, mute and the other sounds play on the output device chosen in Voice & Video, and return to
   it when a headset reconnects
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
-- Push to Talk (with Discord's sounds), and Toggle Mute / Toggle Deafen / Toggle Screen Share /
-  Toggle Streamer Mode keybinds that work in any app, also on Mouse 4, Mouse 5 or the middle
-  button (Windows)
+- On Windows: Push to Talk and Push to Mute (with Discord's sounds), and Toggle Mute / Toggle
+  Deafen / Toggle Screen Share / Toggle Streamer Mode keybinds that work in any app, also on
+  Mouse 4, Mouse 5 or the middle button
 - A game overlay like Discord's desktop app's: voice, chat, notifications and quick actions over
   your game, in see-through windows of Discord Obsidian's own, nothing added to the game (Windows; new on
   Linux and macOS)
@@ -424,6 +427,9 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
   Connect or Microsoft Store install; or added in Registered Games), and Rich Presence from
   games that support Discord's RPC, checked and sent as Discord's client does (osu!'s beatmap,
   rank and mode, a lobby's size and who may join it)
+- Registered Games notes when and how long you played, on your PC, and shows it under Recent
+  Activity on your own profile. Others see your games there only if you also turn on Add my games
+  to Recent Activity, which tells Discord (off by default)
 - Activity cards as Discord draws them: a game's party ("In a lobby (2 of 16)"), the green
   time it has been going, a game's buttons ("View beatmap"), and its links
 - Spotify: see what friends are playing, a Spotify controller and Listen Along
@@ -482,7 +488,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
 | FakeMessage | FakeMessage | Fake messages, call logs and incoming-call screens drawn only on this PC: ghost/phone/incoming buttons in the message box, `/fakemessage` and `/fakecall`, and a right-click Fake Message on people. Nothing is sent to Discord. |
 | Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). It is translated on your PC with Firefox's offline models: no message goes to a translation service. Each language is downloaded once (about 25 MB). A setting picks MyMemory and Google Translate instead, which know more slang; the texts you translate are then sent to them. |
-| SilentMessageToggle | SilentMessageToggle | While it's on, your messages go out silently, like `@silent`. |
+| SilentMessageToggle | SilentMessageToggle | A bell in the message box sends your messages silently, like `@silent`. |
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
 | ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |
 | TypingIndicator | TypingIndicator | Dots after a channel's name while someone types in it; who, in the tooltip. |
@@ -529,6 +535,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | NoMosaic | NoMosaic | Show multiple image and video attachments separately instead of as a mosaic. |
 | ShowAllMessageButtons | ShowAllMessageButtons | Expand the message hover toolbar without holding Shift, keeping the More menu. |
 | ViewRaw | ViewRaw | Copy locally cached message, channel and server JSON from context menus. |
+| PreviewMessage | PreviewMessage | An eye in the message box shows your message as it will look, only to you, before you send it. |
 | MessageLatency | MessageLatency | Show estimated send delays when messages have a usable timestamp nonce. |
 | CopyMessageTimestamp | (none) | Copy a message timestamp as Discord full-date markup. |
 | CopyMessageQuote | (none) | Copy message text as a Markdown blockquote without sending anything. |
@@ -667,7 +674,8 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   `~/.config/discordobsidian`, on macOS in `~/Library/Caches/Discord-Obsidian` and
   `~/Library/Application Support/Discord-Obsidian`, in folders only your user can open, but not
   encrypted there yet. Versions that kept them under "RustCord" have them moved on the first
-  start after the update.
+  start after the update. The two cookies Discord knows your device by are kept in the same place,
+  as a browser would, until you reset or uninstall Discord Obsidian.
 
 <details>
 <summary><b>Everything Discord Obsidian connects to</b></summary>
@@ -683,7 +691,9 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   and every 6 hours, it asks latency.discord.media for the nearest voice regions and pings the
   test servers listed there (a few dozen small UDP packets), so calls start in the region that
   answers fastest. No token or account data goes with it
-- jsDelivr, for the Twemoji images (it sees your IP address and which emoji are drawn)
+- jsDelivr, for the Twemoji images (it sees your IP address and which emoji are drawn). When
+  it can't be reached, they come from fastly.jsdelivr.net, unpkg.com or raw.githubusercontent.com,
+  which then see the same
 - the hosts of images, link previews and media players in messages (YouTube, Spotify, Twitch,
   Tenor and so on), as Discord's own client does, and hCaptcha or Cloudflare Turnstile
   (challenges.cloudflare.com) when Discord asks for a captcha
@@ -715,8 +725,9 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   the Translate plugin, the first time you translate from or into a language: it downloads that
   language's Firefox Translations model (and, once, Firefox's 0.9 MB language identification
   model), which Discord Obsidian checks against the SHA-256 built into it.
-  The server sees your IP address and which language; messages are translated on your PC and
-  never sent.
+  The server sees your IP address and which language; messages are translated on your PC and never
+  sent, unless you pick MyMemory and Google Translate in the plugin's settings, which then get the
+  texts you translate (api.mymemory.translated.net and translate.googleapis.com).
 - USRBG (usrbg.is-hardly.online), **only while** the USRBG plugin is on: Discord Obsidian downloads
   the public list of USRBG user banners when the plugin starts (and again if it is switched off
   and on), then loads the banners it shows from the same host. The requests carry no Discord
@@ -758,7 +769,7 @@ login stay. For scripts: `Discord-Setup.exe /VERYSILENT` installs silently.
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
 | `crates/egui-d3d11` | Draws the windows with Direct3D 11 on Windows (Linux and macOS draw them with OpenGL) |
-| `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with a fix for virtual microphones |
+| `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with fixes for virtual microphones and unplugged devices |
 | `server` | The optional registry behind the Discord Obsidian badge (a Cloudflare Worker) |
 
 <a id="faq"></a>

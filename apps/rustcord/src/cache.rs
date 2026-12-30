@@ -28,6 +28,8 @@ const READY_FILE: &str = "ready-v2.bin";
 const SOCIAL_FILE: &str = "social-v1.bin";
 /// What the RustCord registry said about the profiles opened (sealed JSON).
 const REGISTRY_FILE: &str = "registry-v1.bin";
+/// The cookies Discord knows this device by (sealed), whoever is logged in.
+const DEVICE_FILE: &str = "device-v1.bin";
 /// Where channels' pages go (sealed JSON).
 const MESSAGES_DIR: &str = "msgs-v2";
 /// What earlier versions left at the top of the cache folder, removed at
@@ -196,7 +198,7 @@ pub fn save_messages(account: Id, channel: Id, list: &[Message]) {
     let keep: Vec<Message> = list
         .iter()
         .rev()
-        .filter(|m| !m.meta.pending && !m.meta.failed)
+        .filter(|m| !m.meta.pending && !m.meta.failed && !m.is_ephemeral())
         .enumerate()
         .take_while(|(i, m)| *i < PER_CHANNEL || m.id >= today)
         .map(|(_, m)| m.clone())
@@ -378,6 +380,23 @@ fn forget_file(account: Id, name: &str) {
     if let Some(root) = account_root(account) {
         let _ = std::fs::remove_file(root.join(name));
     }
+}
+
+/// Discord's cookies for this device go with its requests as in the last run,
+/// and are kept for the next one (see `discord::http::keep_cookies`). As in a
+/// browser they stay when an account logs out; Reset and uninstalling delete
+/// them. Call before anything is asked of Discord.
+pub fn keep_device() {
+    let kept = device_path().and_then(|p| seal::open(&std::fs::read(p).ok()?)).and_then(|k| String::from_utf8(k).ok());
+    discord::http::keep_cookies(&kept.unwrap_or_default(), |cookies| {
+        if let (Some(path), Some(sealed)) = (device_path(), seal::seal(cookies.as_bytes())) {
+            write_atomically(&path, &sealed);
+        }
+    });
+}
+
+fn device_path() -> Option<PathBuf> {
+    crate::paths::cache_dir().map(|root| root.join(DEVICE_FILE))
 }
 
 /// Forget what is kept for one account (it logged out, or its login was rejected).

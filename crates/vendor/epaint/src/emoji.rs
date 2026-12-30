@@ -145,11 +145,36 @@ fn is_pictograph(c: u32) -> bool {
 }
 
 /// Symbols that become emoji when followed by U+FE0F (e.g. ❤️, ☀️, ©️).
+/// The ones that are people or hands do so with a skin tone too (✌🏽).
 fn is_text_default(c: u32) -> bool {
     matches!(c,
         0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x2199 | 0x21A9 | 0x21AA
         | 0x231A..=0x23FF | 0x24C2 | 0x25AA..=0x25FE | 0x2600..=0x27BF | 0x2934 | 0x2935
         | 0x2B05..=0x2B55 | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F170..=0x1F17F | 0x1F321..=0x1F3FF)
+}
+
+fn is_skin_tone(c: u32) -> bool {
+    (0x1F3FB..=0x1F3FF).contains(&c)
+}
+
+/// The emoji sequence that character `at` of `text` belongs to, if it does to
+/// one (all of them in characters): the keyboard and the mouse take it as one.
+pub fn emoji_at(text: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    if !may_contain(text) {
+        return None;
+    }
+    // (From the start on: only that tells which two letters make a flag.)
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start <= at {
+        let len = emoji_len(&chars, start);
+        let end = start + len.unwrap_or(1);
+        if at < end {
+            return len.map(|_| start..end);
+        }
+        start = end;
+    }
+    None
 }
 
 /// Length (in chars) of the emoji sequence starting at `i`, if there is one.
@@ -169,7 +194,8 @@ pub fn emoji_len(chars: &[char], i: usize) -> Option<usize> {
     if is_regional(c) {
         return next.filter(|n| is_regional(*n)).map(|_| 2);
     }
-    if !(is_pictograph(c) || (is_text_default(c) && next == Some(0xFE0F))) {
+    let toned = matches!(c, 0x261D | 0x26F9 | 0x270C | 0x270D) && next.is_some_and(is_skin_tone);
+    if !(is_pictograph(c) || toned || (is_text_default(c) && next == Some(0xFE0F))) {
         return None;
     }
 
@@ -177,7 +203,8 @@ pub fn emoji_len(chars: &[char], i: usize) -> Option<usize> {
     loop {
         match chars.get(j).map(|c| *c as u32) {
             Some(0xFE0F | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F) => j += 1,
-            Some(0x200D) if chars.get(j + 1).is_some() => j += 2,
+            // (Not a line break or a letter behind a joiner left over.)
+            Some(0x200D) if chars.get(j + 1).is_some_and(|c| is_pictograph(*c as u32) || is_text_default(*c as u32)) => j += 2,
             _ => break,
         }
     }

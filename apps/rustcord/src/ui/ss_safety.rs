@@ -394,6 +394,7 @@ const ACTIONS: &[(u64, &str)] = &[
     (13, "Create Channel Permissions"),
     (14, "Update Channel Permissions"),
     (15, "Delete Channel Permissions"),
+    (16, "Move Channel"),
     (20, "Kick Member"),
     (21, "Prune Members"),
     (22, "Ban Member"),
@@ -406,6 +407,7 @@ const ACTIONS: &[(u64, &str)] = &[
     (30, "Create Role"),
     (31, "Update Role"),
     (32, "Delete Role"),
+    (33, "Move Role"),
     (40, "Create Invite"),
     (41, "Update Invite"),
     (42, "Delete Invite"),
@@ -444,6 +446,15 @@ const ACTIONS: &[(u64, &str)] = &[
     (143, "AutoMod Block Message"),
     (144, "AutoMod Flag to Channel"),
     (145, "AutoMod Timeout Member"),
+    (163, "Create Customization Question"),
+    (164, "Update Customization Question"),
+    (165, "Delete Customization Question"),
+    (166, "Create Onboarding"),
+    (167, "Update Onboarding"),
+    (171, "Feature Item on Home"),
+    (172, "Remove Item from Home"),
+    (190, "Create Server Guide"),
+    (191, "Update Server Guide"),
     (192, "Set Voice Channel Status"),
     (193, "Clear Voice Channel Status"),
 ];
@@ -726,7 +737,7 @@ impl RustCord {
     /// Who did what an entry records, and their name. AutoMod's own actions
     /// read "AutoMod blocked a message by …".
     fn ss_audit_actor(&self, log: &Value, e: &Value) -> (Option<User>, String) {
-        let automod = (143..=145).contains(&vu64(e, "action_type"));
+        let automod = (143..=146).contains(&vu64(e, "action_type"));
         let actor = vid(e, "user_id").filter(|_| !automod);
         let user = actor.and_then(|a| find(log, "users", a)).and_then(|u| User::deserialize(u).ok());
         let name = match actor {
@@ -793,6 +804,7 @@ impl RustCord {
                 };
                 s.say(verb).name(who).say(prep).name(channel(target))
             }
+            16 => s.say(trf(" moved {what}", &[("what", &plural(count.max(1), "channel"))])),
             20 => s.say(tr(" kicked ")).name(target_user()),
             21 => s.say(trf(" pruned {members} members for {days} days of inactivity", &[("members", &vu64(o, "members_removed")), ("days", &vu64(o, "delete_member_days"))])),
             22 => s.say(tr(" banned ")).name(target_user()),
@@ -805,6 +817,7 @@ impl RustCord {
             30 => s.say(tr(" created the role ")).name(role()),
             31 => s.say(tr(" updated the role ")).name(role()),
             32 => s.say(tr(" deleted the role ")).name(role()),
+            33 => s.say(trf(" moved {what}", &[("what", &plural(count.max(1), "role"))])),
             40..=42 => {
                 let code = change(e, "code").and_then(|c| c["new_value"].as_str().or(c["old_value"].as_str())).unwrap_or("").to_string();
                 let verb = [tr(" created an invite "), tr(" updated the invite "), tr(" deleted the invite ")][(kind - 40) as usize];
@@ -869,12 +882,24 @@ impl RustCord {
                     s.say(" (").name(rule).say(")")
                 }
             }
+            146 => s.say(tr(" quarantined ")).name(user(target.or(vid(e, "user_id")))).say(tr(" for violating content in their user profile")),
             150 => s.say(tr(" asked to turn on server subscriptions")),
             151 => s.say(tr(" accepted the server subscription terms")),
             163..=167 => s.say(tr(" updated onboarding")),
+            171 => s.say(tr(" featured something on Home")),
+            172 => s.say(tr(" removed an item from Home")),
             190 | 191 => s.say(tr(" updated the server guide")),
             192 => s.say(tr(" set the status of ")).name(channel(target)),
             193 => s.say(tr(" cleared the status of ")).name(channel(target)),
+            // One date of an event that repeats.
+            200..=202 => {
+                let verb = if kind == 202 { tr(" reset an event recurrence for ") } else { tr(" updated an event recurrence for ") };
+                s.say(verb).name(listed("guild_scheduled_events").unwrap_or_else(|| named(tr("an event"))))
+            }
+            210 => s.say(tr(" updated member application settings")),
+            211 => s.say(tr(" updated server profile settings")),
+            212 => s.say(tr(" updated Pin Messages permission")),
+            213 => s.say(tr(" updated Bypass Slowmode permission")),
             _ => s.say(trf(" made a change (action {kind})", &[("kind", &kind)])),
         }
     }

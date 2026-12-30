@@ -745,8 +745,17 @@ fn run(url: &str, local: Option<String>, shared: &Arc<Mutex<Shared>>, ctl: &Arc<
         }
         match play_once(&source, shared, ctl, ctx) {
             Ok(()) => {}
+            // (Another copy of it wouldn't play either.)
+            Err(e) if e.starts_with(crate::video::NO_DECODER) => {
+                let format = &e[crate::video::NO_DECODER.len()..];
+                return Err(crate::i18n::trf("Your PC has no decoder for {format} videos.", &[("format", &format)]));
+            }
             Err(e) => {
                 let never_started = shared.lock().map(|s| !s.started).unwrap_or(false);
+                #[cfg(target_os = "linux")]
+                if never_started && !crate::video::has_decoders() {
+                    return Err(crate::i18n::tr("Videos need GStreamer's Good and Libav plugins (gst-plugins-good and gst-libav, or gstreamer1.0-plugins-good and gstreamer1.0-libav).").into());
+                }
                 if never_started && source == url && !ctl.stop.load(Ordering::Relaxed) {
                     log::info!("video: couldn't stream ({e}); downloading it instead");
                     clear_temp();

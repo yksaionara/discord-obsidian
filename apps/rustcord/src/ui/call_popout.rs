@@ -34,6 +34,8 @@ struct Popups {
     hide_video: Option<bool>,
     profile: Option<crate::features::ProfilePopout>,
     profile_more: Option<super::ProfileMore>,
+    role: Option<super::role_popout::RolePopout>,
+    add_role: Option<super::profile_roles::AddRole>,
     full_profile: Option<crate::features::FullProfile>,
     message: Option<crate::app::ContextMenu>,
     emoji: Option<crate::features::EmojiPicker>,
@@ -58,6 +60,8 @@ impl Popups {
         swap(&mut self.hide_video, &mut app.voice_ui.hide_own_video_alert);
         swap(&mut self.profile, &mut app.profile);
         swap(&mut self.profile_more, &mut app.profile_more);
+        swap(&mut self.role, &mut app.role_popout);
+        swap(&mut self.add_role, &mut app.add_role);
         swap(&mut self.full_profile, &mut app.full_profile);
         swap(&mut self.message, &mut app.context_menu);
         swap(&mut self.emoji, &mut app.emoji_picker);
@@ -106,6 +110,10 @@ impl RustCord {
     }
 
     pub(crate) fn set_call_fullscreen(&self, on: bool) {
+        // (A hidden test window stays where it is: full screen would put it on a display.)
+        if crate::diagnostics::dev_var_os("RUSTCORD_DEV_WINDOW").is_some() {
+            return;
+        }
         // A stream can end in the root's event pump, outside the call pass.
         let target = if self.call_popout.is_some() { viewport() } else { self.ctx.viewport_id() };
         self.ctx.send_viewport_cmd_to(target, egui::ViewportCommand::Fullscreen(on));
@@ -208,6 +216,8 @@ impl RustCord {
                 self.profile_ui(ctx);
                 self.full_profile_ui(ctx);
                 self.profile_more_ui(ctx);
+                self.role_popout_ui(ctx);
+                self.add_role_ui(ctx);
                 self.share_picker_ui(ctx);
                 if self.invite.is_some() {
                     self.invite_modal_ui(ctx);

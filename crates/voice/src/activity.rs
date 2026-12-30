@@ -3,6 +3,9 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //! Display activity, microphone levels and the send gate.
+/// The level (dBFS) [`hold`] shows someone as speaking above.
+pub(crate) const SPEAKING_DB: i16 = -45;
+
 // (A -45 dBFS level threshold detects sound, not speech: steady noise above it shows as talking.)
 pub(crate) fn hold(energy: f32, previous: u8) -> u8 {
     if energy.is_finite() && energy > 960.0 * 0.000_031_623 {
@@ -69,7 +72,8 @@ impl InputGate {
         // Voice Isolation leaves nothing but the voice, so the quiet end of a sentence can
         // hold the gate open where it would otherwise be the room.
         let (slack, release) = if speech.is_some() { (15.0, 15) } else { (3.0, 10) };
-        let threshold = f32::from(threshold.clamp(-80, 0)) - if closing { slack } else { 0.0 };
+        // (Never under the quietest level there is, or digital silence would hold it open.)
+        let threshold = (f32::from(threshold.clamp(-100, 0)) - if closing { slack } else { 0.0 }).max(-100.0);
         if speech != Some(false) && level_db(frame) > threshold {
             self.remaining = release;
         } else {
@@ -122,7 +126,7 @@ fn ramp(gain: &mut f32, frame: &mut [f32; 960], step: f32) {
 
 pub(crate) fn hold_at(energy: f32, previous: u8, threshold: i16) -> u8 {
     if energy.is_finite()
-        && energy > 960.0 * 10.0_f32.powf(f32::from(threshold.clamp(-80, 0)) / 10.0)
+        && energy > 960.0 * 10.0_f32.powf(f32::from(threshold.clamp(-100, 0)) / 10.0)
     {
         10
     } else {
@@ -222,6 +226,19 @@ mod tests {
         assert!(!gate.apply(&mut [0.0005; 960], Some(-55), None));
         gate.forget();
         assert!(gate.apply(&mut [0.1; 960], Some(-55), None) && gate.take_lead().is_empty());
+    }
+
+    #[test]
+    fn the_lowest_sensitivity_lets_a_whisper_through_but_not_silence() {
+        let mut gate = InputGate::default();
+        // -90 dBFS: under the old -80 floor.
+        let whisper = [10f32.powf(-90.0 / 20.0); 960];
+        assert!(!gate.apply(&mut { whisper }, Some(-80), None));
+        assert!(gate.apply(&mut { whisper }, Some(-100), None));
+        let sent = (0..20).filter(|_| gate.apply(&mut [0.0; 960], Some(-100), None)).count();
+        assert_eq!(sent, 10, "digital silence closes it after 200 ms");
+        assert_eq!(hold_at(whisper.iter().map(|s| s * s).sum(), 0, -100), 10);
+        assert_eq!(hold_at(whisper.iter().map(|s| s * s).sum(), 0, -80), 0);
     }
 
     #[test]

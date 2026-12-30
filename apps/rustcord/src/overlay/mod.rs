@@ -26,10 +26,12 @@
 //!   when that changed. When the game leaves the front, the thread ends and
 //!   its windows are destroyed.
 //!
-//! The game keeps the keyboard: the overlay's windows don't come to the
-//! front, and only a click in the overlay chat's message box takes the
-//! keyboard, until the message is sent or Esc is pressed. While a game is
-//! in front, the lock shortcut is the overlay's alone.
+//! Locked, the overlay leaves the game in front with the mouse and the
+//! keyboard. Unlocked, on Windows, it comes to the front until it's locked
+//! again, so a click in it isn't one in the game too; elsewhere only a click
+//! in the overlay chat's message box takes the keyboard, until the message is
+//! sent or Esc is pressed. While a game is in front, the lock shortcut is the
+//! overlay's alone.
 
 mod detect;
 mod model;
@@ -359,7 +361,7 @@ impl RustCord {
         }
         // A chat that stays on screen in game keeps its messages: after a
         // reconnect too, and with another channel open in the window.
-        if let Some(channel) = self.overlay_chat_shown().filter(|c| self.store.messages.get(c).is_none_or(|m| !m.loaded || m.stale)) {
+        if let Some(channel) = self.overlay_chat_shown().filter(|c| self.store.messages.get(c).is_none_or(|m| !m.loaded || m.stale.is_some())) {
             self.ensure_loaded(channel);
         }
         let hash = self.overlay_hash();
@@ -488,7 +490,7 @@ impl RustCord {
                     self.show_window(ctx);
                 }
             }
-            Action::Send { channel, text } => self.overlay_send(ctx, channel, text),
+            Action::Send { channel, text } => self.send_from_outside(ctx, channel, text),
             Action::Reply(channel) => self.overlay_open_channel(ctx, channel),
             Action::OpenChat(channel) => {
                 self.overlay.chat = Some(channel);
@@ -527,11 +529,12 @@ impl RustCord {
         self.overlay.sent = None;
     }
 
-    /// A message typed in the overlay chat: sent as RustCord's message box
-    /// sends one (its typed emoji and mentions turned into Discord's), but
-    /// without the box's files. One that can't go now (slowmode, too long)
-    /// goes into RustCord's message box instead, which says why.
-    fn overlay_send(&mut self, ctx: &egui::Context, channel: Id, text: String) {
+    /// A message typed in the overlay chat, or into a notification: sent as
+    /// RustCord's message box sends one (its typed emoji and mentions turned
+    /// into Discord's), but without the box's files. One that can't go now
+    /// (slowmode, too long) goes into RustCord's message box instead, which
+    /// says why.
+    pub(crate) fn send_from_outside(&mut self, ctx: &egui::Context, channel: Id, text: String) {
         let nitro = self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2);
         let too_long = text.encode_utf16().count() > if nitro { 4000 } else { 2000 };
         if too_long || self.slowmode_left(channel).is_some() {
@@ -543,9 +546,8 @@ impl RustCord {
             self.overlay_open_channel(ctx, channel);
             return;
         }
-        let content = self.expand_shortcodes(&text, channel);
-        let content = self.resolve_mentions(&content, channel);
-        self.send_prepared(channel, content, Some(Vec::new()), None);
+        let content = self.outgoing_text(&text, channel);
+        self.send_beside_box(channel, content);
     }
 
     /// Opens a channel in RustCord's window (the overlay locks).
@@ -559,19 +561,14 @@ impl RustCord {
 
     /// In game, a message notification goes to the overlay (Game Overlay >
     /// Notifications > Messages) rather than to Windows: true when it did.
-    pub fn overlay_message(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str) -> bool {
+    pub fn overlay_message(&mut self, author: Id, n: &crate::tray::Notification) -> bool {
         let prefs = &self.voice_ui.prefs;
         if !prefs.game_overlay || !prefs.overlay_notify_messages || self.overlay.window.is_none() {
             return false;
         }
-        let title = match guild.and_then(|g| self.store.guilds.get(&g)) {
-            Some(g) => format!("{who} (#{}, {})", self.store.channel_name(channel), g.guild.name),
-            None => who.to_string(),
-        };
-        let body = self.readable_mentions(guild, channel, text);
-        let body = if body.trim().is_empty() { tr("Sent an attachment").to_string() } else { body };
+        let Some(channel) = n.target.map(|t| t.channel) else { return false };
         let avatar = self.store.users.get(&author).map(avatar_url).map(|u| self.overlay_image(u, AVATAR_PX, true));
-        self.overlay.notice(NoticeKind::Message { channel }, title, body, avatar);
+        self.overlay.notice(NoticeKind::Message { channel }, n.whole_title(), n.text.clone(), avatar);
         true
     }
 
@@ -644,8 +641,8 @@ impl RustCord {
             let w = prefs.overlay_widgets.get(kind);
             (w.on, w.pinned, w.clickable, w.x.to_bits(), w.y.to_bits(), w.right, w.bottom).hash(&mut h);
         }
-        (self.overlay.unlocked, self.self_mute, self.self_deaf, self.camera.on.is_some(), self.go_live.is_some()).hash(&mut h);
         self.own_stream_line().hash(&mut h);
+        (self.overlay.unlocked, self.mic_off(), self.self_mute, self.self_deaf, self.camera.on.is_some(), self.go_live.is_some()).hash(&mut h);
         for n in &self.overlay.notices {
             n.id.hash(&mut h);
         }
@@ -703,7 +700,7 @@ impl RustCord {
         let nick = discord::looks::name(user).or(nick);
         let flags = self.store.voice_flags_in(channel, user);
         let (muted, deafened, streaming) =
-            if me { (self.self_mute || self.self_deaf, self.self_deaf, self.go_live.as_ref().is_some_and(|g| g.channel == channel)) } else { (flags.muted, flags.deafened, flags.streaming) };
+            if me { (self.mic_off(), self.self_deaf, self.go_live.as_ref().is_some_and(|g| g.channel == channel)) } else { (flags.muted, flags.deafened, flags.streaming) };
         let cut = nick.is_none() && profile.is_some_and(crate::streamer::cuts_name);
         MemberRef { id: user, name: nick.or_else(|| profile.map(User::display_name)).unwrap_or(""), cut, speaking: self.is_speaking(user), muted, deafened, streaming, me }
     }
@@ -749,7 +746,8 @@ impl RustCord {
                 guild_name,
                 guild_icon: icon_url.map(|u| self.overlay_image(u, 64, false)),
                 members,
-                muted: self.self_mute || self.self_deaf,
+                muted: self.mic_off(),
+                mic_tip: self.mic_button_tip(),
                 deafened: self.self_deaf,
                 camera: self.camera.on.is_some(),
                 live: self.go_live.is_some(),
@@ -919,6 +917,7 @@ mod tests {
             guild_icon: None,
             members: vec![member(1, "Acetaminophen", true, false, false, true), member(2, "Kovanth", false, true, true, false), member(3, "Scynder", false, false, false, false)],
             muted: false,
+            mic_tip: "Mute",
             deafened: false,
             camera: false,
             live: false,
@@ -1090,7 +1089,7 @@ mod tests {
             let full = full.unwrap();
             let prims = ctx.tessellate(full.shapes, full.pixels_per_point);
             let mut bgra = vec![0u8; w * h * 4];
-            raster::draw(&prims, &textures, 1.0, &mut raster::Target { bgra: &mut bgra, width: w, height: h, origin: [0, 0] });
+            raster::draw(&prims, &textures, 1.0, &mut raster::Target { bgra: &mut bgra, width: w, height: h, origin: [0, 0], part: None });
             // Over a grey "game" so see-through parts show.
             let rgb: Vec<u8> = bgra
                 .chunks_exact(4)

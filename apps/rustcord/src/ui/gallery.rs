@@ -3,8 +3,7 @@
 
 use super::button::{icon_button, Size};
 use super::chat::UiAction;
-use super::members::{jump_pill, pager, SEARCH_MAX_RESULTS};
-use super::search::SearchSent;
+use super::search::{jump_pill, pager_dock, SearchSent, PAGER_H, SEARCH_MAX_RESULTS};
 use crate::app::RustCord;
 use crate::i18n::tr;
 use crate::style::{bold, icon, Theme};
@@ -73,7 +72,7 @@ impl RustCord {
         let query = format!("has:{}", tab.has());
         let total = self.search_sent.as_ref().filter(|s| s.gallery == Some(tab) && s.channel == channel).and_then(|s| s.total);
         self.search_filters = None;
-        self.send_search(SearchSent { guild, channel, dms: false, filters, total, gallery: Some(tab) }, query);
+        self.send_search(SearchSent { guild, channel, dms: false, filters, total, gallery: Some(tab), show_hidden: false }, query);
     }
 
     /// From a channel's or DM's menu: goes there, its pictures beside it.
@@ -119,7 +118,7 @@ impl RustCord {
             let at = TABS.iter().position(|(kind, _)| *kind == tab).unwrap_or(0);
             switch = super::server_settings::tabs(ui, t, &TABS.map(|(_, name)| name), at).map(|i| TABS[i].0);
         });
-        let list_h = (ui.available_height() - if pages > 1 { 60.0 } else { 0.0 }).max(0.0);
+        let list_h = (ui.available_height() - if pages > 1 { PAGER_H } else { 0.0 }).max(0.0);
         super::scroll::vertical().id_salt(("gallery", ch, tab, offset)).max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
             Frame::none().inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -136,8 +135,8 @@ impl RustCord {
                     }
                     Some(Ok((_, hits))) if matches!(tab, Tab::Files | Tab::Links) => {
                         for m in hits {
-                            let r = self.message_card(ui, m, &mut actions);
-                            if jump_pill(ui, t, r.rect, ("gallery_card", m.id.0)) {
+                            let card = self.message_card(ui, t, m, &mut actions);
+                            if jump_pill(ui, t, card, ("gallery_card", m.id.0)) {
                                 jump = Some(m.id);
                             }
                             ui.add_space(10.0);
@@ -148,8 +147,7 @@ impl RustCord {
             });
         });
         if pages > 1 {
-            ui.add_space(12.0);
-            go = pager(ui, t, offset / SEARCH_PAGE + 1, pages, total.is_some_and(|n| n > SEARCH_MAX_RESULTS));
+            go = pager_dock(ui, t, offset / SEARCH_PAGE + 1, pages, total.is_some_and(|n| n > SEARCH_MAX_RESULTS));
         }
         for action in actions {
             self.apply_action(action);

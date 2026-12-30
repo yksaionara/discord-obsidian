@@ -277,7 +277,7 @@ impl RustCord {
     /// Take the groups over from Vencord's settings (its backup file).
     fn import_dm_groups(&mut self) {
         let Some(me) = self.store.me_id() else { return };
-        let Some(path) = rfd::FileDialog::new().set_title(tr("Import from Vencord…")).add_filter("JSON", &["json"]).pick_file() else { return };
+        let Some(path) = crate::file_dialog::new().set_title(tr("Import from Vencord…")).add_filter("JSON", &["json"]).pick_file() else { return };
         let groups = std::fs::read_to_string(&path).ok().and_then(|text| pin_dms::from_vencord(&text, me));
         match groups {
             Some(groups) => {

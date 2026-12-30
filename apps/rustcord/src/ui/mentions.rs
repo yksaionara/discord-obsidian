@@ -52,14 +52,16 @@ const PAD_BOTTOM: f32 = 8.0;
 
 /// The "@word" or "#word" ending at the caret (a character index), if the
 /// caret is in one: the sigil, its index and the word. The sigil has to
-/// start a word, so an e-mail address isn't one.
+/// start a word (or follow a "(", as in Discord), so an e-mail address isn't
+/// one.
 pub fn query_at(text: &str, caret: usize) -> Option<(char, usize, String)> {
     let chars: Vec<char> = text.chars().take(caret).collect();
     if chars.len() < caret {
         return None;
     }
-    let at = chars.iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
-    let sigil = *chars.get(at).filter(|c| matches!(c, '@' | '#' | ':'))?;
+    let word = chars.iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+    let at = (word..chars.len()).find(|&i| matches!(chars[i], '@' | '#' | ':') && (i == word || chars[i - 1] == '('))?;
+    let sigil = chars[at];
     if caret - at > 33 {
         return None;
     }
@@ -119,7 +121,7 @@ fn whole_word(name: &str, query: &str) -> bool {
 }
 
 /// Discord's weeks start on Sunday in these languages, Monday in the rest.
-fn sunday_first() -> bool {
+pub(super) fn sunday_first() -> bool {
     matches!(crate::i18n::locale(), "en-US" | "hi" | "ja" | "ko" | "pt-BR" | "th")
 }
 
@@ -191,7 +193,7 @@ pub(super) fn pill_spans(text: &str, picked: &[PickedMention]) -> Vec<(usize, us
         if names.is_empty() || !text.contains(sigil) {
             continue;
         }
-        for (span, index) in find_names(text, sigil, &names) {
+        for (span, index) in find_names(text, sigil, &names, picked) {
             let start = text[..span.start].chars().count();
             let color = index.parse::<usize>().ok().and_then(|i| picked.get(i)).map_or(0, |p| p.color);
             out.push((start, text[span].chars().count(), color));
@@ -253,13 +255,30 @@ impl Entry {
     }
 }
 
+/// Whether a mention can stand right behind `before`: a space, a Markdown
+/// marker (`||@everyone||`) or other punctuation, but no word, link or e-mail
+/// address, and nothing that makes it plain text (`\@name`). Discord is
+/// laxer still: only e-mail addresses are none to it.
+fn mention_after(before: &str) -> bool {
+    let Some(last) = before.chars().next_back().filter(|c| !c.is_whitespace()) else { return true };
+    if last.is_alphanumeric() || matches!(last, '@' | '#' | '<' | '&' | '\\' | '=' | '`') {
+        return false;
+    }
+    let word = before.rsplit(char::is_whitespace).next().unwrap_or_default();
+    // (`first_@name.example`, `first.last+@name.example`)
+    let address = ['_', '.', '-', '+', '%', '\''];
+    let in_address = address.contains(&last) && word.trim_end_matches(address).ends_with(char::is_alphanumeric);
+    !in_address && !word.contains('/')
+}
+
 /// `text` with each "@name" (or "#name": `sigil`) from `names` (name →
-/// mention) made a real mention. The longest name wins ("@Mod Team" over "@Mod"), it has to be a
-/// whole word, and code spans are left alone.
-fn replace_names(text: &str, sigil: char, names: &[(String, String)]) -> String {
+/// mention) made a real mention. The longest name wins ("@Mod Team" over
+/// "@Mod"), it has to be a whole word, and code is left alone. `picked`: what
+/// went in from the lists.
+fn replace_names(text: &str, sigil: char, names: &[(String, String)], picked: &[PickedMention]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    for (span, mention) in find_names(text, sigil, names) {
+    for (span, mention) in find_names(text, sigil, names, picked) {
         out.push_str(&text[at..span.start]);
         out.push_str(mention);
         at = span.end;
@@ -268,36 +287,97 @@ fn replace_names(text: &str, sigil: char, names: &[(String, String)]) -> String 
     out
 }
 
+/// Markdown's markers, which names can have in them too.
+const MARKERS: [char; 4] = ['_', '*', '~', '|'];
+
+/// How many bytes of the same character (an ASCII one) `text` starts with.
+fn run(text: &str, c: char) -> usize {
+    text.len() - text.trim_start_matches(c).len()
+}
+
+/// How long the code is that the backticks at the start of `text` begin: up
+/// to as many of them again. Without those, a "`" or "```" takes the rest.
+fn code_len(text: &str) -> usize {
+    let ticks = run(text, '`');
+    let mut at = ticks;
+    while let Some(next) = text[at..].find('`') {
+        let n = run(&text[at + next..], '`');
+        at += next + n;
+        if n == ticks {
+            return at;
+        }
+    }
+    if ticks % 2 == 1 { text.len() } else { ticks }
+}
+
 /// Where [`replace_names`] finds its names in `text` (the sigil included),
 /// and the mention each makes.
-fn find_names<'a>(text: &str, sigil: char, names: &'a [(String, String)]) -> Vec<(Range<usize>, &'a str)> {
+fn find_names<'a>(text: &str, sigil: char, names: &'a [(String, String)], picked: &[PickedMention]) -> Vec<(Range<usize>, &'a str)> {
     let mut found = Vec::new();
-    let mut code = false;
-    let mut prev: Option<char> = None;
+    // How many of each marker began something that hasn't ended yet. As many
+    // behind a name can end it: `__@name__` is "name", underlined.
+    let mut open = [0; MARKERS.len()];
+    let ends = |rest: &str, open: &[usize]| {
+        MARKERS.iter().zip(open).any(|(&m, &open)| {
+            let n = run(rest, m);
+            n > 0 && n <= open && !(m == '_' && rest[n..].starts_with(char::is_alphanumeric))
+        })
+    };
     let mut i = 0;
     while let Some(c) = text[i..].chars().next() {
         if c == '`' {
-            code = !code;
+            i += code_len(&text[i..]);
+            continue;
         }
-        if c == sigil && !code && prev.is_none_or(char::is_whitespace) {
+        let before = text[..i].chars().next_back();
+        if let Some(m) = MARKERS.iter().position(|&m| m == c && before != Some('\\')) {
+            let n = run(&text[i..], c);
+            let behind = text[i + n..].chars().next();
+            let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
+            // (An underscore between letters belongs to the word.)
+            let word = |side: Option<char>| c == '_' && side.is_some_and(char::is_alphanumeric);
+            if open[m] >= n && !blank(before) && !word(behind) {
+                open[m] -= n;
+            } else if !blank(behind) && !word(before) {
+                open[m] += n;
+            }
+            i += n;
+            continue;
+        }
+        if c == sigil && mention_after(&text[..i]) {
             let after = &text[i + 1..];
-            let hit = names
-                .iter()
-                .filter(|(name, _)| {
-                    !name.is_empty()
-                        && after.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name))
-                        && !after[name.len()..].chars().next().is_some_and(|n| n.is_alphanumeric() || n == '_' || (sigil == '#' && n == '-'))
-                })
-                .max_by_key(|(name, _)| name.len());
+            // The longest name here, and the longest that ends where the
+            // Markdown around it does.
+            let (mut longest, mut marked): (Option<&(String, String)>, Option<&(String, String)>) = (None, None);
+            for entry in names {
+                let name = entry.0.as_str();
+                if name.is_empty() || !after.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name)) {
+                    continue;
+                }
+                let rest = &after[name.len()..];
+                let end = ends(rest, &open);
+                if !end && rest.starts_with(|n: char| n.is_alphanumeric() || n == '_' || (sigil == '#' && n == '-')) {
+                    continue;
+                }
+                // (Of names as long, the last.)
+                if longest.is_none_or(|l| l.0.len() <= name.len()) {
+                    longest = Some(entry);
+                }
+                if end && marked.is_none_or(|m| m.0.len() <= name.len()) {
+                    marked = Some(entry);
+                }
+            }
+            // `__@name__` is "name", even if there is a "name__" too: unless
+            // that is who was picked from the list.
+            let was_picked = |entry: &(String, String)| picked.iter().any(|p| p.sigil == sigil && p.name.eq_ignore_ascii_case(&entry.0));
+            let hit = longest.map(|l| marked.filter(|m| was_picked(m) || !was_picked(l)).unwrap_or(l));
             if let Some((name, mention)) = hit {
                 let end = i + 1 + name.len();
                 found.push((i..end, mention.as_str()));
-                prev = name.chars().last();
                 i = end;
                 continue;
             }
         }
-        prev = Some(c);
         i += c.len_utf8();
     }
     found
@@ -330,8 +410,9 @@ fn list_by_edit(edit: Rect, screen: Rect, height: f32) -> Rect {
     Rect::from_min_size(pos2(edit.left(), top), vec2(edit.width(), view))
 }
 
-/// `content` with each `<@id>`, `<@&id>` and `<#id>` that stands as a word of
-/// its own as the text `name` gives for it ('@', '&' or '#', and the ID).
+/// `content` with each `<@id>`, `<@&id>` and `<#id>` that stands where
+/// [`mention_after`] allows as the text `name` gives for it ('@', '&' or '#',
+/// and the ID).
 fn name_mentions(content: &str, mut name: impl FnMut(char, Id) -> Option<String>) -> String {
     let mut out = String::with_capacity(content.len());
     let mut rest = content;
@@ -346,7 +427,7 @@ fn name_mentions(content: &str, mut name: impl FnMut(char, Id) -> Option<String>
             (.., Some(id)) => ('#', id),
             _ => (' ', ""),
         };
-        let alone = out.chars().next_back().is_none_or(char::is_whitespace);
+        let alone = mention_after(&out);
         match id.parse::<u64>().ok().filter(|_| alone).and_then(|id| name(sigil, Id(id))) {
             Some(shown) => {
                 out.push_str(&shown);
@@ -632,12 +713,12 @@ impl RustCord {
     /// "#channel" turned into mentions Discord delivers (`<@id>`, `<@&id>`,
     /// `<#id>`).
     pub fn resolve_mentions(&self, text: &str, ch: Id) -> String {
-        let text = if text.contains('#') { replace_names(text, '#', &self.channel_names(ch)) } else { text.to_string() };
+        let text = if text.contains('#') { replace_names(text, '#', &self.channel_names(ch), &self.compose.picked) } else { text.to_string() };
         let text = text.as_str();
         if !text.contains('@') {
             return text.to_string();
         }
-        replace_names(text, '@', &self.mention_names(ch))
+        replace_names(text, '@', &self.mention_names(ch), &self.compose.picked)
     }
 
     /// What someone picked for a command's text option goes in as (as in the
@@ -654,7 +735,7 @@ impl RustCord {
         for sigil in ['#', '@'] {
             let names: Vec<(String, String)> = named.iter().filter(|n| n.0 == sigil).map(|n| (n.1.clone(), n.2.clone())).collect();
             if !names.is_empty() {
-                text = replace_names(&text, sigil, &names);
+                text = replace_names(&text, sigil, &names, &[]);
             }
         }
         self.resolve_mentions(&text, ch)
@@ -665,10 +746,10 @@ impl RustCord {
     pub fn mention_spans(&self, text: &str, ch: Id) -> Vec<Range<usize>> {
         let mut spans: Vec<Range<usize>> = Vec::new();
         if text.contains('#') {
-            spans.extend(find_names(text, '#', &self.channel_names(ch)).into_iter().map(|(span, _)| span));
+            spans.extend(find_names(text, '#', &self.channel_names(ch), &self.compose.picked).into_iter().map(|(span, _)| span));
         }
         if text.contains('@') {
-            spans.extend(find_names(text, '@', &self.mention_names(ch)).into_iter().map(|(span, _)| span));
+            spans.extend(find_names(text, '@', &self.mention_names(ch), &self.compose.picked).into_iter().map(|(span, _)| span));
         }
         spans.sort_by_key(|s| s.start);
         spans
@@ -854,7 +935,7 @@ impl RustCord {
         if let Some(g) = guild.filter(|_| m.sigil == '@' && !m.query.is_empty()) {
             let key = (g, m.query.clone());
             if self.compose.mention_searched.as_ref() != Some(&key) {
-                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: m.query.clone() });
+                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: m.query.clone(), limit: 10 });
                 self.compose.mention_searched = Some(key);
             }
         }
@@ -1034,26 +1115,7 @@ impl RustCord {
                             }
                         }
                         Entry::Sticker(s) => {
-                            // Discord's: the 40 px sticker (playing while
-                            // highlighted), its name and what it matched,
-                            // and its server or pack on the right.
-                            let pic = Rect::from_min_size(pos2(row.left() + 8.0, mid - 20.0), vec2(40.0, 40.0));
-                            let play = i == self.compose.mention_sel && super::sticker_animation() != 2;
-                            super::expression::paint_sticker(ui, pic, s.id, s.format, play, None);
-                            let x = pic.right() + 8.0;
-                            let from = rp.layout_no_wrap(s.from.clone(), small.clone(), t.interactive_normal);
-                            let name_clip = Rect::from_min_max(row.min, pos2((row.right() - 8.0 - from.size().x - 16.0).max(x + 40.0), row.bottom()));
-                            let np = p.with_clip_rect(name_clip);
-                            match &s.similar {
-                                Some(similar) => {
-                                    np.text(pos2(x, mid - 7.0), Align2::LEFT_CENTER, &s.name, FontId::proportional(16.0), t.header_primary);
-                                    np.text(pos2(x, mid + 11.0), Align2::LEFT_CENTER, crate::i18n::trf("Similar to: {queryMatch}", &[("queryMatch", similar)]), small.clone(), t.interactive_normal);
-                                }
-                                None => {
-                                    np.text(pos2(x, mid), Align2::LEFT_CENTER, &s.name, FontId::proportional(16.0), t.header_primary);
-                                }
-                            }
-                            rp.galley(pos2(row.right() - 8.0 - from.size().x, mid - from.size().y / 2.0), from, t.interactive_normal);
+                            super::expression::paint_sticker_hit(ui, &p, &t, row, s, i == self.compose.mention_sel);
                         }
                         _ => {}
                     }
@@ -1228,6 +1290,80 @@ mod tests {
         assert!(pill_spans("@twisted hum", &[]).is_empty());
     }
 
+    /// The format bar's Bold, Spoiler… around a mention: it stays one.
+    #[test]
+    fn a_mention_stays_one_inside_markdown() {
+        let picked = [
+            PickedMention { sigil: '@', name: "everyone".into(), user: None, color: 0 },
+            PickedMention { sigil: '@', name: "Mod".into(), user: None, color: 0 },
+            PickedMention { sigil: '#', name: "general".into(), user: None, color: 0 },
+        ];
+        let names = [("Mod".to_string(), "<@&4>".to_string()), ("everyone".to_string(), "@everyone".to_string())];
+        for around in ["||", "**", "*", "__", "_", "___", "~~", "**__", "__**", "||***", "||__~~"] {
+            let back: String = around.chars().rev().collect();
+            let at = around.chars().count();
+            assert_eq!(pill_spans(&format!("{around}@everyone{back}"), &picked), [(at, 9, 0)], "{around}");
+            assert_eq!(pill_spans(&format!("{around}#general{back} hi"), &picked), [(at, 8, 0)], "{around}");
+            assert_eq!(replace_names(&format!("{around}@Mod{back}"), '@', &names, &[]), format!("{around}<@&4>{back}"));
+            let shown = name_mentions(&format!("{around}<@&4>{back}"), |_, _| Some("@Mod".into()));
+            assert_eq!(shown, format!("{around}@Mod{back}"));
+        }
+        assert_eq!(replace_names("hey (@Mod), \"@mod\" ok,@Mod!", '@', &names, &[]), "hey (<@&4>), \"<@&4>\" ok,<@&4>!");
+        // Part of a longer name, a link, an address, code, or plain text on purpose.
+        for text in [
+            "_@Mod_team_",
+            "__@Mod_x__",
+            "@Mod_",
+            "_a_ @Mod_",
+            "https://a.b/@Mod",
+            "https://a.b/?u=@Mod",
+            "https://a.b/?q=one+@Mod",
+            "a.b/c?(@Mod)",
+            "x@Mod",
+            "a_@Mod.example",
+            "a.b+@Mod.example",
+            "@@Mod",
+            "\\@Mod",
+            "`@Mod`",
+            "``@Mod``",
+            "``(@Mod)``",
+            "`` a` @Mod ``",
+            "```\nit`s @Mod\n```",
+            "```\n@Mod",
+            "<@Mod>",
+        ] {
+            assert_eq!(replace_names(text, '@', &names, &[]), text);
+        }
+        assert_eq!(replace_names("`a` ``b`` @Mod ||`c` @Mod||", '@', &names, &[]), "`a` ``b`` <@&4> ||`c` <@&4>||");
+    }
+
+    /// Names can end like Markdown: "name" underlined isn't "name__".
+    #[test]
+    fn markdown_around_a_name_is_no_part_of_it() {
+        let names = [("alex".to_string(), "<@1>".to_string()), ("alex__".to_string(), "<@2>".to_string()), ("VIP".to_string(), "<@&3>".to_string()), ("VIP**".to_string(), "<@&4>".to_string())];
+        let picked = |name: &str| PickedMention { sigil: '@', name: name.into(), user: None, color: 0 };
+        for (text, sent) in [
+            ("__@alex__", "__<@1>__"),
+            ("__hi @alex__ and @alex__", "__hi <@1>__ and <@2>"),
+            ("___@alex_ hi__", "___<@1>_ hi__"),
+            ("__@alex____", "__<@2>__"),
+            ("_@alex___", "_<@2>_"),
+            ("@alex__", "<@2>"),
+            ("__init__ @alex__", "__init__ <@2>"),
+            ("snake_case @alex__", "snake_case <@2>"),
+            ("**@VIP** @VIP**", "**<@&3>** <@&4>"),
+            ("** @VIP**", "** <@&4>"),
+        ] {
+            assert_eq!(replace_names(text, '@', &names, &[]), sent);
+            assert_eq!(replace_names(text, '@', &names, &[picked("alex"), picked("VIP")]), sent);
+        }
+        // Whoever was picked it is, as the message box shows it.
+        assert_eq!(replace_names("__@alex__", '@', &names, &[picked("alex__")]), "__<@2>");
+        assert_eq!(pill_spans("__@alex__", &[picked("alex__")]), [(2, 7, 0)]);
+        assert_eq!(pill_spans("__@alex__", &[picked("alex__"), picked("alex")]), [(2, 5, 0)]);
+        assert_eq!(replace_names("__@alex__", '@', &names, &[picked("alex__"), picked("alex")]), "__<@1>__");
+    }
+
     #[test]
     fn plus_colon_at_the_start_asks_for_a_reaction() {
         assert_eq!(reaction_at("+:", 2), Some(('R', 0, String::new())));
@@ -1257,6 +1393,8 @@ mod tests {
         assert_eq!(query_at("hi @fer", 7), Some(('@', 3, "fer".into())));
         assert_eq!(query_at("hi @fer", 5), Some(('@', 3, "f".into())));
         assert_eq!(query_at("see #gen", 8), Some(('#', 4, "gen".into())));
+        assert_eq!(query_at("see (#gen", 9), Some(('#', 5, "gen".into())));
+        assert_eq!(query_at("me(@fer", 7), Some(('@', 3, "fer".into())));
         assert_eq!(query_at("#", 1), Some(('#', 0, String::new())));
         // A heading ("# Title") isn't a channel query; an old-style tag stays an "@" one.
         assert_eq!(query_at("# Title", 7), None);
@@ -1298,8 +1436,8 @@ mod tests {
         let shown = name_mentions(sent, names);
         assert_eq!(shown, "hi @Ana Lee, ask @Mods in #général or <@9> <:a:5> 1 < 2 x<@5>");
         let back = |text: &str| {
-            let text = replace_names(text, '@', &[("Ana Lee".into(), "<@5>".into()), ("Mods".into(), "<@&6>".into())]);
-            replace_names(&text, '#', &[("général".into(), "<#7>".into())])
+            let text = replace_names(text, '@', &[("Ana Lee".into(), "<@5>".into()), ("Mods".into(), "<@&6>".into())], &[]);
+            replace_names(&text, '#', &[("général".into(), "<#7>".into())], &[])
         };
         assert_eq!(back(&shown), sent);
         assert_eq!(name_mentions("<", names), "<");
@@ -1330,21 +1468,21 @@ mod tests {
             ("Mod".to_string(), "<@&4>".to_string()),
             ("everyone".to_string(), "@everyone".to_string()),
         ];
-        assert_eq!(replace_names("hey @ferris, look", '@', &names), "hey <@1>, look");
-        assert_eq!(replace_names("@fer @Ferris", '@', &names), "<@2> <@1>");
-        assert_eq!(replace_names("ping @Mod Team now and @Mod", '@', &names), "ping <@&3> now and <@&4>");
+        assert_eq!(replace_names("hey @ferris, look", '@', &names, &[]), "hey <@1>, look");
+        assert_eq!(replace_names("@fer @Ferris", '@', &names, &[]), "<@2> <@1>");
+        assert_eq!(replace_names("ping @Mod Team now and @Mod", '@', &names, &[]), "ping <@&3> now and <@&4>");
         // Not whole words, not at a word's start, or inside code: left alone.
-        assert_eq!(replace_names("@ferrissa me@fer `@fer`", '@', &names), "@ferrissa me@fer `@fer`");
-        assert_eq!(replace_names("<@1> @everyone @nobody", '@', &names), "<@1> @everyone @nobody");
+        assert_eq!(replace_names("@ferrissa me@fer `@fer`", '@', &names, &[]), "@ferrissa me@fer `@fer`");
+        assert_eq!(replace_names("<@1> @everyone @nobody", '@', &names, &[]), "<@1> @everyone @nobody");
         let channels = vec![("general".to_string(), "<#7>".to_string()), ("general-chat".to_string(), "<#8>".to_string())];
-        assert_eq!(replace_names("go to #general or #general-chat, not a#general", '#', &channels), "go to <#7> or <#8>, not a#general");
+        assert_eq!(replace_names("go to #general or #general-chat, not a#general", '#', &channels, &[]), "go to <#7> or <#8>, not a#general");
     }
 
     #[test]
     fn typed_names_are_found_where_they_are() {
         let names = vec![("Mod Team".to_string(), "<@&3>".to_string()), ("élan".to_string(), "<@5>".to_string())];
         let text = "olá @Mod Team e @élan, `@élan`";
-        let spans: Vec<_> = find_names(text, '@', &names).into_iter().map(|(s, m)| (&text[s], m)).collect();
+        let spans: Vec<_> = find_names(text, '@', &names, &[]).into_iter().map(|(s, m)| (&text[s], m)).collect();
         assert_eq!(spans, [("@Mod Team", "<@&3>"), ("@élan", "<@5>")]);
     }
 }

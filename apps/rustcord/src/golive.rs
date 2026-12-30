@@ -144,6 +144,15 @@ fn connection_lost(reason: &str) -> bool {
     LOST.iter().any(|r| reason.contains(r))
 }
 
+/// Why a stream ended, said the way a person reads it.
+fn explain_stream(reason: &str) -> String {
+    if reason.contains("did not negotiate encrypted") || reason.contains("encryption downgrade") {
+        crate::i18n::tr("this stream isn't end-to-end encrypted, and Discord Obsidian only joins encrypted ones.").into()
+    } else {
+        reason.to_string()
+    }
+}
+
 /// Your own Go Live.
 pub struct GoLive {
     pub key: String,
@@ -610,6 +619,61 @@ pub fn stage_layout(area: Rect, aspect: f32, strip_hidden: bool, tiles: usize) -
     } else {
         (stage, Stage::Strip(Rect::from_min_max(pos2(area.left(), stage.bottom() + STRIP_GAP), pos2(area.right(), stage.bottom() + below))))
     }
+}
+
+/// A dark button over a stream or camera, its top right corner at `corner`:
+/// `glyph` and, when `named`, its name (a tooltip otherwise). Red under the
+/// pointer when it `ends` something. Returns its left side and whether it was
+/// clicked.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn over_picture(ui: &Ui, corner: egui::Pos2, height: f32, id: egui::Id, glyph: &str, name: &str, named: bool, ends: bool) -> (f32, bool) {
+    let name = crate::i18n::tr(name);
+    let label = named.then(|| ui.painter().layout_no_wrap(name.into(), crate::style::medium(14.0), Color32::WHITE));
+    let width = label.as_ref().map_or(height, |g| height + g.size().x + 10.0);
+    let b = Rect::from_min_size(corner - vec2(width, 0.0), vec2(width, height));
+    let r = ui.interact(b, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    crate::ui::a11y(&r, egui::WidgetType::Button, name);
+    let fill = match (r.hovered(), ends) {
+        (true, true) => LIVE_RED,
+        (true, false) => Color32::from_black_alpha(220),
+        _ => Color32::from_black_alpha(170),
+    };
+    let p = ui.painter();
+    p.rect_filled(b, 8.0, fill);
+    p.text(b.left_center() + vec2(height / 2.0, 0.0), Align2::CENTER_CENTER, glyph, icon_font(height * 0.4), Color32::WHITE);
+    let r = match label {
+        Some(g) => {
+            p.galley(pos2(b.left() + height - 2.0, b.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            r
+        }
+        None => r.on_hover_text(name),
+    };
+    (b.left(), r.clicked())
+}
+
+/// The way out of full screen, in its top right corner (Esc does it too).
+pub(crate) fn exit_full_screen_button(ui: &Ui, screen: Rect) -> (f32, bool) {
+    over_picture(ui, screen.right_top() + vec2(-20.0, 20.0), 36.0, egui::Id::new("exit_full_screen"), EXIT_FULLSCREEN, "Exit Full Screen", true, false)
+}
+
+/// Whether what lies over a full-screen picture shows: as the pointer moves
+/// and for a moment after, then the pointer goes too.
+pub(crate) fn full_screen_controls(ctx: &egui::Context) -> bool {
+    const REST: f64 = 3.0;
+    let id = egui::Id::new(("full_screen_controls", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    let (now, moved) = ctx.input(|i| (i.time, i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()));
+    let (last, seen) = ctx.data(|d| d.get_temp::<(f64, u64)>(id)).unwrap_or_default();
+    // (Just entered, they show too.)
+    let last = if moved || seen + 1 < pass { now } else { last };
+    ctx.data_mut(|d| d.insert_temp(id, (last, pass)));
+    let left = last + REST - now;
+    if left > 0.0 {
+        ctx.request_repaint_after(Duration::from_secs_f64(left));
+    } else {
+        ctx.set_cursor_icon(CursorIcon::None);
+    }
+    left > 0.0
 }
 
 /// Discord's red "LIVE" pill; returns its width.
@@ -1270,11 +1334,11 @@ impl RustCord {
                 }
                 if mine {
                     self.stop_go_live();
-                    self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &r)]), true);
+                    self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &explain_stream(&r))]), true);
                 } else if let Some(streamer) = watched {
                     if !self.rewatch_later(streamer) {
                         self.stop_watch(streamer);
-                        self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &r)]), true);
+                        self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &explain_stream(&r))]), true);
                     }
                 }
             }
@@ -1359,6 +1423,15 @@ impl RustCord {
             }
         }
         self.send_stream_still();
+        if self.go_live.as_ref().and_then(|g| g.handle.as_ref()).is_some_and(|h| h.lost_sound()) {
+            self.toast(crate::i18n::tr("Your stream has no sound: Discord Obsidian couldn't record what this PC plays. Restarting the PC may help."), true);
+        }
+        if let Some(why) = self.go_live.as_ref().and_then(|g| g.handle.as_ref()).and_then(|h| h.held_back()) {
+            self.toast(match why {
+                voice::HeldBack::Service => crate::i18n::tr("Your stream may be choppy: Windows' capture service is off on this PC. Set CaptureService to Manual in Windows' Services app, then restart."),
+                voice::HeldBack::Privacy => crate::i18n::tr("Your stream may be choppy: Windows doesn't let apps capture the screen. Allow it in Windows Settings, under Privacy & security."),
+            }, true);
+        }
         if self.go_live.is_some() || !self.watching.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(500));
             // Every 10 s: what's flowing (for diagnosing quality reports).

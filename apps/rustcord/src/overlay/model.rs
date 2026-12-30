@@ -48,6 +48,8 @@ pub struct Voice {
     pub members: Vec<Member>,
     /// Your own state (Quick Actions).
     pub muted: bool,
+    /// What the microphone button does ([`crate::app::RustCord::mic_button_tip`]).
+    pub mic_tip: &'static str,
     pub deafened: bool,
     pub camera: bool,
     pub live: bool,

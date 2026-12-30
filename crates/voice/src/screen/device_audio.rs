@@ -24,7 +24,10 @@ pub(super) fn start(
         Some(id) => crate::audio::chosen_device(&host, id, true).ok_or("The chosen audio device is not connected")?,
         None => host.default_input_device().ok_or("No default microphone is available")?,
     };
-    let config = crate::audio::input_config(&device)?;
+    let config = crate::audio::input_config(&device).map_err(|error| {
+        log::warn!("Go Live: the stream's audio device can't be used ({error})");
+        "Could not open the audio device"
+    })?;
     let feed = Feed::new(usize::from(config.channels()), config.sample_rate(), send, ready, epoch);
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => open::<f32>(&device, &config, feed),
@@ -44,7 +47,7 @@ where
 {
     device
         .build_input_stream(
-            crate::audio::input_stream_config(config),
+            crate::audio::input_stream_config(device, config),
             move |data: &[T], _| feed.take(data),
             |error| {
                 if crate::audio::is_fatal_error(&error) {

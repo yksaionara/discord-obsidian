@@ -117,14 +117,14 @@ impl RustCord {
                 self.rencord.save();
             }
             Act::Export(name) => {
-                let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name(format!("{name}.json")).save_file() else { return };
+                let Some(path) = crate::file_dialog::new().add_filter("JSON", &["json"]).set_file_name(format!("{name}.json")).save_file() else { return };
                 let bytes = self.rencord.profiles.get(&name).and_then(|p| self.rencord.export_profile(p));
                 if bytes.and_then(|bytes| std::fs::write(path, bytes).ok()).is_none() {
                     self.plugin_search.profiles.error = Some("Discord Obsidian couldn't write that file.");
                 }
             }
             Act::Import => {
-                let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() else { return };
+                let Some(path) = crate::file_dialog::new().add_filter("JSON", &["json"]).pick_file() else { return };
                 let mut bytes = Vec::new();
                 let read = std::fs::File::open(&path).and_then(|f| f.take(LARGEST + 1).read_to_end(&mut bytes));
                 let Some(profile) = read.ok().and_then(|_| self.rencord.import_profile(&bytes)) else {

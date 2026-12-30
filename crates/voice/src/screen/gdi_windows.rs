@@ -1,6 +1,7 @@
 //! A screen or a window through GDI, the last way left when Windows refuses the others, as in
 //! Discord's client: a copy of the screen, or the window asked to draw itself into a bitmap.
-//! It costs the processor a picture's copy each time, so it gives at most [`MOST_FPS`].
+//! It costs the processor a picture's copy each time, so it gives at most [`MOST_FPS`], and
+//! rests as long as each copy took.
 #![allow(unsafe_code)]
 
 use super::{Flags, graphics::Source};
@@ -24,7 +25,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{GetWindowRect, IsHungAppWindow, IsIconic, PW_RENDERFULLCONTENT},
 };
 
-const MOST_FPS: u32 = 30;
+const MOST_FPS: u32 = 60;
 
 /// A capture on a thread of its own; dropping it ends the thread.
 pub(super) struct Capture {
@@ -85,11 +86,16 @@ pub(super) fn start(source: Source, mut flags: Flags) -> Result<Capture, &'stati
                         return;
                     }
                 }
-                std::thread::sleep(pause.saturating_sub(began.elapsed()).max(Duration::from_millis(1)));
+                std::thread::sleep(rest(pause, began.elapsed()));
             }
         })
         .map_err(|_| "no thread could be started")?;
     Ok(Capture { quit, thread: Some(thread) })
+}
+
+/// How long to wait after a picture that took `took`, with one due every `pause`.
+fn rest(pause: Duration, took: Duration) -> Duration {
+    pause.saturating_sub(took).max(took).clamp(Duration::from_millis(1), Duration::from_millis(100))
 }
 
 /// Memory GDI draws into, top row first, four bytes a pixel.

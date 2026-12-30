@@ -35,6 +35,12 @@ mod capture;
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 #[path = "screen/convert.rs"]
 mod convert;
+#[cfg(any(test, target_os = "windows"))]
+#[path = "screen/follow_key.rs"]
+mod follow_key;
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+#[path = "screen/rows.rs"]
+mod rows;
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 #[path = "screen/device_audio.rs"]
 mod device_audio;
@@ -582,6 +588,7 @@ fn encode_loop(
 ) -> Result<(), &'static str> {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
+    let stats = shared.preview.stats.clone();
     let Shared {
         settings,
         stop,
@@ -639,6 +646,7 @@ fn encode_loop(
                 pending: raw_pending.clone(),
                 cancel: stop.clone(),
                 followed: followed.clone(),
+                stats: stats.clone(),
             },
         )?),
         #[cfg(not(target_os = "windows"))]

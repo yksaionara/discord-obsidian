@@ -15,13 +15,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The colours that can be changed one by one, by the name each is kept under.
-const PARTS: [(&str, &str); 18] = [
+const PARTS: [(&str, &str); 19] = [
     ("chat", "Chat"),
     ("channel-list", "Channel list"),
     ("server-list", "Server list"),
     ("menus", "Menus"),
     ("cards", "Windows and cards"),
     ("message-box", "Message box"),
+    ("call", "Behind a call"),
     ("hover", "Row under the pointer"),
     ("selected", "Selected row"),
     ("message-hover", "Message under the pointer"),
@@ -49,6 +50,7 @@ fn part<'a>(theme: &'a mut Theme, name: &str) -> Option<&'a mut Color32> {
         "menus" => &mut theme.bg_floating,
         "cards" => &mut theme.surface_high,
         "message-box" => &mut theme.input_bg,
+        "call" => &mut theme.call_bg,
         "hover" => &mut theme.bg_hover,
         "selected" => &mut theme.bg_selected,
         "message-hover" => &mut theme.bg_message_hover,

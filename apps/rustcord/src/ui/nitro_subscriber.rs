@@ -507,7 +507,7 @@ impl RustCord {
     /// not): your profile and the Nitro program's rewards.
     fn nitro_home_ready(&mut self) -> bool {
         let Some(me) = self.store.me_id() else { return false };
-        self.want_profile(me, None);
+        self.want_profile(me, None, discord::http::ProfilePlace::Plain);
         self.api_get_once(PROGRAM_REWARDS.0, PROGRAM_REWARDS.1);
         self.profiles.contains_key(&(me, None)) && self.api_results.contains_key(PROGRAM_REWARDS.0)
     }

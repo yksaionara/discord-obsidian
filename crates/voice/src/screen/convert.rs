@@ -3,14 +3,17 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: a direct path for unscaled sources (the common "share at native
-// resolution" case: no bilinear taps, same output), and up to 8 bands instead of 4.
-//! One-pass letterboxed BGRA scaling and BT.601 limited-range 4:2:0 conversion.
+// RustCord changes: whole rows at a time (`rows.rs`), unscaled ones straight from the source,
+// taps further apart for pictures that get less than half as large, only as many threads as a
+// picture is worth, and the share's own preview.
+//! One-pass letterboxed BGRA scaling and BT.601 limited-range 4:2:0 conversion, and the same
+//! scaling to RGBA for previews.
 //!
 //! Screen sources rarely match the stream preset (a 1440p monitor streamed at 1080p), so
-//! scaling, color conversion and chroma packing happen together in integer arithmetic,
-//! split into row bands across a few threads, and written straight into the encoder's
-//! input buffer. Coefficients match openh264's converter, so both encoders look the same.
+//! scaling, color conversion and chroma packing happen together in integer arithmetic, and
+//! straight into the encoder's input buffer. Large pictures are split into bands of rows on a
+//! few threads. Coefficients match openh264's converter, so both encoders look the same.
+use super::rows::{self, Pixel, Tap};
 use super::{RawFrame, validate_frame};
 
 /// Destination chroma layout after the full-size luma plane.
@@ -23,14 +26,6 @@ pub(crate) enum Chroma {
     Planar,
 }
 
-/// Bilinear source tap: byte offsets of the two neighbours and the 8-bit blend weight.
-#[derive(Clone, Copy)]
-struct Tap {
-    near: usize,
-    far: usize,
-    weight: u32,
-}
-
 /// Destination axis mapping into a source axis, with letterbox bounds.
 struct Axis {
     taps: Vec<Tap>,
@@ -39,17 +34,28 @@ struct Axis {
 }
 
 impl Axis {
-    fn new(source: usize, scaled: usize, destination: usize, step: usize) -> Self {
+    fn new(source: usize, scaled: usize, destination: usize) -> Self {
         let start = (destination - scaled) / 2;
+        let ratio = source as f64 / scaled as f64;
+        let last = (source - 1) as f64;
         let taps = (0..scaled)
             .map(|index| {
-                let position = ((index as f64 + 0.5) * source as f64 / scaled as f64 - 0.5)
-                    .clamp(0.0, (source - 1) as f64);
-                let near = position as usize;
+                let position = ((index as f64 + 0.5) * ratio - 0.5).clamp(0.0, last);
+                if ratio > 2.0 {
+                    // Two neighbours would leave out most of the pixels that become this one,
+                    // and thin lines would flicker as they move: one from each half of them.
+                    let at = |offset: f64| (position + offset).round().clamp(0.0, last) as u32;
+                    return Tap {
+                        near: at(-ratio / 4.0),
+                        far: at(ratio / 4.0),
+                        weight: 128,
+                    };
+                }
+                let near = position.floor();
                 Tap {
-                    near: near * step,
-                    far: (near + 1).min(source - 1) * step,
-                    weight: ((position - near as f64) * 256.0) as u32,
+                    near: near as u32,
+                    far: (near + 1.0).min(last) as u32,
+                    weight: ((position - near) * 256.0) as u16,
                 }
             })
             .collect();
@@ -65,6 +71,72 @@ impl Axis {
             .contains(&index)
             .then(|| self.taps[index - self.start])
     }
+}
+
+/// How a picture is made out of a source of another size.
+struct Scaling<'a> {
+    frame: &'a RawFrame,
+    columns: Axis,
+    rows: Axis,
+}
+
+impl<'a> Scaling<'a> {
+    /// `frame` as `scaled`, in the middle of a picture as large as `whole`.
+    fn new(frame: &'a RawFrame, scaled: (usize, usize), whole: (usize, usize)) -> Self {
+        Self {
+            columns: Axis::new(frame.width as usize, scaled.0, whole.0),
+            rows: Axis::new(frame.height as usize, scaled.1, whole.1),
+            frame,
+        }
+    }
+
+    /// Memory for [`Self::row`]: one of the source's rows.
+    fn mixed(&self) -> Vec<u16> {
+        vec![0; self.frame.width as usize * 4]
+    }
+
+    /// One of the picture's rows. What is beside the scaled source is left as it is, and a
+    /// row above or below it becomes black.
+    fn row(&self, row: usize, mixed: &mut [u16], out: &mut [Pixel]) {
+        let Some(tap) = self.rows.tap(row) else {
+            out.fill([0; 4]);
+            return;
+        };
+        let line = |row: u32| source_row(self.frame, row as usize).as_flattened();
+        rows::blend(line(tap.near), line(tap.far), tap.weight, mixed);
+        let out = &mut out[self.columns.start..self.columns.end];
+        rows::pick(mixed.as_chunks().0, &self.columns.taps, out);
+    }
+}
+
+fn source_row(frame: &RawFrame, row: usize) -> &[Pixel] {
+    frame.data[row * frame.stride..][..frame.width as usize * 4].as_chunks().0
+}
+
+/// How many threads a picture of `pixels` is split among: one more for each that keeps a
+/// processor of 2017 busy for two milliseconds. Every thread woken for a picture costs time
+/// too, and in a game that keeps all of them busy, a picture waits for the last.
+fn bands(pixels: usize, height: usize) -> usize {
+    const PIXELS: usize = 1_300_000;
+    pixels.div_ceil(PIXELS).min(height / 64).max(1)
+}
+
+/// Runs `jobs` at once: the last one here, the others on the threads that turn received
+/// video into pictures (`video_rgba::pool`), not on threads started for each frame. Go Live
+/// converts up to 60 frames a second, and starting and ending threads for each costs time and
+/// can leave memory behind in each DLL's thread hooks (#276).
+fn run<J: Send>(mut jobs: Vec<J>, job: impl Fn(J) + Sync) {
+    let Some(pool) = (jobs.len() > 1).then(crate::video_rgba::pool).flatten() else {
+        jobs.into_iter().for_each(job);
+        return;
+    };
+    let (last, job) = (jobs.pop(), &job);
+    pool.in_place_scope(|scope| {
+        for one in jobs {
+            scope.spawn(move |_| job(one));
+        }
+        last.map(job);
+    });
 }
 
 /// Fit `frame` into `width`x`height` 4:2:0 `output` (exactly `width * height * 3 / 2` bytes).
@@ -86,248 +158,111 @@ pub(crate) fn bgra_to_yuv420(
     }
     let (source_width, source_height) = (frame.width as usize, frame.height as usize);
     let scale = (width as f64 / source_width as f64).min(height as f64 / source_height as f64);
-    let scaled_width = ((source_width as f64 * scale).round() as usize).clamp(1, width);
-    let scaled_height = ((source_height as f64 * scale).round() as usize).clamp(1, height);
-    // Same size: every tap lands exactly on a source pixel, so skip the interpolation.
-    let identity = (source_width, source_height) == (width, height);
-    let (columns, rows) = if identity {
-        (Axis::empty(), Axis::empty())
-    } else {
-        (
-            Axis::new(source_width, scaled_width, width, 4),
-            Axis::new(source_height, scaled_height, height, frame.stride),
-        )
+    let scaled = (
+        ((source_width as f64 * scale).round() as usize).clamp(1, width),
+        ((source_height as f64 * scale).round() as usize).clamp(1, height),
+    );
+    let same = (source_width, source_height) == (width, height);
+    let conversion = Conversion {
+        frame,
+        scaling: (!same).then(|| Scaling::new(frame, scaled, (width, height))),
+        width,
     };
-
-    let (mut luma, chroma_planes) = output.split_at_mut(width * height);
-    // The bands run on the threads that turn received video into pictures
-    // (`video_rgba::pool`), not on threads started for each frame: Go Live
-    // converts up to 60 frames a second, and starting and ending 7 threads a
-    // frame (420 a second) costs time and can leave memory behind in each
-    // DLL's thread hooks (#276).
-    let pool = crate::video_rgba::pool();
-    let bands = pool
-        .map_or(1, |pool| pool.current_num_threads())
-        .min(height / 64)
-        .max(1);
-    // Even row counts keep every chroma row inside one band.
-    let band_rows = height.div_ceil(bands).next_multiple_of(2);
-    let (mut u, mut v): (&mut [u8], &mut [u8]) = match chroma {
-        Chroma::Interleaved => (chroma_planes, &mut []),
-        Chroma::Planar => chroma_planes.split_at_mut(width * height / 4),
-    };
-    let mut jobs = Vec::with_capacity(bands);
-    let mut first = 0;
-    while first < height {
-        let count = band_rows.min(height - first);
-        let (band_luma, rest) = luma.split_at_mut(count * width);
-        luma = rest;
-        let chroma_bytes = count / 2 * width / 2;
-        let band_chroma = match chroma {
-            Chroma::Interleaved => {
-                let (band, rest) = std::mem::take(&mut u).split_at_mut(chroma_bytes * 2);
-                u = rest;
-                Out::Interleaved(band)
-            }
-            Chroma::Planar => {
-                let (band_u, rest_u) = std::mem::take(&mut u).split_at_mut(chroma_bytes);
-                let (band_v, rest_v) = std::mem::take(&mut v).split_at_mut(chroma_bytes);
-                (u, v) = (rest_u, rest_v);
-                Out::Planar(band_u, band_v)
-            }
-        };
-        jobs.push(Band {
-            source: &frame.data,
-            stride: frame.stride,
-            identity,
-            columns: &columns,
-            rows: &rows,
-            width,
-            first,
-            luma: band_luma,
-            chroma: band_chroma,
-        });
-        first += count;
-    }
-    match pool {
-        Some(pool) if jobs.len() > 1 => pool.in_place_scope(|scope| {
-            // The last band on this thread, the others on the pool's.
-            let last = jobs.pop();
-            for job in jobs {
-                scope.spawn(move |_| job.run());
-            }
-            if let Some(job) = last {
-                job.run();
-            }
-        }),
-        _ => jobs.into_iter().for_each(Band::run),
-    }
+    let work = if same { width * height / 2 } else { width * height + source_width * source_height / 4 };
+    conversion.run(height, bands(work, height), chroma, output);
     Ok(())
 }
 
-enum Out<'a> {
+/// A picture on its way into 4:2:0.
+struct Conversion<'a> {
+    frame: &'a RawFrame,
+    /// `None` when it has the source's size: its rows are the source's.
+    scaling: Option<Scaling<'a>>,
+    width: usize,
+}
+
+/// Rows of the picture: the first one, their brightness and their colours.
+struct Band<'a> {
+    first: usize,
+    luma: &'a mut [u8],
+    chroma: Colours<'a>,
+}
+
+enum Colours<'a> {
     Interleaved(&'a mut [u8]),
     Planar(&'a mut [u8], &'a mut [u8]),
 }
 
-struct Band<'a> {
-    source: &'a [u8],
-    stride: usize,
-    /// Source and destination sizes match: read pixels directly.
-    identity: bool,
-    columns: &'a Axis,
-    rows: &'a Axis,
-    width: usize,
-    first: usize,
-    luma: &'a mut [u8],
-    chroma: Out<'a>,
-}
-
-impl Axis {
-    fn empty() -> Self {
-        Self {
-            taps: Vec::new(),
-            start: 0,
-            end: 0,
-        }
-    }
-}
-
-impl Band<'_> {
-    fn run(mut self) {
-        if self.identity {
-            self.run_identity();
-            return;
-        }
+impl Conversion<'_> {
+    fn run(&self, height: usize, bands: usize, chroma: Chroma, output: &mut [u8]) {
         let width = self.width;
-        let mut top = vec![[0u32; 3]; width];
-        let mut bottom = vec![[0u32; 3]; width];
-        for pair in 0..self.luma.len() / width / 2 {
-            let row = self.first + pair * 2;
-            self.sample(row, &mut top);
-            self.sample(row + 1, &mut bottom);
-            let offset = pair * 2 * width;
-            for (x, rgb) in top.iter().enumerate() {
-                self.luma[offset + x] = luma(*rgb);
+        let (luma, colours) = output.split_at_mut(width * height);
+        // Even row counts keep every chroma row inside one band.
+        let rows = height.div_ceil(bands).next_multiple_of(2);
+        let lumas = luma.chunks_mut(rows * width).enumerate();
+        let jobs = match chroma {
+            Chroma::Interleaved => lumas
+                .zip(colours.chunks_mut(rows / 2 * width))
+                .map(|((index, luma), uv)| Band {
+                    first: index * rows,
+                    luma,
+                    chroma: Colours::Interleaved(uv),
+                })
+                .collect::<Vec<_>>(),
+            Chroma::Planar => {
+                let (u, v) = colours.split_at_mut(width * height / 4);
+                let half = rows / 2 * (width / 2);
+                lumas
+                    .zip(u.chunks_mut(half).zip(v.chunks_mut(half)))
+                    .map(|((index, luma), (u, v))| Band {
+                        first: index * rows,
+                        luma,
+                        chroma: Colours::Planar(u, v),
+                    })
+                    .collect()
             }
-            for (x, rgb) in bottom.iter().enumerate() {
-                self.luma[offset + width + x] = luma(*rgb);
-            }
-            let chroma_row = pair * width / 2;
-            for x in 0..width / 2 {
-                let mut sum = [0u32; 3];
-                for rgb in [top[2 * x], top[2 * x + 1], bottom[2 * x], bottom[2 * x + 1]] {
-                    for (total, channel) in sum.iter_mut().zip(rgb) {
-                        *total += channel;
-                    }
-                }
-                let (u, v) = chroma(sum.map(|total| (total + 2) / 4));
-                match &mut self.chroma {
-                    Out::Interleaved(uv) => {
-                        uv[2 * (chroma_row + x)] = u;
-                        uv[2 * (chroma_row + x) + 1] = v;
-                    }
-                    Out::Planar(plane_u, plane_v) => {
-                        plane_u[chroma_row + x] = u;
-                        plane_v[chroma_row + x] = v;
-                    }
-                }
-            }
-        }
-    }
-
-    /// The unscaled path: luma per pixel and chroma per 2x2 block, straight from BGRA.
-    /// Produces exactly what the interpolating path does at 1:1 (all weights zero).
-    fn run_identity(mut self) {
-        let width = self.width;
-        for pair in 0..self.luma.len() / width / 2 {
-            let row = self.first + pair * 2;
-            let top = &self.source[row * self.stride..][..width * 4];
-            let bottom = &self.source[(row + 1) * self.stride..][..width * 4];
-            let offset = pair * 2 * width;
-            let (luma_top, luma_bottom) =
-                self.luma[offset..offset + 2 * width].split_at_mut(width);
-            for (out, line) in [(luma_top, top), (luma_bottom, bottom)] {
-                for (value, pixel) in out.iter_mut().zip(line.as_chunks::<4>().0) {
-                    *value = luma([
-                        u32::from(pixel[2]),
-                        u32::from(pixel[1]),
-                        u32::from(pixel[0]),
-                    ]);
-                }
-            }
-            let average = |a: &[u8; 8], b: &[u8; 8], byte: usize| {
-                (u32::from(a[byte]) + u32::from(a[byte + 4]) + u32::from(b[byte])
-                    + u32::from(b[byte + 4])
-                    + 2)
-                    / 4
-            };
-            let blocks = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
-            let chroma_row = pair * width / 2;
-            match &mut self.chroma {
-                Out::Interleaved(uv) => {
-                    let uv = &mut uv[chroma_row * 2..][..width];
-                    for (out, (a, b)) in uv.as_chunks_mut::<2>().0.iter_mut().zip(blocks) {
-                        let (u, v) =
-                            chroma([average(a, b, 2), average(a, b, 1), average(a, b, 0)]);
-                        *out = [u, v];
-                    }
-                }
-                Out::Planar(plane_u, plane_v) => {
-                    let plane_u = &mut plane_u[chroma_row..][..width / 2];
-                    let plane_v = &mut plane_v[chroma_row..][..width / 2];
-                    for ((u, v), (a, b)) in plane_u.iter_mut().zip(plane_v.iter_mut()).zip(blocks)
-                    {
-                        (*u, *v) =
-                            chroma([average(a, b, 2), average(a, b, 1), average(a, b, 0)]);
-                    }
-                }
-            }
-        }
-    }
-
-    /// One destination row as RGB, black outside the letterboxed picture.
-    fn sample(&self, row: usize, out: &mut [[u32; 3]]) {
-        let Some(y) = self.rows.tap(row) else {
-            out.fill([0; 3]);
-            return;
         };
-        let (near, far) = (&self.source[y.near..], &self.source[y.far..]);
-        for (column, rgb) in out.iter_mut().enumerate() {
-            let Some(x) = self.columns.tap(column) else {
-                *rgb = [0; 3];
-                continue;
+        run(jobs, |band| self.band(band));
+    }
+
+    fn band(&self, band: Band<'_>) {
+        let Band { first, luma, mut chroma } = band;
+        let width = self.width;
+        // What two scaled rows and their colours go through.
+        let scaled = if self.scaling.is_some() { width } else { 0 };
+        let (mut top, mut bottom) = (vec![[0; 4]; scaled], vec![[0; 4]; scaled]);
+        let mut mixed = self.scaling.as_ref().map(Scaling::mixed).unwrap_or_default();
+        let mut pairs = match chroma {
+            Colours::Interleaved(_) => Vec::new(),
+            Colours::Planar(..) => vec![[0; 2]; width / 2],
+        };
+        for (pair, luma) in luma.chunks_exact_mut(width * 2).enumerate() {
+            let row = first + pair * 2;
+            let (top, bottom) = match &self.scaling {
+                Some(scaling) => {
+                    scaling.row(row, &mut mixed, &mut top);
+                    scaling.row(row + 1, &mut mixed, &mut bottom);
+                    (&top[..], &bottom[..])
+                }
+                None => (source_row(self.frame, row), source_row(self.frame, row + 1)),
             };
-            for (channel, value) in rgb.iter_mut().enumerate() {
-                // BGRA: red is byte 2, green 1, blue 0.
-                let byte = 2 - channel;
-                let lerp = |line: &[u8]| {
-                    let a = u32::from(line[x.near + byte]);
-                    if x.weight == 0 {
-                        return a << 8;
+            let (luma_top, luma_bottom) = luma.split_at_mut(width);
+            rows::luma(top, luma_top);
+            rows::luma(bottom, luma_bottom);
+            match &mut chroma {
+                Colours::Interleaved(uv) => {
+                    rows::chroma(top, bottom, uv[pair * width..][..width].as_chunks_mut().0);
+                }
+                Colours::Planar(u, v) => {
+                    rows::chroma(top, bottom, &mut pairs);
+                    let (u, v) = (&mut u[pair * width / 2..], &mut v[pair * width / 2..]);
+                    for ((pair, u), v) in pairs.iter().zip(u).zip(v) {
+                        [*u, *v] = *pair;
                     }
-                    a * (256 - x.weight) + u32::from(line[x.far + byte]) * x.weight
-                };
-                let upper = lerp(near);
-                *value = if y.weight == 0 {
-                    (upper + 128) >> 8
-                } else {
-                    (upper * (256 - y.weight) + lerp(far) * y.weight + 32_768) >> 16
-                };
+                }
             }
         }
     }
-}
-
-fn luma([r, g, b]: [u32; 3]) -> u8 {
-    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
-}
-
-fn chroma([r, g, b]: [u32; 3]) -> (u8, u8) {
-    let (r, g, b) = (r as i32, g as i32, b as i32);
-    let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-    let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-    (u.clamp(0, 255) as u8, v.clamp(0, 255) as u8)
 }
 
 #[cfg(test)]
@@ -380,32 +315,32 @@ mod tests {
         assert_eq!(&out[..4], &[16, 235, 16, 16]);
         assert!(bgra_to_yuv420(&frame, 3, 2, Chroma::Planar, &mut out).is_err());
         assert!(bgra_to_yuv420(&frame, 4, 2, Chroma::Planar, &mut out[..11]).is_err());
+    }
 
-        {
-            let (width, height) = (320, 180);
-            let mut frame = solid(333, 250, 333 * 4, [0; 4]);
-            for (index, byte) in frame.data.iter_mut().enumerate() {
-                *byte = (index * 31 % 251) as u8;
-            }
-            let mut banded = vec![0; width * height * 3 / 2];
-            bgra_to_yuv420(&frame, width, height, Chroma::Interleaved, &mut banded).unwrap();
-            let columns = Axis::new(333, 240, width, 4);
-            let rows = Axis::new(250, 180, height, frame.stride);
-            let mut single = vec![0; width * height * 3 / 2];
-            let (luma, uv) = single.split_at_mut(width * height);
-            Band {
-                source: &frame.data,
-                stride: frame.stride,
-                identity: false,
-                columns: &columns,
-                rows: &rows,
-                width,
-                first: 0,
-                luma,
-                chroma: Out::Interleaved(uv),
-            }
-            .run();
-            assert!(banded == single);
+    /// A source of `width`x`height` with gaps between its rows, no two of which are alike.
+    fn noise(width: u32, height: u32) -> RawFrame {
+        let mut frame = solid(width, height, width as usize * 4 + 12, [0; 4]);
+        for (index, byte) in frame.data.iter_mut().enumerate() {
+            *byte = (index * 31 % 251) as u8;
+        }
+        frame
+    }
+
+    #[test]
+    fn bands_make_one_picture() {
+        assert_eq!([1, 1_300_000, 1_300_001, 9_000_000].map(|pixels| bands(pixels, 720)), [1, 1, 2, 7]);
+        assert_eq!(bands(9_000_000, 64), 1);
+        let frame = noise(333, 250);
+        let (width, height) = (320, 180);
+        for chroma in [Chroma::Interleaved, Chroma::Planar] {
+            let picture = |bands| {
+                let scaling = Some(Scaling::new(&frame, (240, 180), (width, height)));
+                let mut out = vec![0; width * height * 3 / 2];
+                Conversion { frame: &frame, scaling, width }.run(height, bands, chroma, &mut out);
+                out
+            };
+            let one = picture(1);
+            assert!([2, 3, 7].iter().all(|bands| picture(*bands) == one));
         }
     }
 
@@ -420,30 +355,10 @@ mod tests {
         for chroma in [Chroma::Interleaved, Chroma::Planar] {
             let mut direct = vec![0; width * height * 3 / 2];
             bgra_to_yuv420(&frame, width, height, chroma, &mut direct).unwrap();
-            // The interpolating path on the same 1:1 geometry, in one band.
-            let columns = Axis::new(width, width, width, 4);
-            let rows = Axis::new(height, height, height, stride);
+            // The scaling path on the same 1:1 geometry.
+            let scaling = Some(Scaling::new(&frame, (width, height), (width, height)));
             let mut interpolated = vec![0; width * height * 3 / 2];
-            let (luma, planes) = interpolated.split_at_mut(width * height);
-            let out = match chroma {
-                Chroma::Interleaved => Out::Interleaved(planes),
-                Chroma::Planar => {
-                    let (u, v) = planes.split_at_mut(width * height / 4);
-                    Out::Planar(u, v)
-                }
-            };
-            Band {
-                source: &frame.data,
-                stride,
-                identity: false,
-                columns: &columns,
-                rows: &rows,
-                width,
-                first: 0,
-                luma,
-                chroma: out,
-            }
-            .run();
+            Conversion { frame: &frame, scaling, width }.run(height, 1, chroma, &mut interpolated);
             assert!(direct == interpolated);
         }
     }

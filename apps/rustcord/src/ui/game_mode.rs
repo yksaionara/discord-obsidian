@@ -172,11 +172,8 @@ impl RustCord {
             self.toast(trf("Slowmode: you can send again in {n} s.", &[("n", &(left.as_secs() + 1).to_string())]), true);
             return false;
         }
-        let content = self.resolve_mentions(&self.expand_shortcodes(text, channel), channel);
-        // (A reply started in the full window isn't shown here, so it stays there.)
-        let reply = self.reply.take();
-        self.send_prepared(channel, content, Some(Vec::new()), None);
-        self.reply = reply;
+        let content = self.outgoing_text(text, channel);
+        self.send_beside_box(channel, content);
         true
     }
 
@@ -222,8 +219,11 @@ impl RustCord {
                 continue;
             }
             let at = m.id.0 >> 22;
+            // (From the group's first message, as the chat counts it.)
             let grouped = last.is_some_and(|(author, t)| author == m.author.id && at.saturating_sub(t) < 7 * 60 * 1000);
-            last = Some((m.author.id, at));
+            if !grouped {
+                last = Some((m.author.id, at));
+            }
             let mut text = self.words_of(guild, channel, m);
             if m.meta.failed {
                 text = format!("{text} ({})", tr("not sent"));
@@ -235,8 +235,7 @@ impl RustCord {
 
     /// A message in words: its text, and the names of what else it carries.
     fn words_of(&self, guild: Option<Id>, channel: Id, m: &Message) -> String {
-        let channel_name = |id: Id| self.store.channels.get(&id).map(|c| self.store.label(c));
-        let text = |s: &str| plain(&self.readable_mentions(guild, channel, s), channel_name);
+        let text = |s: &str| self.readable_mentions(guild, channel, s);
         let mut parts = vec![text(&m.content)];
         parts.extend(m.message_snapshots.iter().map(|s| text(&s.message.content)));
         parts.extend(m.embeds.iter().filter_map(|e| e.title.as_deref().or(e.description.as_deref())).map(text));
@@ -256,57 +255,4 @@ struct TextLine {
     text: String,
     /// A notice, or a message still on its way.
     quiet: bool,
-}
-
-/// `text` with custom emoji and channel links by name, and spoilers covered.
-fn plain(text: &str, channel_name: impl Fn(Id) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find(['<', '|']) {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        if let Some((_, after)) = rest.strip_prefix("||").and_then(|r| r.split_once("||")).filter(|(inside, _)| !inside.is_empty()) {
-            out.push_str("(");
-            out.push_str(tr("spoiler"));
-            out.push(')');
-            rest = after;
-            continue;
-        }
-        let named = rest.strip_prefix('<').and_then(|r| r.split_once('>')).and_then(|(tag, after)| {
-            if let Some(id) = tag.strip_prefix('#').and_then(|id| id.parse().ok()) {
-                return Some((format!("#{}", channel_name(Id(id))?.trim_start_matches('#')), after));
-            }
-            let (name, id) = tag.strip_prefix("a:").or_else(|| tag.strip_prefix(':'))?.split_once(':')?;
-            id.parse::<u64>().ok()?;
-            Some((format!(":{name}:"), after))
-        });
-        match named {
-            Some((name, after)) => {
-                out.push_str(&name);
-                rest = after;
-            }
-            None => {
-                out.push_str(&rest[..1]);
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_message_reads_as_words() {
-        let name = |id: Id| (id == Id(5)).then(|| "general".to_string());
-        assert_eq!(plain("hi <:wave:123> <a:dance:45>!", name), "hi :wave: :dance:!");
-        assert_eq!(plain("see <#5> and <#6>", name), "see #general and <#6>");
-        assert_eq!(plain("he ||dies|| at the end", name), "he (spoiler) at the end");
-        for same in ["a < b || c", "1 <2> 3", "||||", "<", "|", "é<ü"] {
-            assert_eq!(plain(same, name), same);
-        }
-    }
 }

@@ -19,10 +19,12 @@ mod quiet;
 mod registry;
 mod release_notes;
 mod rgb;
+mod role_changes;
 mod rpc;
 mod rtc_regions;
 mod soundcloud;
 mod saved;
+mod screens_on;
 mod sensitive;
 mod social_watch;
 mod tray;
@@ -53,6 +55,7 @@ mod emoji;
 mod emoji_data;
 mod features;
 mod full_screen;
+mod file_dialog;
 mod games;
 mod live_picture;
 mod login_view;
@@ -62,11 +65,13 @@ mod memprof;
 mod embed_view;
 mod video_player;
 mod net_images;
+mod open_page;
 mod overlay;
 mod lottie;
 mod narrator;
 mod palette;
 mod paths;
+mod play_time;
 mod picture_text;
 mod presence;
 mod shortcodes;
@@ -212,7 +217,8 @@ fn main() -> eframe::Result<()> {
         .with_icon(app_icon())
         // Started at sign-in minimized (`--background`): shown without
         // taking the focus, on its way to the tray (see `RustCord::update`).
-        .with_active(!autostart::started_minimized());
+        // (A test window never takes the keyboard from what is being used.)
+        .with_active(!autostart::started_minimized() && diagnostics::dev_var_os("RUSTCORD_DEV_INPUT").is_none());
     // Discord's desktop app draws its own title bar. On macOS it keeps the
     // window's traffic lights, over the left end of that bar. On Windows it
     // can be Windows' own instead (see window_frame.rs).
@@ -247,6 +253,7 @@ fn main() -> eframe::Result<()> {
             #[cfg(target_os = "linux")]
             {
                 linux::keep_x_errors_apart(cc);
+                linux::use_desktop_pointers(cc);
                 linux::wake_on_quit_request(&cc.egui_ctx);
             }
             #[cfg(target_os = "macos")]

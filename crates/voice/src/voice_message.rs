@@ -392,7 +392,19 @@ impl Microphone {
     }
 
     fn on(device: &cpal::Device) -> Result<Self, &'static str> {
-        let config = crate::audio::input_config(device)?;
+        let device = &crate::past_effects::microphone(device.clone());
+        crate::audio::first_that_opens(device, |config| Self::with(device, config)).map_err(|error| {
+            log::warn!("voice message: the microphone didn't open: {error}");
+            match error.problem {
+                crate::MicrophoneProblem::NotAllowed => "The system doesn't let RustCord use the microphone",
+                crate::MicrophoneProblem::Busy => "Another program is using the microphone alone",
+                crate::MicrophoneProblem::Missing => "No microphone is available",
+                crate::MicrophoneProblem::Failed => "Could not open microphone; check device and microphone permission",
+            }
+        })
+    }
+
+    fn with(device: &cpal::Device, config: &cpal::SupportedStreamConfig) -> Result<Self, crate::audio::InputError> {
         let (write, read) = rtrb::RingBuffer::new(QUEUE);
         let failed = Arc::new(AtomicBool::new(false));
         let channels = usize::from(config.channels());
@@ -401,21 +413,21 @@ impl Microphone {
             resampler: crate::mic::Resampler::new(config.sample_rate()),
             framer: Framer { frame: [0.0; 960], index: 0, output: write },
         };
-        let stream_config = crate::audio::input_stream_config(&config);
+        let stream_config = crate::audio::input_stream_config(device, config);
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => input_stream::<f32>(device, stream_config, capture, failed.clone()),
             cpal::SampleFormat::I16 => input_stream::<i16>(device, stream_config, capture, failed.clone()),
             cpal::SampleFormat::I32 => input_stream::<i32>(device, stream_config, capture, failed.clone()),
             cpal::SampleFormat::U16 => input_stream::<u16>(device, stream_config, capture, failed.clone()),
-            _ => Err("Microphone sample format is not supported"),
+            _ => return Err("its sample format is not supported".into()),
         }?;
-        stream.play().map_err(|_| "Could not start microphone; check system microphone permission")?;
+        stream.play()?;
         log::info!("voice message: microphone opened: {} ({} Hz, {} ch)", crate::audio::label(device), config.sample_rate(), channels);
         Ok(Self { stream: Some(stream), frames: read, failed })
     }
 }
 
-fn input_stream<T>(device: &cpal::Device, config: cpal::StreamConfig, mut capture: Capture, failed: Arc<AtomicBool>) -> Result<cpal::Stream, &'static str>
+fn input_stream<T>(device: &cpal::Device, config: cpal::StreamConfig, mut capture: Capture, failed: Arc<AtomicBool>) -> Result<cpal::Stream, cpal::Error>
 where
     T: cpal::SizedSample,
     f32: cpal::FromSample<T>,
@@ -435,7 +447,6 @@ where
             },
             None,
         )
-        .map_err(|_| "Could not open microphone; check device and microphone permission")
 }
 
 /// Device input to 20 ms mono 48 kHz frames, as the calls take it (`audio::Capture`): the

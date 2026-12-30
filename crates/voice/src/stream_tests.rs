@@ -160,35 +160,30 @@ fn early_announcements_wait_for_their_sender() {
     assert_eq!(early.0.len(), 2 * crate::video_receive::MAX_SOURCES);
 }
 
-/// Only video that played, keeps arriving and makes no picture ends the connection.
+/// Video that played, keeps arriving and makes no picture even after starting over ends the
+/// connection, so the application opens the stream again.
 #[test]
-fn packets_without_pictures_are_noticed() {
-    let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    let mut watch = VideoWatch::new();
+fn a_stream_that_stays_broken_is_opened_again() {
+    let (decoder, _lost) = spawn_decoder(crate::video_receive::Output::new(|| {})).unwrap();
     let mut receivers = Receivers::default();
     receivers.announce(7, 700).unwrap();
-    let mut arrive = |watch: &mut VideoWatch, sequence: u16, now: Instant| {
-        let rtp = crate::crypto::Rtp { ssrc: 700, sequence, timestamp: 900, marker: false, payload_type: 0, transport_sequence: None, rotation: None, payload: vec![0x65, 1] };
-        watch.packet(&receivers, &rtp, now);
-        receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload);
+    let mut now = Instant::now();
+    let mut watch = VideoWatch::new(now);
+    let mut run = |watch: &mut VideoWatch, receivers: &mut Receivers, seconds, pictures, packets| {
+        assert!(receivers.accept(7, true) || !receivers.awaiting());
+        watched(watch, receivers, &decoder, &mut now, seconds, pictures, packets);
     };
-    for (sequence, ms) in (0..10_000).step_by(20).enumerate() {
-        arrive(&mut watch, sequence as u16, at(ms));
-    }
-    assert!(!watch.lost(at(10_000)), "no picture yet: the application's call");
-    watch.pictures = 1;
-    assert!(watch.lost(at(10_000)));
-    assert!(!watch.lost(at(12_000)), "nothing arrives any more: paused");
-    watch.unseen = None;
-    arrive(&mut watch, 500, at(12_000));
-    assert!(!watch.lost(at(12_000)));
-    // A paused sender repeats old packets to keep its bandwidth estimate: still paused.
-    watch.unseen = None;
-    for ms in (12_000..30_000).step_by(100) {
-        arrive(&mut watch, 490 + (ms / 100 % 10) as u16, at(ms));
-    }
-    assert!(!watch.lost(at(30_000)), "only repeats arrive: paused");
+    run(&mut watch, &mut receivers, 20, 0, 300);
+    assert!(!watch.lost(), "no picture yet: the application's call");
+    run(&mut watch, &mut receivers, 5, 30, 300);
+    run(&mut watch, &mut receivers, 5, 0, 300);
+    assert!(!watch.lost(), "it starts over first");
+    run(&mut watch, &mut receivers, 10, 0, 300);
+    assert!(watch.lost());
+    // Playing again, then paused: nothing arrives, and nothing is wrong.
+    run(&mut watch, &mut receivers, 5, 30, 300);
+    run(&mut watch, &mut receivers, 60, 0, 0);
+    assert!(!watch.lost());
 }
 
 #[test]
@@ -200,6 +195,88 @@ fn stream_wants_follow_primary_sources_only() {
     assert_eq!(stream_sink_wants(&receivers)["d"], json!({"any":100,"51":100,"53":100}));
     receivers.retain_user_sources(1, &[53]);
     assert_eq!(stream_sink_wants(&receivers)["d"], json!({"any":100,"53":100}));
+}
+
+/// The viewer's video for `seconds`, looked at 50 times a second as in `run_stream`:
+/// `pictures` and `packets` come each second. Says when a keyframe was asked for and
+/// whether the video counted as stalled at the end.
+fn watched(
+    watch: &mut VideoWatch,
+    receivers: &mut Receivers,
+    decoder: &DecoderQueue,
+    now: &mut Instant,
+    seconds: u32,
+    pictures: u32,
+    packets: u32,
+) -> (Vec<u32>, bool) {
+    let (mut asked, mut stalled) = (Vec::new(), false);
+    for tick in 0..seconds * 50 {
+        *now += Duration::from_millis(20);
+        let come = |each_second: u32| (tick + 1) * each_second / 50 - tick * each_second / 50;
+        (0..come(packets)).for_each(|_| watch.packet(*now));
+        decoder.counters.pictures.fetch_add(come(pictures).into(), Ordering::Relaxed);
+        stalled = watch.tick(receivers, decoder, *now);
+        if !receivers.take_keyframe_requests(now.into_std()).is_empty() {
+            asked.push(tick / 50);
+        }
+    }
+    (asked, stalled)
+}
+
+#[test]
+fn a_frozen_stream_comes_back_and_a_still_one_is_left_alone() {
+    let (decoder, _lost) = spawn_decoder(crate::video_receive::Output::new(|| {})).unwrap();
+    let mut receivers = Receivers::default();
+    receivers.announce(7, 700).unwrap();
+    assert!(receivers.accept(7, true));
+    let mut now = Instant::now();
+    let mut watch = VideoWatch::new(now);
+    let mut run = |receivers: &mut Receivers, seconds, pictures, packets| {
+        watched(&mut watch, receivers, &decoder, &mut now, seconds, pictures, packets)
+    };
+    assert_eq!(run(&mut receivers, 60, 30, 300), (vec![], false));
+    // A still picture (phones send nothing for one): asked about less and less.
+    let (asked, stalled) = run(&mut receivers, 120, 0, 0);
+    assert!(!stalled && asked.len() <= 6 && asked[0] >= 2, "{asked:?}");
+    // One keyframe answers each request: that is how it is with a still picture.
+    assert_eq!(run(&mut receivers, 5, 30, 300), (vec![], false));
+    // It moved again since: when nothing comes now, RustCord asks as soon as the first time.
+    let (asked, stalled) = run(&mut receivers, 5, 0, 0);
+    assert!(!stalled && asked.first().is_some_and(|second| (2..=3).contains(second)), "{asked:?}");
+    assert_eq!(run(&mut receivers, 5, 30, 300), (vec![], false));
+    // Packets that make no picture: something is wrong here, so RustCord asks within two
+    // seconds and starts over after four, as opening the stream again would.
+    let (asked, stalled) = run(&mut receivers, 3, 0, 300);
+    assert!(stalled && asked[0] == 1, "{asked:?}");
+    assert!(!receivers.awaiting());
+    let (asked, stalled) = run(&mut receivers, 2, 0, 300);
+    assert!(stalled && !asked.is_empty() && receivers.awaiting(), "{asked:?}");
+    // Its keyframe ends that.
+    assert!(receivers.accept(7, true));
+    assert_eq!(run(&mut receivers, 10, 30, 300), (vec![], false));
+}
+
+#[test]
+fn a_large_picture_may_take_its_time() {
+    let (decoder, _lost) = spawn_decoder(crate::video_receive::Output::new(|| {})).unwrap();
+    let mut receivers = Receivers::default();
+    receivers.announce(7, 700).unwrap();
+    assert!(receivers.accept(7, true) && !receivers.arriving());
+    let mut now = Instant::now();
+    let mut watch = VideoWatch::new(now);
+    // The first part of a keyframe; the rest comes slowly, but all of it.
+    assert!(receivers.push(700, 1, 90, false, &[0x7c, 0x85, 1]).is_none());
+    assert!(receivers.arriving());
+    let (asked, stalled) = watched(&mut watch, &mut receivers, &decoder, &mut now, 9, 0, 300);
+    assert!(stalled && asked.is_empty() && !receivers.awaiting(), "{asked:?}");
+    // Not forever.
+    let (asked, _) = watched(&mut watch, &mut receivers, &decoder, &mut now, 3, 0, 300);
+    assert!(!asked.is_empty() && receivers.awaiting(), "{asked:?}");
+    // Nor when a part of it is missing.
+    assert!(receivers.push(700, 9, 180, false, &[0x7c, 0x85, 1]).is_none());
+    assert!(receivers.push(700, 11, 180, false, &[0x7c, 0x05, 1]).is_none());
+    std::thread::sleep(Duration::from_millis(2));
+    assert!(!receivers.arriving());
 }
 
 #[tokio::test]
@@ -905,6 +982,7 @@ fn every_codec_is_watched_from_the_encoder_to_the_picture() {
                     payload_type: codec.payload_types().0,
                     transport_sequence: None,
                     rotation: None,
+                    recovered: false,
                     payload,
                 };
                 sequence = sequence.wrapping_add(1);
@@ -916,7 +994,7 @@ fn every_codec_is_watched_from_the_encoder_to_the_picture() {
                 }
                 // A packet of the codec before, come late, changes nothing.
                 if let Some((sequence, payload_type)) = late.take() {
-                    let rtp = crate::crypto::Rtp { ssrc: 77, sequence, timestamp: 1, marker: true, payload_type, transport_sequence: None, rotation: None, payload: vec![1, 2, 3] };
+                    let rtp = crate::crypto::Rtp { ssrc: 77, sequence, timestamp: 1, marker: true, payload_type, transport_sequence: None, rotation: None, recovered: false, payload: vec![1, 2, 3] };
                     assert!(stream_video_packet(&mut receivers, rtp).is_none());
                 }
             }

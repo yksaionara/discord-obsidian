@@ -331,6 +331,16 @@ pub fn enabled() -> bool {
     ENABLED.load(Relaxed) && !super::REDUCED_MOTION.load(Relaxed) && !crate::hibernate::active()
 }
 
+/// `on` as a number from 0 to 1 that follows it over `secs` seconds, or at once where nothing
+/// is to move.
+pub fn follow(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> f32 {
+    if enabled() {
+        ctx.animate_bool_with_time_and_easing(id, on, secs, ease_out)
+    } else {
+        f32::from(u8::from(on))
+    }
+}
+
 /// Say how the layer `ui` paints into moves (each frame it's shown). When
 /// `key` changes, it arrives again: a popout reused for someone else.
 pub fn tag(ui: &egui::Ui, motion: Motion, key: u64) {

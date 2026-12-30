@@ -101,7 +101,8 @@ pub(crate) fn nals(frame: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-fn start_code(frame: &[u8], mut at: usize) -> Option<(usize, usize)> {
+/// The next start code from `at` on, and its length.
+pub(crate) fn start_code(frame: &[u8], mut at: usize) -> Option<(usize, usize)> {
     while at + 3 <= frame.len() {
         if frame[at..].starts_with(&[0, 0, 0, 1]) {
             return Some((at, 4));

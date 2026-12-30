@@ -59,12 +59,20 @@ unsafe extern "system" fn frame(
     if msg == WM_NCDESTROY {
         RemoveWindowSubclass(h, Some(frame), 1);
     }
-    // winit removes the sizing frame in fullscreen.
     if !matches!(
         msg,
-        WM_NCHITTEST | WM_NCLBUTTONDOWN | WM_GETMINMAXINFO | WM_DPICHANGED
-    ) || GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME == 0
-    {
+        WM_NCCALCSIZE | WM_NCHITTEST | WM_NCLBUTTONDOWN | WM_GETMINMAXINFO | WM_DPICHANGED
+    ) {
+        return DefSubclassProc(h, msg, wp, lp);
+    }
+    // winit removes the sizing frame in fullscreen.
+    if GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME == 0 {
+        // There RustCord's picture is to fill the whole window. winit leaves the taskbar's place
+        // out if the window was maximized before, and Windows 10 draws a piece of its own frame
+        // into that strip (#748); if it wasn't, the topmost row.
+        if msg == WM_NCCALCSIZE && wp != 0 {
+            return 0;
+        }
         return DefSubclassProc(h, msg, wp, lp);
     }
     match msg {

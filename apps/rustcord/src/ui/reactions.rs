@@ -130,32 +130,21 @@ impl RustCord {
             .is_some_and(|(g, p)| p.unwrap_or_else(|| self.store.guild_perms(g)) & MANAGE_MESSAGES != 0)
     }
 
-    /// Discord reopens an archived thread before removing reactions there.
     /// "Remove All Embeds": the message's flags with SUPPRESS_EMBEDS (4).
     pub(super) fn suppress_embeds(&mut self, channel: Id, msg: Id) {
         let Some(flags) = self.store.message(channel, msg).map(|m| m.flags) else { return };
-        self.api("suppress_embeds", Method::PATCH, format!("/channels/{channel}/messages/{msg}"), Some(serde_json::json!({ "flags": flags | 4 })));
+        self.api_in(channel, "suppress_embeds", Method::PATCH, format!("/channels/{channel}/messages/{msg}"), Some(serde_json::json!({ "flags": flags | 4 })));
     }
 
     fn remove_reactions(&mut self, channel: Id, path: String) {
-        const MANAGE_THREADS: u64 = 1 << 34;
-        let Some(c) = self.store.channels.get(&channel) else { return };
-        let reopen = format!("reaction-unarchive:{path}");
-        let delete = format!("reaction-remove:{path}");
-        if self.api_busy(&reopen) || self.api_busy(&delete) {
-            return;
-        }
-        if discord::model::channel_kind::is_thread(c.kind) && c.archived()
-            && (!c.locked() || self.store.channel_perms(c).is_some_and(|p| p & MANAGE_THREADS != 0))
-        {
-            self.api(&reopen, Method::PATCH, format!("/channels/{channel}"), Some(serde_json::json!({"archived":false})));
-        } else {
-            self.api(&delete, Method::DELETE, path, None);
+        let tag = format!("reaction-remove:{path}");
+        if !self.api_busy(&tag) {
+            self.api_in(channel, &tag, Method::DELETE, path, None);
         }
     }
 
     pub fn open_reactions(&mut self, channel: Id, msg: Id, emoji: Option<&ReactionEmoji>) {
-        let Some(m) = self.store.message(channel, msg) else { return };
+        let Some(m) = self.any_copy(channel, msg) else { return };
         let mut tabs = Vec::new();
         let mut selected = 0;
         for r in &m.reactions {
@@ -175,7 +164,7 @@ impl RustCord {
         if self.join_first(channel, super::discover::JoinAsk::SeeVotes) {
             return;
         }
-        let Some(p) = self.store.message(channel, msg).and_then(|m| m.poll.as_ref()) else { return };
+        let Some(p) = self.any_copy(channel, msg).and_then(|m| m.poll.as_ref()) else { return };
         let selected = p.answers.iter().position(|a| Some(a.answer_id) == answer).unwrap_or(0);
         let tabs = p.answers.iter().map(|a| Tab::new(Target::Votes(a.answer_id))).collect();
         self.reactions_dialog = Some(ReactionsDialog { channel, msg, selected, tabs, opened: self.ctx.cumulative_pass_nr() });
@@ -195,7 +184,7 @@ impl RustCord {
             }
         }
         let Some((channel, msg, action)) = self.message_confirm.take() else { return };
-        let Some(m) = self.store.message(channel, msg).filter(|m| !m.meta.deleted && !m.meta.pending && !m.meta.failed) else { return };
+        let Some(m) = self.store.message(channel, msg).filter(|m| m.is_live()) else { return };
         let (title, text, button) = match &action {
             MessageConfirm::EndPoll => {
                 let Some(p) = m.poll.as_ref() else { return };
@@ -244,7 +233,7 @@ impl RustCord {
         self.message_confirm_ui(ctx);
         let Some(mut dialog) = self.reactions_dialog.take() else { return };
         let (channel, msg) = (dialog.channel, dialog.msg);
-        let Some(m) = self.store.message(channel, msg) else { return };
+        let Some(m) = self.any_copy(channel, msg) else { return };
         let votes = dialog.tabs.first().is_some_and(|tab| matches!(tab.target, Target::Votes(_)));
         if votes && m.poll.is_none() {
             return;
@@ -258,7 +247,7 @@ impl RustCord {
         let mut selected = dialog.selected.min(dialog.tabs.len() - 1);
         let guild = m.guild_id.or_else(|| self.store.channels.get(&channel).and_then(|c| c.guild_id));
         let lurking = self.store.lurking_in(channel);
-        let manage = !votes && !m.meta.deleted && !m.meta.pending && !m.meta.failed && self.can_manage_messages(channel);
+        let manage = !votes && m.is_live() && self.can_manage_messages(channel);
         let mut remove = None;
         let mut clear = None;
         let mut scroll_more = false;

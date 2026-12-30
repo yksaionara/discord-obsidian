@@ -98,6 +98,8 @@ pub struct MessageAction {
 pub enum ActionIcon {
     Translate,
     Mention,
+    /// "<>": the message as Discord sent it.
+    Raw,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub enum ActionOutcome {
     InsertMention(Id),
     /// Copy text to the local clipboard, only on a user action.
     CopyText(String),
+    /// Show a message's text and its data (JSON) as Discord sent them.
+    ShowRaw { text: String, data: String },
     /// Translate the message's text on this PC, or with `online` by MyMemory
     /// and Google: from a language tag ("pt") or the one it's in (`None`),
     /// into one or RustCord's language (`None`). It takes the text's place, or

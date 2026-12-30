@@ -3,13 +3,13 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: the H.265/AV1 payload types are not accepted (Go Live is H.264 only
-// here); `rtp_header` helper. RTCP feedback, soundshare and the DAVE group logic follow
-// Serein unchanged.
+// RustCord changes: `rtp_header` helper; video leaves with the header extensions Discord's own apps
+// send, and the media server's arrival reports are read; packets are encrypted in place.
+// Soundshare and the DAVE group logic follow Serein unchanged.
 //! Transport encryption (`aead_xchacha20_poly1305_rtpsize`) and the DAVE (MLS) group state.
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
-    aead::{Aead, Payload},
+    aead::{Aead, AeadInPlace, Payload},
 };
 use davey::{DaveSession, ProposalsOperationType, SigningKeyPair};
 use openmls::prelude::{
@@ -68,7 +68,26 @@ pub(crate) struct Rtp {
     /// The camera's orientation (CVO, extension 4 in Discord's native numbering):
     /// quarter turns clockwise to show the picture upright.
     pub rotation: Option<u8>,
+    /// Came through the retransmission stream; `sequence` is the number its sender says it
+    /// had (RFC 4588).
+    pub recovered: bool,
     pub payload: Vec<u8>,
+}
+#[cfg(test)]
+impl Rtp {
+    pub fn video(ssrc: u32, sequence: u16, timestamp: u32, marker: bool, payload: &[u8]) -> Self {
+        Self {
+            ssrc,
+            sequence,
+            timestamp,
+            marker,
+            payload_type: H264_PAYLOAD_TYPE,
+            transport_sequence: None,
+            rotation: None,
+            recovered: false,
+            payload: payload.to_vec(),
+        }
+    }
 }
 /// Feedback for the requested SSRC, returned only after the whole compound packet validates.
 #[derive(Default)]
@@ -84,6 +103,8 @@ pub(crate) struct Feedback {
     /// Transport-wide feedback: when the server received each packet (bwe.rs).
     pub arrivals: Vec<crate::bwe::Arrivals>,
 }
+/// Packets one report may ask for again.
+const MAX_NACKS: usize = 1024;
 impl Encryption {
     pub fn new(key: &[u8; 32]) -> Self {
         Self {
@@ -93,7 +114,7 @@ impl Encryption {
     }
     /// `rtpsize` framing: the RTP header is associated data, the 32-bit nonce trails.
     pub fn seal(&mut self, header: &[u8; 12], frame: &[u8]) -> Result<Vec<u8>, &'static str> {
-        self.seal_packet(header, frame)
+        self.seal_packet(header, &[frame])
     }
     /// Discord's unofficial RFC 8285 extension 9 marks context audio as soundshare.
     /// The extension preamble is authenticated; its four-byte body is encrypted.
@@ -109,10 +130,7 @@ impl Encryption {
         extended[..12].copy_from_slice(header);
         extended[0] |= 0x10;
         extended[12..].copy_from_slice(&[0xbe, 0xde, 0, 1]);
-        let mut payload = Vec::with_capacity(4 + frame.len());
-        payload.extend([0x90, 0x04, 0, 0]);
-        payload.extend_from_slice(frame);
-        self.seal_packet(&extended, &payload)
+        self.seal_packet(&extended, &[&[0x90, 0x04, 0, 0], frame])
     }
     /// Seal one outgoing video, retransmission or padding packet with the header extensions
     /// Discord's client writes on its video, in the RFC 8285 one-byte form and the numbering
@@ -155,12 +173,12 @@ impl Encryption {
             plain.resize(plain.len() + usize::from(padding) - 1, 0);
             plain.push(padding);
         }
-        self.seal_packet(&extended, &plain)
+        self.seal_packet(&extended, &[&plain])
     }
     /// Encrypt one RTCP packet: the eight-byte header stays clear as associated data, the
     /// rest is sealed and the four-byte nonce trails, as in the `rtpsize` RTP framing.
     pub fn seal_rtcp(&mut self, header: &[u8; 8], body: &[u8]) -> Result<Vec<u8>, &'static str> {
-        self.seal_packet(header, body)
+        self.seal_packet(header, &[body])
     }
     /// Authenticate RTCP feedback before honoring a PLI for RustCord's video SSRC.
     /// As with `seal_rtcp`, only the first eight bytes remain clear on the wire.
@@ -169,8 +187,9 @@ impl Encryption {
         self.feedback(packet, video_ssrc)
             .is_some_and(|feedback| feedback.keyframe)
     }
-    /// Parse authenticated RFC 3550 reports, RFC 4585 PLI/NACK, and WebRTC REMB.
-    /// Invalid trailing packets discard all preceding feedback; NACKs are bounded to 128.
+    /// Parse authenticated RFC 3550 reports, RFC 4585 PLI/NACK, RFC 5104 FIR, and WebRTC's
+    /// REMB and transport-wide arrival reports. Invalid trailing packets discard all
+    /// preceding feedback; NACKs are bounded.
     pub fn feedback(&self, packet: &[u8], video_ssrc: u32) -> Option<Feedback> {
         if video_ssrc == 0 {
             return None;
@@ -219,7 +238,7 @@ impl Encryption {
             let mut content = &remaining[..size];
             if content[0] & 0x20 != 0 {
                 let padding = usize::from(content[size - 1]);
-                if size != remaining.len() || padding == 0 || padding > size - 4 {
+                if padding == 0 || padding > size - 4 {
                     return None;
                 }
                 content = &content[..size - padding];
@@ -257,6 +276,14 @@ impl Encryption {
                             }
                             feedback.keyframe |= matching;
                         }
+                        // Its media SSRC is unused; each entry names one, with a counter.
+                        (206, 4) => {
+                            feedback.keyframe |= content[12..]
+                                .as_chunks::<8>()
+                                .0
+                                .iter()
+                                .any(|entry| entry[..4] == video_ssrc.to_be_bytes());
+                        }
                         (205, 1) => {
                             if content.len() == 12 {
                                 return None;
@@ -268,7 +295,7 @@ impl Encryption {
                                     for offset in 0..=16 {
                                         if offset == 0 || mask & (1 << (offset - 1)) != 0 {
                                             let sequence = pid.wrapping_add(offset);
-                                            if feedback.nacks.len() < 128
+                                            if feedback.nacks.len() < MAX_NACKS
                                                 && !feedback.nacks.contains(&sequence)
                                             {
                                                 feedback.nacks.push(sequence);
@@ -324,26 +351,24 @@ impl Encryption {
         }
         Some(feedback)
     }
-    fn seal_packet(&mut self, header: &[u8], frame: &[u8]) -> Result<Vec<u8>, &'static str> {
+    fn seal_packet(&mut self, header: &[u8], frame: &[&[u8]]) -> Result<Vec<u8>, &'static str> {
         self.counter = self
             .counter
             .checked_add(1)
             .ok_or("Voice transport nonce exhausted; rejoin the call")?;
         let mut nonce = [0; 24];
         nonce[..4].copy_from_slice(&self.counter.to_be_bytes());
-        let data = self
-            .cipher
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: frame,
-                    aad: header,
-                },
-            )
-            .map_err(|_| "Voice transport encryption failed")?;
-        let mut packet = Vec::with_capacity(header.len() + data.len() + 4);
+        let length: usize = frame.iter().map(|part| part.len()).sum();
+        let mut packet = Vec::with_capacity(header.len() + length + 20);
         packet.extend_from_slice(header);
-        packet.extend_from_slice(&data);
+        for part in frame {
+            packet.extend_from_slice(part);
+        }
+        let tag = self
+            .cipher
+            .encrypt_in_place_detached(XNonce::from_slice(&nonce), header, &mut packet[header.len()..])
+            .map_err(|_| "Voice transport encryption failed")?;
+        packet.extend_from_slice(&tag);
         packet.extend_from_slice(&nonce[..4]);
         Ok(packet)
     }
@@ -409,6 +434,7 @@ impl Encryption {
             payload_type: packet[1] & 0x7f,
             transport_sequence,
             rotation,
+            recovered: false,
             payload: frame,
         })
     }
@@ -1057,7 +1083,7 @@ mod tests {
         probe_header[1] = 96;
         probe_header.extend([0xbe, 0xde, 0, 1]);
         let probe = crypto
-            .seal_packet(&probe_header, &[0x51, 0xff, 0xfe, 0, 0, 0, 3])
+            .seal_packet(&probe_header, &[&[0x51, 0xff, 0xfe, 0, 0, 0, 3]])
             .unwrap();
         let opened = crypto.open(&probe).unwrap();
         assert_eq!(opened.transport_sequence, Some(65534));
@@ -1082,7 +1108,7 @@ mod tests {
         // Extension 4 is the camera's orientation (CVO): quarter turns in its low two bits.
         let mut turned_header = probe_header.clone();
         *turned_header.last_mut().unwrap() = 2;
-        let turned = crypto.seal_packet(&turned_header, &[0x40, 0x0b, 0x51, 0, 9, 0, 0, 0, 0, 0, 3]).unwrap();
+        let turned = crypto.seal_packet(&turned_header, &[&[0x40, 0x0b, 0x51, 0, 9, 0, 0, 0, 0, 0, 3]]).unwrap();
         let opened = crypto.open(&turned).unwrap();
         assert_eq!((opened.rotation, opened.transport_sequence), (Some(3), Some(9)));
         assert_eq!(crypto.open(&probe).unwrap().rotation, None);
@@ -1248,15 +1274,21 @@ mod tests {
         let packet = sealed(&mut crypto, &rtcp(206, 15, &remb));
         assert!(crypto.feedback(&packet, 42).is_none());
         nack.truncate(8);
-        for pid in (0u16..340).step_by(17) {
+        for pid in (0u16..1100).step_by(17) {
             nack.extend(pid.to_be_bytes());
             nack.extend([255, 255]);
         }
         let packet = sealed(&mut crypto, &rtcp(205, 1, &nack));
         assert_eq!(
             crypto.feedback(&packet, 42).unwrap().nacks,
-            (0..128).collect::<Vec<_>>()
+            (0..MAX_NACKS as u16).collect::<Vec<_>>()
         );
+        // A full intra request names the SSRC in its entries, not in its header.
+        let fir = |ssrc: u32| [&[0, 0, 0, 9, 0, 0, 0, 0][..], &ssrc.to_be_bytes(), &[1, 0, 0, 0]].concat();
+        let packet = sealed(&mut crypto, &rtcp(206, 4, &fir(42)));
+        assert!(crypto.feedback(&packet, 42).unwrap().keyframe);
+        let packet = sealed(&mut crypto, &rtcp(206, 4, &fir(43)));
+        assert!(!crypto.feedback(&packet, 42).unwrap().keyframe);
     }
     #[test]
     fn soundshare_extension_is_authenticated_encrypted_and_stripped_before_dave() {

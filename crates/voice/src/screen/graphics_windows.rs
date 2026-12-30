@@ -19,9 +19,9 @@ use super::{
     gpu::{Device, Held},
 };
 use std::sync::{
-    Arc,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
-    mpsc::sync_channel,
+    mpsc::{RecvTimeoutError, sync_channel},
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -66,6 +66,11 @@ const WAIT: Duration = Duration::from_millis(100);
 const POLL: Duration = Duration::from_millis(1);
 /// The pause before capturing again after the capture stopped with its device.
 const REOPEN_DELAY: Duration = Duration::from_millis(250);
+/// How long Windows may take to answer; it takes well under a second. Its capture has hung for
+/// good on some PCs, until they were restarted.
+const ANSWER_WAIT: Duration = Duration::from_secs(4);
+/// It isn't asked again this long after it gave no answer.
+const HUNG_FOR: Duration = Duration::from_secs(30);
 /// How many times in a row it may be refused then, before another way of capturing is left to
 /// take over.
 const REOPEN_TRIES: u32 = 8;
@@ -154,7 +159,7 @@ impl Graphics {
                 Source::Window(hwnd) => interop.CreateForWindow(HWND(hwnd as *mut _)),
                 Source::Screen(monitor) => interop.CreateForMonitor(HMONITOR(monitor as *mut _)),
             }
-            .map_err(|error| super::capture_refusal(error.code().0 as u32))?;
+            .map_err(|error| super::capture_refusal("the source", error.code().0 as u32))?;
             let size = item.Size().map_err(|_| "the source's size is unavailable")?;
             let size = SizeInt32 {
                 Width: size.Width.max(2),
@@ -178,7 +183,7 @@ impl Graphics {
             let _ = session.SetMinUpdateInterval(TimeSpan { Duration: 10_000 });
             session
                 .StartCapture()
-                .map_err(|error| super::capture_refusal(error.code().0 as u32))?;
+                .map_err(|error| super::capture_refusal("the start", error.code().0 as u32))?;
             Ok(Self {
                 device,
                 winrt_device,
@@ -406,6 +411,12 @@ impl Drop for Capture {
 
 /// Captures `source` into `flags`' frames until it's gone or the capture is dropped.
 pub(super) fn start(source: Source, flags: Flags) -> Result<Capture, &'static str> {
+    const HUNG: &str = "Windows' screen capture isn't responding";
+    static HUNG_AT: Mutex<Option<Instant>> = Mutex::new(None);
+    let hung = || HUNG_AT.lock().unwrap_or_else(PoisonError::into_inner);
+    if hung().is_some_and(|at| at.elapsed() < HUNG_FOR) {
+        return Err(HUNG);
+    }
     let quit = Arc::new(AtomicBool::new(false));
     let thread_quit = quit.clone();
     let (opened, outcome) = sync_channel(1);
@@ -421,11 +432,19 @@ pub(super) fn start(source: Source, flags: Flags) -> Result<Capture, &'static st
                     return;
                 }
             };
-            let _ = opened.send(Ok(()));
-            run(graphics, source, &mut flags, &thread_quit);
+            // (Nobody waits for it any more when Windows took too long.)
+            if opened.send(Ok(())).is_ok() {
+                run(graphics, source, &mut flags, &thread_quit);
+            }
         })
         .map_err(|_| "no thread could be started")?;
-    match outcome.recv() {
+    match outcome.recv_timeout(ANSWER_WAIT) {
+        Err(RecvTimeoutError::Timeout) => {
+            // The thread stays behind in Windows' call, and ends if that ever returns.
+            quit.store(true, Ordering::Release);
+            *hung() = Some(Instant::now());
+            Err(HUNG)
+        }
         Ok(Ok(())) => Ok(Capture {
             quit,
             thread: Some(thread),
@@ -434,7 +453,7 @@ pub(super) fn start(source: Source, flags: Flags) -> Result<Capture, &'static st
             let _ = thread.join();
             Err(reason)
         }
-        Err(_) => {
+        Err(RecvTimeoutError::Disconnected) => {
             let _ = thread.join();
             Err("Selected source is no longer available")
         }

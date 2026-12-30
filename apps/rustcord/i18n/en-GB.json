@@ -351,5 +351,32 @@
   "Too fast! Wait a bit and try again.": "Too fast! Wait a mo’ and try again.",
   "You couldn't claim this gift because someone else beat you to the punch. That's jazz baby!": "You couldn't claim this gift because someone else beat you to the punch. Better luck next time!",
   "You received a gift, but...": "You received a gift but...",
-  "You sent a gift, but...": "You sent a gift but..."
+  "You sent a gift, but...": "You sent a gift but...",
+  "Are you sure you want to logout?": "Are you sure you want to log out?",
+  "Hide {count} messages from blocked users": {
+    "plural": "count",
+    "one": "Hide {count} message from blocked users",
+    "other": "Hide {count} messages from blocked users"
+  },
+  "Hide {count} messages from ignored users": {
+    "plural": "count",
+    "one": "Hide {count} message from ignored users",
+    "other": "Hide {count} messages from ignored users"
+  },
+  "Push to Mute": "Push-to-mute",
+  "We've hidden {count} results from users you've blocked.": {
+    "plural": "count",
+    "one": "We've hidden {count} result from users you've blocked.",
+    "other": "We've hidden {count} results from users you've blocked."
+  },
+  "We've hidden {count} results from users you've ignored.": {
+    "plural": "count",
+    "one": "We've hidden {count} result from users you've ignored.",
+    "other": "We've hidden {count} results from users you've ignored."
+  },
+  "in {filterCount} DMs": {
+    "plural": "filterCount",
+    "one": "in {filterCount} DM",
+    "other": "in {filterCount} DMs"
+  }
 }

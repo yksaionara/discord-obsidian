@@ -442,6 +442,13 @@ fn watch_processes(view: &WebView, failed: SyncSender<()>, unreachable: Arc<Atom
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Drop for LoginView {
+    fn drop(&mut self) {
+        crate::linux::close_page(&self.view);
+    }
+}
+
 impl LoginView {
     /// `background` shows until the page draws (no white flash). Anything the
     /// page sends wakes `ctx`, so a login is picked up at once. `proxy` makes

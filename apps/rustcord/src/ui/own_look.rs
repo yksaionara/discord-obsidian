@@ -240,7 +240,7 @@ impl RustCord {
             ui.spacing_mut().item_spacing.x = 8.0;
             if Button::secondary("Choose a Picture…").size(Size::Sm).show(ui, t).clicked() {
                 let filter = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
-                if let Some(path) = rfd::FileDialog::new().set_title(tr("Choose a Picture")).add_filter(tr("Pictures"), &filter).pick_file() {
+                if let Some(path) = crate::file_dialog::new().set_title(tr("Choose a Picture")).add_filter(tr("Pictures"), &filter).pick_file() {
                     match keep(&path) {
                         Ok(file) => {
                             let before = self.prefs.background.take().unwrap_or_default();

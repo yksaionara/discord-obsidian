@@ -28,14 +28,54 @@ use crate::{
 };
 
 /// Returns the current default audio endpoint for `flow`, or `None` if none exists.
-///
-/// Used by `OnDeviceStateChanged` and `OnDeviceRemoved` to cover the edge case where the
-/// default device becomes unavailable with no replacement: in that situation Windows does
-/// not fire `OnDefaultDeviceChanged`, so these callbacks must signal the run loop instead.
-/// When a replacement *does* exist this returns `Some` and we skip signalling, letting
-/// `OnDefaultDeviceChanged` fire as the sole notifier and avoiding a double wakeup.
 fn get_current_default(flow: Audio::EDataFlow) -> Option<Audio::IMMDevice> {
     super::device::current_default_endpoint(flow)
+}
+
+/// What Windows' notification callbacks noted for the audio thread.
+///
+/// RustCord (RustAudio/cpal#1402): the callbacks run on threads of Windows' own pool, and all
+/// they do is set these flags. cpal 0.18.2 asks there for the default device, which initializes
+/// COM on that thread as a single-threaded apartment for good. Windows also opens the default
+/// device on such threads, and refuses to on one that was changed that way
+/// (RPC_E_CHANGED_MODE): once any device had been unplugged, no default speaker or microphone
+/// opened until the program was started again.
+pub(crate) struct DeviceNews {
+    flow: Audio::EDataFlow,
+    /// Another device is the default one.
+    default_changed: AtomicBool,
+    /// Some device is gone.
+    device_gone: AtomicBool,
+}
+
+impl DeviceNews {
+    fn new(flow: Audio::EDataFlow) -> Self {
+        Self {
+            flow,
+            default_changed: AtomicBool::new(false),
+            device_gone: AtomicBool::new(false),
+        }
+    }
+
+    /// What the news mean for a stream of the default device. Only for the audio thread.
+    ///
+    /// Windows doesn't fire `OnDefaultDeviceChanged` when the default device goes and there is
+    /// no other one, so a device that went is news where none is left. Otherwise it is not: if
+    /// it was the default one, `OnDefaultDeviceChanged` comes as well.
+    fn take(&self) -> Option<Error> {
+        let changed = self.default_changed.swap(false, Ordering::AcqRel);
+        let gone = self.device_gone.swap(false, Ordering::AcqRel);
+        if !changed && !gone {
+            return None;
+        }
+        match get_current_default(self.flow) {
+            None => Some(ErrorKind::DeviceNotAvailable.into()),
+            // WASAPI never rebinds the IAudioClient, so report what's actually true instead of
+            // DeviceChanged.
+            Some(_) if changed => Some(ErrorKind::StreamInvalidated.into()),
+            Some(_) => None,
+        }
+    }
 }
 
 /// Fires a Windows auto-reset event when the system default audio device changes.
@@ -43,8 +83,7 @@ pub(crate) struct DefaultDeviceMonitor {
     enumerator: Audio::IMMDeviceEnumerator,
     client: Audio::IMMNotificationClient,
     event: Foundation::HANDLE,
-    pub(crate) flow: Audio::EDataFlow,
-    pub(crate) pending_device_changed: Arc<AtomicBool>,
+    news: Arc<DeviceNews>,
 }
 
 // SAFETY: `IMMDeviceEnumerator` and `IMMNotificationClient` are COM objects used only for
@@ -61,11 +100,10 @@ impl DefaultDeviceMonitor {
         let event =
             unsafe { Threading::CreateEventW(None, false, false, None).map_err(Error::from)? };
 
-        let pending_device_changed = Arc::new(AtomicBool::new(false));
+        let news = Arc::new(DeviceNews::new(flow));
         let client: Audio::IMMNotificationClient = DefaultDeviceNotificationImpl {
-            flow,
             event,
-            pending_device_changed: pending_device_changed.clone(),
+            news: news.clone(),
         }
         .into();
 
@@ -79,8 +117,7 @@ impl DefaultDeviceMonitor {
             enumerator,
             client,
             event,
-            flow,
-            pending_device_changed,
+            news,
         })
     }
 }
@@ -94,7 +131,7 @@ impl Drop for DefaultDeviceMonitor {
             // Synchronous: waits for any in-progress IMMNotificationClient callback to finish
             // before returning. Notification callbacks must not invoke the user error callback:
             // if the user dropped the Stream in response, this call would deadlock waiting for
-            // the in-progress callback. Instead, callbacks set `pending_device_changed` and
+            // the in-progress callback. Instead, callbacks leave a note in `DeviceNews` and
             // the audio thread delivers the error on its next iteration.
             //
             // Only close the event handle on success; if unregister fails the callback may
@@ -112,11 +149,22 @@ impl Drop for DefaultDeviceMonitor {
 
 #[windows::core::implement(Audio::IMMNotificationClient)]
 struct DefaultDeviceNotificationImpl {
-    flow: Audio::EDataFlow,
     event: Foundation::HANDLE,
-    pending_device_changed: Arc<AtomicBool>,
+    news: Arc<DeviceNews>,
 }
 
+impl DefaultDeviceNotificationImpl {
+    /// Leaves a note for the audio thread and wakes it. If it can't be woken, it finds the note
+    /// before it waits the next time.
+    fn note(&self, what: &AtomicBool) {
+        what.store(true, Ordering::Release);
+        // SAFETY: event handle is valid for the lifetime of DefaultDeviceMonitor, which
+        // outlives all uses of this HANDLE copy.
+        let _ = unsafe { Threading::SetEvent(self.event) };
+    }
+}
+
+// (RustCord: no COM call in any of these, see `DeviceNews`.)
 impl Audio::IMMNotificationClient_Impl for DefaultDeviceNotificationImpl_Impl {
     fn OnDefaultDeviceChanged(
         &self,
@@ -124,14 +172,8 @@ impl Audio::IMMNotificationClient_Impl for DefaultDeviceNotificationImpl_Impl {
         role: Audio::ERole,
         _pwstrdefaultdeviceid: &windows::core::PCWSTR,
     ) -> windows::core::Result<()> {
-        if flow == self.flow && role == Audio::eConsole {
-            // SAFETY: event handle is valid for the lifetime of DefaultDeviceMonitor, which
-            // outlives all uses of this HANDLE copy.
-            unsafe {
-                if Threading::SetEvent(self.event).is_err() {
-                    self.pending_device_changed.store(true, Ordering::Relaxed);
-                }
-            }
+        if flow == self.news.flow && role == Audio::eConsole {
+            self.note(&self.news.default_changed);
         }
         Ok(())
     }
@@ -145,19 +187,11 @@ impl Audio::IMMNotificationClient_Impl for DefaultDeviceNotificationImpl_Impl {
         // collection but produces no audio. `OnDeviceRemoved` does *not* fire for this state.
         // `DEVICE_STATE_NOTPRESENT`: hardware absent; endpoint may persist as a ghost record.
         // `DEVICE_STATE_DISABLED`: device was manually disabled by the user.
-        //
-        // Only signal when there is no replacement default; if one exists `OnDefaultDeviceChanged`
-        // will fire instead, avoiding a double wakeup.
         let is_unavailable = dwnewstate == Audio::DEVICE_STATE_DISABLED
             || dwnewstate == Audio::DEVICE_STATE_NOTPRESENT
             || dwnewstate == Audio::DEVICE_STATE_UNPLUGGED;
-        if is_unavailable && get_current_default(self.flow).is_none() {
-            // SAFETY: event handle is valid for the lifetime of DefaultDeviceMonitor.
-            unsafe {
-                if Threading::SetEvent(self.event).is_err() {
-                    self.pending_device_changed.store(true, Ordering::Relaxed);
-                }
-            }
+        if is_unavailable {
+            self.note(&self.news.device_gone);
         }
         Ok(())
     }
@@ -167,16 +201,7 @@ impl Audio::IMMNotificationClient_Impl for DefaultDeviceNotificationImpl_Impl {
     }
 
     fn OnDeviceRemoved(&self, _pwstrdeviceid: &windows::core::PCWSTR) -> windows::core::Result<()> {
-        // Only signal when there is no replacement default; if one exists `OnDefaultDeviceChanged`
-        // will fire instead, avoiding a double wakeup.
-        if get_current_default(self.flow).is_none() {
-            // SAFETY: event handle is valid for the lifetime of DefaultDeviceMonitor.
-            unsafe {
-                if Threading::SetEvent(self.event).is_err() {
-                    self.pending_device_changed.store(true, Ordering::Relaxed);
-                }
-            }
-        }
+        self.note(&self.news.device_gone);
         Ok(())
     }
 
@@ -252,11 +277,8 @@ struct RunContext {
 
     commands: Receiver<Command>,
 
-    // Set by a device-change notification callback when SetEvent fails.
-    pending_device_changed: Option<Arc<AtomicBool>>,
-
     // Set when this stream tracks the default device, rather than a pinned one.
-    default_device_flow: Option<Audio::EDataFlow>,
+    device_news: Option<Arc<DeviceNews>>,
 
     // Owned here so the worker thread closes it on exit in a self-join case.
     pending_scheduled_event: Foundation::HANDLE,
@@ -339,16 +361,12 @@ impl Stream {
             handles.push(monitor.event);
         }
 
-        let pending_device_changed = default_device_monitor
-            .as_ref()
-            .map(|m| m.pending_device_changed.clone());
-        let default_device_flow = default_device_monitor.as_ref().map(|m| m.flow);
+        let device_news = default_device_monitor.as_ref().map(|m| m.news.clone());
         let run_context = RunContext {
             handles,
             stream: stream_inner,
             commands: rx,
-            pending_device_changed,
-            default_device_flow,
+            device_news,
             pending_scheduled_event,
         };
 
@@ -411,16 +429,12 @@ impl Stream {
             handles.push(monitor.event);
         }
 
-        let pending_device_changed = default_device_monitor
-            .as_ref()
-            .map(|m| m.pending_device_changed.clone());
-        let default_device_flow = default_device_monitor.as_ref().map(|m| m.flow);
+        let device_news = default_device_monitor.as_ref().map(|m| m.news.clone());
         let run_context = RunContext {
             handles,
             stream: stream_inner,
             commands: rx,
-            pending_device_changed,
-            default_device_flow,
+            device_news,
             pending_scheduled_event,
         };
 
@@ -725,14 +739,6 @@ fn boost_current_thread_priority(
     }
 }
 
-// WASAPI never rebinds the IAudioClient, so report what's actually true instead of DeviceChanged.
-fn default_device_change_error(flow: Option<Audio::EDataFlow>) -> Error {
-    match flow.and_then(get_current_default) {
-        None => ErrorKind::DeviceNotAvailable.into(),
-        Some(_) => ErrorKind::StreamInvalidated.into(),
-    }
-}
-
 fn process_commands_and_await_signal(
     run_context: &mut RunContext,
     error_callback: &ErrorCallbackArc,
@@ -747,13 +753,11 @@ fn process_commands_and_await_signal(
         }
     };
 
-    if let Some(ref flag) = run_context.pending_device_changed {
-        if flag.swap(false, Ordering::Relaxed) {
-            emit_error(
-                error_callback,
-                default_device_change_error(run_context.default_device_flow),
-            );
-        }
+    if let Some(err) = run_context.device_news.as_ref().and_then(|news| news.take()) {
+        emit_error(error_callback, err);
+        // The callback may have dropped the stream, and with it an event that is waited for
+        // below: the commands are looked at first.
+        return ControlFlow::Continue(false);
     }
 
     // Wait for any of the handles to be signalled.
@@ -768,15 +772,9 @@ fn process_commands_and_await_signal(
     // Handle layout: 0 = pending_scheduled_event (commands), 1 = WASAPI audio event,
     // 2+ = default-device change event (only present for default-device streams).
     // Continue(true)  = audio event fired, proceed to process audio this iteration.
-    // Continue(false) = command or device-change event, loop around and wait again.
-    if handle_idx >= 2 {
-        emit_error(
-            error_callback,
-            default_device_change_error(run_context.default_device_flow),
-        );
-        return ControlFlow::Continue(false);
-    }
-    ControlFlow::Continue(handle_idx != 0)
+    // Continue(false) = command or device-change event, loop around: commands and news are looked
+    // at before the next wait.
+    ControlFlow::Continue(handle_idx == 1)
 }
 
 // The loop for processing pending input data.
@@ -990,4 +988,52 @@ fn output_timestamp(
 
     let playback = callback + (buffered + stream.stream_latency);
     Ok(OutputStreamTimestamp { callback, playback })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::{
+        core::PCWSTR,
+        Win32::System::Com::{CoGetApartmentType, APTTYPE_MAINSTA, APTTYPE_STA},
+    };
+
+    /// (RustAudio/cpal#1402) The threads the callbacks run on belong to Windows.
+    #[test]
+    fn a_notification_leaves_its_thread_without_com() {
+        let work = || unsafe {
+            let event = Threading::CreateEventW(None, false, false, None).unwrap();
+            let news = Arc::new(DeviceNews::new(Audio::eRender));
+            let client: Audio::IMMNotificationClient = DefaultDeviceNotificationImpl {
+                event,
+                news: news.clone(),
+            }
+            .into();
+            let none = PCWSTR::null();
+            client
+                .OnDeviceStateChanged(none, Audio::DEVICE_STATE_UNPLUGGED)
+                .unwrap();
+            assert!(news.device_gone.swap(false, Ordering::AcqRel));
+            client
+                .OnDeviceStateChanged(none, Audio::DEVICE_STATE_ACTIVE)
+                .unwrap();
+            assert!(!news.device_gone.load(Ordering::Acquire));
+            client.OnDeviceRemoved(none).unwrap();
+            assert!(news.device_gone.load(Ordering::Acquire));
+            client
+                .OnDefaultDeviceChanged(Audio::eCapture, Audio::eConsole, none)
+                .unwrap();
+            assert!(!news.default_changed.load(Ordering::Acquire));
+            client
+                .OnDefaultDeviceChanged(Audio::eRender, Audio::eConsole, none)
+                .unwrap();
+            assert!(news.default_changed.load(Ordering::Acquire));
+
+            let (mut apartment, mut qualifier) = Default::default();
+            let initialized = CoGetApartmentType(&mut apartment, &mut qualifier).is_ok();
+            assert!(!initialized || !matches!(apartment, APTTYPE_STA | APTTYPE_MAINSTA));
+            let _ = Foundation::CloseHandle(event);
+        };
+        thread::spawn(work).join().unwrap();
+    }
 }

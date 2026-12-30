@@ -103,7 +103,7 @@ fn copy_words(bytes: &[u8]) -> (String, bool) {
 
 /// The file as Discord sent it, wherever the save dialog says (None: cancelled).
 fn save(uri: &str, bytes: &[u8]) -> Option<(String, bool)> {
-    let path = rfd::FileDialog::new().set_title(crate::i18n::tr("Save Image")).set_file_name(file_name(uri, bytes)).save_file()?;
+    let path = crate::file_dialog::new().set_title(crate::i18n::tr("Save Image")).set_file_name(file_name(uri, bytes)).save_file()?;
     Some(match std::fs::write(&path, bytes) {
         Ok(()) => (crate::i18n::tr("Image Saved").to_string(), false),
         Err(e) => {
@@ -124,7 +124,7 @@ pub fn save_video(ctx: &egui::Context, url: &str) {
         let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
         // (Only a video's extension, as `file_name` does for pictures.)
         let file = format!("{stem}.{}", crate::video_player::video_extension(&url));
-        let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Save Video")).set_file_name(file).save_file() else { return };
+        let Some(path) = crate::file_dialog::new().set_title(crate::i18n::tr("Save Video")).set_file_name(file).save_file() else { return };
         let done = match download(&url, &path) {
             Ok(()) => (crate::i18n::tr("Video Saved").to_string(), false),
             Err(e) => {
@@ -164,7 +164,7 @@ fn save_voice(uri: &str, bytes: &[u8]) -> Option<(String, bool)> {
     let path = uri.split(['?', '#']).next().unwrap_or(uri);
     let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("voice-message");
     let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-    let path = rfd::FileDialog::new().set_title(crate::i18n::tr("Save File")).set_file_name(format!("{stem}.ogg")).save_file()?;
+    let path = crate::file_dialog::new().set_title(crate::i18n::tr("Save File")).set_file_name(format!("{stem}.ogg")).save_file()?;
     Some(match std::fs::write(&path, bytes) {
         Ok(()) => (crate::i18n::tr("File saved.").to_string(), false),
         Err(e) => (crate::i18n::trf("Couldn't save that file: {e}", &[("e", &e)]), true),

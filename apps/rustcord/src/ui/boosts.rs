@@ -950,7 +950,7 @@ impl RustCord {
             for u in chunk {
                 self.store.members_requested.insert((gid, *u));
             }
-            self.backend.send(crate::backend::Command::RequestMembers { guild: gid, users: chunk.to_vec() });
+            self.backend.send(crate::backend::Command::RequestMembers { guild: gid, users: chunk.to_vec(), presences: false });
         }
         self.guild_pages.boosts.data = Some(data);
     }

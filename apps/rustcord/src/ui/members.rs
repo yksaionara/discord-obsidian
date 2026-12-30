@@ -1,11 +1,10 @@
-//! Right-hand panels: member list (live), search results; pinned popout.
+//! The member list (live), the pinned messages popout and jumping to a message.
 
 use super::{format_timestamp, paint_avatar, paint_status_dot};
 use crate::app::RustCord;
 use crate::features::{OlderThreads, OLDER_THREADS_TAG};
 use crate::store::{ListItem, Store};
 use crate::style::{bold, bold_font, icon, icon_font, rgb, POPOUT_SHADOW};
-use discord::http::SearchSort;
 use discord::model::{Channel, Id, Message, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Order, Rect, RichText, Sense, Stroke, Ui,
@@ -119,7 +118,7 @@ impl RustCord {
                             ui.painter().rect_filled(inner, 6.0, t.bg_hover);
                         }
                         if super::pressed_with_mouse(&resp) {
-                            self.profiles_wanted.borrow_mut().push((user.id, Some(gid)));
+                            self.profiles_wanted.borrow_mut().push((user.id, Some(gid), discord::http::ProfilePlace::Card));
                         }
                         // Discord: an offline member's whole row (avatar, name, tags)
                         // is drawn at 30 % opacity, back to full while hovered.
@@ -141,7 +140,7 @@ impl RustCord {
                         } else if !dim {
                             paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, ring);
                         }
-                        let sub = super::SubLine::of(presence);
+                        let sub = super::SubLine::under(&self.store, user, presence, Some(gid));
                         let painter = ui.painter_at(inner.with_max_x(inner.right() - 4.0));
                         let font = super::name_font(user, crate::style::medium(16.0));
                         let has_role_color = self.store.role_color(Some(gid), member_roles).is_some();
@@ -213,7 +212,9 @@ impl RustCord {
                             self.paint_speaker(ui, &painter, x + 5.0, y, channel, &t, &resp);
                         }
                         if let Some(sub) = &sub {
-                            sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
+                            let at = pos2(av.right() + 12.0, inner.center().y + 9.0);
+                            let doing = sub.paint_within(ui, &painter, at, painter.clip_rect().right() - at.x, t.text_muted, super::LineSize::SMALL);
+                            sub.tip(ui, doing, &resp);
                         }
                         ui.set_opacity(opacity);
                         if resp.clicked() {
@@ -454,8 +455,18 @@ impl RustCord {
         });
         self.pins = Some((ch, at, None));
         self.pins_opened = self.ctx.cumulative_pass_nr();
-        (self.pins_next, self.pins_loading) = (None, false);
+        (self.pins_next, self.pins_loading, self.pins_failed) = (None, false, false);
         self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: None });
+        self.see_pins(ch);
+    }
+
+    /// You're looking at `ch`'s pins: the mark for new ones goes, on your
+    /// other devices too.
+    pub(crate) fn see_pins(&mut self, ch: Id) {
+        if self.store.new_pins(ch) {
+            self.store.pins_seen(ch, &serde_json::Value::Null);
+            self.backend.send(crate::backend::Command::AckPins(ch));
+        }
     }
 
     /// Discord's pins popout: 420 wide, at most 80 % of the window tall; each
@@ -544,7 +555,7 @@ impl RustCord {
                                             }
                                             let r = Rect::from_min_size(pos2(right - 60.0, card.top() + 8.0), vec2(60.0, 32.0));
                                             if card_button(ui, &t, r, ("pin_jump", m.id.0), Some(crate::i18n::tr("Jump"))) {
-                                                jump = Some((m.channel_id, m.id));
+                                                jump = Some((ch, m.id));
                                             }
                                         }
                                         ui.add_space(8.0);
@@ -559,13 +570,13 @@ impl RustCord {
                                     }
                                 });
                                 let left = scrolled.content_size.y - scrolled.state.offset.y - scrolled.inner_rect.height();
-                                load_more |= next.is_some() && !loading && left < 250.0 && scrolled.content_size.y > scrolled.inner_rect.height();
+                                load_more |= next.is_some() && !loading && !self.pins_failed && left < 250.0 && scrolled.content_size.y > scrolled.inner_rect.height();
                             }
                         }
                     });
             });
         if let (true, Some(before)) = (load_more, next) {
-            self.pins_loading = true;
+            (self.pins_loading, self.pins_failed) = (true, false);
             self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: Some(before) });
         }
         for a in actions {
@@ -611,17 +622,17 @@ impl RustCord {
                         egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
                     }
                     ui.add_space(16.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(PIN_TEXT_W);
-                        // An embed or player wider than the column is cut at
-                        // the card's padding rather than drawn over its edge.
-                        let left = ui.max_rect().left();
-                        let mut clip = ui.clip_rect();
-                        clip.min.x = clip.min.x.max(left);
-                        clip.max.x = clip.max.x.min(left + PIN_TEXT_W);
-                        ui.set_clip_rect(clip);
+                    // An embed or player wider than the column is cut at the
+                    // card's padding rather than drawn over its edge, and
+                    // doesn't make the card wider: "Jump" at the card's end
+                    // would be out of the popout, out of reach.
+                    let column = Rect::from_min_size(ui.cursor().min, vec2(PIN_TEXT_W, f32::INFINITY));
+                    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::Min)));
+                    text.set_clip_rect(ui.clip_rect().intersect(column));
+                    {
+                        let ui = &mut text;
                         ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let name_font = self.author_font(m, crate::style::medium(16.0));
                             self.name_label(ui, m, egui::Label::new(RichText::new(self.author_name(m)).font(name_font).color(self.name_color(m))), None);
@@ -641,7 +652,8 @@ impl RustCord {
                         }
                         self.attachments_ui(ui, &m.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
                         self.embeds_ui(ui, m, actions);
-                    });
+                    }
+                    ui.allocate_exact_size(vec2(PIN_TEXT_W, text.min_rect().height()), Sense::hover());
                 });
             })
             .response
@@ -758,7 +770,7 @@ impl RustCord {
                             ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
                             crate::ui::scroll::vertical().id_salt("pin_confirm_preview").max_height(240.0).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                self.message_card_body(ui, m, false, &mut actions);
+                                self.message_preview(ui, m, &mut actions);
                             });
                         });
                     });
@@ -801,25 +813,9 @@ impl RustCord {
         }
     }
 
-    /// A search result: the message with its attachments and embeds, as in
-    /// the chat.
-    pub(super) fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
-        let t = &self.theme;
-        Frame::none()
-            .fill(t.bg_primary)
-            .rounding(8.0)
-            .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .inner_margin(12.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.message_card_body(ui, m, true, actions);
-            })
-            .response
-    }
-
-    /// What's inside a [`message_card`] (also the pin question's preview,
-    /// which counts the attachments instead of showing the `media`).
-    fn message_card_body(&self, ui: &mut Ui, m: &Message, media: bool, actions: &mut Vec<super::chat::UiAction>) {
+    /// The message a question is about (pin it, delete it), its attachments
+    /// counted rather than shown.
+    fn message_preview(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) {
         let t = &self.theme;
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
@@ -830,325 +826,16 @@ impl RustCord {
                     ui.label(bold(self.author_name(m)).size(15.0).color(t.header_primary));
                     ui.label(RichText::new(&*format_timestamp(&m.timestamp)).size(11.5).color(t.text_muted));
                 });
-                if !m.content.is_empty() && !(media && super::chat::link_only_media(m)) {
+                if !m.content.is_empty() {
                     self.render_markdown_sized(ui, m, &m.content, 14.0, t.text_normal, actions);
                 }
-                if media {
-                    // What is wider than the column is cut at the card's
-                    // padding rather than drawn over its edge (as a pin's).
-                    let column = ui.max_rect().x_range();
-                    let clip = ui.clip_rect();
-                    ui.set_clip_rect(Rect::from_x_y_ranges(column, clip.y_range()).intersect(clip));
-                    self.attachments_ui(ui, &m.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
-                    self.embeds_ui(ui, m, actions);
-                } else if !m.attachments.is_empty() {
+                if !m.attachments.is_empty() {
                     let label = if m.is_voice_message() { crate::i18n::tr("Voice Message").to_string() } else { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) };
                     ui.label(RichText::new(label).size(12.0).color(t.text_muted));
                 }
             });
         });
     }
-
-    /// Search results panel (replaces the member list while open).
-    pub fn search_panel(&mut self, ui: &mut Ui) {
-        if let Some((sent, tab)) = self.search_sent.as_ref().and_then(|s| Some((s.clone(), s.gallery?))) {
-            self.gallery_panel(ui, sent, tab);
-            return;
-        }
-        let t = self.theme.clone();
-        let Some((query, result)) = self.search.clone() else { return };
-        let in_dm = self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| c.guild_id.is_none());
-        let mut cog: Option<Rect> = None;
-        let mut sort_button: Option<Rect> = None;
-        let mut close = false;
-        let mut open_filters = false;
-        let (sort, offset) = self.search_sent.as_ref().map_or((self.search_sort, 0), |s| (s.filters.sort, s.filters.offset));
-        // Discord web's pager: pages of 25, at most 10,000 results (400 pages).
-        let total = match &result {
-            Some(Ok((total, _))) => Some(*total),
-            None => self.search_sent.as_ref().and_then(|s| s.total),
-            Some(Err(_)) => None,
-        };
-        let pages = total.map_or(0, |n| n.min(SEARCH_MAX_RESULTS).div_ceil(PAGE as u64) as u32);
-        let page = offset / PAGE + 1;
-        let mut go_page: Option<u32> = None;
-        let mut goto: Option<(Id, Id)> = None;
-        let mut actions = Vec::new();
-        Frame::none().inner_margin(Margin::symmetric(16.0, 10.0)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let label = match &result {
-                    Some(Ok((total, _))) => crate::i18n::trf("{total} Results", &[("total", &total)]),
-                    Some(Err(_)) => crate::i18n::tr("Search failed").into(),
-                    None => crate::i18n::tr("Searching…").into(),
-                };
-                // (Discord web shows the count alone: the search is in the box.)
-                ui.label(bold(label).size(16.0).color(t.header_primary));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (r, b) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                    let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), if b.hovered() { t.header_primary } else { t.interactive_normal });
-                    close = b.on_hover_text(crate::i18n::tr("Close")).clicked();
-                    ui.add_space(4.0);
-                    // From a DM: Discord's cog for where DM searches look.
-                    if in_dm {
-                        let (r, b) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                        let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if b.hovered() {
-                            ui.painter().rect_filled(r, 4.0, t.bg_hover);
-                        }
-                        super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), icon::SETTINGS, if b.hovered() { t.header_primary } else { t.interactive_normal });
-                        if b.on_hover_text(crate::i18n::tr("Settings")).clicked() {
-                            cog = Some(r);
-                        }
-                        ui.add_space(4.0);
-                    }
-                    // Discord's Sort: Newest, Oldest, Most Relevant.
-                    let b = super::button::Button::secondary(crate::i18n::tr("Sort")).size(super::button::Size::Sm).icon(icon::ARROWS_UP_DOWN).show(ui, &t);
-                    if b.clicked() {
-                        sort_button = Some(b.rect);
-                    }
-                    ui.add_space(8.0);
-                    // Discord's Filters: the search box's filters as a form.
-                    let n = self.search_filter_count();
-                    let label = if n == 0 { crate::i18n::tr("Filters").to_string() } else { crate::i18n::trf("Filters ({filterCount})", &[("filterCount", &n)]) };
-                    if super::button::Button::secondary(&label).size(super::button::Size::Sm).icon(icon::FILTERS).show(ui, &t).clicked() {
-                        open_filters = true;
-                    }
-                });
-            });
-        });
-        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
-        // The pager sits under the results (16 px above it, 4 px inside, 28 px buttons with 4 px round them).
-        let pager_h = if pages > 1 { 16.0 + 8.0 + 36.0 } else { 0.0 };
-        let list_h = (ui.available_height() - pager_h).max(0.0);
-        crate::ui::scroll::vertical().id_salt(("search_results", sort as u8, offset)).max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
-            Frame::none().inner_margin(12.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // Discord's notice on the last page it can show.
-                if total.is_some_and(|n| n > SEARCH_MAX_RESULTS) && page >= pages {
-                    let text = crate::i18n::trf("We can only return up to {maxPages} pages of results. Try making your search more specific!", &[("maxPages", &pages)]);
-                    super::interactions::warning_notice(ui, &t, &text);
-                    ui.add_space(12.0);
-                }
-                match &result {
-                    None => {
-                        // Stand-in messages until the results arrive.
-                        let h = ui.available_height().max(240.0);
-                        super::chat_placeholder::message_block(ui, egui::Id::new(&query).value(), h, t.text_normal);
-                    }
-                    Some(Err(e)) => {
-                        ui.colored_label(t.danger, e);
-                    }
-                    Some(Ok((_, hits))) if hits.is_empty() => {
-                        ui.label(RichText::new(crate::i18n::tr("No results. Try a different search.")).color(t.text_muted));
-                    }
-                    Some(Ok((_, hits))) => {
-                        let mut last_channel = None;
-                        for m in hits {
-                            // One heading per run of results from the same channel, as on Discord.
-                            if last_channel != Some(m.channel_id) {
-                                last_channel = Some(m.channel_id);
-                                let channel = self
-                                    .store
-                                    .channels
-                                    .get(&m.channel_id)
-                                    // (A DM by its name: results may come from every DM.)
-                                    .map(|c| if c.guild_id.is_some() { format!("# {}", Store::channel_label(c)) } else { self.store.label(c) })
-                                    .unwrap_or_default();
-                                ui.label(bold(channel).size(12.0).color(t.channel_default));
-                            }
-                            let r = self.message_card(ui, m, &mut actions);
-                            if ui.rect_contains_pointer(r.rect) && ui.input(|i| i.pointer.secondary_clicked()) {
-                                let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(r.rect.center());
-                                open_result_menu(ui.ctx(), m, at);
-                            }
-                            if jump_pill(ui, &t, r.rect, ("search_hit", m.id.0)) {
-                                goto = Some((m.channel_id, m.id));
-                            }
-                            ui.add_space(10.0);
-                        }
-                    }
-                }
-            });
-        });
-        if pages > 1 {
-            ui.add_space(16.0);
-            go_page = pager(ui, &t, page, pages, total.is_some_and(|n| n > SEARCH_MAX_RESULTS));
-        }
-        for mut a in actions {
-            // A provider's player closes when you leave its channel: a
-            // result's belongs to the one the search is open over.
-            if let (super::chat::UiAction::PlayEmbed { channel, .. }, Some(here)) = (&mut a, self.current_channel) {
-                *channel = here;
-            }
-            self.apply_action(a);
-        }
-        self.dm_search_menu(ui.ctx(), &t, cog, in_dm && !close);
-        let new_sort = self.search_sort_menu(ui.ctx(), &t, sort_button, sort, !close);
-        if open_filters {
-            if let Some(ch) = self.current_channel {
-                self.open_search_filters(ch);
-            }
-        }
-        if close {
-            self.stop_search_players();
-            self.search = None;
-            self.search_sent = None;
-            self.search_filters = None;
-        } else if let Some(s) = new_sort {
-            self.search_again(s, 0);
-        } else if let Some(p) = go_page {
-            self.search_again(sort, (p - 1) * PAGE);
-        }
-        if let Some((c, msg)) = goto {
-            self.jump_to(c, msg);
-        }
-    }
-}
-
-/// Results on a search page.
-const PAGE: u32 = discord::http::SEARCH_PAGE;
-/// The most results Discord web pages through (400 pages).
-pub(super) const SEARCH_MAX_RESULTS: u64 = 10_000;
-
-/// Discord's pager (its Paginator with 5 pages in view): Previous, the
-/// first page, a gap, the pages round this one, a gap, the last page, Next.
-/// A gap can be clicked to type a page. Returns the page picked.
-pub(super) fn pager(ui: &mut Ui, t: &crate::style::Theme, page: u32, pages: u32, limited: bool) -> Option<u32> {
-    let mut picked = None;
-    let gap_id = egui::Id::new("search_pager_gap");
-    let items = pager_items(page, pages);
-    // Its width, to centre it: 28 px pages and gaps with 4 px either side,
-    // Previous and Next at their text's width.
-    let prev = crate::i18n::tr("Previous");
-    let next = crate::i18n::tr("Next");
-    let measure = ui.painter().clone();
-    let text_w = |s: &str| measure.layout_no_wrap(s.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x;
-    let end_w = |s: &str| text_w(s) + 4.0 + 16.0 + 8.0 + 12.0;
-    // A gap being typed into: (its place, the text, whether it opened this frame).
-    let typing: Option<(usize, String, bool)> = ui.ctx().data(|d| d.get_temp(gap_id));
-    let item_w = |i: usize, p: &PagerItem| match p {
-        PagerItem::Page(n) => (28.0_f32).max(text_w(&n.to_string()) + 12.0) + 8.0,
-        PagerItem::Gap if typing.as_ref().is_some_and(|(at, _, _)| *at == i) => 50.0 + 8.0,
-        PagerItem::Gap => 28.0 + 8.0,
-    };
-    let width = end_w(prev) + end_w(next) + 8.0 + items.iter().enumerate().map(|(i, p)| item_w(i, p)).sum::<f32>();
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    let mut x = (row.center().x - width / 2.0).max(row.left());
-    let y = row.center().y;
-    let end_button = |ui: &mut Ui, x: &mut f32, label: &str, left: bool, enabled: bool| -> bool {
-        let w = end_w(label);
-        let r = Rect::from_center_size(pos2(*x + 4.0 + w / 2.0, y), vec2(w, 28.0));
-        *x += w + 8.0;
-        let b = ui.interact(r, egui::Id::new(("search_pager_end", left)), if enabled { Sense::click() } else { Sense::hover() });
-        let fade = if enabled { 1.0 } else { 0.5 };
-        if enabled && b.hovered() {
-            ui.painter().rect_filled(r, 4.0, t.bg_hover);
-        }
-        let c = (if enabled && b.hovered() { t.header_primary } else { t.text_normal }).gamma_multiply(fade);
-        let tw = text_w(label);
-        let (icon_x, text_x) = if left { (r.left() + 8.0, r.left() + 8.0 + 16.0 + 4.0) } else { (r.right() - 8.0 - 16.0, r.right() - 8.0 - 16.0 - 4.0 - tw) };
-        let glyph = if left { icon::CHEVRON_SMALL_LEFT } else { icon::CHEVRON_SMALL_RIGHT };
-        super::paint_icon(ui.painter(), Rect::from_min_size(pos2(icon_x, y - 8.0), vec2(16.0, 16.0)), glyph, c);
-        ui.painter().text(pos2(text_x, y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), c);
-        enabled && b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-    };
-    if end_button(ui, &mut x, prev, true, page > 1) {
-        picked = Some(page - 1);
-    }
-    for (i, item) in items.iter().enumerate() {
-        let w = item_w(i, item) - 8.0;
-        let r = Rect::from_center_size(pos2(x + 4.0 + w / 2.0, y), vec2(w, 28.0));
-        x += w + 8.0;
-        match *item {
-            PagerItem::Page(n) => {
-                let b = ui.interact(r, egui::Id::new(("search_pager_page", n)), Sense::click());
-                let here = n == page;
-                if here {
-                    ui.painter().rect_filled(r, 14.0, t.accent);
-                } else if b.hovered() {
-                    ui.painter().rect_filled(r, 14.0, t.bg_hover);
-                }
-                let c = if here { Color32::WHITE } else { t.header_primary };
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, n.to_string(), bold_font(14.0), c);
-                let mut b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if limited && n == pages {
-                    let text = crate::i18n::trf("We can only return up to {maxPages} pages of results. Try making your search more specific!", &[("maxPages", &pages)]);
-                    b = b.on_hover_text(text);
-                }
-                if b.clicked() && !here {
-                    picked = Some(n);
-                }
-            }
-            PagerItem::Gap => {
-                if let Some((_, mut text, fresh)) = typing.clone().filter(|(at, _, _)| *at == i) {
-                    let edit = ui.put(r, egui::TextEdit::singleline(&mut text).font(bold_font(14.0)).horizontal_align(egui::Align::Center).char_limit(3));
-                    if fresh {
-                        edit.request_focus();
-                    }
-                    text.retain(|c| c.is_ascii_digit());
-                    // Enter on a page that exists goes there; anything else closes it.
-                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        picked = text.parse::<u32>().ok().filter(|n| (1..=pages).contains(n) && *n != page);
-                        ui.ctx().data_mut(|d| d.remove::<(usize, String, bool)>(gap_id));
-                    } else if !fresh && !edit.has_focus() {
-                        ui.ctx().data_mut(|d| d.remove::<(usize, String, bool)>(gap_id));
-                    } else {
-                        ui.ctx().data_mut(|d| d.insert_temp(gap_id, (i, text, false)));
-                    }
-                } else {
-                    let b = ui.interact(r, egui::Id::new(("search_pager_gap", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if b.hovered() {
-                        ui.painter().rect_filled(r, 14.0, t.bg_hover);
-                    }
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "…", bold_font(14.0), t.text_normal);
-                    if b.clicked() {
-                        ui.ctx().data_mut(|d| d.insert_temp(gap_id, (i, String::new(), true)));
-                    }
-                }
-            }
-        }
-    }
-    if end_button(ui, &mut x, next, false, page < pages) {
-        picked = Some(page + 1);
-    }
-    if picked.is_some() {
-        ui.ctx().data_mut(|d| d.remove::<(usize, String, bool)>(gap_id));
-    }
-    picked
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PagerItem {
-    Page(u32),
-    Gap,
-}
-
-/// The pages Discord's Paginator lists with 5 in view (its getPageList).
-fn pager_items(page: u32, pages: u32) -> Vec<PagerItem> {
-    const VISIBLE: u32 = 5;
-    let (up, down) = (VISIBLE.div_ceil(2), VISIBLE / 2);
-    let (lo, hi) = if page <= up {
-        (1, VISIBLE as i64)
-    } else if page as i64 > pages as i64 - down as i64 {
-        (pages as i64 - VISIBLE as i64 + 1, pages as i64)
-    } else {
-        (page as i64 - up as i64 + 1, (page + down) as i64)
-    };
-    let (mut lo, mut hi) = (lo.max(1), hi.min(pages as i64));
-    let mut out = Vec::new();
-    if lo > 1 {
-        out.extend([PagerItem::Page(1), PagerItem::Gap]);
-        lo += 2;
-    }
-    let mut tail = Vec::new();
-    if hi < pages as i64 {
-        tail.extend([PagerItem::Gap, PagerItem::Page(pages)]);
-        hi -= 2;
-    }
-    out.extend((lo..=hi).map(|n| PagerItem::Page(n as u32)));
-    out.extend(tail);
-    out
 }
 
 /// What the menu on a search result or pinned message does.
@@ -1168,7 +855,7 @@ fn result_menu_id() -> egui::Id {
 }
 
 /// Right-click on a search result or a pinned message.
-fn open_result_menu(ctx: &egui::Context, m: &Message, at: egui::Pos2) {
+pub(super) fn open_result_menu(ctx: &egui::Context, m: &Message, at: egui::Pos2) {
     let now = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.insert_temp(result_menu_id(), (m.clone(), at, now)));
 }
@@ -1222,114 +909,6 @@ impl RustCord {
             None => {}
         }
     }
-}
-
-impl RustCord {
-    /// The results' Sort menu, under its button and right-aligned to it, as
-    /// Discord's: Newest, Oldest, Most Relevant. `toggled`: the button's rect
-    /// when it was clicked this frame. Returns an order picked that isn't
-    /// `now_sort`.
-    fn search_sort_menu(&mut self, ctx: &egui::Context, t: &crate::style::Theme, toggled: Option<Rect>, now_sort: SearchSort, shown: bool) -> Option<SearchSort> {
-        use super::guild_menu::{draw_menu, Row};
-        let id = egui::Id::new("search_sort_menu");
-        let now = ctx.cumulative_pass_nr();
-        let mut open: Option<(egui::Pos2, u64)> = ctx.data(|d| d.get_temp(id));
-        if let Some(r) = toggled {
-            open = if open.is_some() { None } else { Some((pos2(r.right(), r.bottom() + 8.0), now)) };
-        }
-        let Some((corner, opened)) = open.filter(|_| shown) else {
-            ctx.data_mut(|d| d.remove::<(egui::Pos2, u64)>(id));
-            return None;
-        };
-        let rows: Vec<Row<SearchSort>> = [(SearchSort::Newest, "Newest"), (SearchSort::Oldest, "Oldest"), (SearchSort::Relevant, "Most Relevant")]
-            .into_iter()
-            .map(|(s, label)| Row::Radio { label: crate::i18n::tr(label).into(), sub: None, on: s == now_sort, act: s })
-            .collect();
-        let width = ctx.data(|d| d.get_temp::<f32>(id.with("w"))).unwrap_or(200.0);
-        let (mut picked, mut rects) = (None, Vec::new());
-        draw_menu(ctx, t, id.with("area"), pos2(corner.x - width, corner.y), &rows, 0, &mut picked, &mut rects);
-        if let Some(r) = rects.first() {
-            ctx.data_mut(|d| d.insert_temp(id.with("w"), r.width()));
-        }
-        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
-        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ctx.data_mut(|d| d.remove::<(egui::Pos2, u64)>(id));
-        } else {
-            ctx.data_mut(|d| d.insert_temp(id, (corner, opened)));
-        }
-        picked.filter(|s| *s != now_sort)
-    }
-}
-
-/// Where the DM search menu hangs (its top-right corner) and the pass it
-/// opened on, while open.
-fn dm_search_menu_id() -> egui::Id {
-    egui::Id::new("dm_search_menu")
-}
-
-impl RustCord {
-    /// The results header's cog in a DM: Discord's "By default…" choice
-    /// between this DM and all of them. A pick changes the setting (kept in
-    /// your account) and searches again. `toggled`: the cog's rect when it
-    /// was clicked this frame.
-    fn dm_search_menu(&mut self, ctx: &egui::Context, t: &crate::style::Theme, toggled: Option<Rect>, shown: bool) {
-        use super::guild_menu::{draw_menu, Row};
-        let id = dm_search_menu_id();
-        let now = ctx.cumulative_pass_nr();
-        let mut open: Option<(egui::Pos2, u64)> = ctx.data(|d| d.get_temp(id));
-        if let Some(r) = toggled {
-            open = if open.is_some() { None } else { Some((pos2(r.right(), r.bottom() + 8.0), now)) };
-        }
-        let Some((corner, opened)) = open.filter(|_| shown) else {
-            ctx.data_mut(|d| d.remove::<(egui::Pos2, u64)>(id));
-            return;
-        };
-        let all = self.account_proto.bool(&[6, 36]).unwrap_or(false);
-        let rows = vec![
-            Row::Label(crate::i18n::tr("By default…").into()),
-            Row::Radio { label: crate::i18n::tr("Search this DM").into(), sub: None, on: !all, act: false },
-            Row::Radio { label: crate::i18n::tr("Search all DMs").into(), sub: None, on: all, act: true },
-        ];
-        // Right-aligned under the cog, as Discord's.
-        let width = ctx.data(|d| d.get_temp::<f32>(id.with("w"))).unwrap_or(200.0);
-        let (mut picked, mut rects) = (None, Vec::new());
-        draw_menu(ctx, t, id.with("area"), pos2(corner.x - width, corner.y), &rows, 0, &mut picked, &mut rects);
-        if let Some(r) = rects.first() {
-            ctx.data_mut(|d| d.insert_temp(id.with("w"), r.width()));
-        }
-        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
-        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ctx.data_mut(|d| d.remove::<(egui::Pos2, u64)>(id));
-        } else {
-            ctx.data_mut(|d| d.insert_temp(id, (corner, opened)));
-        }
-        if let Some(on) = picked.filter(|on| *on != all) {
-            self.set_proto(&[6, 36], discord::settings_proto::Leaf::BoolValue(on));
-            // The same search again, now looking where the setting says.
-            if let Some((q, _)) = self.search.as_ref() {
-                if self.search_input.trim().is_empty() {
-                    self.search_input = q.clone();
-                }
-                self.search_suggest.run = true;
-                ctx.request_repaint();
-            }
-        }
-    }
-}
-
-/// Discord's "Jump" pill at the top-right of a message card (pins, search
-/// results), shown while the card is hovered. True when clicked.
-pub(super) fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::hash::Hash) -> bool {
-    if !eframe::pointer_over(ui, card) {
-        return false;
-    }
-    let font = bold_font(12.0);
-    let galley = ui.painter().layout_no_wrap(crate::i18n::tr("Jump").into(), font, t.text_normal);
-    let r = Rect::from_min_size(pos2(card.right() - galley.size().x - 20.0, card.top() + 6.0), vec2(galley.size().x + 12.0, 22.0));
-    let resp = ui.interact(r, egui::Id::new(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect(r, 4.0, if resp.hovered() { t.bg_selected } else { t.bg_tertiary }, Stroke::new(1.0_f32, t.border_subtle));
-    ui.painter().galley(pos2(r.left() + 6.0, r.center().y - galley.size().y / 2.0), galley, t.text_normal);
-    resp.clicked()
 }
 
 /// The pins popout, its cards (4 px short of the list, which starts 8 px in)
@@ -1429,6 +1008,12 @@ impl RustCord {
     /// Open `channel` at `msg` (Discord's "Jump"): now if the channel's
     /// messages are here, else once they've loaded.
     pub(super) fn jump_to(&mut self, channel: Id, msg: Id) {
+        if let Some(user) = self.store.closed_dm_with(channel) {
+            // (A DM you've closed, found by a search, opens again first.)
+            self.open_dm_with(user, String::new());
+            self.pending_jump = Some((channel, msg, 0));
+            return;
+        }
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         self.current_guild = guild;
         self.select_channel(Some(channel));
@@ -1437,27 +1022,5 @@ impl RustCord {
         } else {
             self.pending_jump = Some((channel, msg, 0));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{pager_items, PagerItem};
-
-    /// Pages as Discord's Paginator lists them: 0 for a gap.
-    fn list(page: u32, pages: u32) -> Vec<u32> {
-        pager_items(page, pages).into_iter().map(|p| if let PagerItem::Page(n) = p { n } else { 0 }).collect()
-    }
-
-    #[test]
-    fn the_pager_lists_pages_as_discord_web_does() {
-        assert_eq!(list(1, 2), [1, 2]);
-        assert_eq!(list(2, 5), [1, 2, 3, 4, 5]);
-        assert_eq!(list(1, 10), [1, 2, 3, 0, 10]);
-        assert_eq!(list(3, 10), [1, 2, 3, 0, 10]);
-        assert_eq!(list(4, 10), [1, 0, 4, 0, 10]);
-        assert_eq!(list(9, 10), [1, 0, 8, 9, 10]);
-        assert_eq!(list(10, 10), [1, 0, 8, 9, 10]);
-        assert_eq!(list(400, 400), [1, 0, 398, 399, 400]);
     }
 }

@@ -120,7 +120,7 @@ fn show(ctx: &egui::Context, t: &Theme, notes: &ReleaseNotes) -> bool {
         let body = super::scroll::vertical().max_height(tallest.max(60.0)).show(ui, |ui| {
             egui::Frame::none().inner_margin(egui::Margin::symmetric(PAD, 0.0)).show(ui, |ui| {
                 ui.set_width(width - 2.0 * PAD);
-                banner(ui, t, notes.version);
+                banner(ui, notes.version);
                 for section in notes.sections {
                     ui.add_space(24.0);
                     heading(ui, t, section.kind);
@@ -149,14 +149,17 @@ fn show(ctx: &egui::Context, t: &Theme, notes: &ReleaseNotes) -> bool {
     close
 }
 
-/// The picture: RustCord's icon and the version on the accent colour.
-fn banner(ui: &mut Ui, t: &Theme, version: &str) {
+/// RustCord's orange, its icon's.
+const ORANGE: Color32 = Color32::from_rgb(0xF7, 0x4C, 0x00);
+
+/// The picture: RustCord's icon and the version on black, with orange lines.
+fn banner(ui: &mut Ui, version: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), BANNER_H), Sense::hover());
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    p.rect_filled(r, 8.0, t.accent);
-    // Two rings of the lighter accent, running off the corners.
-    for (at, radius) in [(r.left_bottom() + vec2(36.0, -8.0), 74.0), (r.right_top() + vec2(-28.0, 12.0), 96.0)] {
-        p.circle_stroke(at, radius, egui::Stroke::new(26.0_f32, crate::style::rgba(255, 255, 255, 22)));
+    p.rect_filled(r, 8.0, Color32::BLACK);
+    // Two rings, running off the corners (clear of a beta's longer version).
+    for (at, radius) in [(r.left_bottom() + vec2(10.0, 6.0), 64.0), (r.right_top() + vec2(-4.0, -4.0), 84.0)] {
+        p.circle_stroke(at, radius, egui::Stroke::new(24.0_f32, ORANGE));
     }
     let text = p.layout_no_wrap(spoken(version), bold_font(36.0), Color32::WHITE);
     let icon = 64.0;

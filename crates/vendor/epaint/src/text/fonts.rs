@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::{
     mutex::{Mutex, MutexGuard},
     text::{
-        font::{Font, FontImpl},
+        font::{Font, FontImpl, FontSource},
         Galley, LayoutJob,
     },
     TextureAtlas,
@@ -613,7 +613,9 @@ pub struct FontsImpl {
     max_texture_side: usize,
     definitions: FontDefinitions,
     atlas: Arc<Mutex<TextureAtlas>>,
-    font_impl_cache: FontImplCache,
+    font_impl_cache: Arc<FontImplCache>,
+    /// RustCord: the fonts of each family used so far.
+    families: ahash::HashMap<FontFamily, Arc<[Arc<FontSource>]>>,
     sized_family: ahash::HashMap<(OrderedFloat<f32>, FontFamily), Font>,
 }
 
@@ -636,8 +638,11 @@ impl FontsImpl {
 
         let atlas = Arc::new(Mutex::new(atlas));
 
-        let font_impl_cache =
-            FontImplCache::new(atlas.clone(), pixels_per_point, &definitions.font_data);
+        let font_impl_cache = Arc::new(FontImplCache::new(
+            atlas.clone(),
+            pixels_per_point,
+            &definitions.font_data,
+        ));
 
         Self {
             pixels_per_point,
@@ -645,6 +650,7 @@ impl FontsImpl {
             definitions,
             atlas,
             font_impl_cache,
+            families: Default::default(),
             sized_family: Default::default(),
         }
     }
@@ -667,16 +673,15 @@ impl FontsImpl {
         self.sized_family
             .entry((OrderedFloat(size), family.clone()))
             .or_insert_with(|| {
-                let fonts = &self.definitions.families.get(family);
-                let fonts = fonts
-                    .unwrap_or_else(|| panic!("FontFamily::{family:?} is not bound to any fonts"));
+                let fonts = self.families.entry(family.clone()).or_insert_with(|| {
+                    let fonts = self.definitions.families.get(family);
+                    let fonts = fonts.unwrap_or_else(|| {
+                        panic!("FontFamily::{family:?} is not bound to any fonts")
+                    });
+                    fonts.iter().map(|font_name| self.font_impl_cache.source(font_name)).collect()
+                });
 
-                let fonts: Vec<Arc<FontImpl>> = fonts
-                    .iter()
-                    .map(|font_name| self.font_impl_cache.font_impl(size, font_name))
-                    .collect();
-
-                Font::new(fonts)
+                Font::new(fonts.clone(), size, self.font_impl_cache.clone())
             })
     }
 
@@ -779,17 +784,14 @@ impl GalleyCache {
 
 // ----------------------------------------------------------------------------
 
-struct FontImplCache {
+pub(super) struct FontImplCache {
     atlas: Arc<Mutex<TextureAtlas>>,
     pixels_per_point: f32,
-    /// The parsed fonts, with their tweak, face index and character filter.
-    ab_glyph_fonts: BTreeMap<String, (FontTweak, ab_glyph::FontArc, u32, Option<fn(char) -> bool>, Option<u16>)>,
+    /// The parsed fonts, by name.
+    sources: BTreeMap<String, Arc<FontSource>>,
 
-    /// RustCord: the bytes (and face index) of fonts with `'static` data.
-    static_fonts: BTreeMap<String, (&'static [u8], u32)>,
-
-    /// Map font pixel sizes and names to the cached [`FontImpl`].
-    cache: ahash::HashMap<(u32, String), Arc<FontImpl>>,
+    /// Map font pixel sizes and fonts to the cached [`FontImpl`].
+    cache: Mutex<ahash::HashMap<(u32, usize), Arc<FontImpl>>>,
 }
 
 impl FontImplCache {
@@ -798,44 +800,51 @@ impl FontImplCache {
         pixels_per_point: f32,
         font_data: &BTreeMap<String, FontData>,
     ) -> Self {
-        let ab_glyph_fonts = font_data
+        let sources = font_data
             .iter()
-            .map(|(name, font_data)| {
-                let ab_glyph = ab_glyph_font_from_font_data(name, font_data);
-                (name.clone(), (font_data.tweak, ab_glyph, font_data.index, font_data.only, font_data.weight))
-            })
-            .collect();
-        // RustCord: fonts compiled into the program can be hinted (their
-        // bytes live as long as the hinter needs them).
-        let static_fonts = font_data
-            .iter()
-            .filter_map(|(name, font_data)| match &font_data.font {
-                std::borrow::Cow::Borrowed(bytes) => Some((name.clone(), (*bytes, font_data.index))),
-                std::borrow::Cow::Owned(_) => None,
+            .enumerate()
+            .map(|(id, (name, font_data))| {
+                let source = FontSource {
+                    name: name.clone(),
+                    font: ab_glyph_font_from_font_data(name, font_data),
+                    id,
+                    index: font_data.index,
+                    tweak: font_data.tweak,
+                    only: font_data.only,
+                    weight: font_data.weight,
+                    bytes: match &font_data.font {
+                        std::borrow::Cow::Borrowed(bytes) => Some(*bytes),
+                        std::borrow::Cow::Owned(_) => None,
+                    },
+                };
+                (name.clone(), Arc::new(source))
             })
             .collect();
 
         Self {
             atlas,
             pixels_per_point,
-            ab_glyph_fonts,
-            static_fonts,
+            sources,
             cache: Default::default(),
         }
     }
 
-    pub fn font_impl(&mut self, scale_in_points: f32, font_name: &str) -> Arc<FontImpl> {
-        use ab_glyph::Font as _;
-
-        let (tweak, ab_glyph_font, index, only, weight) = self
-            .ab_glyph_fonts
+    /// RustCord: a font of the definitions, by its name there.
+    fn source(&self, font_name: &str) -> Arc<FontSource> {
+        self.sources
             .get(font_name)
             .unwrap_or_else(|| panic!("No font data found for {font_name:?}"))
-            .clone();
+            .clone()
+    }
+
+    pub fn font_impl(&self, scale_in_points: f32, source: &FontSource) -> Arc<FontImpl> {
+        use ab_glyph::Font as _;
+
+        let FontSource { name: font_name, font: ab_glyph_font, tweak, .. } = source;
 
         let scale_in_pixels = self.pixels_per_point * scale_in_points;
         // RustCord: what the hinter needs: the font's bytes and pixels per em.
-        let hinting = self.static_fonts.get(font_name).map(|(bytes, index)| (*bytes, *index, scale_in_pixels * tweak.scale));
+        let hinting = source.bytes.map(|bytes| (bytes, source.index, scale_in_pixels * tweak.scale));
 
         // Scale the font properly (see https://github.com/emilk/egui/issues/2068).
         let units_per_em = ab_glyph_font.units_per_em().unwrap_or_else(|| {
@@ -845,23 +854,24 @@ impl FontImplCache {
         let scale_in_pixels = scale_in_pixels * font_scaling;
 
         self.cache
+            .lock()
             .entry((
                 // RustCord: sizes aren't rounded to whole pixels any more.
                 (scale_in_pixels * tweak.scale * 64.0).round() as u32,
-                font_name.to_owned(),
+                source.id,
             ))
             .or_insert_with(|| {
                 Arc::new(FontImpl::new(
                     self.atlas.clone(),
                     self.pixels_per_point,
                     font_name.to_owned(),
-                    ab_glyph_font,
-                    index,
-                    only,
+                    ab_glyph_font.clone(),
+                    source.index,
+                    source.only,
                     scale_in_pixels,
-                    tweak,
+                    *tweak,
                     hinting,
-                    weight,
+                    source.weight,
                 ))
             })
             .clone()

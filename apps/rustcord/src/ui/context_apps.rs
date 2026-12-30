@@ -107,17 +107,20 @@ impl RustCord {
         if let Some(g) = cmd["guild_id"].as_str() {
             data["guild_id"] = json!(g);
         }
-        let body = json!({
+        let mut body = json!({
             "type": 2,
             "application_id": cmd["application_id"],
-            "guild_id": guild.map(|g| g.to_string()),
             "channel_id": channel.to_string(),
             "session_id": session_id,
-            "nonce": Id::from_timestamp_ms(crate::app::now_ms()).0.to_string(),
+            "nonce": crate::app::new_nonce().to_string(),
             "analytics_location": "slash_ui",
             "data": data,
         });
-        self.api("cmd:run", reqwest::Method::POST, "/interactions", Some(body));
+        // (No guild_id in a DM: Discord's client leaves it out.)
+        if let Some(g) = guild {
+            body["guild_id"] = json!(g.to_string());
+        }
+        self.api_in(channel, "cmd:run", reqwest::Method::POST, "/interactions", Some(body));
         self.track_command(cmd, &[], channel);
     }
 }

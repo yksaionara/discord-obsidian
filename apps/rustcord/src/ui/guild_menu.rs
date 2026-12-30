@@ -29,8 +29,10 @@ pub(super) const MUTE_TIMES: [(i64, &str); 6] = [
     (10800, "For 3 Hours"),
     (28800, "For 8 Hours"),
     (86400, "For 24 Hours"),
-    (-1, "Until I turn it back on"),
+    (MUTE_FOR_GOOD, "Until I turn it back on"),
 ];
+/// The last of them: what a click on "Mute …" itself does, too.
+pub(super) const MUTE_FOR_GOOD: i64 = -1;
 
 /// Security Actions' pause lengths (hours).
 const PAUSE_HOURS: [u32; 6] = [1, 2, 4, 6, 12, 24];
@@ -126,11 +128,16 @@ pub(super) enum Row<A = GuildAct> {
     Check { glyph: Option<&'static str>, label: String, on: bool, act: A },
     Radio { label: String, sub: Option<String>, on: bool, act: A },
     Sub { glyph: Option<&'static str>, label: String, sub: Option<String>, rows: Vec<Row<A>> },
+    /// A submenu whose row does something itself when clicked ("Mute Server ▸":
+    /// until you turn it back on), as in Discord.
+    SubAct { label: String, act: A, rows: Vec<Row<A>> },
     /// A group's heading (Discord's menu group label: 14 px medium, muted).
     Label(String),
     /// Discord's menu search control: what's typed is kept under `id` (see
     /// [`menu_query`]), the menu built from it the next frame.
     Search { id: egui::Id, hint: String },
+    /// A row with its keyboard shortcut at the end ("Ctrl+V").
+    Key { label: String, keys: String, act: A },
     /// An app's command: its app's icon (`image`), the name, and Discord's
     /// send arrow at the end.
     Command { image: Option<String>, label: String, act: A },
@@ -376,7 +383,7 @@ impl RustCord {
             let sub = n.mute_until.as_deref().and_then(mute_until_label);
             rows.push(Row::Item { glyph: None, label: "Unmute Server".into(), sub, act: GuildAct::Unmute, danger: false, enabled: true });
         } else {
-            rows.push(Row::Sub { glyph: None, label: "Mute Server".into(), sub: None, rows: MUTE_TIMES.iter().map(|(s, l)| item(None, l, GuildAct::Mute(*s))).collect() });
+            rows.push(Row::SubAct { label: "Mute Server".into(), act: GuildAct::Mute(MUTE_FOR_GOOD), rows: MUTE_TIMES.iter().map(|(s, l)| item(None, l, GuildAct::Mute(*s))).collect() });
         }
         rows.push(Row::Sub { glyph: None, label: "Notification Settings".into(), sub: Some(level_label(level).into()), rows: notify_rows(&n, level) });
         rows.push(item(None, "Notification Sound…", GuildAct::Sound));
@@ -470,7 +477,7 @@ impl RustCord {
                     .filter(|c| self.store.channels.get(c).is_some_and(|c| c.guild_id == Some(g)))
                     .or_else(|| self.store.first_text_channel(Some(g)));
                 if let Some(ch) = ch {
-                    self.open_invite(ch);
+                    self.open_invite(ch, "Guild Context Menu");
                 }
             }
             GuildAct::Mute(secs) => {
@@ -638,7 +645,7 @@ impl RustCord {
             .store
             .channels
             .values()
-            .filter(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
+            .filter(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)) && (self.store.has_news(c, c.guild_id.and_then(|g| self.store.base_perms(g))) || self.store.mentions(c.id) > 0))
             .map(|c| c.id)
             .collect();
         if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)))) {
@@ -655,8 +662,8 @@ impl RustCord {
             if self.new_since.is_some_and(|n| n.channel == ch) {
                 self.new_since = None;
             }
-            if let Some(msg) = self.store.mark_read(ch) {
-                states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
+            if let Some(mark) = self.store.mark_read(ch) {
+                states.push(json!({ "channel_id": ch.to_string(), "message_id": mark.msg.to_string(), "read_state_type": 0 }));
             }
         }
         // Discord's client sends at most 100 per request, one after another.
@@ -918,9 +925,9 @@ impl RustCord {
         let mut v: Vec<(Id, String, Option<u8>, bool)> = gs
             .channels
             .iter()
-            .filter(|c| self.store.channel_notify.contains_key(c) || self.store.muted_channels.contains(c))
+            .filter(|c| self.store.channel_notify.contains_key(c) || self.store.muted_itself(**c))
             .filter_map(|c| self.store.channels.get(c))
-            .map(|c| (c.id, override_label(c), self.store.channel_notify.get(&c.id).copied(), self.store.muted_channels.contains(&c.id)))
+            .map(|c| (c.id, override_label(c), self.store.channel_notify.get(&c.id).copied(), self.store.muted_itself(c.id)))
             .collect();
         v.sort_by(|a, b| a.1.cmp(&b.1));
         v
@@ -1284,7 +1291,7 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
     // Like Discord's popouts, a menu stays 8 px inside the window.
     let bounds = ctx.screen_rect().shrink(8.0);
     let area = egui::Area::new(id).order(order).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
-        super::ctx_menu_frame(t).show(ui, |ui| {
+        super::scroll::menu(ui, super::ctx_menu_frame(t), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(width);
             for (i, row) in rows.iter().enumerate() {
@@ -1346,6 +1353,17 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
                             *picked = Some(*act);
                         }
                     }
+                    Row::Key { label, keys, act } => {
+                        let resp = super::ctx_row(ui, t, None, label, None, false, true);
+                        let color = if resp.hovered() { t.interactive_hover } else { t.text_muted };
+                        ui.painter().text(pos2(resp.rect.right() - 8.0, resp.rect.center().y), Align2::RIGHT_CENTER, keys, FontId::proportional(12.0), color);
+                        if resp.hovered() {
+                            hovered_row = Some(i);
+                        }
+                        if resp.clicked() {
+                            *picked = Some(*act);
+                        }
+                    }
                     Row::Check { glyph, label, on, act } => {
                         let resp = super::ctx_row(ui, t, *glyph, label, Some(super::CTX_CONTROL), false, true);
                         paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), *on);
@@ -1369,11 +1387,16 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
                             *picked = Some(*act);
                         }
                     }
-                    Row::Sub { glyph, label, sub, .. } => {
-                        let resp = match sub {
-                            Some(s) => sub_row(ui, t, *glyph, label, s, Some(icon::CHEVRON), true),
-                            None => super::ctx_row(ui, t, *glyph, label, Some(icon::CHEVRON), false, true),
+                    Row::Sub { .. } | Row::SubAct { .. } => {
+                        let resp = match row {
+                            Row::Sub { glyph, label, sub: Some(s), .. } => sub_row(ui, t, *glyph, label, s, Some(icon::CHEVRON), true),
+                            Row::Sub { glyph, label, .. } => super::ctx_row(ui, t, *glyph, label, Some(icon::CHEVRON), false, true),
+                            Row::SubAct { label, .. } => super::ctx_row(ui, t, None, label, Some(icon::CHEVRON), false, true),
+                            _ => continue,
                         };
+                        if let (true, Row::SubAct { act, .. }) = (resp.clicked(), row) {
+                            *picked = Some(*act);
+                        }
                         if resp.hovered() {
                             hovered_row = Some(i);
                         }
@@ -1392,7 +1415,7 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
     ctx.move_to_top(area.response.layer_id);
     // Hovering a row opens its submenu (or closes a deeper one).
     if let Some(i) = hovered_row {
-        let is_sub = matches!(rows.get(i), Some(Row::Sub { .. }));
+        let is_sub = matches!(rows.get(i), Some(Row::Sub { .. } | Row::SubAct { .. }));
         if path.get(level) != Some(&i) || !is_sub {
             path.truncate(level);
             if is_sub {
@@ -1403,7 +1426,7 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
         }
     }
     if let Some((i, row_rect)) = open_sub {
-        if let Some(Row::Sub { rows: sub, .. }) = rows.get(i) {
+        if let Some(Row::Sub { rows: sub, .. } | Row::SubAct { rows: sub, .. }) = rows.get(i) {
             // Beside the row, flipped to the left when there's no room.
             let screen = ctx.screen_rect();
             let w = menu_width(ctx, sub) + 16.0;
@@ -1426,7 +1449,8 @@ fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
         .map(|r| match r {
             Row::Item { glyph, label, sub, .. } => text(label).max(second(sub)) + icon(glyph),
             Row::Check { glyph, label, .. } | Row::Sub { glyph, label, .. } => text(label) + 28.0 + icon(glyph),
-            Row::Radio { label, .. } => text(label) + 28.0,
+            Row::Radio { label, .. } | Row::SubAct { label, .. } => text(label) + 28.0,
+            Row::Key { label, keys, .. } => text(label) + 24.0 + ctx.fonts(|f| f.layout_no_wrap(keys.clone(), FontId::proportional(12.0), Color32::WHITE).size().x),
             Row::Label(label) => text(label),
             Row::Command { image, label, .. } => text(label) + 28.0 + if image.is_some() { 28.0 } else { 0.0 },
             Row::Search { .. } => 200.0,

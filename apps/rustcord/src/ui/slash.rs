@@ -296,6 +296,8 @@ enum Row {
     Choice { value: Value, name: String },
     /// An option to add (after the pills).
     Option { name: String, description: String },
+    /// What /sticker finds.
+    Sticker(super::expression::StickerHit),
     /// What fills the list when there's nothing to pick ("Loading options
     /// failed"): Discord's 200 px box with the text in the middle.
     Message(String),
@@ -308,6 +310,7 @@ impl Row {
         match self {
             Row::Member { .. } | Row::Loading(_) => 40.0,
             Row::Message(_) => 200.0,
+            Row::Sticker(_) => 48.0,
             _ => 36.0,
         }
     }
@@ -324,9 +327,16 @@ impl Row {
             Row::Role { id, name, .. } => OptionPick { value: json!(id.to_string()), label: format!("@{name}"), kind: PickKind::Mention },
             Row::Channel { id, name, .. } => OptionPick { value: json!(id.to_string()), label: format!("#{name}"), kind: PickKind::Mention },
             Row::Choice { value, name } => OptionPick { value: value.clone(), label: name.clone(), kind: PickKind::Choice },
-            Row::Option { .. } | Row::Message(_) | Row::Loading(_) => return None,
+            Row::Option { .. } | Row::Sticker(_) | Row::Message(_) | Row::Loading(_) => return None,
         })
     }
+}
+
+/// The card a command's list is on: Discord's shadow and hairline.
+pub(super) fn list_card(p: &egui::Painter, rect: Rect, t: &crate::style::Theme) {
+    p.add(egui::epaint::Shadow { offset: vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) }.as_shape(rect, 5.0));
+    p.rect_filled(rect, 5.0, t.surface_high);
+    p.rect_stroke(rect.expand(0.5), 5.5, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
 }
 
 /// The list's groups: a title (none over a message) and its rows.
@@ -478,6 +488,8 @@ pub(super) struct CommandRow {
     pub emoji_at: Option<egui::Pos2>,
     pub emoji_button: Rect,
     pub send: bool,
+    /// What the message box holds now that the command is over.
+    pub text: Option<String>,
 }
 
 impl RustCord {
@@ -541,6 +553,9 @@ impl RustCord {
     /// Enter: every option checked; the command goes, or the caret goes to
     /// the first option that's wrong, its pill marked.
     pub(super) fn submit_command(&mut self, ch: Id) {
+        if self.submit_command_media(ch) {
+            return;
+        }
         let Some(d) = self.compose.command.as_ref().filter(|d| d.channel == ch) else { return };
         let defs = Self::command_defs(d);
         let look = self.command_lookup(ch);
@@ -655,6 +670,12 @@ impl RustCord {
                 (p.any_down() && p.press_origin().is_some_and(|o| r.contains(o))) || (p.any_released() && p.interact_pos().is_some_and(|o| r.contains(o)))
             })
         });
+        // (A click there that picks nothing, such as a GIF row's buttons, leaves
+        // the caret where it was.)
+        if on_list && focused.is_none() && ui.input(|i| i.pointer.any_released()) {
+            let caret = d.at.and_then(|i| d.options.get(i)).map_or(tail_id(ch), |o| pill_id(ch, &o.name));
+            ui.memory_mut(|m| m.request_focus(caret));
+        }
         let in_row = on_list || focused.is_some_and(|f| f == tail_id(ch) || d.options.iter().any(|o| pill_id(ch, &o.name) == f));
         if !(on_list && focused.is_none()) {
             d.at = d.options.iter().position(|o| Some(pill_id(ch, &o.name)) == focused);
@@ -711,6 +732,7 @@ impl RustCord {
                     pick.follow = true;
                 } else if pick.sel.is_some() {
                     pick.pick = true;
+                    pick.insert = tab;
                 } else {
                     send = enter;
                 }
@@ -788,10 +810,6 @@ impl RustCord {
             }
         }
 
-        // The row: 15 px above and below a 26 px line of pills, which wrap
-        // 6 px apart.
-        let buttons = 1.0 + if self.prefs.send_button { 1.0 } else { 0.0 };
-        let width = (ui.available_width() - (buttons * 40.0 + 12.0)).max(60.0);
         ui.spacing_mut().item_spacing.x = 0.0;
         // The app's icon where "+" was; its name on hover.
         ui.add_space(11.0);
@@ -808,6 +826,10 @@ impl RustCord {
             }
         }
         ui.add_space(12.0);
+        // The row: 15 px above and below a 26 px line of pills, which wrap
+        // 6 px apart, in the room the buttons after it leave.
+        let buttons = 1.0 + if self.prefs.send_button { 1.0 } else { 0.0 };
+        let width = (ui.available_width() - (buttons * 40.0 + 12.0)).max(60.0);
         let mut tail_resp: Option<egui::Response> = None;
         let area = ui
             .allocate_ui_with_layout(vec2(width, 56.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -932,6 +954,7 @@ impl RustCord {
         }
 
         // The emoji button (Discord keeps only that one) and Send.
+        ui.add_space(8.0);
         let (er, eb) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
         let eb = eb.on_hover_cursor(egui::CursorIcon::PointingHand);
         let open = self.expression_open(ch, crate::features::ExpressionTab::Emoji);
@@ -959,22 +982,23 @@ impl RustCord {
             pick.rows = 0;
         }
         let edit = tail_resp.unwrap_or(area);
+        // A GIF or sticker found by the command goes out (and it's over).
+        if let Some(done) = pick.done.take().filter(|done| self.command_media_may_go(ch, done)) {
+            let text = self.command_media_done(&d, done);
+            return Some(CommandRow { edit, emoji_at: None, emoji_button: er, send: false, text });
+        }
         self.compose.command_pick = pick;
         if back_to_text {
             // Discord: the command becomes "/name" again, its list open.
             let text = command_label(&d.cmd, &d.path);
-            let id = egui::Id::new(("composer", ch.0));
-            let mut st = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
-            st.store(ui.ctx(), id);
-            self.drafts.insert(ch, text);
+            caret_to_end(ui, egui::Id::new(("composer", ch.0)), &text);
             self.compose.apps_dismissed = None;
             self.compose.focus_composer = true;
             self.compose.command_pick = Default::default();
-            return Some(CommandRow { edit, emoji_at, emoji_button: er, send: false });
+            return Some(CommandRow { edit, emoji_at, emoji_button: er, send: false, text: Some(text) });
         }
         self.compose.command = Some(d);
-        Some(CommandRow { edit, emoji_at, emoji_button: er, send })
+        Some(CommandRow { edit, emoji_at, emoji_button: er, send, text: None })
     }
 
     /// What the option the caret is in can be, or the options still to add,
@@ -1012,6 +1036,10 @@ impl RustCord {
             *pick = crate::features::CommandPick { field: field.clone(), text: text.clone(), follow: true, ..Default::default() };
         }
         let closed = pick.closed.as_deref() == Some(text.as_str());
+        if let Some((super::command_media::Media::Gif, query)) = super::command_media::asked(d).filter(|_| !closed) {
+            self.command_gifs(ui, query, pick);
+            return;
+        }
         // A plain text option: "@name" or "#name" being typed at the caret
         // offers members, roles and channels, as the message box does.
         let free = if closed {
@@ -1040,9 +1068,9 @@ impl RustCord {
             pick.pick = false;
             return;
         }
-        // Members, roles, channels and choices start with the first row
-        // highlighted; the options to add with none (as in Discord).
-        if pick.sel.is_none() && d.at.is_some() {
+        // Members, roles, channels, choices and stickers start with the first
+        // row highlighted; the options to add with none (as in Discord).
+        if pick.sel.is_none() && (d.at.is_some() || matches!(sections[0].rows.first(), Some(Row::Sticker(_)))) {
             pick.sel = Some(0);
         }
         if let Some(s) = pick.sel {
@@ -1067,10 +1095,7 @@ impl RustCord {
         let mut hovered = None;
         egui::Area::new(egui::Id::new("command_list")).order(Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
             ui.expand_to_include_rect(rect);
-            let outer = ui.painter().clone();
-            outer.add(egui::epaint::Shadow { offset: vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) }.as_shape(rect, 5.0));
-            outer.rect_filled(rect, 5.0, t.surface_high);
-            outer.rect_stroke(rect.expand(0.5), 5.5, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
+            list_card(ui.painter(), rect, &t);
             ui.interact(rect, egui::Id::new("command_list_bg"), Sense::click());
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             lui.set_clip_rect(rect.shrink(1.0));
@@ -1140,6 +1165,14 @@ impl RustCord {
                                 (ic.right() + 8.0, name.clone(), t.header_primary, String::new())
                             }
                             Row::Choice { name, .. } => (r.left() + 8.0, name.clone(), t.header_primary, String::new()),
+                            Row::Sticker(s) => {
+                                super::expression::paint_sticker_hit(ui, &p, &t, r, s, sel == Some(n));
+                                if resp.clicked() {
+                                    chosen = Some(n);
+                                }
+                                n += 1;
+                                continue;
+                            }
                             Row::Option { name, description } => (r.left() + 8.0, name.clone(), t.header_primary, description.clone()),
                             // (Drawn above.)
                             Row::Message(_) | Row::Loading(_) => continue,
@@ -1161,6 +1194,10 @@ impl RustCord {
         let Some(row) = chosen.and_then(|c| sections.iter().flat_map(|s| &s.rows).nth(c)) else { return };
         match (row, d.at) {
             (Row::Message(_) | Row::Loading(_), _) => return,
+            (Row::Sticker(s), _) => {
+                pick.done = Some(super::command_media::MediaPick::Sticker(s.id));
+                return;
+            }
             (Row::Option { name, .. }, _) => {
                 d.options.push(CommandOption { name: name.clone(), ..Default::default() });
                 d.tail.clear();
@@ -1208,6 +1245,11 @@ impl RustCord {
     /// The list's groups for where the caret is. `free` is the "@name" or
     /// "#name" being typed in a plain text option, if any.
     fn command_sections(&mut self, ch: Id, d: &CommandDraft, defs: &[Value], free: Option<(char, &str)>) -> Vec<Section> {
+        if let Some((super::command_media::Media::Sticker, query)) = super::command_media::asked(d) {
+            let rows: Vec<Row> = self.command_stickers(ch, query).into_iter().map(Row::Sticker).collect();
+            let title = crate::i18n::trf("Stickers matching {query}", &[("query", &query)]);
+            return if rows.is_empty() { Vec::new() } else { vec![Section { title, rows }] };
+        }
         let Some(i) = d.at else {
             let (req, other) = options_to_add(defs, &d.options, &d.tail);
             let rows = |list: Vec<&Value>| -> Vec<Row> { list.into_iter().map(|def| Row::Option { name: name(def).to_string(), description: def["description"].as_str().unwrap_or("").to_string() }).collect() };
@@ -1265,7 +1307,7 @@ impl RustCord {
                 if let Some(g) = guild.filter(|_| !q.is_empty()) {
                     let key = (g, q.clone());
                     if self.compose.mention_searched.as_ref() != Some(&key) {
-                        self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
+                        self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone(), limit: 10 });
                         self.compose.mention_searched = Some(key);
                     }
                 }
@@ -1305,7 +1347,7 @@ impl RustCord {
             if let Some(g) = guild.filter(|_| !q.is_empty()) {
                 let key = (g, q.clone());
                 if self.compose.mention_searched.as_ref() != Some(&key) {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
+                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone(), limit: 10 });
                     self.compose.mention_searched = Some(key);
                 }
             }
@@ -1613,7 +1655,7 @@ fn clip_pick(clip: crate::clipboard::Clip) -> Option<OptionPick> {
 
 /// The file for a file option, from the system's file dialog.
 fn choose_file() -> Option<OptionPick> {
-    file_pick(rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a file")).pick_file()?)
+    file_pick(crate::file_dialog::new().set_title(crate::i18n::tr("Upload a file")).pick_file()?)
 }
 
 /// A file as a file option's pick: its path (read only when the command

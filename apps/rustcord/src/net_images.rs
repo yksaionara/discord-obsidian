@@ -13,6 +13,7 @@ use eframe::egui::{
     },
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,9 +30,83 @@ const BYTES_TTL: Duration = Duration::from_secs(30);
 const TEXTURE_TTL: Duration = Duration::from_secs(45);
 const EMOJI_TTL: Duration = Duration::from_secs(600);
 
-/// Windows-rendered or Discord custom emoji.
+/// Windows-rendered or Discord custom emoji, or one of the emoji styles'.
 fn is_emoji(uri: &str) -> bool {
-    uri.starts_with("winemoji://") || uri.contains("/emojis/") || uri.contains("twemoji")
+    uri.starts_with("winemoji://") || uri.contains("/emojis/") || uri.starts_with(JSDELIVR)
+}
+
+/// The emoji styles' pictures are on jsDelivr. Some providers, and DNS
+/// services that filter ads, block it.
+const JSDELIVR: &str = "https://cdn.jsdelivr.net/";
+
+/// Everywhere a picture is to be had, the usual address first: jsDelivr has
+/// a second one, and its files are GitHub's and npm's.
+fn addresses(url: &str) -> Vec<String> {
+    let mut all = vec![url.to_string()];
+    let Some(path) = url.strip_prefix(JSDELIVR) else { return all };
+    all.push(format!("https://fastly.jsdelivr.net/{path}"));
+    let tagged = path.strip_prefix("gh/").and_then(|p| p.split_once('@')).and_then(|(repo, at)| Some((repo, at.split_once('/')?)));
+    if let Some((repo, (version, file))) = tagged {
+        all.push(format!("https://raw.githubusercontent.com/{repo}/v{version}/{file}"));
+    } else if let Some(file) = path.strip_prefix("npm/") {
+        all.push(format!("https://unpkg.com/{file}"));
+    }
+    all
+}
+
+/// How long to wait for an address of a picture that has others.
+const NEXT_ADDRESS: Duration = Duration::from_secs(10);
+
+/// Asks for a picture: at the address that answered last time, `known`, then
+/// at the others. (That there is no such picture is an answer too.)
+async fn ask(client: &reqwest::Client, all: &[String], known: &AtomicUsize) -> reqwest::Result<reqwest::Response> {
+    let first = known.load(Ordering::Relaxed);
+    let mut left = all.len();
+    loop {
+        left -= 1;
+        let at = (first + all.len() - 1 - left) % all.len();
+        let mut request = client.get(&all[at]);
+        if left > 0 {
+            request = request.timeout(NEXT_ADDRESS);
+        }
+        let answer = request.send().await.and_then(reqwest::Response::error_for_status);
+        match &answer {
+            Err(e) if left > 0 && e.status() != Some(reqwest::StatusCode::NOT_FOUND) => continue,
+            Ok(_) if at != first => known.store(at, Ordering::Relaxed),
+            _ => {}
+        }
+        return answer;
+    }
+}
+
+/// [`ask`] for the picture at `url`, wherever else it may be.
+async fn ask_for(client: &reqwest::Client, url: &str) -> reqwest::Result<reqwest::Response> {
+    static ANSWERS: AtomicUsize = AtomicUsize::new(0);
+    let all = addresses(url);
+    if all.len() == 1 {
+        return ask(client, &all, &AtomicUsize::new(0)).await;
+    }
+    let before = ANSWERS.load(Ordering::Relaxed);
+    let answer = ask(client, &all, &ANSWERS).await;
+    let now = ANSWERS.load(Ordering::Relaxed);
+    if now != before {
+        log::info!("images: emoji come from {} now, the address before didn't answer", all[now].split('/').nth(2).unwrap_or_default());
+    }
+    answer
+}
+
+/// A faint square with round corners.
+fn faint_square() -> egui::ColorImage {
+    const SIDE: usize = 32;
+    const CORNER: f32 = 8.0;
+    let mut image = egui::ColorImage::new([SIDE, SIDE], egui::Color32::TRANSPARENT);
+    for (i, pixel) in image.pixels.iter_mut().enumerate() {
+        // (From the middle of the pixel to the box the corners are round.)
+        let off = |v: usize| ((v as f32 + 0.5 - SIDE as f32 / 2.0).abs() - (SIDE as f32 / 2.0 - CORNER)).max(0.0);
+        let inside = (CORNER + 0.5 - off(i % SIDE).hypot(off(i / SIDE))).clamp(0.0, 1.0);
+        *pixel = egui::Color32::from_rgba_unmultiplied(128, 128, 128, (70.0 * inside) as u8);
+    }
+    image
 }
 
 enum Entry {
@@ -493,6 +568,23 @@ impl Texture {
     }
 }
 
+impl LruTextures {
+    /// What shows in place of an emoji that can't be had.
+    fn no_emoji(&self, ctx: &egui::Context, options: egui::TextureOptions) -> SizedTexture {
+        const NAME: &str = "no-emoji";
+        let kept = || self.cache.lock().expect("textures").get_mut(&(NAME.to_string(), options)).map(|tex| {
+            (tex.used, tex.seen) = (Instant::now(), Instant::now());
+            SizedTexture::from_handle(&tex.handle)
+        });
+        kept().unwrap_or_else(|| {
+            let handle = ctx.load_texture(NAME, faint_square(), options);
+            let texture = SizedTexture::from_handle(&handle);
+            self.cache.lock().expect("textures").insert((NAME.to_string(), options), Texture { handle, used: Instant::now(), seen: Instant::now(), frame: None });
+            texture
+        })
+    }
+}
+
 impl TextureLoader for LruTextures {
     fn id(&self) -> &str {
         egui::generate_loader_id!(LruTextures)
@@ -547,7 +639,12 @@ impl TextureLoader for LruTextures {
                 }
             };
         }
-        match ctx.try_load_image(uri, hint)? {
+        let image = match ctx.try_load_image(uri, hint) {
+            // (Not egui's red sign: a line of text can be full of them.)
+            Err(LoadError::Loading(_)) if is_emoji(uri) => return Ok(TexturePoll::Ready { texture: self.no_emoji(ctx, options) }),
+            image => image?,
+        };
+        match image {
             ImagePoll::Pending { size } => Ok(TexturePoll::Pending { size }),
             ImagePoll::Ready { image } => {
                 let handle = ctx.load_texture(base, image, options);
@@ -765,7 +862,7 @@ impl Fetcher {
         }
         let sent = Instant::now();
         let download = async {
-            let mut resp = self.client.get(url).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
+            let mut resp = ask_for(&self.client, url).await.map_err(Fetch::Net)?;
             if resp.content_length().is_some_and(|n| n > MAX_DOWNLOAD as u64) {
                 return Err(Fetch::TooBig);
             }
@@ -1003,7 +1100,7 @@ impl BytesLoader for NetImages {
             }
             let sent = std::time::Instant::now();
             let result = async {
-                let mut resp = client.get(&url).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
+                let mut resp = ask_for(&client, &url).await.map_err(Fetch::Net)?;
                 let mime = resp
                     .headers()
                     .get(reqwest::header::CONTENT_TYPE)
@@ -1124,7 +1221,9 @@ mod decode_order_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_of, shrink_to_cover};
+    use super::{addresses, ask, fit_of, shrink_to_cover};
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_fitted_picture_shrinks_to_cover_its_box() {
@@ -1152,6 +1251,48 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         let fetcher = super::Fetcher { client: super::image_client(), runtime: runtime.handle().clone(), disk: None };
         (runtime, fetcher)
+    }
+
+    #[test]
+    fn emoji_have_more_than_one_address() {
+        let twemoji = addresses("https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.2/assets/72x72/1f600.png");
+        assert_eq!(twemoji[1], "https://fastly.jsdelivr.net/gh/jdecked/twemoji@17.0.2/assets/72x72/1f600.png");
+        assert_eq!(twemoji[2], "https://raw.githubusercontent.com/jdecked/twemoji/v17.0.2/assets/72x72/1f600.png");
+        let fluent = addresses("https://cdn.jsdelivr.net/npm/@lobehub/fluent-emoji-3d@1.1.0/assets/1f600.webp");
+        assert_eq!(fluent[2], "https://unpkg.com/@lobehub/fluent-emoji-3d@1.1.0/assets/1f600.webp");
+        assert_eq!(addresses("https://cdn.discordapp.com/emojis/1.webp"), ["https://cdn.discordapp.com/emojis/1.webp"]);
+    }
+
+    /// A web server that gives everyone this answer.
+    fn server(answer: &'static str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x.png", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = write!(stream, "HTTP/1.1 {answer}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_where_it_can_be_had() {
+        let (runtime, fetcher) = fetcher();
+        let known = AtomicUsize::new(0);
+        let get = |all: &[String]| runtime.block_on(ask(&fetcher.client, all, &known)).map(|r| r.status().as_u16()).map_err(|e| e.status().map(|s| s.as_u16()));
+        // (Nothing listens on port 9.)
+        let nobody = "http://127.0.0.1:9/x.png".to_string();
+        let all = [nobody.clone(), server("451 Unavailable For Legal Reasons"), server("200 OK")];
+        assert_eq!(get(&all), Ok(200));
+        assert_eq!(known.load(Ordering::Relaxed), 2, "asked first from now on");
+        assert_eq!(get(&all), Ok(200));
+        // That there is no such picture is an answer: nobody else is asked.
+        known.store(0, Ordering::Relaxed);
+        assert_eq!(get(&[server("404 Not Found"), server("200 OK")]), Err(Some(404)));
+        assert_eq!(get(&[nobody.clone(), nobody]), Err(None));
+        assert_eq!(known.load(Ordering::Relaxed), 0);
     }
 
     #[test]

@@ -103,8 +103,9 @@ impl RustCord {
         } else {
             Duration::from_secs(10)
         };
-        // A track that has just ended: the next one is asked for straight away.
-        let ended = playing && sp.now.as_ref().is_some_and(|p| p.duration_ms > 0 && sp.progress() >= p.duration_ms);
+        // A track that has just ended: the next one is asked for straight away
+        // (once: an answer that failed leaves it on screen).
+        let ended = playing && sp.error.is_none() && sp.now.as_ref().is_some_and(|p| p.duration_ms > 0 && sp.progress() >= p.duration_ms);
         let due = sp.asked.is_none_or(|t| t.elapsed() >= every || (ended && t.elapsed() >= Duration::from_secs(1)));
         if due && !sp.waiting {
             self.spotify_panel.asked = Some(Instant::now());
@@ -180,13 +181,17 @@ impl RustCord {
         }
         let text_left = art.right() + 10.0;
         let text_right = rect.right() - 40.0;
-        let clip = ui.painter_at(Rect::from_min_max(pos2(text_left, rect.top()), pos2(text_right, art.bottom() + 2.0)));
-        clip.text(pos2(text_left, art.top() + 11.0), Align2::LEFT_CENTER, &p.track, bold_font(14.0), t.header_primary);
+        // (Too long for the panel, they go through it, together.)
+        let line = |ui: &Ui, y: f32, text: &str, font: FontId, color: Color32| {
+            let at = Rect::from_x_y_ranges(text_left..=text_right, art.top() + y - 9.0..=art.top() + y + 9.0);
+            super::marquee::paint(ui, egui::Id::new("spotify_lines"), at, text, font, color);
+        };
+        line(ui, 11.0, &p.track, bold_font(14.0), t.header_primary);
         let sub = match &p.device {
             Some(d) => crate::i18n::trf("{artists} · on {device}", &[("artists", &p.artists), ("device", &d)]),
             None => p.artists.clone(),
         };
-        clip.text(pos2(text_left, art.top() + 30.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), t.text_muted);
+        line(ui, 30.0, &sub, FontId::proportional(12.0), t.text_muted);
         if let Some(link) = &p.link {
             let title = Rect::from_min_max(pos2(text_left, art.top()), pos2(text_right, art.top() + 22.0));
             if ui.interact(title, egui::Id::new("spotify_title"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open in Spotify").clicked() {

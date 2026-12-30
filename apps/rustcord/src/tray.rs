@@ -16,7 +16,7 @@ use discord::model::Id;
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::mpsc::Receiver;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Open,
     About,
@@ -38,6 +38,10 @@ pub enum TrayAction {
     /// just the window).
     #[cfg_attr(not(windows), allow(dead_code))]
     Notification(Option<NotificationTarget>),
+    /// Something else was picked on a message's notification: RustCord does
+    /// it without showing its window.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    Message { target: NotificationTarget, message: Id, pick: MessagePick },
     /// Linux: the desktop started showing status notifier items again.
     #[cfg(target_os = "linux")]
     TrayUp,
@@ -68,18 +72,56 @@ impl NotificationTarget {
 /// A notification to show: its title and text, the picture for it (the
 /// sender's avatar, at an address RustCord loads pictures from; RustCord's
 /// logo without one) and where clicking it goes.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub struct Notification {
     pub title: String,
+    /// Where the message is: "#general, Rust Lounge", or a group's name.
+    pub place: Option<String>,
     pub text: String,
     pub avatar: Option<String>,
     pub target: Option<NotificationTarget>,
+    /// What a message's notification offers besides opening the chat.
+    pub offers: Option<Offers>,
+}
+
+impl Notification {
+    /// The title where there's one line for it: "Ferris (#general, Rust Lounge)".
+    pub(crate) fn whole_title(&self) -> String {
+        match &self.place {
+            Some(place) => format!("{} ({place})", self.title),
+            None => self.title.clone(),
+        }
+    }
+}
+
+/// See [`Notification::offers`]: "Mark As Read", and these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub struct Offers {
+    pub message: Id,
+    /// An answer can be typed into it: you may write there.
+    pub reply: bool,
+    /// The emoji on the button that reacts to the message with it.
+    pub react: Option<String>,
+}
+
+/// What was picked on a message's notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub enum MessagePick {
+    Read,
+    React(String),
+    Reply(String),
 }
 
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, closed_from_outside, watch_close, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_app_icon, set_badge, set_quitting, set_tray_state, taskbar_restarted, shown, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, closed_from_outside, watch_close, cloak, close_notification, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_app_icon, set_badge, set_quitting, set_tray_state, taskbar_restarted, shown, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+/// Windows' own notifications.
+#[cfg(windows)]
+mod toast;
 #[cfg(target_os = "linux")]
-pub use linux::{clear_notifications, notify, remove, set_app_icon, set_notify_runtime, set_tray_state, start, take_notification_clicks};
+pub use linux::{clear_notifications, close_notification, notify, remove, set_app_icon, set_notify_runtime, set_tray_state, start, take_notification_clicks};
 #[cfg(target_os = "linux")]
 mod appearance;
 #[cfg(target_os = "linux")]
@@ -123,6 +165,8 @@ pub fn closed_from_outside() -> bool {
 pub fn notify(_: Notification) {}
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn clear_notifications() {}
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn close_notification(_: Id) {}
 
 /// Clicks on notifications waiting to be opened (Linux has them; elsewhere a
 /// click reaches the app through the tray icon).
@@ -243,7 +287,7 @@ pub fn system_high_contrast() -> bool {
 /// KDE, XFCE and Cinnamon show; GNOME needs the AppIndicator extension).
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{AppIconSpec, Notification, NotificationTarget, TrayAction, TrayIcon, TrayState};
+    use super::{AppIconSpec, MessagePick, Notification, NotificationTarget, Offers, TrayAction, TrayIcon, TrayState};
     use std::collections::{HashMap, VecDeque};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
@@ -523,7 +567,13 @@ mod linux {
 
     /// Where each notification on screen came from, by the daemon's id, so a
     /// click opens the conversation it was about (none: just the app).
-    static SHOWN: OnceLock<Mutex<HashMap<u32, Option<NotificationTarget>>>> = OnceLock::new();
+    static SHOWN: OnceLock<Mutex<HashMap<u32, About>>> = OnceLock::new();
+
+    /// What a notification is about, and what it offers.
+    type About = (Option<NotificationTarget>, Option<Offers>);
+
+    /// Whether the desktop's notifications have a box to answer in (KDE's).
+    static ANSWERS: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
 
     /// The notification each conversation still has on screen, by the account,
     /// server and channel it is about: a newer message in it replaces that one.
@@ -541,7 +591,7 @@ mod linux {
     /// don't make the lists grow for the app's whole life.
     const MAX_SHOWN: usize = 64;
 
-    fn shown() -> &'static Mutex<HashMap<u32, Option<NotificationTarget>>> {
+    fn shown() -> &'static Mutex<HashMap<u32, About>> {
         SHOWN.get_or_init(Default::default)
     }
 
@@ -563,20 +613,16 @@ mod linux {
     /// (RustCord plays its own sound). A click on it runs its default action:
     /// the app opens where the notification was about (its target).
     pub fn notify(n: Notification) {
-        send(n.title, n.text, n.target, n.avatar);
-    }
-
-    fn send(title: String, text: String, target: Option<NotificationTarget>, avatar: Option<String>) {
         let Some(runtime) = RUNTIME.get() else {
             return;
         };
         runtime.spawn(async move {
             // The sender's picture, as pixels: nothing is written to disk.
-            let avatar = match avatar {
+            let avatar = match n.avatar.clone() {
                 Some(url) => tokio::task::spawn_blocking(move || avatar_pixels(&url)).await.ok().flatten(),
                 None => None,
             };
-            if let Err(e) = post(&title, &text, target, avatar).await {
+            if let Err(e) = post(&n, avatar).await {
                 log::warn!("notification: {e}");
             }
         });
@@ -600,7 +646,26 @@ mod linux {
         Some(Pixels { width: width as i32, height: height as i32, rgba: picture.into_raw() })
     }
 
-    async fn post(title: &str, text: &str, target: Option<NotificationTarget>, avatar: Option<Pixels>) -> zbus::Result<()> {
+    /// Whether a notification can take an answer. Asked once.
+    async fn answers(connection: &zbus::Connection) -> bool {
+        *ANSWERS
+            .get_or_init(|| async {
+                let reply = connection
+                    .call_method(
+                        Some("org.freedesktop.Notifications"),
+                        "/org/freedesktop/Notifications",
+                        Some("org.freedesktop.Notifications"),
+                        "GetCapabilities",
+                        &(),
+                    )
+                    .await;
+                reply.ok().and_then(|r| r.body().deserialize::<Vec<String>>().ok()).is_some_and(|all| all.iter().any(|c| c == "inline-reply"))
+            })
+            .await
+    }
+
+    async fn post(n: &Notification, avatar: Option<Pixels>) -> zbus::Result<()> {
+        let (title, text, target) = (n.whole_title(), n.text.as_str(), n.target);
         let connection = connection().await?;
         let mut hints = std::collections::HashMap::new();
         // No sound of its own: RustCord plays its. (No "desktop-entry" either:
@@ -615,8 +680,21 @@ mod linux {
             hints.insert("image-data", zbus::zvariant::Value::from((p.width, p.height, p.width * 4, true, 8i32, 4i32, p.rgba)));
         }
         // A click runs the default action, which opens the conversation.
-        let open = crate::i18n::tr("Open");
-        let actions: &[&str] = &["default", open];
+        // The buttons: what's on one of Windows' (see toast.rs), as far as
+        // the desktop has them.
+        let tr = crate::i18n::tr;
+        let mut actions: Vec<&str> = vec!["default", tr("Open")];
+        if let Some(offers) = &n.offers {
+            if offers.reply && answers(&connection).await {
+                actions.extend(["inline-reply", tr("Reply")]);
+                hints.insert("x-kde-reply-placeholder-text", zbus::zvariant::Value::from(tr("Send Message")));
+                hints.insert("x-kde-reply-submit-button-text", zbus::zvariant::Value::from(tr("Send")));
+            }
+            actions.extend(["read", tr("Mark As Read")]);
+            if let Some(emoji) = &offers.react {
+                actions.extend(["react", emoji]);
+            }
+        }
         // A newer message in the same conversation takes the place of its
         // notification while that one is still around, as Discord's do.
         // (Close it first, then show the new one: a notif replaced through
@@ -652,7 +730,7 @@ mod linux {
             if previous != 0 && previous != id {
                 shown.remove(&previous);
             }
-            shown.insert(id, target);
+            shown.insert(id, (target, n.offers.clone()));
             // (Daemon ids count up: the smallest is the oldest.)
             while shown.len() > MAX_SHOWN {
                 let Some(&oldest) = shown.keys().min() else { break };
@@ -714,6 +792,58 @@ mod linux {
         });
     }
 
+    /// `channel` was read, here or on another device: its notification goes,
+    /// as Discord's does.
+    pub fn close_notification(channel: discord::model::Id) {
+        let Some(runtime) = RUNTIME.get() else {
+            return;
+        };
+        let ids: Vec<u32> = replacements()
+            .lock()
+            .map(|mut map| {
+                let ids = map.iter().filter(|((_, _, c), _)| *c == channel).map(|(_, id)| *id).collect();
+                map.retain(|(_, _, c), _| *c != channel);
+                ids
+            })
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return;
+        }
+        if let Ok(mut shown) = shown().lock() {
+            shown.retain(|id, _| !ids.contains(id));
+        }
+        runtime.spawn(async move {
+            let Ok(connection) = connection().await else {
+                return;
+            };
+            for id in ids {
+                let _ = connection
+                    .call_method(
+                        Some("org.freedesktop.Notifications"),
+                        "/org/freedesktop/Notifications",
+                        Some("org.freedesktop.Notifications"),
+                        "CloseNotification",
+                        &(id,),
+                    )
+                    .await;
+            }
+        });
+    }
+
+    /// What picking `action` on a notification `about` something asks for
+    /// (`answer`: what was typed into it). None: one of another program's.
+    fn picked(action: &str, answer: Option<String>, about: About) -> Option<TrayAction> {
+        let (target, offers) = about;
+        let (message, pick) = match (action, offers) {
+            ("default", _) => return Some(TrayAction::Notification(target)),
+            ("read", Some(o)) => (o.message, MessagePick::Read),
+            ("react", Some(Offers { message, react: Some(emoji), .. })) => (message, MessagePick::React(emoji)),
+            ("inline-reply", Some(o)) if o.reply => (o.message, MessagePick::Reply(answer?)),
+            _ => return None,
+        };
+        Some(TrayAction::Message { target: target?, message, pick })
+    }
+
     /// Wait for a click on one of RustCord's notifications, in the background.
     fn listen() {
         let Some(ctx) = CTX.get() else {
@@ -741,6 +871,8 @@ mod linux {
         let connection = connection().await?;
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
+            .sender("org.freedesktop.Notifications")?
+            .path("/org/freedesktop/Notifications")?
             .interface("org.freedesktop.Notifications")?
             .build();
         let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
@@ -751,21 +883,26 @@ mod linux {
                 continue;
             };
             match member.as_str() {
-                "ActionInvoked" => {
-                    let Ok((id, action)) = message.body().deserialize::<(u32, String)>() else {
+                // (An answer typed into it comes as NotificationReplied.)
+                kind @ ("ActionInvoked" | "NotificationReplied") => {
+                    let Ok((id, said)) = message.body().deserialize::<(u32, String)>() else {
                         continue;
                     };
-                    if action != "default" {
+                    let (action, answer) = if kind == "ActionInvoked" { (said, None) } else { ("inline-reply".to_string(), Some(said)) };
+                    if action == "inline-reply" && answer.as_ref().is_none_or(|a| a.trim().is_empty()) {
                         continue;
                     }
-                    let Some(target) = shown().lock().ok().and_then(|mut shown| shown.remove(&id)) else {
+                    let Some(about) = shown().lock().ok().and_then(|mut shown| shown.remove(&id)) else {
                         continue;
                     };
                     if let Ok(mut map) = replacements().lock() {
                         map.retain(|_, value| *value != id);
                     }
+                    let Some(pick) = picked(&action, answer, about) else {
+                        continue;
+                    };
                     if let Ok(mut clicks) = clicks().lock() {
-                        clicks.push_back(TrayAction::Notification(target));
+                        clicks.push_back(pick);
                     }
                     ctx.request_repaint();
                 }
@@ -864,7 +1001,8 @@ impl TrayState {
 
 #[cfg(windows)]
 mod win {
-    use super::{AppIconSpec, Notification, NotificationTarget, TrayAction};
+    use super::{toast, AppIconSpec, Notification, NotificationTarget, TrayAction};
+    use discord::model::Id;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
@@ -921,7 +1059,7 @@ mod win {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn send(a: TrayAction) {
+    pub(super) fn send(a: TrayAction) {
         if let Some(tx) = TX.get().and_then(|t| t.lock().ok()) {
             let _ = tx.send(a);
         }
@@ -1064,6 +1202,7 @@ mod win {
 
     /// Take the icon away (before exiting, so no "ghost" icon stays behind).
     pub fn remove() {
+        toast::clear();
         let h = TRAY_HWND.load(Ordering::Acquire);
         if h != 0 {
             unsafe {
@@ -1077,7 +1216,7 @@ mod win {
     /// older number is an account's that left, and is dropped.
     static GENERATION: AtomicU64 = AtomicU64::new(0);
     /// What the notification thread has to do, and the bell that wakes it.
-    static JOBS: Mutex<Jobs> = Mutex::new(Jobs { waiting: VecDeque::new(), take_down: false });
+    static JOBS: Mutex<Jobs> = Mutex::new(Jobs { waiting: VecDeque::new(), take_down: false, read: Vec::new() });
     static JOBS_READY: Condvar = Condvar::new();
     /// Whether the notification thread runs (it starts with the first one).
     static WORKER: OnceLock<bool> = OnceLock::new();
@@ -1108,10 +1247,14 @@ mod win {
         /// A logout asked for the notification on screen to come down. It
         /// comes before all of `waiting`, which were asked for after it.
         take_down: bool,
+        /// Channels read since their notification was shown.
+        read: Vec<Id>,
     }
 
     enum Job {
         TakeDown,
+        /// The channel was read: its notification goes.
+        Close(Id),
         Show(Waiting),
     }
 
@@ -1120,6 +1263,9 @@ mod win {
             if std::mem::take(&mut self.take_down) {
                 return Some(Job::TakeDown);
             }
+            if let Some(channel) = self.read.pop() {
+                return Some(Job::Close(channel));
+            }
             self.waiting.pop_front().map(Job::Show)
         }
 
@@ -1127,7 +1273,15 @@ mod win {
         /// dropped, and the notification on screen is to come down.
         fn clear(&mut self) -> VecDeque<Waiting> {
             self.take_down = true;
+            self.read.clear();
             std::mem::take(&mut self.waiting)
+        }
+
+        /// `channel` was read: what's still waiting about it isn't shown,
+        /// and what's shown goes.
+        fn read(&mut self, channel: Id) {
+            self.waiting.retain(|w| w.n.target.map(|t| t.channel) != Some(channel));
+            self.read.push(channel);
         }
     }
 
@@ -1256,13 +1410,17 @@ mod win {
         GENERATION.load(Ordering::Acquire)
     }
 
-    /// A Windows notification from the tray icon (silent: RustCord plays its
-    /// own sound), with the sender's avatar in place of RustCord's logo, as
-    /// Discord's show it (#431). Clicking it sends
-    /// [`TrayAction::Notification`] with where it goes. One thread loads the
-    /// avatars and shows the notifications, in order, so nothing is fetched,
-    /// decoded or waited for on the UI thread.
+    /// A Windows notification (silent: RustCord plays its own sound) with the
+    /// sender's avatar, as Discord's show it (#431): one of Windows' own
+    /// (toast.rs), or where it takes none, one from the tray icon. Clicking
+    /// it sends [`TrayAction::Notification`] with where it goes. One thread
+    /// loads the avatars and shows the notifications, in order, so nothing is
+    /// fetched, decoded or waited for on the UI thread.
     pub fn notify(n: Notification) {
+        // (A test window keeps them to itself, unless they're what's tried.)
+        if crate::diagnostics::dev_var_os("RUSTCORD_DEV_WINDOW").is_some() && crate::diagnostics::dev_var_os("RUSTCORD_DEV_NOTIFY").is_none() {
+            return;
+        }
         let waiting = Waiting { generation: generation(), asked: Instant::now(), n };
         let worker = *WORKER.get_or_init(|| std::thread::Builder::new().name("rustcord-notify".into()).spawn(work).is_ok());
         if worker {
@@ -1271,6 +1429,15 @@ mod win {
         } else {
             // (No thread to load the avatar: shown at once, with the logo.)
             put_up(&waiting.n, waiting.generation, None);
+        }
+    }
+
+    /// `channel` was read, here or on another device: its notification goes,
+    /// as Discord's does.
+    pub fn close_notification(channel: Id) {
+        if WORKER.get() == Some(&true) {
+            JOBS.lock().unwrap_or_else(PoisonError::into_inner).read(channel);
+            JOBS_READY.notify_one();
         }
     }
 
@@ -1306,11 +1473,19 @@ mod win {
                 }
             };
             match job {
-                Job::TakeDown => up = up && !take_down_now(),
+                Job::TakeDown => {
+                    toast::clear();
+                    up = up && !take_down_now();
+                }
+                Job::Close(channel) => toast::close(channel),
                 Job::Show(waiting) => {
                     let under = waiting.generation;
                     let stale = || generation() != under;
                     if let Some((n, picture)) = prepare(waiting, &stale, crate::net_images::fetch_uncached) {
+                        if toast::show(&n, picture.as_ref(), &stale) {
+                            continue;
+                        }
+                        let picture = picture.map(|p| balloon_picture(&p));
                         if let Some(now) = put_up(&n, under, picture.as_ref()) {
                             up = now;
                         }
@@ -1321,10 +1496,10 @@ mod win {
     }
 
     /// `waiting` made ready to show: its avatar loaded (by `fetch`) and
-    /// drawn, or None for the logo. None at all once the account it came for
-    /// left (`stale`): it's dropped on the spot, with whatever of its avatar
-    /// was had.
-    fn prepare(waiting: Waiting, stale: &dyn Fn() -> bool, fetch: impl FnOnce(&str, Instant, &dyn Fn() -> bool) -> Option<Arc<[u8]>>) -> Option<(Notification, Option<Canvas>)> {
+    /// decoded, or None for the logo. None at all once the account it came
+    /// for left (`stale`): it's dropped on the spot, with whatever of its
+    /// avatar was had.
+    fn prepare(waiting: Waiting, stale: &dyn Fn() -> bool, fetch: impl FnOnce(&str, Instant, &dyn Fn() -> bool) -> Option<Arc<[u8]>>) -> Option<(Notification, Option<image::DynamicImage>)> {
         if stale() {
             return None;
         }
@@ -1333,22 +1508,26 @@ mod win {
         if stale() {
             return None;
         }
-        let picture = bytes.filter(|_| Instant::now() < deadline).and_then(|b| avatar_canvas(&b));
+        let picture = bytes.filter(|_| Instant::now() < deadline).and_then(|b| avatar(&b));
         if stale() {
             return None;
         }
         Some((waiting.n, picture))
     }
 
-    /// An avatar as a notification shows it. It's fetched for this alone and
-    /// kept nowhere (see `net_images::fetch_uncached`).
-    fn avatar_canvas(bytes: &[u8]) -> Option<Canvas> {
-        let picture = crate::net_images::survive_panic("notification avatar", || crate::net_images::decode_limited(bytes).map_err(|e| e.to_string())).ok()?;
+    /// An avatar, fetched for a notification alone (see
+    /// `net_images::fetch_uncached`).
+    fn avatar(bytes: &[u8]) -> Option<image::DynamicImage> {
+        crate::net_images::survive_panic("notification avatar", || crate::net_images::decode_limited(bytes).map_err(|e| e.to_string())).ok()
+    }
+
+    /// An avatar as the tray icon's notifications show it.
+    fn balloon_picture(avatar: &image::DynamicImage) -> Canvas {
         // Windows takes a large icon or bigger (32 px at 100 %) and shows it
         // at 48: twice the large icon stays sharp.
         // SAFETY: a plain system metric.
         let n = unsafe { GetSystemMetrics(SM_CXICON) }.clamp(32, 128) as usize * 2;
-        Some(round_picture(&picture, n))
+        round_picture(avatar, n)
     }
 
     /// `picture` filling a circle `n` pixels across.
@@ -1375,7 +1554,7 @@ mod win {
         let stale = || self::generation() != generation;
         let attempt = |icon: HICON| {
             // SAFETY: the tray icon's own window; the icon is kept in PICTURES.
-            let show = || unsafe { balloon(h as HWND, &n.title, &n.text, icon) };
+            let show = || unsafe { balloon(h as HWND, &n.whole_title(), &n.text, icon) };
             hand_over(n, generation, icon as isize, &stale, show, take_down_now)
         };
         // SAFETY: a drawing made here; the icon goes to PICTURES at once.
@@ -1727,7 +1906,7 @@ mod win {
     /// The picked app icon; None: RustCord's usual one.
     static APP_ICON: Mutex<Option<&'static AppIconSpec>> = Mutex::new(None);
 
-    fn app_icon() -> &'static AppIconSpec {
+    pub(super) fn app_icon() -> &'static AppIconSpec {
         APP_ICON.lock().ok().and_then(|i| *i).unwrap_or_else(crate::ui::app_icon::default_spec)
     }
 
@@ -2297,6 +2476,7 @@ mod win {
         let show = wide(SHOW_MESSAGE);
         SHOW.store(RegisterWindowMessageW(show.as_ptr()) as isize, Ordering::Relaxed);
         add_icon(hwnd);
+        toast::forget_left_behind();
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -2366,7 +2546,7 @@ mod win {
             use crate::tray::NotificationTarget;
             use discord::model::Id;
             let target = channel.map(|c| NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(c) });
-            crate::tray::Notification { title: crate::APP_NAME.into(), text: text.into(), avatar: Some("https://cdn.discordapp.com/embed/avatars/0.png".into()), target }
+            crate::tray::Notification { title: crate::APP_NAME.into(), text: text.into(), avatar: Some("https://cdn.discordapp.com/embed/avatars/0.png".into()), target, ..Default::default() }
         }
 
         fn waiting(generation: u64, n: crate::tray::Notification) -> super::Waiting {
@@ -2377,6 +2557,7 @@ mod win {
             std::iter::from_fn(|| jobs.next())
                 .map(|job| match job {
                     super::Job::TakeDown => "(take down)".to_string(),
+                    super::Job::Close(channel) => format!("(close {channel})"),
                     super::Job::Show(w) => w.n.text,
                 })
                 .collect()
@@ -2384,7 +2565,7 @@ mod win {
 
         #[test]
         fn every_notification_shows_in_order_and_a_logout_drops_those_waiting() {
-            let mut jobs = super::Jobs { waiting: Default::default(), take_down: false };
+            let mut jobs = super::Jobs { waiting: Default::default(), take_down: false, read: Vec::new() };
             // Two messages and a reminder, quicker than their avatars load.
             for text in ["first", "second", "reminder"] {
                 jobs.waiting.push_back(waiting(0, note(text, Some(2))));
@@ -2401,6 +2582,14 @@ mod win {
             assert!(jobs.waiting.is_empty(), "the old account's notifications are still kept");
             jobs.waiting.push_back(waiting(1, note("new account", Some(3))));
             assert_eq!(texts(&mut jobs), ["(take down)", "new account"]);
+
+            // A channel read meanwhile: its own no longer show, and the one
+            // on screen goes; the others' stay.
+            for (text, channel) in [("read already", 2), ("elsewhere", 3), ("read too", 2)] {
+                jobs.waiting.push_back(waiting(1, note(text, Some(channel))));
+            }
+            jobs.read(discord::model::Id(2));
+            assert_eq!(texts(&mut jobs), ["(close 2)", "elsewhere"]);
         }
 
         #[test]

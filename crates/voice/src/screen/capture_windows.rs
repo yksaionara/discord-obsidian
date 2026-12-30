@@ -13,7 +13,7 @@
 use super::{AudioChunk, NativeSource, RawFrame, Settings, SourceId};
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     mpsc::{Receiver, SyncSender},
 };
 use std::time::{Duration, Instant};
@@ -468,6 +468,8 @@ pub(crate) struct Outputs {
     pub cancel: Arc<AtomicBool>,
     /// Given the window the share goes on in when a game replaces its own.
     pub followed: Arc<AtomicU64>,
+    /// The share's statistics: what it goes without on this PC is noted there.
+    pub stats: Arc<crate::stats::Counters>,
 }
 
 impl Capture {
@@ -490,6 +492,7 @@ impl Capture {
             pending,
             cancel,
             followed,
+            stats,
         } = outputs;
         let parts = Parts {
             frames,
@@ -501,6 +504,7 @@ impl Capture {
             fit: crate::settings::video_hardware_acceleration()
                 .then_some((settings.width, settings.height)),
             cursor: settings.cursor,
+            stats: stats.clone(),
         };
         let mut app = None;
         let share = match settings.source {
@@ -515,8 +519,12 @@ impl Capture {
         // System audio is best effort: without it (older Windows, no output device) the
         // video share continues and the transport sends no soundshare packets.
         let audio = audio.and_then(|send| {
-            audio::Audio::start(send, ready, audio_epoch, app)
-                .inspect_err(|error| log::warn!("Go Live: sharing without system audio ({error})"))
+            let no_sound = stats.no_sound.clone();
+            audio::Audio::start(send, ready, audio_epoch, app, no_sound.clone())
+                .inspect_err(|error| {
+                    log::warn!("Go Live: sharing without system audio ({error})");
+                    no_sound.store(true, Ordering::Relaxed);
+                })
                 .ok()
         });
         Ok(Capture { audio, _share: share })
@@ -659,6 +667,11 @@ impl Route {
                 }
                 Err(reason) => {
                     log::info!("Go Live: {} can't share {source:?} now ({reason})", way.name());
+                    match reason {
+                        DENIED => self.parts.stats.held_back.found(crate::HeldBack::Privacy),
+                        NO_SERVICE => self.parts.stats.held_back.found(crate::HeldBack::Service),
+                        _ => {}
+                    }
                     // (The first way's reason names the setting to change.)
                     if way == Way::Graphics || self.refusal != DENIED {
                         self.refusal = reason;
@@ -749,7 +762,9 @@ fn start_window(
                 }
             } else {
                 let since = *gone.get_or_insert_with(Instant::now);
-                let Some((window, followed)) = game.as_mut().filter(|_| since.elapsed() < REPLACED_WITHIN) else {
+                let Some((window, followed)) = game.as_mut().filter(|(window, _)| {
+                    since.elapsed() < if window.is_game() { HANDED_OVER_WITHIN } else { REPLACED_WITHIN }
+                }) else {
                     stop.store(true, Ordering::Release);
                     break;
                 };
@@ -826,6 +841,8 @@ struct Parts {
     fit: Option<(u32, u32)>,
     /// The pointer shows in the share.
     cursor: bool,
+    /// Where it's noted that the share does without Windows Graphics Capture, and why.
+    stats: Arc<crate::stats::Counters>,
 }
 
 impl Parts {
@@ -850,6 +867,8 @@ impl Parts {
 const FRONT_CHECK: Duration = Duration::from_millis(250);
 /// How long a game has to open another window in place of the one it closed.
 const REPLACED_WITHIN: Duration = Duration::from_secs(6);
+/// How long an installed game has: its launcher comes back some seconds after a match.
+const HANDED_OVER_WITHIN: Duration = Duration::from_secs(15);
 /// A capture that ends by itself this soon after it started doesn't work.
 const SOON: Duration = Duration::from_secs(5);
 
@@ -1060,6 +1079,9 @@ const ACCESS_DENIED: u32 = 0x8007_0005;
 const DENIED: &str = "Windows blocked screen capture for this app; allow it in Settings, Privacy & security, Screenshots and screen recording";
 /// How often a pending consent wait checks whether the share was cancelled.
 const CONSENT_POLL: Duration = Duration::from_millis(50);
+/// The longest it waits: without an answer (nobody saw the prompt, or none came up) the capture
+/// is tried anyway.
+const CONSENT_WAIT: Duration = Duration::from_secs(30);
 
 /// Asks Windows for the programmatic capture consent, once per process.
 ///
@@ -1088,7 +1110,8 @@ fn request_access(stop: &AtomicBool) -> Result<(), &'static str> {
     if let Ok(operation) =
         GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Programmatic)
     {
-        while operation.Status() == Ok(AsyncStatus::Started) {
+        let asked = Instant::now();
+        while operation.Status() == Ok(AsyncStatus::Started) && asked.elapsed() < CONSENT_WAIT {
             if stop.load(Ordering::Acquire) {
                 return Err("Screen sharing was cancelled");
             }
@@ -1099,13 +1122,56 @@ fn request_access(stop: &AtomicBool) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The item conversion is the first place Windows reports the privacy decision.
-fn capture_refusal(code: u32) -> &'static str {
-    if code == ACCESS_DENIED {
-        DENIED
-    } else {
-        "Screen capture could not be started"
+/// `ERROR_SERVICE_DISABLED` and `ERROR_SERVICE_DOES_NOT_EXIST`.
+const SERVICE_OFF: [u32; 2] = [0x8007_0422, 0x8007_0424];
+/// Windows Graphics Capture goes through this service, which some "debloated" Windows installs
+/// have turned off or taken out.
+const NO_SERVICE: &str = "Windows' capture service (CaptureService) is turned off on this PC";
+
+/// Why Windows wouldn't capture. The item conversion is the first place it reports the privacy
+/// decision. The log gets the code, once for each: it is asked again with every window that
+/// comes to the front.
+fn capture_refusal(asked: &str, code: u32) -> &'static str {
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    let service = service_start();
+    if SAID.swap(code, Ordering::Relaxed) != code {
+        log::warn!(
+            "Go Live: Windows Graphics Capture refused {asked} (0x{code:08x}); its service {}",
+            match service {
+                Some(4) => "is disabled",
+                Some(_) => "is there and not disabled",
+                None => "is missing",
+            }
+        );
     }
+    match code {
+        ACCESS_DENIED => DENIED,
+        code if SERVICE_OFF.contains(&code) || matches!(service, None | Some(4)) => NO_SERVICE,
+        _ => "Windows refused its screen capture",
+    }
+}
+
+/// How Windows starts its capture service (4: never), or `None` when it has none.
+#[allow(unsafe_code)]
+fn service_start() -> Option<u32> {
+    use windows::{
+        Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
+        core::w,
+    };
+    let (mut start, mut size) = (0_u32, size_of::<u32>() as u32);
+    // SAFETY: reads one number into a local of its size.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SYSTEM\\CurrentControlSet\\Services\\CaptureService"),
+            w!("Start"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut start).cast()),
+            Some(&raw mut size),
+        )
+    };
+    read.is_ok().then_some(start)
 }
 
 #[cfg(test)]
@@ -1272,6 +1338,7 @@ pub(crate) mod tests {
             interval: Duration::from_secs(1) / fps,
             fit,
             cursor: true,
+            stats: Arc::default(),
         };
         (parts, received)
     }

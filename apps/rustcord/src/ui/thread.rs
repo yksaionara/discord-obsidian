@@ -14,6 +14,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::time::Instant;
 
 #[derive(Default)]
 pub struct ThreadUi {
@@ -157,8 +158,9 @@ impl RustCord {
                 danger: false,
                 enabled: self.store.is_unread(id) || self.store.mentions(id) > 0,
             },
-            Row::Sep,
         ];
+        rows.extend(self.clear_log_row(id, ChannelAct::ClearLog));
+        rows.push(Row::Sep);
         if !c.guild_id.is_some_and(|g| self.store.lurking.contains(&g)) {
             if !c.archived() || joined {
                 let action = if joined { label("Leave Thread", "Unfollow Post") } else { label("Join Thread", "Follow Post") };
@@ -260,7 +262,7 @@ impl RustCord {
                 } else {
                     return;
                 }
-                self.api(&tag, Method::PATCH, path, Some(json!({"applied_tags": tags})));
+                self.api_in(c.id, &tag, Method::PATCH, path, Some(json!({"applied_tags": tags})));
             }
             ThreadAct::Edit if edit => {
                 let draft = Fields::new(c, c.parent_id.and_then(|p| self.store.channels.get(&p)));
@@ -334,8 +336,7 @@ impl RustCord {
                         ui.label(bold(tr(text)).size(14.0).color(t.header_primary));
                     };
                     field(ui, if post { "Post Title" } else { "Thread Name" });
-                    let name =
-                        super::emoji_field(ui, &mut draft.name, false, |e| e.id(egui::Id::new(("thread_name", id))).desired_width(f32::INFINITY).char_limit(100).margin(vec2(8.0, 6.0)));
+                    let name = ui.add(egui::TextEdit::singleline(&mut draft.name).id(egui::Id::new(("thread_name", id))).desired_width(f32::INFINITY).char_limit(100).margin(vec2(8.0, 6.0)));
                     if std::mem::take(focus) {
                         name.request_focus();
                     }
@@ -395,7 +396,7 @@ impl RustCord {
         }
         let Some(guild) = self.store.channels.get(&id).and_then(|c| c.guild_id) else { return };
         let tag = format!("thread-ui:members:{id}:{}", self.ctx.cumulative_pass_nr());
-        self.thread_ui.roster = Some(Roster { id, guild, pending: Some(tag.clone()), users: HashSet::new(), removed: HashSet::new(), rows: Vec::new(), dirty: false });
+        self.thread_ui.roster = Some(Roster { id, guild, pending: Some((tag.clone(), Instant::now())), users: HashSet::new(), removed: HashSet::new(), rows: Vec::new(), dirty: false });
         self.api(&tag, Method::GET, format!("/channels/{id}/thread-members?with_member=true"), None);
         super::motion::start(&self.ctx, super::members_slide());
     }
@@ -441,7 +442,7 @@ impl RustCord {
             return;
         }
         for member in d["added_members"].as_array().into_iter().flatten() {
-            if let Some(id) = r.member(&mut self.store, member) {
+            if let Some(id) = r.member(&mut self.store, member, None) {
                 r.removed.remove(&id);
                 r.users.insert(id);
                 r.dirty = true;
@@ -458,7 +459,7 @@ impl RustCord {
 
     pub(crate) fn thread_response(&mut self, tag: &str, result: Result<Value, String>) {
         if tag.starts_with("thread-ui:members:") {
-            let Some(r) = self.thread_ui.roster.as_mut().filter(|r| r.pending.as_deref() == Some(tag)) else { return };
+            let Some(r) = self.thread_ui.roster.as_mut().filter(|r| r.pending.as_ref().is_some_and(|(asked, _)| asked == tag)) else { return };
             if let Ok(v) = &result {
                 r.load(&mut self.store, v);
             } else {
@@ -571,7 +572,8 @@ impl RustCord {
 struct Roster {
     id: Id,
     guild: Id,
-    pending: Option<String>,
+    /// The request for its members, and when that went out.
+    pending: Option<(String, Instant)>,
     users: HashSet<Id>,
     removed: HashSet<Id>,
     rows: Vec<RosterRow>,
@@ -585,9 +587,9 @@ enum RosterRow {
 
 impl Roster {
     fn load(&mut self, store: &mut Store, members: &Value) {
-        self.pending = None;
+        let asked = self.pending.take().map(|(_, at)| at);
         for entry in members.as_array().into_iter().flatten() {
-            if let Some(uid) = self.member(store, entry) {
+            if let Some(uid) = self.member(store, entry, asked) {
                 if !self.removed.contains(&uid) {
                     self.users.insert(uid);
                 }
@@ -622,11 +624,16 @@ impl Roster {
         }
     }
 
-    fn member(&self, store: &mut Store, entry: &Value) -> Option<Id> {
+    /// Someone in it, from the answer to what was asked for at `asked`, or as
+    /// the gateway tells of them.
+    fn member(&self, store: &mut Store, entry: &Value, asked: Option<Instant>) -> Option<Id> {
         let m = &entry["member"];
         let id = Id::from_value(&entry["user_id"]).or_else(|| Id::from_value(&m["user"]["id"]))?;
         if m.is_object() {
-            store.remember_member(self.guild, m);
+            match asked {
+                Some(asked) => store.remember_answered_member(self.guild, m, asked),
+                None => store.remember_member(self.guild, m),
+            }
             if let Ok(user) = User::deserialize(&m["user"]) {
                 if user.id == id && !user.username.is_empty() {
                     store.users.entry(id).or_insert(user);
@@ -681,7 +688,7 @@ mod tests {
     #[test]
     fn roster_load_respects_joins_and_leaves_during_request() {
         let mut store = Store::default();
-        let mut r = Roster { id: Id(1), guild: Id(2), pending: Some("loading".into()), users: HashSet::from([Id(3)]), removed: HashSet::from([Id(4)]), rows: vec![], dirty: false };
+        let mut r = Roster { id: Id(1), guild: Id(2), pending: Some(("loading".into(), Instant::now())), users: HashSet::from([Id(3)]), removed: HashSet::from([Id(4)]), rows: vec![], dirty: false };
         r.load(
             &mut store,
             &json!([

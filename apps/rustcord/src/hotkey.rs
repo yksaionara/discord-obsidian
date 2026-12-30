@@ -1,7 +1,7 @@
 //! Keys read system-wide (also while Discord Obsidian isn't the focused window):
-//! Push-to-Talk's shortcut, the Toggle Mute / Toggle Deafen / Toggle
-//! Screen Share / Toggle Streamer Mode keybinds, and the game overlay's
-//! Toggle Overlay Lock while the overlay is over a game.
+//! Push-to-Talk's shortcut, the Push to Mute / Toggle Mute / Toggle Deafen /
+//! Toggle Screen Share / Toggle Streamer Mode keybinds, and the game
+//! overlay's Toggle Overlay Lock while the overlay is over a game.
 //! Windows only; elsewhere nothing is ever pressed.
 //!
 //! One small thread looks at the keys (GetAsyncKeyState, which only reads
@@ -10,7 +10,7 @@
 //! send; with only shortcuts to watch, every 20 ms. With nothing to watch,
 //! it is parked until something is set.
 
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,10 +23,12 @@ static PTT_MODE: Mutex<()> = Mutex::new(());
 /// The key thread, once started (`None` if it couldn't start).
 static WATCHER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
 
-/// Custom Keybinds' toggles (Discord's TOGGLE_MUTE, TOGGLE_DEAFEN,
-/// TOGGLE_GO_LIVE_STREAMING and TOGGLE_STREAMER_MODE).
+/// Custom Keybinds' shortcuts (Discord's PUSH_TO_MUTE, which works while it
+/// is held, and TOGGLE_MUTE, TOGGLE_DEAFEN, TOGGLE_GO_LIVE_STREAMING and
+/// TOGGLE_STREAMER_MODE).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
+    PushToMute,
     Mute,
     Deafen,
     ScreenShare,
@@ -34,7 +36,7 @@ pub enum Toggle {
 }
 
 impl Toggle {
-    pub const ALL: [Toggle; 4] = [Toggle::Mute, Toggle::Deafen, Toggle::ScreenShare, Toggle::StreamerMode];
+    pub const ALL: [Toggle; 5] = [Toggle::PushToMute, Toggle::Mute, Toggle::Deafen, Toggle::ScreenShare, Toggle::StreamerMode];
 
     fn index(self) -> usize {
         self as usize
@@ -47,16 +49,21 @@ impl Toggle {
 
 /// The toggle keybinds, in [`Toggle::ALL`]'s order: the virtual key with the
 /// modifier bits (`overlay::MOD_*`) shifted above it; 0 = not set.
-static TOGGLE_KEYS: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static TOGGLE_KEYS: [AtomicU32; Toggle::ALL.len()] = [const { AtomicU32::new(0) }; Toggle::ALL.len()];
+/// Push to Mute's shortcut is held.
+static MUTING: AtomicBool = AtomicBool::new(false);
 /// The game overlay's lock shortcut, packed like the toggles; set only while
 /// the overlay is over a game (`overlay/win.rs`).
 static OVERLAY_LOCK_KEY: AtomicU32 = AtomicU32::new(0);
 /// The overlay's lock shortcut among a look's hits, past the [`Toggle::bit`]s.
 const OVERLAY_LOCK: u8 = 1 << Toggle::ALL.len();
+/// How many shortcuts are watched: the toggles and the overlay's lock.
+const WATCHED: usize = Toggle::ALL.len() + 1;
 /// Toggle keybinds pressed since Discord Obsidian's frame last looked ([`Toggle::bit`]s).
 static PRESSED: AtomicU8 = AtomicU8::new(0);
 /// Push to Talk went on (`true`) or off since Discord Obsidian's frame last looked,
 /// in order and when, for Discord's PTT Activate / PTT Deactivate sounds.
+/// (Push to Mute has the same two: off as it's pressed, on as it's let go.)
 static PTT_EDGES: Mutex<Vec<(bool, Instant)>> = Mutex::new(Vec::new());
 /// An edge older than this when the frame looks is dropped: a window that
 /// drew no frames for a while mustn't play sounds from back then.
@@ -80,11 +87,6 @@ impl Pressed {
 
     pub fn has(self, which: Toggle) -> bool {
         self.0 & which.bit() != 0
-    }
-
-    /// The ones `leave_out` doesn't name.
-    pub fn without(self, leave_out: impl Fn(Toggle) -> bool) -> Self {
-        Toggle::ALL.into_iter().filter(|t| self.has(*t) && leave_out(*t)).fold(self, |left, t| Self(left.0 & !t.bit()))
     }
 }
 
@@ -117,7 +119,7 @@ fn push_edge(on: bool) {
 /// order, as (virtual key, `overlay::MOD_*` modifier bits); `None` for one
 /// not set. Cheap when nothing changed (it's called with every settings change).
 #[cfg(windows)]
-pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
+pub fn set_toggle_keys(keys: [Option<(u32, u32)>; Toggle::ALL.len()]) {
     let mut changed = false;
     for (slot, combo) in TOGGLE_KEYS.iter().zip(keys) {
         changed |= slot.swap(pack(combo), Ordering::AcqRel) != pack(combo);
@@ -128,7 +130,7 @@ pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
 }
 
 #[cfg(not(windows))]
-pub fn set_toggle_keys(_: [Option<(u32, u32)>; 4]) {}
+pub fn set_toggle_keys(_: [Option<(u32, u32)>; Toggle::ALL.len()]) {}
 
 /// The game overlay's Toggle Overlay Lock, as (virtual key, `overlay::MOD_*`
 /// bits), while the overlay is over a game; `None` stops watching it. A
@@ -151,13 +153,15 @@ fn pack(combo: Option<(u32, u32)>) -> u32 {
 
 /// The shortcuts watched, as (hit bit, (key, modifiers)) while set: the
 /// toggle keybinds in [`Toggle::ALL`]'s order, then the overlay's lock.
-fn watched_keys() -> [(u8, Option<(u32, u32)>); 5] {
+fn watched_keys() -> [(u8, Option<(u32, u32)>); WATCHED] {
     let unpack = |slot: &AtomicU32| {
         let v = slot.load(Ordering::Acquire);
         (v != 0).then_some((v & 0xffff, v >> 16))
     };
-    let [mute, deafen, share, streamer] = Toggle::ALL.map(|which| (which.bit(), unpack(&TOGGLE_KEYS[which.index()])));
-    [mute, deafen, share, streamer, (OVERLAY_LOCK, unpack(&OVERLAY_LOCK_KEY))]
+    std::array::from_fn(|i| match Toggle::ALL.get(i) {
+        Some(which) => (which.bit(), unpack(&TOGGLE_KEYS[which.index()])),
+        None => (OVERLAY_LOCK, unpack(&OVERLAY_LOCK_KEY)),
+    })
 }
 
 /// The modifiers held right now, as `overlay::MOD_*` bits (Alt, Ctrl, Shift).
@@ -182,8 +186,17 @@ const TOGGLE_POLL: Duration = Duration::from_millis(20);
 #[cfg(windows)]
 pub fn pressed(vk: u32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    #[cfg(any(debug_assertions, feature = "dev-hooks"))]
+    if vk != 0 && DEV_KEY.load(Ordering::Acquire) == vk {
+        return true;
+    }
     vk != 0 && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0
 }
+
+/// Dev aid (`globalkey` of `RUSTCORD_DEV_INPUT`): a key that counts as held in
+/// this window, without one pressed on the PC; 0: none.
+#[cfg(any(debug_assertions, feature = "dev-hooks"))]
+pub static DEV_KEY: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(not(windows))]
 pub fn pressed(_: u32) -> bool {
@@ -218,9 +231,8 @@ pub fn any_pressed(before: &mut Before) -> Option<u32> {
     (4..=254u32).filter(|vk| !matches!(vk, 7 | 0x10..=0x12) && !before.has(*vk)).find(|vk| pressed(*vk))
 }
 
-/// Whether a key on its own types or edits text: a toggle shortcut on one
-/// stays quiet while you write in RustCord, and Settings says that it
-/// answers whenever the key is typed elsewhere.
+/// Whether a key on its own types or edits text: Settings says that a toggle
+/// shortcut on one answers whenever the key is typed.
 pub fn types_text(vk: u32) -> bool {
     matches!(vk, 0x08 | 0x09 | 0x0d | 0x20..=0x28 | 0x2e | 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xc0 | 0xdb..=0xdf | 0xe2)
 }
@@ -345,18 +357,23 @@ pub fn toggle_combo_pressed(before: &mut Before) -> Option<(u32, u32)> {
     mouse_combo(fresh, held_modifiers()).or_else(|| Some((crate::overlay::key_down(fresh)?, held_modifiers())))
 }
 
-/// Whether a press of one toggle shortcut would also set off the other: the
-/// same key with the same modifiers, or mouse buttons that are all part of
-/// the other's, either with the same Shift, Ctrl and Alt or with none (which
-/// counts with any held).
+/// Whether a press of one shortcut would also set off the other: the same
+/// key with the same modifiers, or mouse buttons that are all part of the
+/// other's, either with the same Shift, Ctrl and Alt or with none (which
+/// counts with any held). Push to Mute works with whatever else is held, so
+/// for it the other's only have to include its own ([`combo_held`]).
 #[cfg(any(windows, test))]
-pub fn combos_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
+pub fn combos_overlap(a: (Toggle, (u32, u32)), b: (Toggle, (u32, u32))) -> bool {
     let keyboard = |c: (u32, u32)| c.1 & !MOUSE_MODS;
-    let fires = |x: (u32, u32), y: (u32, u32)| match buttons(x) {
-        0 => x == y,
-        bits => bits & buttons(y) == bits && (keyboard(x) == 0 || keyboard(x) == keyboard(y)),
+    let fires = |(which, x): (Toggle, (u32, u32)), y: (u32, u32)| {
+        let same_key = match buttons(x) {
+            0 => x.0 == y.0,
+            bits => bits & buttons(y) == bits,
+        };
+        let more_held = which == Toggle::PushToMute || (buttons(x) != 0 && keyboard(x) == 0);
+        same_key && (keyboard(x) == keyboard(y) || (more_held && keyboard(x) & keyboard(y) == keyboard(x)))
     };
-    fires(a, b) || fires(b, a)
+    fires(a, b.1) || fires(b, a.1)
 }
 
 /// What the key thread keeps about the watched shortcuts between looks.
@@ -369,7 +386,21 @@ struct Held {
     alone: u8,
     /// ...and, by watched shortcut, the other keys that were down already
     /// (keys held in a game, such as W, don't count as pressed with it).
-    before: [[u64; 4]; 5],
+    before: [[u64; 4]; WATCHED],
+}
+
+/// Push to Mute's shortcut is held right now. Only this computer knows: the
+/// call still lists you as unmuted, as with Discord's.
+pub fn push_to_mute_held() -> bool {
+    MUTING.load(Ordering::Acquire)
+}
+
+/// Whether a shortcut that works while it is held is: its key, the mouse
+/// buttons and the Shift, Ctrl and Alt in it are all down. (Others held with
+/// them don't matter, as with Push to Talk: Shift, to run in a game.)
+fn combo_held((key, mods): (u32, u32), key_down: impl Fn(u32) -> bool, modifiers: impl Fn() -> u32) -> bool {
+    let keyboard = mods & !MOUSE_MODS;
+    key_down(key) && MOUSE_BUTTONS.into_iter().all(|vk| mods & button_bit(vk) == 0 || key_down(vk)) && modifiers() & keyboard == keyboard
 }
 
 /// Whether `vk` is the Push-to-Talk key right now.
@@ -383,6 +414,15 @@ pub fn is_push_to_talk(vk: u32) -> bool {
 pub fn is_bound(vk: u32) -> bool {
     let part_of = |v: u32| v != 0 && combo_uses((v & 0xffff, v >> 16), vk);
     is_push_to_talk(vk) || TOGGLE_KEYS.iter().any(|slot| part_of(slot.load(Ordering::Acquire)))
+}
+
+/// Whether the middle mouse button is one you hold to talk, or part of Push
+/// to Mute's shortcut: it then neither scrolls nor opens links.
+pub fn holds_middle_button() -> bool {
+    let ptt = PTT_KEY.load(Ordering::Acquire);
+    let mute = TOGGLE_KEYS[Toggle::PushToMute.index()].load(Ordering::Acquire);
+    // (With Push to Talk on, Push to Mute does nothing.)
+    if ptt != 0 { ptt == MIDDLE_BUTTON } else { combo_uses((mute & 0xffff, mute >> 16), MIDDLE_BUTTON) }
 }
 
 /// The side mouse buttons' codes: Mouse 4 (back) and Mouse 5 (forward).
@@ -485,7 +525,7 @@ fn watch() {
     // The shortcuts' keys between looks, and the shortcuts they were looked
     // at with.
     let mut held = Held::default();
-    let mut seen = [None; 5];
+    let mut seen = [None; WATCHED];
     loop {
         let ptt = PTT_KEY.load(Ordering::Acquire);
         let keys = watched_keys();
@@ -502,6 +542,14 @@ fn watch() {
             // Push to Talk switched off while its key was held.
             sending = false;
             push_edge(false);
+        }
+        // Push to Mute: the microphone is off while its shortcut is held.
+        // (Not with Push to Talk on, as in Discord: letting go of that key is
+        // enough.)
+        let mute = ptt == 0 && keys[Toggle::PushToMute.index()].1.is_some_and(|combo| combo_held(combo, pressed, held_modifiers));
+        if mute != MUTING.swap(mute, Ordering::AcqRel) {
+            voice::set_held_mute(mute);
+            push_edge(!mute);
         }
         if ptt == 0 && keys.iter().all(|(_, combo)| combo.is_none()) {
             (released_at, held) = (None, Held::default());
@@ -530,7 +578,7 @@ fn watch() {
             }
         }
         let hit = toggle_hits(&keys, &mut held, pressed, held_modifiers, others_down);
-        let toggles = hit & !OVERLAY_LOCK;
+        let toggles = hit & !(OVERLAY_LOCK | Toggle::PushToMute.bit());
         if toggles != 0 {
             PRESSED.fetch_or(toggles, Ordering::AcqRel);
             if let Some(ctx) = CTX.get() {
@@ -624,6 +672,26 @@ mod tests {
     }
 
     #[test]
+    fn push_to_mute_holds_while_all_of_its_shortcut_is_down() {
+        const V: u32 = 0x56;
+        let held = |combo, down: &[u32], mods: u32| combo_held(combo, |vk| down.contains(&vk), || mods);
+        // V alone, also with Shift held to run in a game.
+        assert!(held((V, 0), &[V], 0) && held((V, 0), &[V], 4));
+        assert!(!held((V, 0), &[], 0) && !held((V, 0), &[0x57], 0));
+        // Ctrl + V: not without Ctrl, and no longer once either is let go.
+        assert!(held((V, 2), &[V], 2) && held((V, 2), &[V], 2 | 4));
+        assert!(!held((V, 2), &[V], 0) && !held((V, 2), &[], 2) && !held((V, 2), &[V], 4));
+        // Mouse 4 + Mouse 5, and Left Alt on its own.
+        assert!(held((6, MOD_MOUSE4), &[5, 6], 0) && !held((6, MOD_MOUSE4), &[6], 0));
+        assert!(held((0xa4, 0), &[0xa4], 1) && !held((0xa4, 0), &[], 0));
+        // The five toggles and the overlay's lock are all different.
+        let bits: Vec<u8> = watched_keys().iter().map(|(bit, _)| *bit).collect();
+        assert_eq!(bits, [1, 2, 4, 8, 16, 32]);
+        assert_eq!(bits[Toggle::PushToMute.index()], Toggle::PushToMute.bit());
+        assert_eq!(bits[WATCHED - 1], OVERLAY_LOCK);
+    }
+
+    #[test]
     fn a_mouse_button_on_its_own_toggles_with_any_modifier_held() {
         // Toggle Mute on Mouse 4, Toggle Deafen on Ctrl + Mouse 5.
         let keys = [(Toggle::Mute.bit(), Some((5, 0))), (Toggle::Deafen.bit(), Some((6, 2)))];
@@ -702,15 +770,21 @@ mod tests {
     #[test]
     fn shortcuts_with_mouse_buttons_overlap_when_one_press_sets_off_both() {
         let both = (6, MOD_MOUSE4);
-        assert!(combos_overlap((6, 0), both), "Mouse 5 alone fires on the way to both");
-        assert!(combos_overlap(both, (5, 0)));
-        assert!(combos_overlap(both, (6, MOD_MOUSE4 | 2)), "both, and Ctrl + both");
-        assert!(!combos_overlap((5, 2), (6, MOD_MOUSE4 | 4)), "Ctrl + Mouse 4, Shift + both");
-        assert!(!combos_overlap((6, 0), (5, MOD_MIDDLE)));
-        assert!(!combos_overlap(both, (0x4d, 4)));
+        let overlap = |a, b| combos_overlap((Toggle::Mute, a), (Toggle::Deafen, b));
+        assert!(overlap((6, 0), both), "Mouse 5 alone fires on the way to both");
+        assert!(overlap(both, (5, 0)));
+        assert!(overlap(both, (6, MOD_MOUSE4 | 2)), "both, and Ctrl + both");
+        assert!(!overlap((5, 2), (6, MOD_MOUSE4 | 4)), "Ctrl + Mouse 4, Shift + both");
+        assert!(!overlap((6, 0), (5, MOD_MIDDLE)));
+        assert!(!overlap(both, (0x4d, 4)));
         // Unchanged: keys, and one mouse button.
-        assert!(combos_overlap((0x4d, 4), (0x4d, 4)) && !combos_overlap((0x4d, 4), (0x4d, 2)));
-        assert!(combos_overlap((5, 0), (5, 2)) && !combos_overlap((5, 4), (5, 2)));
+        assert!(overlap((0x4d, 4), (0x4d, 4)) && !overlap((0x4d, 4), (0x4d, 2)));
+        assert!(overlap((5, 0), (5, 2)) && !overlap((5, 4), (5, 2)));
+        // M and Ctrl + M toggle two things, but M held to mute is held in both.
+        let with_mute = |mute, other| combos_overlap((Toggle::PushToMute, mute), (Toggle::Mute, other)) && combos_overlap((Toggle::Mute, other), (Toggle::PushToMute, mute));
+        assert!(!overlap((0x4d, 0), (0x4d, 2)) && with_mute((0x4d, 0), (0x4d, 2)));
+        assert!(with_mute((5, 4), (5, 4 | 2)) && with_mute((5, 4), (6, MOD_MOUSE4 | 4 | 2)));
+        assert!(!with_mute((0x4d, 2), (0x4d, 4)) && !with_mute((0x4d, 2), (0x4d, 0)) && !with_mute((0x4d, 0), (0x4e, 2)));
         assert_eq!(crate::overlay::shortcut_keys(6, MOD_MOUSE4 | 2), ["CTRL", "MOUSE 4", "MOUSE 5"]);
     }
 

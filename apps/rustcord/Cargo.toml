@@ -115,10 +115,15 @@ spellbook = "0.4"
 # The embedded web pages are WebKitGTK views there: GTK is started and pumped
 # by src/linux.rs. The version wry 0.57 uses.
 gtk = "0.18"
+# Letting go of a closed web page (`close_page` in src/linux.rs): wry's own version.
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 # The window's X connection and winit's Xlib error hook (src/linux.rs): the
 # versions eframe 0.29 uses.
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 raw-window-handle = "0.6"
+# The mouse pointers' theme (src/linux.rs), through the libXcursor winit loads:
+# its own version.
+x11-dl = "2.21"
 # glibc's malloc_trim (src/diagnostics.rs), at the version already in the
 # build, and clips' frames in memory of their own (src/video.rs).
 libc = "0.2"
@@ -130,7 +135,7 @@ libc = "0.2"
 # The Dock icon's unread badge and the Edit menu (src/tray.rs), at the
 # versions wry already uses.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSRange", "NSURL"] }
 # (and the spell checker, src/spellcheck.rs, and the game overlay's panels,
 # src/overlay/mac.rs)
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSColor", "NSCursor", "NSDockTile", "NSEvent", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace"] }
@@ -170,6 +175,8 @@ windows = { version = "0.58", features = [
     "Media_Ocr", "Graphics_Imaging", "Globalization", "Foundation_Collections",
     # Windows' own voice, for Rencord's VcNarrator (src/narrator.rs).
     "Media_SpeechSynthesis",
+    # Windows' own notifications (src/tray/toast.rs).
+    "Data_Xml_Dom", "UI_Notifications",
     "Win32_System_WinRT",
     "Win32_Foundation",
     # Windows' spell checker (the message box's spell checking).

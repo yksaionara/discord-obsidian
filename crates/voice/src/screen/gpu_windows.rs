@@ -139,6 +139,42 @@ impl Drop for Guard<'_> {
     }
 }
 
+/// Asks Windows to run this process' work on the graphics card ahead of other programs', as OBS
+/// does, while a share uses it: the device's priority above only orders work inside a process'
+/// class, and a game that keeps the card full can make each picture's conversion wait. (Where
+/// Windows leaves the order to the card itself, "hardware-accelerated GPU scheduling", it made
+/// no difference: `a_share_beside_a_game`.) The highest class it may have can need an
+/// administrator's rights; the next one doesn't.
+fn ahead_of_games(ahead: bool) {
+    use windows::Win32::{Foundation::HANDLE, System::Threading::GetCurrentProcess};
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn D3DKMTSetProcessSchedulingPriorityClass(process: HANDLE, class: i32) -> i32;
+    }
+    const NORMAL: i32 = 2;
+    const ABOVE_NORMAL: i32 = 3;
+    const HIGH: i32 = 4;
+    let classes: &[i32] = if ahead { &[HIGH, ABOVE_NORMAL] } else { &[NORMAL] };
+    // SAFETY: takes this process' own handle and a number; a class it may not have is refused.
+    let set = classes.iter().find(|class| unsafe { D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), **class) } >= 0);
+    if ahead {
+        log::info!(
+            "Go Live: priority on the graphics card: {}",
+            match set {
+                Some(&HIGH) => "high",
+                Some(_) => "above normal",
+                None => "normal (Windows refused more)",
+            }
+        );
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        ahead_of_games(false);
+    }
+}
+
 impl Device {
     /// The device of `adapter`: the one in use, or a new one.
     pub(super) fn on(adapter: &IDXGIAdapter1) -> Result<Arc<Self>, &'static str> {
@@ -196,6 +232,7 @@ impl Device {
             if let Ok(dxgi) = device.cast::<IDXGIDevice>() {
                 let _ = dxgi.SetGPUThreadPriority(GPU_PRIORITY);
             }
+            ahead_of_games(true);
         }
         Ok(Self {
             device,
@@ -769,6 +806,104 @@ pub(crate) mod tests {
         }
         .unwrap();
         Arc::new(Device::wrap(device.unwrap(), context.unwrap(), 0, 0).unwrap())
+    }
+
+    /// The main graphics card, as a share uses it.
+    fn card() -> Arc<Device> {
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+        // SAFETY: plain calls for the first adapter.
+        let adapter = unsafe { CreateDXGIFactory1::<IDXGIFactory1>().unwrap().EnumAdapters1(0) }.unwrap();
+        Device::on(&adapter).unwrap()
+    }
+
+    /// Stands in for a game that keeps the graphics card full, in a process of its own (run
+    /// by `a_share_beside_a_game`).
+    #[test]
+    #[ignore = "keeps the graphics card busy"]
+    fn a_game() {
+        const HEAVY: &str = r"
+float4 vs(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0); }
+float4 heavy(float4 at : SV_Position) : SV_Target {
+    float x = at.x + at.y;
+    for (int i = 0; i < 6000; i++) x = sin(x) * 1.7 + at.x * 0.001;
+    return x;
+}";
+        let device = card();
+        ahead_of_games(false);
+        // SAFETY: plain calls on the device.
+        unsafe { device.device.cast::<IDXGIDevice>().unwrap().SetGPUThreadPriority(0) }.unwrap();
+        let target = device.texture((1920, 1080), DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET.0).unwrap();
+        let staging = device.texture((1920, 1080), DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET.0).unwrap();
+        let (mut view, mut vertex, mut pixel, mut query) = (None, None, None, None);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(14);
+        // SAFETY: compiled shaders and objects of one device, used on this thread.
+        unsafe {
+            let (d, c) = (&device.device, &device.context);
+            d.CreateRenderTargetView(&target, None, Some(&mut view)).unwrap();
+            d.CreateVertexShader(&crate::screen::capture::hdr::compile(HEAVY, s!("vs"), s!("vs_4_0")).unwrap(), None, Some(&mut vertex)).unwrap();
+            d.CreatePixelShader(&crate::screen::capture::hdr::compile(HEAVY, s!("heavy"), s!("ps_4_0")).unwrap(), None, Some(&mut pixel)).unwrap();
+            d.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query)).unwrap();
+            let query = query.unwrap();
+            c.OMSetRenderTargets(Some(&[view]), None);
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: 1920.0, Height: 1080.0, MaxDepth: 1.0, ..Default::default() }]));
+            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.VSSetShader(&vertex.unwrap(), None);
+            c.PSSetShader(&pixel.unwrap(), None);
+            let mut frames = 0;
+            while std::time::Instant::now() < until {
+                // (Three frames ahead, as games queue them.)
+                for _ in 0..3 {
+                    c.Draw(3, 0);
+                    c.CopyResource(&staging, &target);
+                    c.Flush();
+                }
+                c.End(&query);
+                while c.GetData(&query, None, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32).is_ok() && {
+                    let mut done = windows::core::BOOL::default();
+                    c.GetData(&query, Some((&raw mut done).cast()), 4, 0).is_ok() && !done.as_bool()
+                } {
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                }
+                frames += 3;
+            }
+            println!("the game drew {frames} frames in 14 s");
+        }
+    }
+
+    /// How long a picture's conversion takes while a game keeps the card full, at the priority
+    /// a share asks for and at Windows' normal one:
+    /// `cargo test -p voice --lib -- --ignored --nocapture a_share_beside_a_game`.
+    #[test]
+    #[ignore = "keeps the graphics card busy"]
+    fn a_share_beside_a_game() {
+        use std::time::{Duration, Instant};
+        let device = card();
+        let mut converter = Converter::new(&device, (1920, 1080)).unwrap();
+        let surface = upload(&converter, &pattern(1920, 1080));
+        let mut measure = |what: &str| {
+            let mut times = Vec::new();
+            let until = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < until {
+                let from = Instant::now();
+                converted(&mut converter, &surface, 0);
+                times.push(from.elapsed());
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            times.sort();
+            let (middle, worst) = (times[times.len() / 2], times[times.len() * 99 / 100]);
+            println!("{what}: {middle:?} in the middle, {worst:?} at worst (99%), {} pictures", times.len());
+        };
+        measure("alone");
+        let mut game = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--nocapture", "--exact", "screen::capture::gpu::tests::a_game"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        ahead_of_games(false);
+        measure("beside a game, normal priority");
+        ahead_of_games(true);
+        measure("beside a game, a share's priority");
+        assert!(game.wait().unwrap().success());
     }
 
     /// A BGRA picture with something different in every part of it.

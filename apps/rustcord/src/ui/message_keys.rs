@@ -175,7 +175,7 @@ impl RustCord {
         });
         let me = self.store.me_id();
         let mine = Some(m.author.id) == me;
-        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
+        let live = m.is_live();
         for a in acts {
             match a {
                 Act::Move(step) => self.step_message_focus(ch, id, step),
@@ -184,7 +184,7 @@ impl RustCord {
                     self.compose.focus_composer = true;
                 }
                 Act::Delete => {
-                    if !m.meta.deleted && (mine || m.meta.failed || (live && self.can_manage_messages(ch))) {
+                    if !m.meta.deleted && ((mine && !m.is_ephemeral()) || m.meta.failed || (live && self.can_manage_messages(ch))) {
                         self.ask_delete(m.clone());
                     }
                 }
@@ -237,8 +237,8 @@ impl RustCord {
                     }
                 }
                 Act::Copy => {
-                    if !m.content.is_empty() {
-                        ctx.copy_text(m.content.clone());
+                    if let Some(text) = m.text_to_copy() {
+                        ctx.copy_text(text);
                     }
                 }
             }
@@ -285,7 +285,7 @@ impl RustCord {
     fn reaction_picker_at(&self, m: &Message) -> egui::Pos2 {
         match self.hover_toolbar.get().filter(|(id, _)| *id == m.id) {
             Some((_, bar)) => {
-                let cell = bar.left() + 2.0 + 32.0 * self.quick_reactions(3).len() as f32;
+                let cell = bar.left() + 2.0 + 32.0 * self.quick_reactions(m.channel_id, super::emoji_frecency::QuickPlace::HoverBar).len() as f32;
                 // (The cell's bottom: 2 px inside the bar.)
                 pos2(cell, bar.bottom() - 2.0) + vec2(-360.0, 4.0)
             }

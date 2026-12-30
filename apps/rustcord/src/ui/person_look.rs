@@ -227,7 +227,7 @@ impl RustCord {
 /// Asks for a picture and reads it on a thread; None when nothing was chosen.
 pub(super) fn choose_picture(ctx: &egui::Context) -> Option<Receiver<Result<Picture, String>>> {
     let filter = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
-    let path = rfd::FileDialog::new().set_title(tr("Choose a Picture")).add_filter(tr("Pictures"), &filter).pick_file()?;
+    let path = crate::file_dialog::new().set_title(tr("Choose a Picture")).add_filter(tr("Pictures"), &filter).pick_file()?;
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     std::thread::Builder::new()

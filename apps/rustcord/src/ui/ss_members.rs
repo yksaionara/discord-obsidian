@@ -12,7 +12,7 @@ use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId,
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Members asked for per search; "Load more" asks for this many more, up to
 /// Discord's limit of 1000.
@@ -293,6 +293,7 @@ impl RustCord {
     fn ss_member_search(&mut self, g: Id, query: &str, limit: usize) {
         let and_query = if query.is_empty() { json!({}) } else { json!({ "usernames": { "or_query": [query] } }) };
         let body = json!({ "limit": limit, "sort": 1, "or_query": {}, "and_query": and_query });
+        self.moderation.searched = Some(Instant::now());
         self.api(&member_search_tag(g), Method::POST, format!("/guilds/{g}/members-search"), Some(body));
     }
 }

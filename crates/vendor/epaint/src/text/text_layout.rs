@@ -186,6 +186,12 @@ fn layout_section(
         if section_start + byte < *shaped_end {
             continue; // laid out with its run
         }
+        // RustCord: one picture for the whole section (see `TextFormat::picture`).
+        if 0.0 < format.picture {
+            let advance_width = if chr_index == 0 { format.picture } else { 0.0 };
+            push_gap(font, paragraph, section_index, chr, advance_width, line_height, pixels_per_point);
+            continue;
+        }
         if emoji_rest == 0 && starts_shaped_run(chr) {
             if let Some(end) = layout_shaped_run(font, job, section_index, section_start + byte, paragraph, line_height, pixels_per_point) {
                 *shaped_end = end;
@@ -206,22 +212,7 @@ fn layout_section(
                 emoji_rest = crate::emoji::emoji_len(&emoji_chars, chr_index).unwrap_or(1) - 1;
                 crate::emoji::advance(format.font_id.size)
             };
-            let x_whole = (paragraph.cursor_x * pixels_per_point).round();
-            paragraph.glyphs.push(Glyph {
-                chr,
-                pos: pos2(x_whole / pixels_per_point, f32::NAN),
-                advance_width,
-                line_height,
-                font_impl_height: font.row_height(),
-                font_impl_ascent: font.ascent(),
-                font_height: font.row_height(),
-                font_ascent: font.ascent(),
-                uv_rect: Default::default(),
-                section_index,
-                bidi_level: 0,
-                unsnapped: false,
-            });
-            paragraph.cursor_x += advance_width;
+            push_gap(font, paragraph, section_index, chr, advance_width, line_height, pixels_per_point);
             last_glyph_id = None;
         } else {
             if next_is_combining_mark(section_text, byte + chr.len_utf8()) && !is_combining_mark(chr) && !chr.is_control() {
@@ -264,6 +255,40 @@ fn layout_section(
             last_glyph_id = Some(glyph_info.id);
         }
     }
+}
+
+/// RustCord: a character a picture is drawn for, with no glyph of its own:
+/// `advance_width` of room, from a whole pixel on. With none (the rest of an
+/// emoji) it is where the one before it ends: a pixel further on could be over
+/// the edge, and the row would break inside the emoji.
+fn push_gap(
+    font: &Font,
+    paragraph: &mut Paragraph,
+    section_index: u32,
+    chr: char,
+    advance_width: f32,
+    line_height: f32,
+    pixels_per_point: f32,
+) {
+    let x = match paragraph.glyphs.last() {
+        Some(before) if advance_width == 0.0 => before.max_x(),
+        _ => (paragraph.cursor_x * pixels_per_point).round() / pixels_per_point,
+    };
+    paragraph.glyphs.push(Glyph {
+        chr,
+        pos: pos2(x, f32::NAN),
+        advance_width,
+        line_height,
+        font_impl_height: font.row_height(),
+        font_impl_ascent: font.ascent(),
+        font_height: font.row_height(),
+        font_ascent: font.ascent(),
+        uv_rect: Default::default(),
+        section_index,
+        bidi_level: 0,
+        unsnapped: false,
+    });
+    paragraph.cursor_x += advance_width;
 }
 
 /// RustCord: subpixel positioning. A glyph sits on the whole pixel left of
@@ -484,6 +509,10 @@ fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut P
         glyph.bidi_level = info.levels[byte].number();
         let Some(mirrored) = mirror(glyph.chr).filter(|_| glyph.is_rtl()) else { continue };
         let Some(section) = job.sections.get(glyph.section_index as usize) else { continue };
+        if 0.0 < section.format.picture {
+            // (Its characters aren't drawn: the first keeps the picture's width.)
+            continue;
+        }
         let (_, mirrored) = fonts.font(&section.format.font_id).font_impl_and_glyph_info(mirrored);
         glyph.uv_rect = mirrored.uv_rect;
         glyph.advance_width = mirrored.advance_width;
@@ -707,6 +736,9 @@ fn line_break(paragraph: &Paragraph, job: &LayoutJob, out_rows: &mut Vec<Row>, e
                 // Start a new row:
                 row_start_idx = last_kept_index + 1;
                 row_start_x = paragraph.glyphs[row_start_idx].pos.x;
+                // (RustCord: the indentation was the first row's. Kept, it moved a later row
+                // with a word too long for it to the left, out of its place.)
+                first_row_indentation = 0.0;
                 row_break_candidates.forget_before_idx(row_start_idx);
             } else {
                 // Found no place to break, so we have to overrun wrap_width.

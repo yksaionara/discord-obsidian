@@ -20,10 +20,26 @@ pub fn is_audio(filename: &str, content_type: Option<&str>) -> bool {
     [".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"].iter().any(|e| f.ends_with(e))
 }
 
-/// Decode audio bytes. Symphonia can't always sniff a bare MP3 (no ID3 tag, which
+/// Decode audio bytes. A damaged file can make the decoder panic (an MP3 cut off
+/// right after its first frame does), which would close RustCord here.
+fn decode(bytes: Arc<[u8]>) -> Result<Contained<Decoder<Cursor<Arc<[u8]>>>>, String> {
+    crate::net_images::survive_panic("sound", || {
+        let source = decoder(bytes)?;
+        // (It panics here too, over a rate of 0.)
+        match source.sample_rate() {
+            rate if rate > MAX_RATE => Err(format!("{rate} samples a second")),
+            _ => Ok(Contained::new(source)),
+        }
+    })
+}
+
+/// More samples a second than any sound has. (rodio divides a second by them.)
+const MAX_RATE: SampleRate = SampleRate::new(768_000).expect("not 0");
+
+/// Symphonia can't always sniff a bare MP3 (no ID3 tag, which
 /// is how Discord serves soundboard sounds), so retry with format hints.
 /// always pass byte length + seekable so duration + seeking work on MP3s
-fn decode(bytes: Arc<[u8]>) -> Result<Decoder<Cursor<Arc<[u8]>>>, String> {
+fn decoder(bytes: Arc<[u8]>) -> Result<Decoder<Cursor<Arc<[u8]>>>, String> {
     if bytes.is_empty() {
         return Err("empty audio file".into());
     }
@@ -65,6 +81,72 @@ fn open(bytes: Arc<[u8]>) -> Result<Box<dyn Source + Send>, String> {
     match voice::OggOpus::new(&bytes) {
         Some(stream) => Ok(Box::new(OpusSource::new(stream))),
         None => decode(bytes).map(|d| Box::new(d) as Box<dyn Source + Send>),
+    }
+}
+
+/// A sound that ends where its decoder panics. It plays on the audio thread,
+/// which the panic would end, and every new one after it, as the sound stays in
+/// the mixer: RustCord's sounds would be gone until it is started again.
+struct Contained<S> {
+    source: S,
+    broken: bool,
+}
+
+impl<S> Contained<S> {
+    fn new(source: S) -> Self {
+        Self { source, broken: false }
+    }
+
+    /// What `read` gives; nothing once the decoder has panicked.
+    fn read<T>(&mut self, read: impl FnOnce(&mut S) -> Option<T>) -> Option<T> {
+        if self.broken {
+            return None;
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&mut self.source))).unwrap_or_else(|_| {
+            self.broken = true;
+            log::warn!("audio: the decoder crashed in the middle of a sound, which ends there");
+            None
+        })
+    }
+
+    /// What the decoder says about its sound, which can change on the way;
+    /// `otherwise` where it panics over that.
+    fn ask<T>(&self, about: impl FnOnce(&S) -> T, otherwise: T) -> T {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| about(&self.source))).unwrap_or(otherwise)
+    }
+}
+
+impl<S: Source> Iterator for Contained<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        self.read(S::next)
+    }
+}
+
+impl<S: Source> Source for Contained<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        if self.broken {
+            Some(0)
+        } else {
+            self.source.current_span_len()
+        }
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.ask(S::channels, ChannelCount::MIN)
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.ask(S::sample_rate, MAX_RATE).min(MAX_RATE)
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.read(|source| Some(source.try_seek(pos))).unwrap_or(Err(SeekError::NotSupported { underlying_source: "a damaged sound" }))
     }
 }
 
@@ -1053,6 +1135,66 @@ mod tests {
         assert_eq!(audio.effects.iter().map(|(user, _)| *user).collect::<Vec<_>>(), [Some(8), None]);
     }
 
+    #[test]
+    fn a_damaged_file_cant_be_played_and_nothing_else_happens() {
+        // An MP3 with nothing but the frame that describes it.
+        let mut mp3 = vec![0xff, 0xfb, 0x90, 0x00];
+        mp3.resize(4 + 32, 0);
+        mp3.extend(b"Info");
+        mp3.resize(417, 0);
+        assert!(playable(mp3.into()).is_err());
+
+        // And a WAV file with a rate no sound has.
+        let wav = |rate: u32| {
+            let mut file = b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+            file.extend(rate.to_le_bytes());
+            file.extend(rate.wrapping_mul(2).to_le_bytes());
+            file.extend(b"\x02\0\x10\0data\x10\0\0\0");
+            file.extend([1; 16]);
+            playable(file.into())
+        };
+        assert_eq!(wav(48_000), Ok(()));
+        assert!(wav(0).is_err() && wav(4_000_000_000).is_err());
+    }
+
+    #[test]
+    fn a_sound_that_breaks_in_the_middle_ends_alone() {
+        struct Breaks(u32);
+        impl Iterator for Breaks {
+            type Item = f32;
+            fn next(&mut self) -> Option<f32> {
+                self.0 += 1;
+                assert!(self.0 <= 100, "(meant to panic)");
+                Some(0.25)
+            }
+        }
+        impl Source for Breaks {
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> ChannelCount {
+                ChannelCount::new(2).unwrap()
+            }
+            fn sample_rate(&self) -> SampleRate {
+                assert!(self.0 <= 100, "(meant to panic)");
+                SampleRate::new(48_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
+        }
+        let mut broken = Contained::new(Breaks(100));
+        assert_eq!((broken.next(), broken.next(), broken.current_span_len()), (None, None, Some(0)));
+        assert_eq!(broken.sample_rate(), MAX_RATE);
+
+        let (channels, rate) = (Breaks(0).channels(), Breaks(0).sample_rate());
+        let (mixer, heard) = rodio::mixer::mixer(channels, rate);
+        mixer.add(Contained::new(Breaks(0)));
+        mixer.add(rodio::buffer::SamplesBuffer::new(channels, rate, vec![0.5; 300]));
+        let heard: Vec<f32> = heard.collect();
+        assert_eq!(heard.len(), 300);
+        assert!(heard[..100].iter().all(|s| *s == 0.75) && heard[100..].iter().all(|s| *s == 0.5));
+    }
 
     #[test]
     fn a_waveform_is_drawn_with_as_many_bars_as_fit() {

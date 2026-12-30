@@ -32,23 +32,26 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.6.29",
-    date: (2026, 12, 27),
+    version: "0.6.30",
+    date: (2026, 12, 30),
     sections: &[
         Section {
             kind: Kind::New,
             changes: &[
-                ("Everyone shows in a call.", "The tiles under a stream go into rows instead of scrolling sideways, and the stream you're watching is outlined."),
-                ("Report a Problem.", "Help, at the top, sends the log to the developer as a direct message. You see it first."),
-                ("Your own look.", "Colours, a background picture, fonts, app icons and emoji styles, in Appearance."),
-                ("More for calls and chat.", "Microphone Boost, an audio mixer, a picture editor, a media gallery and a command palette."),
+                ("Notifications you can answer.", "Reply, react or mark a message as read right from the Windows notification."),
+                ("Ignore a call.", "It stops the ringing on your side, and the caller isn't told."),
+                ("Pick with the keyboard.", "Arrow keys and Enter choose emoji and stickers, and /gif and /sticker search for them."),
             ],
+        },
+        Section {
+            kind: Kind::Improved,
+            changes: &[("Choppy streams say why.", "If a Windows setting slows your stream down, you're told which one to change.")],
         },
         Section {
             kind: Kind::Fixed,
             changes: &[
-                ("Echo.", "Echo cancellation comes back within seconds when your sound moves from a headset to speakers."),
-                ("Frozen streams.", "A stream that starts its numbering over goes on instead of staying on one picture."),
+                ("Frozen and blurry streams.", "They recover by themselves within seconds, also when someone streams from a phone."),
+                ("Lost connections.", "After a network problem, your chats and your call come back by themselves."),
             ],
         },
     ],

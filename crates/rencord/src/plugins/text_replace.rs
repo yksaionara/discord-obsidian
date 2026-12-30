@@ -31,15 +31,28 @@ fn rules(cx: &Cx) -> Vec<Rule> {
     cx.settings.text("rules").lines().filter_map(Rule::parse).collect()
 }
 
+/// The text with every rule applied, once: at each place the first rule that
+/// fits wins, and what it put there isn't looked at again. So "a => b" and
+/// "b => a" swap the two, and a rule can't undo one above it.
 fn apply_rules(text: &str, rules: &[Rule]) -> Option<String> {
-    let mut out: Option<String> = None;
-    for rule in rules {
-        let cur = out.as_deref().unwrap_or(text);
-        if cur.contains(&rule.find) {
-            out = Some(cur.replace(&rule.find, &rule.replace));
+    if !rules.iter().any(|r| text.contains(&r.find)) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        match rules.iter().find(|r| rest.starts_with(&r.find)) {
+            Some(rule) => {
+                out.push_str(&rule.replace);
+                rest = &rest[rule.find.len()..];
+            }
+            None => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
         }
     }
-    out
+    Some(out)
 }
 
 impl Plugin for TextReplace {
@@ -60,7 +73,7 @@ impl Plugin for TextReplace {
             SettingDef::text(
                 "rules",
                 "Replacement rules",
-                "One per line: `find => replace`. Blank lines and `//` comments are ignored. Rules see mentions and custom emoji as `<@id>` / `<:name:id>`, so a rule that matches digits can break them.",
+                "One per line: `find => replace`. The first rule that fits a place wins, and what it put there isn't replaced again. Blank lines and `//` comments are ignored. Rules see mentions and custom emoji as `<@id>` / `<:name:id>`, so a rule that matches digits can break them.",
                 "shrug => ¯\\_(ツ)_/¯",
                 true,
             ),
@@ -128,12 +141,21 @@ mod tests {
     }
 
     #[test]
-    fn supports_empty_replacement_and_arrow_in_replacement_and_chaining() {
+    fn supports_empty_replacement_and_arrow_in_replacement() {
         let s = settings("dropme =>\narrow => a => b\na => b\nb => c", false);
         let cx = Cx { me: None, settings: &s };
         let mut m = out("dropme arrow");
         assert!(TextReplace.before_send(&cx, &mut m));
-        assert_eq!(m.content, " c => c");
+        assert_eq!(m.content, " a => b");
+    }
+
+    #[test]
+    fn a_rule_never_changes_what_another_put_there() {
+        let s = settings("cat => dog\ndog => cat\ndoghouse => kennel", false);
+        let cx = Cx { me: None, settings: &s };
+        let mut m = out("a cat, a dog and a doghouse");
+        assert!(TextReplace.before_send(&cx, &mut m));
+        assert_eq!(m.content, "a dog, a cat and a cathouse", "the first rule that fits wins");
     }
 
     #[test]

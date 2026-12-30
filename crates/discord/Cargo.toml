@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 log = "0.4"
 rand = "0.8"
@@ -26,7 +27,9 @@ wreq-util = { version = "0.2.1", default-features = false, features = ["emulatio
 # Upload bodies read from disk while they are sent.
 bytes = "1.9"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# (`preserve_order`: a request's fields go out in the order they are written, as
+# JavaScript's do, not from A to Z.)
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "sync", "fs", "io-util"] }
 # Gateway zlib-stream: READY for a big account is several times smaller.
 flate2 = "1"

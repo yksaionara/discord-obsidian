@@ -558,7 +558,7 @@ impl RustCord {
 
 /// The webhook avatar picker (after the frame: the file dialog blocks).
 fn pick_avatar(app: &mut RustCord, at: Place, webhook: Id) {
-    let Some(path) = rfd::FileDialog::new().set_title(tr("Choose an avatar")).add_filter(tr("Images"), &super::IMAGE_EXTS).pick_file() else {
+    let Some(path) = crate::file_dialog::new().set_title(tr("Choose an avatar")).add_filter(tr("Images"), &super::IMAGE_EXTS).pick_file() else {
         return;
     };
     let img = match super::prepare_image(&path, 512, 2 << 20) {

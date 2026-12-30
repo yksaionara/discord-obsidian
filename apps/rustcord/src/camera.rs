@@ -432,8 +432,8 @@ impl RustCord {
         self.set_call_fullscreen(self.camera.fullscreen);
     }
 
-    /// Full screen: the focused camera (or your own stream) over everything,
-    /// Esc (or double-click) to leave.
+    /// Full screen: the focused camera (or your own stream) over everything.
+    /// Its button, Esc or a double-click leaves.
     pub fn camera_fullscreen_ui(&mut self, ctx: &egui::Context) {
         if !self.camera.fullscreen {
             return;
@@ -447,8 +447,8 @@ impl RustCord {
                 ui.painter().rect_filled(r, 0.0, Color32::BLACK);
                 let video = crate::golive::fit(r, tex.size_vec2().x, tex.size_vec2().y);
                 egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
-                if eframe::pointer_over(ui, r) {
-                    ui.painter().text(egui::pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), egui::FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
+                if crate::golive::full_screen_controls(ctx) {
+                    leave |= crate::golive::exit_full_screen_button(ui, r).1;
                 }
                 leave |= resp.double_clicked();
             });

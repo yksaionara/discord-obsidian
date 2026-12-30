@@ -112,9 +112,10 @@ impl RustCord {
             for user in &people {
                 let status = self.store.dot_status(user.id).to_string();
                 let sub = if Some(user.id) == me {
-                    self.custom_status_of(user.id).map(|custom| super::SubLine::Status { activity: None, more: 0, custom: Some(custom) })
+                    let custom = || self.custom_status_of(user.id).map(|custom| super::SubLine::Status { doing: Vec::new(), custom: Some(custom) });
+                    self.my_line(self.my_status_emoji()).or_else(custom)
                 } else {
-                    self.store.presences.get(&user.id).and_then(super::SubLine::of)
+                    self.store.presences.get(&user.id).and_then(|p| super::SubLine::under(&self.store, user, p, None))
                 };
                 let height = super::dense(if sub.is_some() { 44.0 } else { 42.0 });
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
@@ -127,7 +128,7 @@ impl RustCord {
                     ui.painter().rect_filled(inner, 8.0, t.bg_hover);
                 }
                 if super::pressed_with_mouse(&resp) {
-                    self.profiles_wanted.borrow_mut().push((user.id, None));
+                    self.profiles_wanted.borrow_mut().push((user.id, None, discord::http::ProfilePlace::Card));
                 }
                 let dim = status == "offline" && !resp.hovered();
                 let opacity = ui.opacity();
@@ -170,7 +171,9 @@ impl RustCord {
                     }
                 }
                 if let Some(sub) = &sub {
-                    sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
+                    let at = pos2(av.right() + 12.0, inner.center().y + 9.0);
+                    let doing = sub.paint_within(ui, &painter, at, painter.clip_rect().right() - at.x, t.text_muted, super::LineSize::SMALL);
+                    sub.tip(ui, doing, &resp);
                 }
                 ui.set_opacity(opacity);
                 if resp.clicked() {
@@ -620,7 +623,7 @@ impl RustCord {
                 // One request per person, as Discord's client does.
                 for user in &picked {
                     log::info!("group dm: adding {user} to {ch}");
-                    self.api(&add_tag(*user), reqwest::Method::PUT, format!("/channels/{ch}/recipients/{user}"), None);
+                    self.api_context(&add_tag(*user), reqwest::Method::PUT, format!("/channels/{ch}/recipients/{user}"), None, json!({ "location": "Add Friends to DM" }));
                 }
                 self.group_adds.extend(picked);
                 self.group_invite = None;
@@ -628,7 +631,7 @@ impl RustCord {
                 let mut recipients: Vec<Id> = channel.iter().flat_map(|c| c.recipients.iter().map(|u| u.id)).collect();
                 recipients.extend(picked);
                 log::info!("group dm: starting a conversation of {} people", recipients.len() + 1);
-                self.api(CREATE_TAG, reqwest::Method::POST, "/users/@me/channels", Some(json!({ "recipients": recipients })));
+                self.api_context(CREATE_TAG, reqwest::Method::POST, "/users/@me/channels", Some(json!({ "recipients": recipients })), json!({ "location": "New Group DM" }));
             }
         } else if close {
             ctx.memory_mut(|m| m.surrender_focus(search_id));

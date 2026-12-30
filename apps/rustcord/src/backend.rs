@@ -6,7 +6,7 @@ use discord::model::{Id, Message, OutgoingMessage, ReactionEmoji, UserProfile};
 use discord::Http;
 use eframe::egui;
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -35,6 +35,16 @@ pub mod react_from {
     pub const FORUM_TOOLBAR: &str = "Forum Toolbar";
 }
 
+/// A request to Discord that can be sent again: `Command::Api`, or
+/// `Command::ApiContext` with its `context`.
+pub struct ApiRequest {
+    pub tag: String,
+    pub method: reqwest::Method,
+    pub path: String,
+    pub body: Option<serde_json::Value>,
+    pub context: Option<serde_json::Value>,
+}
+
 pub enum Command {
     /// Start a session (at launch, on a switch of account, on Ctrl+R),
     /// replacing the one before. Its events carry `session`, so the app can
@@ -57,20 +67,27 @@ pub enum Command {
     /// End another saved account's session at Discord (it logged out from
     /// Manage Accounts while not the active one).
     EndSession { token: String, done: Option<std::sync::mpsc::Sender<()>> },
-    FetchMessages { channel: Id, page: crate::store::Page },
+    /// `size` messages of a channel's history ([`crate::store::Page::size`]).
+    /// `request`: the answer's number ([`crate::store::Store::page_asked`]).
+    FetchMessages { channel: Id, page: crate::store::Page, size: usize, request: u64 },
     /// Read a channel's saved history from disk for the UI (off its thread).
     LoadCachedMessages { account: Id, channel: Id },
     /// Messages around one (paced like history), answered as `Event::Api`.
     FetchAround { tag: String, channel: Id, around: Id, limit: u8 },
     Send(OutgoingMessage),
-    Edit { channel: Id, id: Id, content: String },
+    /// Hand a message to Discord's scheduler, to be sent at `at` (an ISO
+    /// time); answered as `Event::Api`.
+    Schedule { tag: String, message: OutgoingMessage, at: String },
+    /// `mentions`: whom it may ping, when not everyone its text names.
+    Edit { channel: Id, id: Id, content: String, mentions: Option<discord::model::AllowedMentions> },
     Delete { channel: Id, id: Id },
     Typing(Id),
     /// `burst`: a Super Reaction; `location`: where it was clicked, in
     /// Discord web's words (see `react_from`).
     React { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool, location: &'static str },
     Pin { channel: Id, msg: Id, pinned: bool },
-    FetchProfile { user: Id, guild: Option<Id> },
+    /// `ask`: what the place that shows it needs (`ProfilePlace::asks`).
+    FetchProfile { user: Id, guild: Option<Id>, ask: discord::http::ProfileAsk },
     OpenDm(Id),
     /// Download a file (audio attachments).
     FetchBytes(String),
@@ -79,13 +96,21 @@ pub enum Command {
     SaveAttachment { url: String, name: String },
     /// Change status / custom status live (op 3) and save it to the account.
     /// `emoji`: the custom status's emoji as presence carries it
-    /// (`presence::status_emoji`).
-    SetStatus { status: String, custom: Option<discord::settings_proto::CustomStatus>, emoji: serde_json::Value },
+    /// (`presence::status_emoji`). `current`: the account's settings, if known.
+    SetStatus { status: String, custom: Option<discord::settings_proto::CustomStatus>, emoji: serde_json::Value, current: Option<discord::settings_proto::RawSettings> },
     /// The account's status settings changed elsewhere (another device): your
     /// presence follows, as Discord web's does.
     PresenceSettings(crate::presence::Settings),
-    /// Mark read up to `msg`.
-    Ack { channel: Id, msg: Id },
+    /// Mark read up to `msg`, as Discord's web client does: three seconds
+    /// after the first unread message, with whatever is the newest by then
+    /// (so a busy chat you're reading is one request, not one per message).
+    /// `at_once`: without the wait, as it does for "Mark As Read" in a menu
+    /// and for a channel you were mentioned in. `viewed`, `flags`: see
+    /// `Http::ack`.
+    Ack { channel: Id, msg: Id, viewed: Option<u16>, flags: Option<u8>, at_once: bool },
+    /// The mark still waiting for `channel` isn't needed: you wrote there,
+    /// which marks it read.
+    AckDrop(Id),
     /// Mark unread from `msg`.
     AckManual { channel: Id, msg: Id, mentions: u32 },
     /// Accept/add (true) or remove/decline (false) a relationship.
@@ -113,10 +138,10 @@ pub enum Command {
     /// A page of a channel's pins: the newest, or those pinned `before`
     /// the given `pinned_at`.
     FetchPins { channel: Id, before: Option<String> },
+    /// Tell Discord you've seen a channel's newest pins.
+    AckPins(Id),
     /// The server card behind a server tag.
     FetchGuildProfile(Id),
-    /// Give / take a role (then refresh that profile).
-    MemberRole { guild: Id, user: Id, role: Id, add: bool },
     EditChannel { channel: Id, patch: serde_json::Value },
     DeleteChannel(Id),
     CreateChannel { guild: Id, body: serde_json::Value },
@@ -135,10 +160,13 @@ pub enum Command {
     ClaimGift { code: String, channel: Id },
     /// An invite to a channel: expiry in seconds (0 = never), uses (0 = no
     /// limit), and "Invite a Guest" (temporary membership).
-    CreateInvite { channel: Id, max_age: u32, max_uses: u32, temporary: bool },
+    /// `location`: what web's client calls the place it's made from.
+    /// `to`: whom the answer is for, when it's sent to someone as it comes.
+    CreateInvite { channel: Id, to: Option<Id>, invite: discord::http::InviteRequest, location: &'static str },
     /// The invite modal's per-friend "Invite": the link sent as a message to
     /// their DM (opened first when there isn't one yet), like Discord does.
-    SendInvite { user: Id, dm: Option<Id>, content: String, nonce: String },
+    /// `location`: what web's client calls the place it's sent from.
+    SendInvite { user: Id, dm: Option<Id>, content: String, nonce: String, location: &'static str },
     /// Changes to your own settings for servers: `{server id: change}`;
     /// `notify`: the server whose notification change this carries (shown
     /// already, so it hears back either way).
@@ -158,8 +186,9 @@ pub enum Command {
     /// Ignore someone (Discord's "Ignore"), or stop ignoring them.
     /// `location` as in `Relationship`.
     Ignore { user: Id, on: bool, location: &'static str },
-    /// Op 8: member info (roles, nickname) for these users in a server.
-    RequestMembers { guild: Id, users: Vec<Id> },
+    /// Op 8: member info (roles, nickname) for these users in a server, and
+    /// (with `presences`) whether they're online.
+    RequestMembers { guild: Id, users: Vec<Id>, presences: bool },
     /// `query` is the search box's text (it names the results); `filters`
     /// what it asks Discord for.
     /// `dms`: across all your DMs rather than in `guild` or `channel`.
@@ -192,6 +221,9 @@ pub enum Command {
     /// Ask the gateway to put you in (or take you out of: `channel` None) a
     /// voice channel: op 4.
     VoiceState { guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool },
+    /// Ask the gateway whether its connection still answers: a call that dropped
+    /// often means that the network changed.
+    CheckConnection,
     /// Somebody moved you to this voice channel: later voice state updates name it.
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
@@ -212,7 +244,7 @@ pub enum Command {
     VoiceMicApp { gen: u64, channel: Id, app: Option<String>, volume: f32 },
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
-    SpotifyPoll { user: Id, fresh: bool },
+    SpotifyPoll(Id),
     /// Take every activity out of your presence, the ones being looked up too.
     HideActivities,
     /// "Listening to SoundCloud" (`crate::soundcloud`): `share` is whether
@@ -242,8 +274,11 @@ pub enum Command {
     FetchDetectables(Option<String>),
     /// Is this site on Discord's list of harmful ones (see `bad_domains`)?
     CheckDomain(String),
-    /// How loud one person plays (0.0–5.0; 0 for a local mute). Kept for later calls too.
-    VoiceUserVolume { user: Id, volume: f32 },
+    /// How loud one person plays (0.0–5.0; 0 for a local mute), `None` at the default
+    /// volume. Kept for later calls too.
+    VoiceUserVolume { user: Id, volume: Option<f32> },
+    /// How loud everyone without a volume of their own plays (0.0–2.0). Kept likewise.
+    VoiceDefaultVolume(f32),
     /// The call's outgoing voice bitrate (bit/s), from its channel.
     VoiceBitrate(u32),
     CompareRegions(std::sync::mpsc::Sender<Vec<(String, Option<std::time::Duration>)>>),
@@ -266,8 +301,9 @@ pub enum Command {
     /// `Api` with Discord's `X-Context-Properties` (`context` as base64
     /// JSON), as Discord's client sends with joining a server.
     ApiContext { tag: String, method: reqwest::Method, path: String, body: Option<serde_json::Value>, context: serde_json::Value },
-    /// [`Command::Api`] again, with the captcha the person solved for it.
-    ApiSolved { tag: String, method: reqwest::Method, path: String, body: serde_json::Value, captcha: discord::model::CaptchaAnswer },
+    /// [`Command::Api`] or [`Command::ApiContext`] again, with the captcha the
+    /// person solved for it (see [`Event::ApiCaptcha`]).
+    ApiSolved { request: Box<ApiRequest>, captcha: discord::model::CaptchaAnswer },
     /// A multipart POST (stickers, soundboard sounds): text fields plus one
     /// file (name, bytes, MIME type). Answered as `Event::Api`.
     ApiUpload { tag: String, path: String, fields: Vec<(String, String)>, file: (String, Vec<u8>, String) },
@@ -294,8 +330,9 @@ pub enum Command {
     Registry { me: Id, share: bool, invisible: bool },
     /// Ask the registry whether these users are on RustCord (profiles being drawn).
     RegistryLookup(Vec<Id>),
-    /// Op 8 by name: members whose username / nickname starts with `query`.
-    SearchMembers { guild: Id, query: String },
+    /// Op 8 by name: members whose username / nickname starts with `query`,
+    /// `limit` at most.
+    SearchMembers { guild: Id, query: String, limit: u16 },
     /// Go Live, op 18: ask to stream in this call.
     /// `region`: the channel's Region Override, or the DM call's region.
     StreamCreate { guild: Option<Id>, channel: Id, region: Option<String> },
@@ -356,7 +393,7 @@ pub enum Event {
     /// Discord refused the login on a request: the session is over, as
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
-    Messages { channel: Id, page: crate::store::Page, result: Result<Vec<Message>, String> },
+    Messages { channel: Id, page: crate::store::Page, size: usize, request: u64, result: Result<Vec<Message>, String> },
     /// A channel's saved history read from disk (`None` if there is none).
     CachedMessages { channel: Id, list: Option<Vec<Message>> },
     /// A message Discord didn't take; its files come back to be sent again.
@@ -377,6 +414,9 @@ pub enum Event {
     GuildSettingsSaved { guild: Id, error: Option<String> },
     /// Discord wants a captcha solved before it takes this message.
     SendCaptcha { msg: Box<discord::model::OutgoingMessage>, challenge: crate::captcha_view::Challenge },
+    /// Discord wants a captcha solved before it takes this request. Its tag
+    /// has no answer yet: that comes once it is solved or given up.
+    ApiCaptcha { request: Box<ApiRequest>, challenge: crate::captcha_view::Challenge },
     /// "Add a Server" answered: the server's ID, or why not (with the
     /// captcha Discord wants solved first, if that's why).
     /// `code`: Discord's error code, when it refused.
@@ -427,16 +467,23 @@ pub enum Event {
     /// Discord refused a reaction RustCord already shows (`add`: what was
     /// asked for): it goes back to what it was.
     ReactFailed { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool, error: String },
+    /// Your message is out, as Discord has it: slowmode counts from here.
+    MessageSent(Box<Message>),
+    /// `channel`'s slowmode keeps you from writing for another `ms` (Discord
+    /// says so when it is told that you're typing).
+    Cooldown { channel: Id, ms: u64 },
     /// Discord's answer to an edit or delete RustCord already shows: on an
     /// error the message goes back to what it was.
     MessageChanged { channel: Id, msg: Id, deleted: bool, error: Option<String> },
     /// A search's answer: `filters` as asked (its page and order).
-    Search { query: String, filters: discord::http::SearchQuery, result: Result<(u64, Vec<Message>), String> },
+    /// `channels`: the threads and DMs of what was found.
+    /// `place`: see [`search_place`].
+    Search { place: Option<Id>, query: String, filters: discord::http::SearchQuery, result: Result<(u64, Vec<Message>), String>, channels: Vec<discord::model::Channel> },
     /// A page of recent mentions (`before`: the one asked before, None for the first).
     Mentions { before: Option<Id>, result: Result<Vec<Message>, String> },
     GuildProfile { guild: Id, result: Result<discord::model::GuildProfile, String> },
-    /// An invite link was made (for this channel).
-    Invite { channel: Id, result: Result<String, String> },
+    /// An invite link was made (for this channel, and `to` this person).
+    Invite { channel: Id, to: Option<Id>, result: Result<String, String> },
     /// The invite modal's "Invite" to someone went out (or didn't).
     InviteSent { user: Id, result: Result<(), String> },
     /// Ignoring someone (or stopping) worked, or didn't.
@@ -482,6 +529,11 @@ pub enum Event {
 /// never subscribes to more than 3 ranges of a channel; 5 got the session
 /// closed with 4002 (and again after every reconnect).
 pub const MAX_MEMBER_WINDOWS: usize = 3;
+
+/// Where a search looks: a server, a DM, or None for all DMs at once.
+pub fn search_place(guild: Option<Id>, channel: Id, dms: bool) -> Option<Id> {
+    (!dms).then_some(guild.unwrap_or(channel))
+}
 
 /// Op 37: lazy guild subscription (member list + typing) for one channel.
 pub fn member_subscription(guild: Id, channel: Id, windows: usize) -> serde_json::Value {
@@ -560,7 +612,7 @@ impl Emitter {
             Event::Gateway(GatewayEvent::Dispatch { name, data }) => match name.as_str() {
                 "READY" | "READY_SUPPLEMENTAL" | "RESUMED" | "VOICE_CHANNEL_EFFECT_SEND" | "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE" => Some(Duration::ZERO),
                 "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" | "MESSAGE_ACK"
-                | "TYPING_START" | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" | "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_PINS_UPDATE"
+                | "TYPING_START" | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" | "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_PINS_UPDATE" | "CHANNEL_PINS_ACK"
                 | "GUILD_CREATE" | "GUILD_DELETE" | "GUILD_MEMBERS_CHUNK" | "GUILD_MEMBER_LIST_UPDATE"
                 | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE"
                 | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE"
@@ -649,13 +701,81 @@ impl Backend {
     }
 }
 
-/// One session's bulk acks (Mark as Read, Read All), sent one at a time.
+/// One session's read marks: each channel's waits a moment (see
+/// [`Command::Ack`]), and bulk acks (Mark as Read, Read All) go one at a time.
 #[derive(Default)]
 struct AckQueue {
-    /// When Discord answered the last one.
+    /// When Discord answered the last bulk ack.
     last: tokio::sync::Mutex<Option<tokio::time::Instant>>,
-    /// The session is over: the lists still waiting aren't sent.
+    /// The session is over: what still waits isn't sent.
     ended: std::sync::atomic::AtomicBool,
+    /// The channels' marks still waiting.
+    waiting: Mutex<HashMap<Id, WaitingMark>>,
+    /// Channels whose mark wasn't wanted any more: what had its turn before
+    /// this one doesn't wait again.
+    dropped: Mutex<HashMap<Id, u64>>,
+    turns: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WaitingMark {
+    /// Which wait sends it.
+    turn: u64,
+    msg: Id,
+    viewed: Option<u16>,
+    flags: Option<u8>,
+}
+
+impl AckQueue {
+    /// `channel` is read up to `msg`: the turn to wait for and [`take`] it
+    /// with. None: a mark for it waits already, and names this message then.
+    ///
+    /// [`take`]: Self::take
+    fn wait(&self, channel: Id, msg: Id, viewed: Option<u16>, flags: Option<u8>) -> Option<u64> {
+        let mut waiting = self.waiting.lock().ok()?;
+        if let Some(mark) = waiting.get_mut(&channel) {
+            *mark = WaitingMark { turn: mark.turn, msg, viewed, flags };
+            return None;
+        }
+        let turn = self.turns.fetch_add(1, Relaxed);
+        waiting.insert(channel, WaitingMark { turn, msg, viewed, flags });
+        Some(turn)
+    }
+
+    /// The mark to send now that its wait is over, unless it was let go
+    /// meanwhile or the session has ended.
+    fn take(&self, channel: Id, turn: u64) -> Option<WaitingMark> {
+        let mut waiting = self.waiting.lock().ok()?;
+        waiting.get(&channel).filter(|m| m.turn == turn && !self.ended.load(Relaxed))?;
+        waiting.remove(&channel)
+    }
+
+    /// `mark` couldn't be sent yet: the new turn to wait for. None: another
+    /// one waits already (the later message counts), or the channel's was let
+    /// go meanwhile.
+    fn put_back(&self, channel: Id, mark: WaitingMark) -> Option<u64> {
+        let mut waiting = self.waiting.lock().ok()?;
+        if self.dropped.lock().ok()?.get(&channel).is_some_and(|turn| mark.turn < *turn) {
+            return None;
+        }
+        if let Some(other) = waiting.get_mut(&channel) {
+            if other.msg < mark.msg {
+                *other = WaitingMark { turn: other.turn, ..mark };
+            }
+            return None;
+        }
+        let turn = self.turns.fetch_add(1, Relaxed);
+        waiting.insert(channel, WaitingMark { turn, ..mark });
+        Some(turn)
+    }
+
+    /// The mark waiting for `channel`, or being sent, isn't wanted any more.
+    fn let_go(&self, channel: Id) {
+        if let (Ok(mut waiting), Ok(mut dropped)) = (self.waiting.lock(), self.dropped.lock()) {
+            waiting.remove(&channel);
+            dropped.insert(channel, self.turns.load(Relaxed));
+        }
+    }
 }
 
 /// A new session starts with its own ack queue and no ack token: the last
@@ -845,7 +965,7 @@ struct SendJob {
 enum SendKind {
     Message(OutgoingMessage),
     /// "Invite" in the invite dialog: open the DM if there's none, then send the link.
-    Invite { user: Id, dm: Option<Id>, content: String, nonce: String },
+    Invite { user: Id, dm: Option<Id>, content: String, nonce: String, location: &'static str },
 }
 
 /// Least time between two invites from the invite dialog (plus 0-50 %): a
@@ -862,7 +982,7 @@ async fn send_queue(mut rx: UnboundedReceiver<SendJob>) {
     while let Some(SendJob { http, em, kind }) = rx.recv().await {
         match kind {
             SendKind::Message(msg) => send_message(&http, msg, &em).await,
-            SendKind::Invite { user, dm, content, nonce } => {
+            SendKind::Invite { user, dm, content, nonce, location } => {
                 if let Some(last) = last_invite {
                     let ready = last + INVITE_GAP.mul_f64(1.0 + rand::random::<f64>() * 0.5);
                     tokio::time::sleep_until(tokio::time::Instant::from_std(ready)).await;
@@ -872,11 +992,11 @@ async fn send_queue(mut rx: UnboundedReceiver<SendJob>) {
                     let channel = match dm {
                         Some(c) => c,
                         None => {
-                            let v = http.open_dm(user).await.map_err(|e| format!("{e:#}"))?;
+                            let v = http.ensure_dm(user).await.map_err(|e| format!("{e:#}"))?;
                             Id::from_value(&v["id"]).ok_or("Discord didn't return the DM")?
                         }
                     };
-                    let msg = OutgoingMessage { channel_id: channel, content, nonce, ..Default::default() };
+                    let msg = OutgoingMessage { channel_id: channel, content, nonce, location: Some(location), ..Default::default() };
                     http.send_message(&msg).await.map(|_| ()).map_err(|e| format!("{e:#}"))
                 }
                 .await;
@@ -887,12 +1007,37 @@ async fn send_queue(mut rx: UnboundedReceiver<SendJob>) {
     }
 }
 
+/// Send one request, with the answer to the captcha Discord wanted for it if
+/// this is its second time. A captcha Discord demands goes to the person,
+/// whatever the request is, as in Discord's client.
+async fn api_request(http: Http, em: Emitter, request: Box<ApiRequest>, captcha: Option<discord::model::CaptchaAnswer>) {
+    use base64::Engine;
+    let mut headers = discord::http::captcha_headers(captcha.as_ref());
+    if let Some(context) = &request.context {
+        headers.push(("X-Context-Properties", base64::engine::general_purpose::STANDARD.encode(context.to_string())));
+    }
+    let result = http.request_with(request.method.clone(), &request.path, request.body.clone(), &headers).await.map_err(|e| format!("{e:#}"));
+    let result = match result {
+        Err(error) if crate::captcha_view::wanted(&error) => {
+            // Asked once: a second challenge means the answer wasn't taken.
+            match crate::captcha_view::Challenge::from_error(&error) {
+                Some(challenge) if captcha.is_none() => return em.emit(Event::ApiCaptcha { request, challenge }),
+                _ if captcha.is_some() => Err(crate::i18n::tr("Discord didn't accept the captcha. Try again.").to_string()),
+                _ => Err(crate::i18n::tr("Discord wanted a captcha").to_string()),
+            }
+        }
+        result => result,
+    };
+    em.emit(Event::Api { tag: request.tag, result });
+}
+
 /// Send one message; a captcha Discord demands for it goes to the person.
 async fn send_message(http: &Http, msg: OutgoingMessage, em: &Emitter) {
-    let Err(e) = http.send_message(&msg).await else { return };
+    let e = match http.send_message(&msg).await {
+        Ok(sent) => return em.emit(Event::MessageSent(Box::new(sent))),
+        Err(e) => e,
+    };
     let error = format!("{e:#}");
-    // Once per message. A message with files sends them again with the answer
-    // (Discord often asks in a new DM, files or not).
     match crate::captcha_view::Challenge::from_error(&error) {
         Some(challenge) if msg.captcha.is_none() => em.emit(Event::SendCaptcha { msg: Box::new(msg), challenge }),
         Some(_) => em.emit(Event::SendFailed { channel: msg.channel_id, nonce: msg.nonce, error: crate::i18n::tr("Discord wants a captcha for this message, and Discord Obsidian couldn't complete it. Try again, or send it once from Discord itself.").into(), uploads: msg.uploads }),
@@ -1005,6 +1150,8 @@ fn stop_registry(registry: &mut Option<JoinHandle<()>>, hello: &mut Option<Id>) 
 }
 
 async fn end_session(http: Http, done: Option<std::sync::mpsc::Sender<()>>) {
+    // (No READY comes any more for what still waits for one.)
+    http.stop_waiting();
     match tokio::time::timeout(std::time::Duration::from_secs(8), http.logout()).await {
         _ if http.login_refused() => log::info!("logout: Discord had already ended this login"),
         Ok(Ok(())) => log::info!("logout: the session was ended at Discord"),
@@ -1038,28 +1185,46 @@ impl VoiceToggles {
     }
 }
 
-/// When the member searches of "@" lists and pickers go to the gateway,
-/// which ends a session that sends more than 120 messages a minute.
+/// When the member searches of "@" lists, pickers and the search box go to
+/// the gateway: as Discord web's, once nothing new was typed for a moment,
+/// and the same one again only after a minute. The gateway ends a session
+/// that sends more than 120 messages a minute, so they keep apart, too.
 #[derive(Default)]
 struct MemberSearch {
-    /// When the last one went, or the waiting one will.
-    slot: Option<tokio::time::Instant>,
-    waiting: Option<tokio::task::AbortHandle>,
+    /// The one waiting to go: what it asks, when, and its task.
+    waiting: Option<((Id, String), tokio::time::Instant, Option<tokio::task::AbortHandle>)>,
+    /// When the last one went.
+    went: Option<tokio::time::Instant>,
+    asked: HashMap<(Id, String), tokio::time::Instant>,
 }
 
 impl MemberSearch {
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(200);
     /// (Leaves room for everything else that goes there.)
     const GAP: std::time::Duration = std::time::Duration::from_millis(750);
+    const KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 
-    /// When a search asked for at `now` goes (it takes the waiting one's place).
-    fn at(&mut self, now: tokio::time::Instant) -> tokio::time::Instant {
-        let at = match self.slot {
-            Some(slot) if slot > now => slot,
-            Some(slot) => now.max(slot + Self::GAP),
-            None => now,
-        };
-        self.slot = Some(at);
-        at
+    /// When a search for `what` goes, asked for at `now` (the one waiting
+    /// gives way to it). None: it went already, or needn't.
+    fn at(&mut self, what: (Id, String), now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        if let Some((what, at, task)) = self.waiting.take() {
+            if at > now {
+                self.asked.remove(&what);
+                if let Some(task) = task {
+                    task.abort();
+                }
+            } else {
+                self.went = Some(at);
+            }
+        }
+        self.asked.retain(|_, at| now.saturating_duration_since(*at) < Self::KEPT);
+        if self.asked.contains_key(&what) {
+            return None;
+        }
+        let at = self.went.map_or(now, |went| went + Self::GAP).max(now + Self::QUIET);
+        self.asked.insert(what.clone(), at);
+        self.waiting = Some((what, at, None));
+        Some(at)
     }
 }
 
@@ -1106,6 +1271,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut registry: Option<JoinHandle<()>> = None;
     // The account the registry loop says hello for (sharing, not Invisible).
     let mut registry_hello: Option<Id> = None;
+    // Each place's search still under way.
+    let mut searching: HashMap<Option<Id>, JoinHandle<()>> = HashMap::new();
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
     // Which call that is, as the app counts them.
@@ -1136,6 +1303,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     };
     // Per-person volumes (and local mutes as 0), applied to every call.
     let mut user_volumes: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
+    let mut default_volume = 1.0;
     // The voice channel's bitrate, applied to every call (64 kbit/s until the app says).
     let mut voice_bitrate: Option<u32> = None;
     // Discord hands back a token with each ack; the next ack sends it.
@@ -1160,8 +1328,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // MusicRichPresence (Rencord): polled only while its config says so.
     let (music_presence, music_presence_rx) = unbounded_channel();
     tokio::spawn(crate::music_rich_presence::run(music_presence_rx, presence.clone()));
-    // Bumped by every login: a look started under the last account doesn't
-    // put its token or its track into the next one's.
+    // Bumped by every login, and when its connections change: a look started
+    // before doesn't put its token or its track into what comes after.
     let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     // CustomRPC's own generation: its activity takes the same asset maps as
@@ -1187,12 +1355,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
         tokio::spawn(relationship_queue(rx));
         tx
     };
-    // Messages, one at a time and in order (see `send_queue`).
-    let send_queue = {
+    // Messages, one at a time and in order (see `send_queue`). Every login has
+    // a queue of its own: none waits behind what the last account still sends.
+    let new_send_queue = || {
         let (tx, rx) = unbounded_channel::<SendJob>();
         tokio::spawn(self::send_queue(rx));
         tx
     };
+    let mut send_queue = new_send_queue();
 
     let mut toggles = VoiceToggles::default();
     loop {
@@ -1224,7 +1394,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     tokio::spawn(crate::registry::away(me, std::time::Duration::from_secs(10)));
                 }
                 em = base.for_session(session);
-                http = Http::new(Some(token.clone()));
+                http = Http::for_session(token.clone());
+                send_queue = new_send_queue();
                 new_ack_session(&mut ack_queue, &mut ack_token);
                 status_saves = Default::default();
                 // The last account's Spotify token and track aren't this one's,
@@ -1251,6 +1422,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 // Dev aid: RUSTCORD_DUMP_API="/a|/b" saves those GET responses
                 // as JSON next to the log (for studying Discord's API shapes),
                 // once READY has had time to arrive: web asks nothing before it.
+                // More can follow while the window runs: paths written one per
+                // line to `rustcord-dev-api.txt` in the temp folder. One every
+                // four seconds, a person's pace.
                 if let Ok(paths) = crate::diagnostics::dev_var("RUSTCORD_DUMP_API") {
                     let http = http.clone();
                     tokio::spawn(async move {
@@ -1258,13 +1432,24 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         let dir = crate::paths::config_dir().map(|d| d.join("api-dump"));
                         let Some(dir) = dir else { return };
                         let _ = std::fs::create_dir_all(&dir);
-                        for (i, path) in paths.split('|').filter(|p| !p.is_empty()).enumerate() {
-                            let body = match http.request(reqwest::Method::GET, path, None).await {
-                                Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
-                                Err(e) => format!("error: {e:#}"),
-                            };
-                            let _ = std::fs::write(dir.join(format!("{i}.json")), body);
-                            log::info!("api dump {i}: {path}");
+                        let more = std::env::temp_dir().join("rustcord-dev-api.txt");
+                        let mut queue: std::collections::VecDeque<String> = paths.split('|').filter(|p| !p.is_empty()).map(String::from).collect();
+                        let mut i = 0;
+                        loop {
+                            if let Ok(text) = std::fs::read_to_string(&more) {
+                                let _ = std::fs::remove_file(&more);
+                                queue.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from));
+                            }
+                            if let Some(path) = queue.pop_front() {
+                                let body = match http.request(reqwest::Method::GET, &path, None).await {
+                                    Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
+                                    Err(e) => format!("error: {e:#}"),
+                                };
+                                let _ = std::fs::write(dir.join(format!("{i}.json")), body);
+                                log::info!("api dump {i}: {path}");
+                                i += 1;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
                         }
                     });
                 }
@@ -1279,22 +1464,43 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     presence.lock().map(|mut p| p.start(gtx.clone(), move || em.emit(Event::CustomStatusExpired))).unwrap_or_default()
                 };
                 let (em2, http2, presence2, regions2) = (em.clone(), http.clone(), presence.clone(), rtc_regions.clone());
+                let (spotify2, looks2) = (spotify_token.clone(), spotify_login.clone());
                 gateway_task = Some(tokio::spawn(async move {
                     log::info!("gateway: connecting");
-                    let emit = move |e: GatewayEvent| {
+                    let emit = move |mut e: GatewayEvent| {
                         // Discord retires the old login as it hands over the new
                         // one: every request from here on sends the new one, not
                         // only those after the app has heard of it.
                         match &e {
                             GatewayEvent::TokenRefreshed(token) => http2.set_token(token.clone()),
                             GatewayEvent::Connected => http2.set_session_live(true),
-                            GatewayEvent::Connecting | GatewayEvent::Disconnected { .. } | GatewayEvent::AuthFailed | GatewayEvent::Fatal(_) => http2.set_session_live(false),
+                            GatewayEvent::Connecting | GatewayEvent::Disconnected { .. } | GatewayEvent::Fatal(_) => http2.set_session_live(false),
+                            GatewayEvent::AuthFailed => {
+                                http2.set_session_live(false);
+                                http2.login_over();
+                            }
                             GatewayEvent::Dispatch { .. } => {}
                         }
-                        if let GatewayEvent::Dispatch { name, data } = &e {
-                            if name == "READY" {
-                                settings_from_ready(data, &presence2, &http2, &em2);
-                                crate::rtc_regions::refresh(&regions2);
+                        if let GatewayEvent::Dispatch { name, data } = &mut e {
+                            match name.as_str() {
+                                "READY" => {
+                                    // (Taken out: they hold tokens, and the app
+                                    // keeps READY on disk for the next start.)
+                                    http2.know_connections(data.as_object_mut().and_then(|d| d.remove("connected_accounts")));
+                                    settings_from_ready(data, &presence2, &http2, &em2);
+                                    crate::rtc_regions::refresh(&regions2);
+                                }
+                                // An account was linked, unlinked or changed
+                                // (such as "Display Spotify as your status").
+                                "USER_CONNECTIONS_UPDATE" => http2.know_connections(None),
+                                _ => {}
+                            }
+                            // Your status looks Spotify up anew with them.
+                            if matches!(name.as_str(), "READY" | "USER_CONNECTIONS_UPDATE") {
+                                looks2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                if let Ok(mut c) = spotify2.lock() {
+                                    *c = None;
+                                }
                             }
                         }
                         em2.emit(Event::Gateway(e));
@@ -1304,7 +1510,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 gateway = Some(gtx);
             }
             Command::Token(token) => http.set_token(token),
-            Command::SetStatus { status, custom, emoji } => {
+            Command::SetStatus { status, custom, emoji, current } => {
                 if let Ok(mut p) = presence.lock() {
                     p.set_settings(crate::presence::Settings { status: status.clone(), custom: custom.clone(), emoji, afk_timeout: None });
                 }
@@ -1313,7 +1519,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     let _turn = saves.1.lock().await;
                     let error = match saves.0.load(std::sync::atomic::Ordering::SeqCst) == mine {
-                        true => http.save_status(&status, custom.as_ref()).await.err().map(|e| format!("{e:#}")),
+                        true => http.save_status(&status, custom.as_ref(), current).await.err().map(|e| format!("{e:#}")),
                         false => None,
                     };
                     em.emit(Event::StatusSaved { error });
@@ -1324,16 +1530,30 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     p.set_settings(s);
                 }
             }
-            Command::Ack { channel, msg } => {
-                let (http, tok) = (http.clone(), ack_token.clone());
+            Command::Ack { channel, msg, viewed, flags, at_once } => {
+                let Some(mut turn) = ack_queue.wait(channel, msg, viewed, flags) else { continue };
+                let (http, tok, queue) = (http.clone(), ack_token.clone(), ack_queue.clone());
                 tokio::spawn(async move {
-                    let mut guard = tok.lock().await;
-                    if let Ok(next) = http.ack(channel, msg, guard.take()).await {
-                        *guard = next;
+                    let mut wait = if at_once { Duration::ZERO } else { Duration::from_secs(3) };
+                    loop {
+                        tokio::time::sleep(wait).await;
+                        let Some(mark) = queue.take(channel, turn) else { return };
+                        let sent = {
+                            let mut token = tok.lock().await;
+                            let sent = http.ack(channel, mark.msg, token.clone(), mark.viewed, mark.flags).await;
+                            sent.map(|next| *token = next)
+                        };
+                        // Discord wants a long pause: the channel is told to be read after
+                        // that, up to where it is read by then.
+                        let Some(held) = sent.err().as_ref().and_then(discord::http::ApiError::held) else { return };
+                        let Some(again) = queue.put_back(channel, mark) else { return };
+                        (turn, wait) = (again, held);
                     }
                 });
             }
+            Command::AckDrop(channel) => ack_queue.let_go(channel),
             Command::AckManual { channel, msg, mentions } => {
+                ack_queue.let_go(channel);
                 let http = http.clone();
                 tokio::spawn(async move {
                     let _ = http.ack_manual(channel, msg, mentions).await;
@@ -1348,18 +1568,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Some(g) = &gateway {
                     let _ = g.send(GatewayCommand::Send(guild_subscription(guild)));
                 }
-            }
-            Command::MemberRole { guild, user, role, add } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    match http.set_member_role(guild, user, role, add).await {
-                        Ok(()) => {
-                            let result = http.user_profile(user, Some(guild)).await.map_err(|e| format!("{e:#}"));
-                            em.emit(Event::Profile { user, guild: Some(guild), result });
-                        }
-                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't change the role: {e}", &[("e", &format!("{e:#}"))]))),
-                    }
-                });
             }
             Command::EditChannel { channel, patch } => {
                 let (http, em) = (http.clone(), em.clone());
@@ -1447,15 +1655,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::GiftClaimed { code, result });
                 });
             }
-            Command::CreateInvite { channel, max_age, max_uses, temporary } => {
+            Command::CreateInvite { channel, to, invite, location } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let result = http.create_invite(channel, max_age, max_uses, temporary).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Invite { channel, result });
+                    let result = http.create_invite(channel, invite, location).await.map_err(|e| format!("{e:#}"));
+                    em.emit(Event::Invite { channel, to, result });
                 });
             }
-            Command::SendInvite { user, dm, content, nonce } => {
-                let kind = SendKind::Invite { user, dm, content, nonce };
+            Command::SendInvite { user, dm, content, nonce, location } => {
+                let kind = SendKind::Invite { user, dm, content, nonce, location };
                 let _ = send_queue.send(SendJob { http: http.clone(), em: em.clone(), kind });
             }
             Command::GuildSettings { guilds, notify } => {
@@ -1575,6 +1783,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let _ = g.send(GatewayCommand::Send(voice_state(guild, channel, mute, deaf, false)));
                 }
             }
+            Command::CheckConnection => {
+                if let Some(g) = &gateway {
+                    let _ = g.send(GatewayCommand::Check);
+                }
+            }
             Command::VoiceMoved(channel) => {
                 if let Some((guild, at, mute, deaf)) = voice_where.as_mut() {
                     *at = channel;
@@ -1612,8 +1825,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     handle.set_self_mute(mute || suppressed);
                     handle.set_self_deaf(deaf);
                 }
+                handle.set_default_volume(default_volume);
                 for (user, volume) in &user_volumes {
-                    handle.set_user_volume(*user, *volume);
+                    handle.set_user_volume(*user, Some(*volume));
                 }
                 if let Some(bitrate) = voice_bitrate {
                     handle.set_bitrate(bitrate);
@@ -1730,13 +1944,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::VoiceUserVolume { user, volume } => {
-                if (volume - 1.0).abs() < 0.005 {
-                    user_volumes.remove(&user.0);
-                } else {
-                    user_volumes.insert(user.0, volume);
-                }
+                match volume {
+                    Some(volume) => user_volumes.insert(user.0, volume),
+                    None => user_volumes.remove(&user.0),
+                };
                 if let Some(c) = &call {
                     c.set_user_volume(user.0, volume);
+                }
+            }
+            Command::VoiceDefaultVolume(volume) => {
+                default_volume = volume;
+                if let Some(c) = &call {
+                    c.set_default_volume(volume);
                 }
             }
             Command::VoiceDisconnect => {
@@ -1771,14 +1990,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     p.hide_activities();
                 }
             }
-            Command::SpotifyPoll { user, fresh } => {
+            Command::SpotifyPoll(user) => {
                 use std::sync::atomic::Ordering::SeqCst;
-                // (A new gateway session knows nothing of what was sent before.)
-                if fresh {
-                    if let Ok(mut s) = spotify_now.lock() {
-                        *s = None;
-                    }
-                }
                 if spotify_busy.swap(true, SeqCst) {
                     continue;
                 }
@@ -2017,11 +2230,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(crate::registry::ask(em.clone(), users));
             }
             Command::Api { tag, method, path, body } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    let result = http.request(method, &path, body).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Api { tag, result });
-                });
+                let request = ApiRequest { tag, method, path, body, context: None };
+                tokio::spawn(api_request(http.clone(), em.clone(), Box::new(request), None));
             }
             Command::ApiGetsPaced(gets) => {
                 let (http, em) = (http.clone(), em.clone());
@@ -2033,12 +2243,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 });
             }
-            Command::ApiSolved { tag, method, path, body, captcha } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    let result = http.request_solved(method, &path, body, &captcha).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Api { tag, result });
-                });
+            Command::ApiSolved { request, captcha } => {
+                tokio::spawn(api_request(http.clone(), em.clone(), request, Some(captcha)));
             }
             Command::AckBulk(lists) => {
                 let (http, em, queue) = (http.clone(), em.clone(), ack_queue.clone());
@@ -2082,13 +2288,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::ApiContext { tag, method, path, body, context } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    use base64::Engine;
-                    let header = base64::engine::general_purpose::STANDARD.encode(context.to_string());
-                    let result = http.request_with(method, &path, body, &[("X-Context-Properties", header)]).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Api { tag, result });
-                });
+                let request = ApiRequest { tag, method, path, body, context: Some(context) };
+                tokio::spawn(api_request(http.clone(), em.clone(), Box::new(request), None));
             }
             Command::ApiUpload { tag, path, fields, file } => {
                 let (http, em) = (http.clone(), em.clone());
@@ -2097,10 +2298,17 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::Api { tag, result });
                 });
             }
+            Command::Schedule { tag, message, at } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    let result = http.schedule_message(&message, &at).await.map_err(|e| format!("{e:#}"));
+                    em.emit(Event::Api { tag, result });
+                });
+            }
             Command::StoreFiles { tag, channel, uploads } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let result = http.store_files(channel, &uploads).await.map(serde_json::Value::Array).map_err(|e| format!("{e:#}"));
+                    let result = http.store_files(channel, &uploads, None).await.map(serde_json::Value::Array).map_err(|e| format!("{e:#}"));
                     em.emit(Event::Api { tag, result });
                 });
             }
@@ -2194,37 +2402,30 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     None => em.emit(Event::Stream(gen, voice::StreamEvent::Disconnected { reason: Some("you're not connected to voice".into()) })),
                 }
             }
-            // One search per letter typed soon adds up to more than the gateway
-            // takes: those that follow quickly wait, and only the last goes.
-            Command::SearchMembers { guild, query } => {
-                if let Some(g) = &gateway {
+            Command::SearchMembers { guild, query, limit } => {
+                let query = query.to_lowercase();
+                if let Some((g, at)) = gateway.as_ref().and_then(|g| Some((g.clone(), member_search.at((guild, query.clone()), tokio::time::Instant::now())?))) {
+                    // (Server Settings' lists, which ask for 200, go without
+                    // who is online, as Discord web's.)
                     let search = GatewayCommand::Send(serde_json::json!({
                         "op": 8,
-                        "d": { "guild_id": guild.to_string(), "query": query, "limit": 25, "presences": false }
+                        "d": { "guild_id": [guild.to_string()], "query": query, "limit": limit, "presences": limit < 200 }
                     }));
-                    if let Some(waiting) = member_search.waiting.take() {
-                        waiting.abort();
-                    }
-                    let now = tokio::time::Instant::now();
-                    let at = member_search.at(now);
-                    if at == now {
+                    let wait = tokio::spawn(async move {
+                        tokio::time::sleep_until(at).await;
                         let _ = g.send(search);
-                    } else {
-                        let g = g.clone();
-                        let wait = tokio::spawn(async move {
-                            tokio::time::sleep_until(at).await;
-                            let _ = g.send(search);
-                        });
-                        member_search.waiting = Some(wait.abort_handle());
+                    });
+                    if let Some((.., task)) = &mut member_search.waiting {
+                        *task = Some(wait.abort_handle());
                     }
                 }
             }
-            Command::RequestMembers { guild, users } => {
+            Command::RequestMembers { guild, users, presences } => {
                 if let Some(g) = &gateway {
                     let ids: Vec<String> = users.iter().map(|u| u.to_string()).collect();
                     let _ = g.send(GatewayCommand::Send(serde_json::json!({
                         "op": 8,
-                        "d": { "guild_id": guild.to_string(), "user_ids": ids, "presences": false }
+                        "d": { "guild_id": [guild.to_string()], "user_ids": ids, "presences": presences }
                     })));
                 }
             }
@@ -2235,13 +2436,30 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::Pins { channel, before, result });
                 });
             }
+            Command::AckPins(channel) => {
+                let http = http.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = http.ack_pins(channel).await {
+                        log::warn!("pins of {channel} not marked as seen: {e:#}");
+                    }
+                });
+            }
             Command::Search { guild, channel, dms, query, filters } => {
                 let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    let result = if dms { http.search_dms(&filters).await } else { http.search(guild, channel, &filters).await };
-                    let result = result.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Search { query, filters, result });
+                // (The one before in the same place isn't waited for any more.)
+                let place = search_place(guild, channel, dms);
+                if let Some(before) = searching.remove(&place) {
+                    before.abort();
+                }
+                let search = tokio::spawn(async move {
+                    let found = if dms { http.search_dms(&filters).await } else { http.search(guild, channel, &filters).await };
+                    let (result, channels) = match found {
+                        Ok(found) => (Ok((found.total, found.hits)), found.channels),
+                        Err(e) => (Err(format!("{e:#}")), Vec::new()),
+                    };
+                    em.emit(Event::Search { place, query, filters, result, channels });
                 });
+                searching.insert(place, search);
             }
             Command::FetchMentions { before, guild, roles, everyone } => {
                 let (http, em) = (http.clone(), em.clone());
@@ -2349,17 +2567,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::Api { tag, result });
                 });
             }
-            Command::FetchMessages { channel, page } => {
+            Command::FetchMessages { channel, page, size, request } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    use crate::store::{Page, JUMP_PAGE, PAGE};
+                    use crate::store::Page;
+                    let limit = size as u8;
                     let result = match page {
-                        Page::Latest => http.messages(channel, None, PAGE as u8).await,
-                        Page::Before(b) => http.messages(channel, Some(b), PAGE as u8).await,
-                        Page::After(a) => http.messages_after(channel, a, PAGE as u8).await,
-                        Page::Around(m) => http.messages_around(channel, m, JUMP_PAGE as u8).await.and_then(|v| Ok(serde_json::from_value(v)?)),
+                        Page::Latest => http.messages(channel, None, limit).await,
+                        Page::Before(b) => http.messages(channel, Some(b), limit).await,
+                        Page::After(a) => http.messages_after(channel, a, limit).await,
+                        Page::Around(m) => http.messages_around(channel, m, limit).await.map(|v| discord::model::read_list(&v).unwrap_or_default()),
                     };
-                    em.emit(Event::Messages { channel, page, result: result.map_err(|e| format!("{e:#}")) });
+                    em.emit(Event::Messages { channel, page, size, request, result: result.map_err(|e| format!("{e:#}")) });
                 });
             }
             Command::LoadCachedMessages { account, channel } => {
@@ -2376,10 +2595,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::Send(msg) => {
                 let _ = send_queue.send(SendJob { http: http.clone(), em: em.clone(), kind: SendKind::Message(msg) });
             }
-            Command::Edit { channel, id, content } => {
+            Command::Edit { channel, id, content, mentions } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let error = http.edit_message(channel, id, &content).await.err().map(|e| format!("{e:#}"));
+                    let error = http.edit_message(channel, id, &content, mentions.as_ref()).await.err().map(|e| format!("{e:#}"));
                     em.emit(Event::MessageChanged { channel, msg: id, deleted: false, error });
                 });
             }
@@ -2391,9 +2610,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::Typing(channel) => {
-                let http = http.clone();
+                let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let _ = http.trigger_typing(channel).await;
+                    if let Ok(Some(ms)) = http.trigger_typing(channel).await {
+                        em.emit(Event::Cooldown { channel, ms });
+                    }
                 });
             }
             Command::React { channel, msg, emoji, add, burst, location } => {
@@ -2412,10 +2633,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 });
             }
-            Command::FetchProfile { user, guild } => {
+            Command::FetchProfile { user, guild, ask } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let result = http.user_profile(user, guild).await.map_err(|e| format!("{e:#}"));
+                    let result = http.user_profile(user, guild, ask).await.map_err(|e| format!("{e:#}"));
                     em.emit(Event::Profile { user, guild, result });
                 });
             }
@@ -2975,7 +3196,7 @@ async fn account_request(http: &Http, method: reqwest::Method, path: &str, body:
 
 #[cfg(test)]
 mod tests {
-    use super::{new_ack_session, not_a_theme, AckQueue};
+    use super::{new_ack_session, not_a_theme, AckQueue, Id};
     use reqwest::StatusCode;
 
     #[test]
@@ -3006,15 +3227,17 @@ mod tests {
     #[test]
     fn member_searches_never_outrun_the_gateway() {
         let mut search = super::MemberSearch::default();
-        let gap = super::MemberSearch::GAP;
         let start = tokio::time::Instant::now();
-        assert_eq!(search.at(start), start, "the first goes at once");
-        // Letters typed meanwhile share one place, which doesn't move away.
-        for ms in [50, 150, 400] {
-            assert_eq!(search.at(start + std::time::Duration::from_millis(ms)), start + gap);
-        }
-        assert_eq!(search.at(start + gap + std::time::Duration::from_millis(10)), start + gap * 2);
-        assert_eq!(search.at(start + gap * 9), start + gap * 9);
+        let ms = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut at = |typed: &str, now: u64| search.at((Id(1), typed.into()), ms(now)).map(|at| (at - start).as_millis());
+        assert_eq!(at("l", 0), Some(200), "after a moment without typing");
+        assert_eq!(at("la", 100), Some(300), "a letter more: that one instead");
+        // "la" went; the next keeps its distance.
+        assert_eq!(at("lar", 400), Some(1050));
+        assert_eq!(at("lars", 500), Some(1050));
+        assert_eq!(at("la", 600), None, "asked a moment ago");
+        assert_eq!(at("lar", 5_000), Some(5_200), "that one never went");
+        assert_eq!(at("la", 61_000), Some(61_200), "a minute later it may have changed");
     }
 
     /// The start of what GitHub Pages answers for a mistyped link.
@@ -3032,6 +3255,49 @@ mod tests {
         assert!(!queue.ended.load(Relaxed));
         assert!(token.try_lock().unwrap().is_none());
         assert_eq!(old_token.try_lock().unwrap().as_deref(), Some("last"));
+    }
+
+    #[test]
+    fn a_channels_read_mark_waits_and_names_the_newest_message() {
+        let queue = AckQueue::default();
+        let turn = queue.wait(Id(1), Id(10), Some(4000), None).expect("the first one waits");
+        assert_eq!(queue.wait(Id(1), Id(11), Some(4000), None), None, "the next ones join it");
+        let other = queue.wait(Id(2), Id(20), None, Some(1)).expect("another channel has its own");
+        assert_eq!(queue.take(Id(1), turn).map(|m| m.msg), Some(Id(11)));
+        assert_eq!(queue.take(Id(1), turn), None, "sent once");
+        // You wrote there, or marked it unread: not sent, and the next message
+        // waits its own three seconds.
+        queue.let_go(Id(2));
+        let again = queue.wait(Id(2), Id(21), None, Some(1)).expect("a new wait");
+        assert_eq!(queue.take(Id(2), other), None);
+        assert_eq!(queue.take(Id(2), again).map(|m| m.msg), Some(Id(21)));
+        // Discord wants a long pause: it waits again, and the next ones join it.
+        let turn = queue.wait(Id(4), Id(40), None, None).unwrap();
+        let mark = queue.take(Id(4), turn).unwrap();
+        let again = queue.put_back(Id(4), mark).expect("it waits again");
+        assert_eq!(queue.wait(Id(4), Id(41), None, None), None);
+        let mark = queue.take(Id(4), again).unwrap();
+        assert_eq!(mark.msg, Id(41));
+        // (A newer one that waits already is enough.)
+        let newer = queue.wait(Id(4), Id(42), None, None).unwrap();
+        assert_eq!(queue.put_back(Id(4), mark), None);
+        let newer = queue.take(Id(4), newer).unwrap();
+        assert_eq!(newer.msg, Id(42));
+        // Neither could be sent, and the older one was put back first.
+        let again = queue.put_back(Id(4), mark).unwrap();
+        assert_eq!(queue.put_back(Id(4), newer), None);
+        let mark = queue.take(Id(4), again).unwrap();
+        assert_eq!(mark.msg, Id(42));
+        // Marked unread while one was being sent: it isn't sent again.
+        queue.let_go(Id(4));
+        assert_eq!(queue.put_back(Id(4), mark), None);
+        let turn = queue.wait(Id(4), Id(43), None, None).unwrap();
+        let mark = queue.take(Id(4), turn).unwrap();
+        assert!(queue.put_back(Id(4), mark).is_some());
+        // Signed out meanwhile.
+        let last = queue.wait(Id(3), Id(30), None, None).unwrap();
+        queue.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(queue.take(Id(3), last), None);
     }
 
     #[test]

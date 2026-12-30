@@ -104,7 +104,8 @@ impl StreamTrait for Stream {
             }
             StreamInner::Record(stream, _, handle) => {
                 block_on(stream.uncork()).map_err(Error::from)?;
-                block_on(stream.started()).map_err(Error::from)?;
+                // (RustCord: not `started()`, which waits for the first sound, for ever
+                // when a virtual source has none.)
                 handle.notify();
             }
         }

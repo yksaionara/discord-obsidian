@@ -76,8 +76,6 @@ pub struct UserSettings {
     /// "online" | "idle" | "dnd" | "invisible"
     pub status: String,
     pub custom_status: Option<CustomStatus>,
-    /// Raw field-11 body, so patches keep fields RustCord doesn't understand.
-    status_wire: Vec<u8>,
     /// Nitro client theme: a custom gradient's colours ("#0016ff", …), in order.
     pub client_theme_colors: Vec<String>,
     /// Its angle (CSS degrees) and base mix (0–100), when set.
@@ -105,7 +103,7 @@ impl UserSettings {
         let mut wire = Vec::new();
         message(14, &folders.iter().flat_map(encode_folder).collect::<Vec<u8>>(), &mut wire);
         let raw = RawSettings::from_wire(&wire).unwrap_or_default();
-        Self { version: 0, folders, favorites: Favorites::default(), status: status.to_string(), custom_status, status_wire: Vec::new(), raw, ..Default::default() }
+        Self { version: 0, folders, favorites: Favorites::default(), status: status.to_string(), custom_status, raw, ..Default::default() }
     }
 }
 
@@ -369,7 +367,6 @@ pub fn decode_wire(wire: &[u8]) -> Result<UserSettings, DecodeError> {
                 if body.len() > MAX_STATUS_BYTES {
                     return Err(DecodeError);
                 }
-                out.status_wire = body.to_vec();
                 for s in fields(body)? {
                     match s.number {
                         1 => {
@@ -462,11 +459,11 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Patch that replaces status and custom status, keeping other field-11
-/// subfields (game sharing etc). Send with `required_data_version`.
-pub fn encode_status_patch(current: &UserSettings, status: &str, custom: Option<&CustomStatus>) -> Result<String, DecodeError> {
+/// The patch for a new status and custom status. `current`: the section as it
+/// is, whose other settings (game sharing etc) stay.
+fn status_patch(current: &[u8], status: &str, custom: Option<&CustomStatus>) -> Result<String, DecodeError> {
     let mut body = Vec::new();
-    for f in fields(&current.status_wire)? {
+    for f in fields(current)? {
         // 1 = status, 2 = custom status, 4 = status expiry: rewritten below.
         if !matches!(f.number, 1 | 2 | 4) {
             body.extend_from_slice(f.raw);
@@ -584,7 +581,7 @@ mod tests {
     fn status_patch_keeps_unknown_fields() {
         let s = decode(&settings_with("online", "old", &[])).unwrap();
         let cs = CustomStatus { text: "new".into(), ..Default::default() };
-        let patch = STANDARD.decode(encode_status_patch(&s, "idle", Some(&cs)).unwrap()).unwrap();
+        let patch = STANDARD.decode(s.raw.status_patch("idle", Some(&cs)).unwrap()).unwrap();
         let top = fields(&patch).unwrap();
         let body = top[0].message().unwrap();
         let sub = fields(body).unwrap();
@@ -997,6 +994,11 @@ impl RawSettings {
         }
     }
 
+    /// The patch that changes your status and custom status.
+    pub fn status_patch(&self, status: &str, custom: Option<&CustomStatus>) -> Result<String, DecodeError> {
+        status_patch(self.sections.get(&11).map_or(&[], Vec::as_slice), status, custom)
+    }
+
     /// Change one setting here and return the patch for
     /// `PATCH /users/@me/settings-proto/1` (`{"settings": …}`).
     pub fn set(&mut self, path: &[u64], leaf: Leaf) -> Result<String, DecodeError> {
@@ -1065,6 +1067,52 @@ impl RawSettings {
                 }
                 Ok(out)
             })
+        })?;
+        let mut patch = Vec::new();
+        message(3, &body, &mut patch);
+        self.sections.insert(3, body);
+        Ok(STANDARD.encode(patch))
+    }
+
+    /// When you last cleared each server's "Suggested" channels, in Unix ms:
+    /// guilds (3) → guilds map (1) → GuildSettings.guild_recents_dismissed_at
+    /// (4), a Timestamp (seconds 1, nanos 2).
+    pub fn suggested_cleared(&self) -> Vec<(Id, u64)> {
+        let section = self.sections.get(&3).map_or(&[][..], Vec::as_slice);
+        let mut out = Vec::new();
+        for e in fields(section).unwrap_or_default().into_iter().filter(|f| f.number == 1) {
+            let Ok(entry) = e.message().and_then(fields) else { continue };
+            let guild = entry.iter().find(|f| f.number == 1).and_then(|f| f.fixed64().ok());
+            let settings = entry.iter().find(|f| f.number == 2).and_then(|f| f.message().ok()).and_then(|b| fields(b).ok());
+            let at = settings.as_ref().and_then(|s| s.iter().find(|f| f.number == 4)).and_then(|f| f.message().ok()).and_then(|b| fields(b).ok());
+            if let (Some(guild), Some(at)) = (guild, at) {
+                let part = |n: u64| at.iter().find(|f| f.number == n).and_then(|f| f.integer().ok()).unwrap_or(0);
+                out.push((Id(guild), part(1).saturating_mul(1000) + part(2) / 1_000_000));
+            }
+        }
+        out
+    }
+
+    /// Clear a server's "Suggested" channels as of `now` (Unix ms, see
+    /// [`Self::suggested_cleared`]); every other byte is kept. Returns the patch.
+    pub fn clear_suggested(&mut self, guild: Id, now: u64) -> Result<String, DecodeError> {
+        let section = self.sections.get(&3).map_or(&[][..], Vec::as_slice);
+        let body = edit_entry(section, guild.0, &|g| {
+            let mut out = Vec::new();
+            for f in fields(g)? {
+                if f.number != 4 {
+                    out.extend_from_slice(f.raw);
+                }
+            }
+            let mut at = Vec::new();
+            write_varint(1 << 3, &mut at);
+            write_varint(now / 1000, &mut at);
+            if now % 1000 != 0 {
+                write_varint(2 << 3, &mut at);
+                write_varint((now % 1000) * 1_000_000, &mut at);
+            }
+            message(4, &at, &mut out);
+            Ok(out)
         })?;
         let mut patch = Vec::new();
         message(3, &body, &mut patch);
@@ -2706,6 +2754,22 @@ mod frecency_tests {
         let mut got = raw.inbox_collapsed();
         got.sort();
         assert_eq!(got, vec![(Id(7), Id(71)), (Id(8), Id(80))]);
+    }
+
+    #[test]
+    fn suggested_channels_are_cleared_beside_the_rest() {
+        let mut raw = RawSettings::default();
+        assert!(raw.suggested_cleared().is_empty());
+        raw.set_join_sound(Id(7), Some((Id(5), Id(9)))).unwrap();
+        raw.clear_suggested(Id(7), 1_798_400_000_123).unwrap();
+        raw.clear_suggested(Id(8), 1_798_400_001_000).unwrap();
+        assert_eq!(raw.suggested_cleared(), vec![(Id(7), 1_798_400_000_123), (Id(8), 1_798_400_001_000)]);
+        // Clearing again replaces the time, and the sound stays.
+        raw.clear_suggested(Id(7), 1_798_400_002_000).unwrap();
+        let mut got = raw.suggested_cleared();
+        got.sort();
+        assert_eq!(got, vec![(Id(7), 1_798_400_002_000), (Id(8), 1_798_400_001_000)]);
+        assert_eq!(raw.join_sound(Id(7)), Some((Id(5), Id(9))));
     }
 
     #[test]

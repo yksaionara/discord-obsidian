@@ -71,12 +71,14 @@ fn details_sizes_read_like_discord() {
     assert_eq!(details_size(2_400_000_000), "2 GB");
 }
 
-/// What the More menu picked.
+/// What the More menu, or the picture's right-click menu, picked.
 #[derive(Clone, Copy)]
 enum MoreAct {
     CopyImage,
     CopyText,
+    Save,
     CopyLink,
+    OpenLink,
     /// A "View Details" row: copies its value (0 file name, 1 size, 2 alt text).
     CopyDetail(u8),
     CopyId,
@@ -94,8 +96,9 @@ enum Tool {
     More,
 }
 
-/// Where the More menu is open: its top left and the pass it opened on.
-type MoreMenu = (Pos2, u64);
+/// An open menu: its top left, the pass it opened on, and whether it is the
+/// picture's right-click menu (otherwise More's).
+type MoreMenu = (Pos2, u64, bool);
 
 thread_local! {
     /// The menu's colours (Midnight), made once.
@@ -167,16 +170,23 @@ impl RustCord {
         let mut go: Option<usize> = None;
         let mut tool: Option<Tool> = None;
         let mut more_button = Rect::NOTHING;
+        // The picture was right-clicked, here.
+        let mut right_click: Option<Pos2> = None;
         // The message the pictures are from: its author and time at the top, Forward.
-        let source = viewer.from.and_then(|(ch, msg)| self.store.message(ch, msg)).cloned();
+        let source = viewer.from.and_then(|(ch, msg)| self.any_copy(ch, msg)).cloned();
         let pending = v.image.starts_with("bytes://upload/");
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
 
+        // (In High Performance Mode a GIF plays while you point at it, where
+        // it was last drawn.)
+        let place_id = egui::Id::new("media_viewer_place");
+        let pointed_at = ctx.data(|d| d.get_temp::<Rect>(place_id)).zip(ctx.input(|i| i.pointer.hover_pos())).is_some_and(|(place, at)| place.contains(at));
+        let play = super::animating() || super::gif_plays_now(pointed_at);
         let uri = v
             .video
             .as_deref()
-            .and_then(|clip| crate::video::current_frame(ctx, clip, super::animating()))
-            .unwrap_or_else(|| super::anim(&v.image));
+            .and_then(|clip| crate::video::current_frame(ctx, clip, play))
+            .unwrap_or_else(|| super::anim_if(&v.image, play));
         let natural = match egui::Image::new(uri.clone()).load_for_size(ctx, room.size()) {
             Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.size),
             _ => v.size.map(|(w, h)| vec2(w, h)),
@@ -209,20 +219,30 @@ impl RustCord {
                         }
                     };
                     let min = pos2(place(size.x, screen.left(), screen.right(), at.x), place(size.y, screen.top(), screen.bottom(), at.y));
-                    egui::Image::new(uri.clone()).paint_at(ui, Rect::from_min_size(min, size));
+                    let rect = Rect::from_min_size(min, size);
+                    egui::Image::new(uri.clone()).paint_at(ui, rect);
+                    ui.data_mut(|d| d.insert_temp(place_id, rect));
                     if scrim.clicked() {
                         zoom = 0.0;
+                    }
+                    if scrim.secondary_clicked() {
+                        right_click = scrim.interact_pointer_pos();
                     }
                     scrim.on_hover_cursor(CursorIcon::ZoomOut);
                 }
                 Some(fitted) => {
                     let rect = Rect::from_center_size(room.center(), fitted);
                     egui::Image::new(uri.clone()).paint_at(ui, rect);
+                    ui.data_mut(|d| d.insert_temp(place_id, rect));
                     let lens = self.rencord.enabled("ImageZoom").is_some();
                     let picture = ui.interact(rect, egui::Id::new("media_viewer_picture"), if lens || readable { Sense::click_and_drag() } else { Sense::click() }).on_hover_cursor(if picking { CursorIcon::Default } else { CursorIcon::ZoomIn });
-                    // The right button over text picks it straight away.
+                    // The right button over text picks it straight away; a
+                    // click of it opens the picture's menu.
                     if text.is_none() && readable && picture.drag_started_by(egui::PointerButton::Secondary) {
                         text = Some(Picking::new(&v.image));
+                    }
+                    if picture.secondary_clicked() {
+                        right_click = picture.interact_pointer_pos();
                     }
                     if let Some(pick) = &mut text {
                         self.picture_text_ui(ui, rect, room.bottom(), &picture, pick);
@@ -257,7 +277,7 @@ impl RustCord {
             if readable {
                 tools.push(Tool::Text);
             }
-            let forwardable = source.as_ref().is_some_and(|m| !m.meta.deleted && !m.meta.pending && !m.meta.failed);
+            let forwardable = source.as_ref().is_some_and(|m| m.is_live());
             if v.file.is_some() && forwardable {
                 tools.push(Tool::Forward);
             }
@@ -288,7 +308,7 @@ impl RustCord {
                 };
                 let resp = ui.interact(rect, egui::Id::new(("media_viewer_tool", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr(tip));
-                let open = which == Tool::More && more.is_some() || which == Tool::Text && picking;
+                let open = which == Tool::More && more.is_some_and(|m| !m.2) || which == Tool::Text && picking;
                 if resp.is_pointer_button_down_on() || open {
                     ui.painter().rect_filled(rect, 8.0, press_fill());
                 } else if resp.hovered() {
@@ -401,27 +421,40 @@ impl RustCord {
             Some(Tool::Open) => ctx.open_url(egui::OpenUrl::new_tab(&v.link)),
             Some(Tool::More) => {
                 more = match more {
-                    Some(_) => None,
+                    Some((_, _, false)) => None,
                     // 18 px under the button (kept on screen by the menu).
-                    None => Some((pos2(more_button.left(), more_button.bottom() + 18.0), ctx.cumulative_pass_nr())),
+                    _ => Some((pos2(more_button.left(), more_button.bottom() + 18.0), ctx.cumulative_pass_nr(), false)),
                 };
             }
             None => {}
         }
+        if let (Some(at), false) = (right_click, pending || v.video.is_some() && !http) {
+            more = Some((at, ctx.cumulative_pass_nr(), true));
+        }
 
-        // The More menu: Copy Image, Copy Media Link, View Details › and,
-        // with Developer Mode, Copy Attachment ID.
-        if let Some((at, opened)) = more {
+        // The picture's right-click menu: Copy Image, Save Image, and its
+        // link. The More menu: Copy Image, Copy Media Link, View Details ›
+        // and, with Developer Mode, Copy Attachment ID.
+        if let Some((at, opened, on_picture)) = more {
             let file = v.file.as_ref();
             let mut rows: Vec<Row<MoreAct>> = Vec::new();
             if v.video.is_none() {
                 rows.push(item(Some(icon::COPY), "Copy Image", MoreAct::CopyImage));
+                if on_picture {
+                    rows.push(item(Some(icon::SAVE_MEDIA), "Save Image", MoreAct::Save));
+                }
                 rows.push(item(Some(icon::COPY), "Copy Text From Image", MoreAct::CopyText));
             }
             if http {
+                if on_picture && !rows.is_empty() {
+                    rows.push(Row::Sep);
+                }
                 rows.push(item(Some(icon::LINK), "Copy Media Link", MoreAct::CopyLink));
+                if on_picture {
+                    rows.push(item(Some(icon::WINDOW_LAUNCH), "Open Media Link", MoreAct::OpenLink));
+                }
             }
-            if let Some(f) = file {
+            if let (Some(f), false) = (file, on_picture) {
                 let detail = |label: &str, value: String, which: u8| Row::Item { glyph: None, label: label.into(), sub: Some(value), act: MoreAct::CopyDetail(which), danger: false, enabled: true };
                 let (w, h) = v.size.unwrap_or_default();
                 let size = crate::i18n::trf("{width}x{height} ({fileSize})", &[("width", &(w as u32)), ("height", &(h as u32)), ("fileSize", &details_size(f.bytes))]);
@@ -432,11 +465,11 @@ impl RustCord {
                 rows.push(Row::Sub { glyph: None, label: "View Details".into(), sub: None, rows: details });
             }
             let id = file.map(|f| f.id.0).or_else(|| attachment_id(&v.link));
-            if id.is_some() && self.developer_mode() {
+            if id.is_some() && !on_picture && self.developer_mode() {
                 rows.push(item(Some(icon::ID), "Copy Attachment ID", MoreAct::CopyId));
             }
             let mut picked = None;
-            let mut rects = vec![more_button];
+            let mut rects = if on_picture { Vec::new() } else { vec![more_button] };
             MIDNIGHT.with(|t| draw_menu_at(ctx, t, more_id.with("menu"), at, &rows, 0, &mut picked, &mut rects, Order::Tooltip));
             let outside = ctx.cumulative_pass_nr() > opened + 1
                 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r| r.contains(p))));
@@ -446,6 +479,8 @@ impl RustCord {
             match picked {
                 Some(MoreAct::CopyImage) => crate::media_copy::request(&v.image, crate::media_copy::Kind::Copy),
                 Some(MoreAct::CopyText) => crate::media_copy::request(&v.image, crate::media_copy::Kind::Text),
+                Some(MoreAct::Save) => crate::media_copy::request(&v.image, crate::media_copy::Kind::Save),
+                Some(MoreAct::OpenLink) => ctx.open_url(egui::OpenUrl::new_tab(&v.link)),
                 Some(MoreAct::CopyLink) => {
                     ctx.copy_text(v.link.clone());
                     self.toast_success(crate::i18n::tr("Link Copied!"));

@@ -73,7 +73,7 @@ impl SavedMessage {
             saved_at: time(&d["saved_at"]).unwrap_or_else(Utc::now),
             due_at: time(&d["due_at"]),
             guild_id: id(&d["guild_id"]),
-            message: (!v["message"].is_null()).then(|| serde_json::from_value::<Message>(v["message"].clone()).ok().map(Box::new)).flatten(),
+            message: discord::model::read::<Message>(&v["message"]).map(Box::new),
         })
     }
 }

@@ -73,105 +73,107 @@ impl RustCord {
         let medium14 = crate::style::medium(14.0);
 
         // Discord web's GuildHeaderPopout (measured 2026-12-14): a 220 px menu
-        // centred under the header, 4 px below it, with the usual menu rows
-        // (36 px, a 20 px icon 8 px in, the label in 14/18 medium) and a
-        // lighter edge than the right-click menus (mod 12 %).
+        // 4 px below the header, with the usual menu rows (36 px, a 20 px icon
+        // 8 px in, the label in 14/18 medium) and a lighter edge than the
+        // right-click menus (mod 12 %). Discord centres it under the header; a
+        // list made wider left it far from the name, so there it starts where
+        // the name's button does.
         const MENU_W: f32 = 220.0;
+        let x = (anchor.center().x - MENU_W / 2.0).min(anchor.left() + 8.0).round();
         let area = egui::Area::new(egui::Id::new("server_menu"))
             .order(Order::Foreground)
-            .fixed_pos(pos2((anchor.center().x - MENU_W / 2.0).round(), anchor.bottom() + 4.0))
-            .constrain(true)
+            .fixed_pos(pos2(x, anchor.bottom() + 4.0))
+            .constrain_to(ctx.screen_rect().shrink(8.0))
             .show(ctx, |ui| {
-                super::ctx_menu_frame(&t)
-                    .stroke(Stroke::new(1.0_f32, overlay(0.12)))
-                    .show(ui, |ui| {
-                        ui.set_width(MENU_W - 2.0 - 16.0);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        // glyph, label, danger?, checkbox state; true when clicked
-                        let row = |ui: &mut Ui, glyph: &'static str, label: &str, danger: bool, check: Option<bool>| -> bool {
-                            let resp = super::ctx_row(ui, &t, Some(glyph), label, check.map(|_| super::CTX_CONTROL), danger, true);
-                            if let Some(on) = check {
-                                super::guild_menu::paint_check(ui, &t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), on);
-                            }
-                            resp.clicked()
-                        };
-                        let sep = |ui: &mut Ui| super::ctx_separator(ui, &t);
-                        let mut pick = |on: bool, act: GuildAct| {
-                            if on {
-                                picked = Some(act);
-                            }
-                        };
-                        // A server you only preview: Discord's GuildHeaderPopout
-                        // offers Leave Server alone there (and the ID).
-                        if lurking {
-                            pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
-                            if dev {
-                                sep(ui);
-                                pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
-                            }
-                            return;
+                let frame = super::ctx_menu_frame(&t).stroke(Stroke::new(1.0_f32, overlay(0.12)));
+                super::scroll::menu(ui, frame, |ui| {
+                    ui.set_width(MENU_W - 2.0 - 16.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    // glyph, label, danger?, checkbox state; true when clicked
+                    let row = |ui: &mut Ui, glyph: &'static str, label: &str, danger: bool, check: Option<bool>| -> bool {
+                        let resp = super::ctx_row(ui, &t, Some(glyph), label, check.map(|_| super::CTX_CONTROL), danger, true);
+                        if let Some(on) = check {
+                            super::guild_menu::paint_check(ui, &t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), on);
                         }
-
-                        pick(row(ui, icon::BOOST, "Server Boost", false, None), GuildAct::Boost);
-                        // The tag's chip in front of "Server Tag".
-                        if let Some((tag, badge)) = &tag {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(36.0)), Sense::click());
-                            let color = t.header_primary;
-                            if resp.hovered() {
-                                ui.painter().rect_filled(r, 4.0, t.bg_hover);
-                            }
-                            let p = ui.painter();
-                            let chip_w = super::tag_adopt::tag_chip(ui, p, &t, pos2(r.left() + 8.0, r.center().y - 9.0), tag, badge.as_deref(), 16.0, 12.0);
-                            p.text(pos2(r.left() + 8.0 + chip_w + 8.0, r.center().y), Align2::LEFT_CENTER, tr("Server Tag"), medium14.clone(), color);
-                            tag_page |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        resp.clicked()
+                    };
+                    let sep = |ui: &mut Ui| super::ctx_separator(ui, &t);
+                    let mut pick = |on: bool, act: GuildAct| {
+                        if on {
+                            picked = Some(act);
                         }
-                        sep(ui);
-                        if has(permissions::CREATE_INSTANT_INVITE) {
-                            pick(row(ui, icon::INVITE, "Invite to Server", false, None), GuildAct::Invite);
-                        }
-                        if can_settings {
-                            pick(row(ui, icon::SETTINGS, "Server Settings", false, None), GuildAct::Settings(None));
-                        }
-                        // View Server Insights (1 << 19), Community servers only.
-                        if has(1 << 19) && community {
-                            pick(row(ui, icon::BADGE, "Server Insights", false, None), GuildAct::Insights);
-                        }
-                        if has(permissions::MANAGE_CHANNELS) {
-                            pick(row(ui, icon::ADD, "Create Channel", false, None), GuildAct::CreateChannel);
-                            pick(row(ui, icon::FOLDER, "Create Category", false, None), GuildAct::CreateCategory);
-                        }
-                        if has(super::guild_pages::MANAGE_EVENTS | super::guild_pages::CREATE_EVENTS) {
-                            pick(row(ui, icon::CALENDAR, "Create Event", false, None), GuildAct::CreateEvent);
-                        }
-                        if threads {
-                            pick(row(ui, icon::THREADS, "Active Threads", false, None), GuildAct::ActiveThreads);
-                        }
-                        pick(row(ui, icon::APPS, "App Directory", false, None), GuildAct::AppDirectory);
-                        sep(ui);
-                        if community {
-                            pick(row(ui, icon::PEOPLE, "Show All Channels", false, Some(show_all)), GuildAct::ShowAllChannels);
-                        }
-                        pick(row(ui, icon::BELL, "Notification Settings", false, None), GuildAct::Notifications);
-                        pick(row(ui, icon::SHIELD, "Privacy Settings", false, None), GuildAct::Privacy);
-                        sep(ui);
-                        pick(row(ui, icon::EDIT, "Edit Per-server Profile", false, None), GuildAct::PerServerProfile);
-                        pick(row(ui, icon::EYE_SLASH, "Hide Muted Channels", false, Some(hide_muted)), GuildAct::HideMuted);
-                        if moderator || !owner {
-                            sep(ui);
-                        }
-                        if moderator {
-                            pick(row(ui, icon::SHIELD, "Security Actions", true, None), GuildAct::SecurityActions);
-                            pick(row(ui, icon::SHIELD, "Report Raid", true, None), GuildAct::ReportRaid);
-                        }
-                        if !owner {
-                            pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
-                        }
-                        // (Copy Server ID only with Developer Mode, as on Discord.)
+                    };
+                    // A server you only preview: Discord's GuildHeaderPopout
+                    // offers Leave Server alone there (and the ID).
+                    if lurking {
+                        pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
                         if dev {
                             sep(ui);
                             pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
                         }
-                    });
+                        return;
+                    }
+
+                    pick(row(ui, icon::BOOST, "Server Boost", false, None), GuildAct::Boost);
+                    // The tag's chip in front of "Server Tag".
+                    if let Some((tag, badge)) = &tag {
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(36.0)), Sense::click());
+                        let color = t.header_primary;
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, 4.0, t.bg_hover);
+                        }
+                        let p = ui.painter();
+                        let chip_w = super::tag_adopt::tag_chip(ui, p, &t, pos2(r.left() + 8.0, r.center().y - 9.0), tag, badge.as_deref(), 16.0, 12.0);
+                        p.text(pos2(r.left() + 8.0 + chip_w + 8.0, r.center().y), Align2::LEFT_CENTER, tr("Server Tag"), medium14.clone(), color);
+                        tag_page |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    }
+                    sep(ui);
+                    if has(permissions::CREATE_INSTANT_INVITE) {
+                        pick(row(ui, icon::INVITE, "Invite to Server", false, None), GuildAct::Invite);
+                    }
+                    if can_settings {
+                        pick(row(ui, icon::SETTINGS, "Server Settings", false, None), GuildAct::Settings(None));
+                    }
+                    // View Server Insights (1 << 19), Community servers only.
+                    if has(1 << 19) && community {
+                        pick(row(ui, icon::BADGE, "Server Insights", false, None), GuildAct::Insights);
+                    }
+                    if has(permissions::MANAGE_CHANNELS) {
+                        pick(row(ui, icon::ADD, "Create Channel", false, None), GuildAct::CreateChannel);
+                        pick(row(ui, icon::FOLDER, "Create Category", false, None), GuildAct::CreateCategory);
+                    }
+                    if has(super::guild_pages::MANAGE_EVENTS | super::guild_pages::CREATE_EVENTS) {
+                        pick(row(ui, icon::CALENDAR, "Create Event", false, None), GuildAct::CreateEvent);
+                    }
+                    if threads {
+                        pick(row(ui, icon::THREADS, "Active Threads", false, None), GuildAct::ActiveThreads);
+                    }
+                    pick(row(ui, icon::APPS, "App Directory", false, None), GuildAct::AppDirectory);
+                    sep(ui);
+                    if community {
+                        pick(row(ui, icon::PEOPLE, "Show All Channels", false, Some(show_all)), GuildAct::ShowAllChannels);
+                    }
+                    pick(row(ui, icon::BELL, "Notification Settings", false, None), GuildAct::Notifications);
+                    pick(row(ui, icon::SHIELD, "Privacy Settings", false, None), GuildAct::Privacy);
+                    sep(ui);
+                    pick(row(ui, icon::EDIT, "Edit Per-server Profile", false, None), GuildAct::PerServerProfile);
+                    pick(row(ui, icon::EYE_SLASH, "Hide Muted Channels", false, Some(hide_muted)), GuildAct::HideMuted);
+                    if moderator || !owner {
+                        sep(ui);
+                    }
+                    if moderator {
+                        pick(row(ui, icon::SHIELD, "Security Actions", true, None), GuildAct::SecurityActions);
+                        pick(row(ui, icon::SHIELD, "Report Raid", true, None), GuildAct::ReportRaid);
+                    }
+                    if !owner {
+                        pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
+                    }
+                    // (Copy Server ID only with Developer Mode, as on Discord.)
+                    if dev {
+                        sep(ui);
+                        pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                    }
+                });
             });
 
         let close_click = area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > opened + 1;
@@ -235,11 +237,11 @@ impl RustCord {
                     });
                 let off = modal(ctx, &t, "Channel Settings", |ui| {
                     field(ui, &t, "CHANNEL NAME");
-                    super::emoji_field(ui, name, false, |e| e.desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+                    ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
                     if is_text {
                         ui.add_space(10.0);
                         field(ui, &t, "CHANNEL TOPIC");
-                        super::emoji_field(ui, topic, true, |e| e.desired_width(f32::INFINITY).desired_rows(3).char_limit(1024).hint_text(tr("Let everyone know how to use this channel!")));
+                        ui.add(egui::TextEdit::multiline(topic).desired_width(f32::INFINITY).desired_rows(3).char_limit(1024).hint_text(tr("Let everyone know how to use this channel!")));
                         ui.add_space(10.0);
                         field(ui, &t, "SLOWMODE");
                         // (A value set elsewhere that isn't one of the stops shows as seconds.)
@@ -484,11 +486,10 @@ fn create_channel_dialog(
                                 }
                                 ui.add_space(6.0);
                             }
-                            // (Emoji in it show as pictures; Discord's button for
-                            // them is at the end.)
+                            // (Discord's emoji button is at the end.)
                             let hint = if category { tr("New Category") } else if *kind == 2 { tr("New Voice Channel") } else { tr("new-channel") };
                             let w = ui.available_width() - 28.0;
-                            let r = super::emoji_text_edit(ui, name, false, FontId::proportional(16.0), t.text_normal, |edit| edit.id(id).frame(false).desired_width(w).char_limit(100).hint_text(hint)).response;
+                            let r = ui.add(egui::TextEdit::singleline(name).id(id).frame(false).font(FontId::proportional(16.0)).text_color(t.text_normal).desired_width(w).char_limit(100).hint_text(hint));
                             if !focused && name.is_empty() && !picking {
                                 r.request_focus();
                             }

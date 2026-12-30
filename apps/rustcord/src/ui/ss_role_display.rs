@@ -558,7 +558,7 @@ fn read_icon(path: &std::path::Path) -> Result<RoleIcon, IconError> {
 impl RustCord {
     /// The icon dialog's "Browse Files".
     pub(super) fn ss_pick_role_icon(&mut self, st: &mut Ss) {
-        let Some(path) = rfd::FileDialog::new().set_title(tr("Upload Image")).add_filter(tr("Images"), &ICON_EXTS).pick_file() else {
+        let Some(path) = crate::file_dialog::new().set_title(tr("Upload Image")).add_filter(tr("Images"), &ICON_EXTS).pick_file() else {
             return;
         };
         match read_icon(&path) {

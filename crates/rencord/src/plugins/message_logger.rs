@@ -64,6 +64,15 @@ impl MessageLogger {
         let oldest = cutoff(settings);
         self.records.iter().rev().filter(move |r| r.account == account && r.time >= oldest)
     }
+
+    pub fn has_channel(&self, account: Id, channel: Id) -> bool {
+        self.records.iter().any(|r| r.account == account && r.channel == channel)
+    }
+
+    /// Everything logged in one channel goes ("Clear Message Log").
+    pub fn clear_channel(&mut self, account: Id, channel: Id) {
+        self.records.retain(|r| r.account != account || r.channel != channel);
+    }
 }
 
 const DELETE_STYLES: &[(&str, &str)] = &[("text", "Red text"), ("overlay", "Red overlay")];
@@ -228,6 +237,21 @@ mod tests {
         assert_eq!(copy.records(Id(10), &s).next().unwrap().text, "latest");
         copy.records.front_mut().unwrap().time = 1;
         assert_eq!(copy.records(Id(10), &s).count(), 0);
+    }
+
+    #[test]
+    fn a_channels_log_is_cleared_alone() {
+        let s = settings();
+        let mut log = MessageLogger::default();
+        for me in [10, 11] {
+            let cx = Cx { me: Some(Id(me)), settings: &s };
+            log.record(&cx, &msg(5, "here"), true);
+            log.record(&cx, &Message { channel_id: Id(3), ..msg(5, "elsewhere") }, true);
+        }
+        log.clear_channel(Id(10), Id(2));
+        assert!(!log.has_channel(Id(10), Id(2)));
+        assert!(log.has_channel(Id(10), Id(3)));
+        assert!(log.has_channel(Id(11), Id(2)), "another account's log");
     }
 
     #[test]

@@ -120,8 +120,9 @@ pub struct FontImpl {
     /// RustCord: the font's own hinting at this size, if it has any (see
     /// `super::hinted`): glyphs are then drawn from the hinted outlines. Made
     /// on the first glyph drawn, so the many fallback fonts that never draw
-    /// one at a size (other scripts, symbols) cost nothing there.
-    hinted: std::sync::OnceLock<Option<super::hinted::Hinted>>,
+    /// one at a size (other scripts, symbols) cost next to nothing there
+    /// (boxed for that too, as is the shaper: it alone takes over 2 KB).
+    hinted: std::sync::OnceLock<Option<Box<super::hinted::Hinted>>>,
 
     height_in_points: f32,
 
@@ -134,7 +135,7 @@ pub struct FontImpl {
 
     /// RustCord: the shaper for this font's `'static` bytes (see
     /// `shape_run`), made on first use.
-    shaper: std::sync::OnceLock<Option<rustybuzz::Face<'static>>>,
+    shaper: std::sync::OnceLock<Option<Box<rustybuzz::Face<'static>>>>,
 
     /// RustCord: clusters already drawn into the atlas, by their glyphs and
     /// where those sit (in thirds of a pixel across), so a letter form that
@@ -151,6 +152,67 @@ fn shaping_face(bytes: &[u8], index: u32, weight: Option<u16>) -> Option<rustybu
         face.set_variations(&[rustybuzz::Variation { tag: rustybuzz::ttf_parser::Tag::from_bytes(b"wght"), value: f32::from(weight) }]);
     }
     Some(face)
+}
+
+/// RustCord: a font of the definitions, parsed: what every text size of it
+/// shares.
+pub(super) struct FontSource {
+    pub name: String,
+    pub font: ab_glyph::FontArc,
+    /// Its place in the definitions' list.
+    pub id: usize,
+    pub index: u32,
+    pub tweak: FontTweak,
+    pub only: Option<fn(char) -> bool>,
+    pub weight: Option<u16>,
+    /// The font's bytes where they're there for good (compiled into the
+    /// program, or a file mapped for the whole run): only those are hinted,
+    /// as they live as long as the hinter needs them.
+    pub bytes: Option<&'static [u8]>,
+}
+
+impl FontSource {
+    /// See [`FontImpl::covers`].
+    fn covers(&self, c: char) -> bool {
+        use ab_glyph::Font as _;
+        !ignore_character(&self.name, self.only, c) && (invisible_char(c) || self.font.glyph_id(c).0 != 0)
+    }
+
+    /// Whether [`FontImpl::glyph_info`] has something for `c` (it makes a tab
+    /// and a thin space from the font's space).
+    fn may_draw(&self, c: char) -> bool {
+        self.covers(c) || (matches!(c, '\t' | '\u{2009}') && !ignore_character(&self.name, self.only, c))
+    }
+}
+
+/// Code points a font has that aren't drawn from it.
+fn ignore_character(name: &str, only: Option<fn(char) -> bool>, chr: char) -> bool {
+    use crate::text::FontDefinitions;
+
+    if only.is_some_and(|only| !only(chr)) {
+        return true;
+    }
+
+    if !FontDefinitions::builtin_font_names().contains(&name) {
+        return false;
+    }
+
+    if name == "emoji-icon-font" {
+        // HACK: https://github.com/emilk/egui/issues/1284 https://github.com/jslegers/emoji-icon-font/issues/18
+        // Don't show the wrong fullwidth capital letters:
+        if 'Ｓ' <= chr && chr <= 'Ｙ' {
+            return true;
+        }
+    }
+
+    matches!(
+        chr,
+        // Strip out a religious symbol with secondary nefarious interpretation:
+        '\u{534d}' | '\u{5350}' |
+
+        // Ignore ubuntu-specific stuff in `Ubuntu-Light.ttf`:
+        '\u{E0FF}' | '\u{EFFD}' | '\u{F0FF}' | '\u{F200}'
+    )
 }
 
 impl FontImpl {
@@ -230,32 +292,7 @@ impl FontImpl {
     ///
     /// See also [`invisible_char`].
     fn ignore_character(&self, chr: char) -> bool {
-        use crate::text::FontDefinitions;
-
-        if self.only.is_some_and(|only| !only(chr)) {
-            return true;
-        }
-
-        if !FontDefinitions::builtin_font_names().contains(&self.name.as_str()) {
-            return false;
-        }
-
-        if self.name == "emoji-icon-font" {
-            // HACK: https://github.com/emilk/egui/issues/1284 https://github.com/jslegers/emoji-icon-font/issues/18
-            // Don't show the wrong fullwidth capital letters:
-            if 'Ｓ' <= chr && chr <= 'Ｙ' {
-                return true;
-            }
-        }
-
-        matches!(
-            chr,
-            // Strip out a religious symbol with secondary nefarious interpretation:
-            '\u{534d}' | '\u{5350}' |
-
-            // Ignore ubuntu-specific stuff in `Ubuntu-Light.ttf`:
-            '\u{E0FF}' | '\u{EFFD}' | '\u{F0FF}' | '\u{F200}'
-        )
+        ignore_character(&self.name, self.only, chr)
     }
 
     /// An un-ordered iterator over all supported characters.
@@ -379,7 +416,7 @@ impl FontImpl {
     fn raster_glyph(&self, glyph_id: ab_glyph::GlyphId) -> Option<super::hinted::Raster> {
         use ab_glyph::Font as _;
         self.hinted
-            .get_or_init(|| self.hinting.and_then(|(bytes, index, pixels_per_em)| super::hinted::Hinted::new(bytes, index, pixels_per_em, self.weight)))
+            .get_or_init(|| self.hinting.and_then(|(bytes, index, pixels_per_em)| super::hinted::Hinted::new(bytes, index, pixels_per_em, self.weight)).map(Box::new))
             .as_ref()
             .and_then(|h| h.raster(glyph_id.0, 3.0))
             .or_else(|| {
@@ -495,7 +532,7 @@ impl FontImpl {
     /// be read for shaping.
     pub(crate) fn shape_run(&self, text: &str, before: &str, after: &str) -> Option<Vec<ShapedCluster>> {
         use ab_glyph::Font as _;
-        let shaper = self.shaper.get_or_init(|| self.hinting.and_then(|(bytes, index, _)| shaping_face(bytes, index, self.weight)));
+        let shaper = self.shaper.get_or_init(|| self.hinting.and_then(|(bytes, index, _)| shaping_face(bytes, index, self.weight)).map(Box::new));
         match shaper {
             Some(face) => Some(self.shape_with(face, text, before, after)),
             // A font whose bytes aren't `'static` is read for each run.
@@ -658,7 +695,13 @@ type FontIndex = usize;
 // TODO(emilk): rename?
 /// Wrapper over multiple [`FontImpl`] (e.g. a primary + fallbacks for emojis)
 pub struct Font {
-    fonts: Vec<Arc<FontImpl>>,
+    /// RustCord: the family's fonts, and each at this size once it has drawn
+    /// a letter here: a family has dozens for other scripts and symbols
+    /// behind its own, and at most sizes none of those is ever needed.
+    sources: Arc<[Arc<FontSource>]>,
+    fonts: Vec<std::sync::OnceLock<Arc<FontImpl>>>,
+    cache: Arc<super::fonts::FontImplCache>,
+    size: f32,
 
     /// Lazily calculated.
     characters: Option<BTreeMap<char, Vec<String>>>,
@@ -670,29 +713,23 @@ pub struct Font {
 }
 
 impl Font {
-    pub fn new(fonts: Vec<Arc<FontImpl>>) -> Self {
-        if fonts.is_empty() {
-            return Self {
-                fonts,
-                characters: None,
-                replacement_glyph: Default::default(),
-                pixels_per_point: 1.0,
-                row_height: 0.0,
-                glyph_info_cache: Default::default(),
-            };
-        }
-
-        let pixels_per_point = fonts[0].pixels_per_point();
-        let row_height = fonts[0].row_height();
-
+    pub(super) fn new(sources: Arc<[Arc<FontSource>]>, size: f32, cache: Arc<super::fonts::FontImplCache>) -> Self {
         let mut slf = Self {
-            fonts,
+            fonts: sources.iter().map(|_| std::sync::OnceLock::new()).collect(),
+            sources,
+            cache,
+            size,
             characters: None,
             replacement_glyph: Default::default(),
-            pixels_per_point,
-            row_height,
+            pixels_per_point: 1.0,
+            row_height: 0.0,
             glyph_info_cache: Default::default(),
         };
+        if slf.fonts.is_empty() {
+            return slf;
+        }
+        slf.pixels_per_point = slf.font_impl(0).pixels_per_point();
+        slf.row_height = slf.font_impl(0).row_height();
 
         const PRIMARY_REPLACEMENT_CHAR: char = '◻'; // white medium square
         const FALLBACK_REPLACEMENT_CHAR: char = '?'; // fallback for the fallback
@@ -710,6 +747,11 @@ impl Font {
         slf.replacement_glyph = replacement_glyph;
 
         slf
+    }
+
+    /// RustCord: one of the family's fonts at this size, made the first time.
+    fn font_impl(&self, index: FontIndex) -> &FontImpl {
+        self.fonts[index].get_or_init(|| self.cache.font_impl(self.size, &self.sources[index]))
     }
 
     pub fn preload_characters(&mut self, s: &str) {
@@ -732,27 +774,29 @@ impl Font {
     /// RustCord: the first font of the family that draws `c` (see
     /// [`FontImpl::covers`]).
     pub(crate) fn font_impl_for(&self, c: char) -> Option<&FontImpl> {
-        self.fonts.iter().find(|font| font.covers(c)).map(|font| &**font)
+        self.sources.iter().position(|font| font.covers(c)).map(|index| self.font_impl(index))
     }
 
     /// RustCord: the first font of the family that draws every character of
     /// `text` (a letter with its combining marks: one font has to shape them
     /// for the marks to go on the letter).
     pub(crate) fn font_impl_for_all(&self, text: &str) -> Option<&FontImpl> {
-        self.fonts.iter().find(|font| text.chars().all(|c| font.covers(c))).map(|font| &**font)
+        self.sources.iter().position(|font| text.chars().all(|c| font.covers(c))).map(|index| self.font_impl(index))
     }
 
     /// All supported characters, and in which font they are available in.
     pub fn characters(&mut self) -> &BTreeMap<char, Vec<String>> {
-        self.characters.get_or_insert_with(|| {
+        if self.characters.is_none() {
             let mut characters: BTreeMap<char, Vec<String>> = Default::default();
-            for font in &self.fonts {
+            for index in 0..self.fonts.len() {
+                let font = self.font_impl(index);
                 for chr in font.characters() {
                     characters.entry(chr).or_default().push(font.name.clone());
                 }
             }
-            characters
-        })
+            self.characters = Some(characters);
+        }
+        self.characters.get_or_insert_with(Default::default)
     }
 
     #[inline(always)]
@@ -806,21 +850,23 @@ impl Font {
             return (None, self.replacement_glyph.1);
         }
         let (font_index, glyph_info) = self.glyph_info(c);
-        let font_impl = &self.fonts[font_index];
-        (Some(font_impl), glyph_info)
+        (Some(self.font_impl(font_index)), glyph_info)
     }
 
     pub(crate) fn ascent(&self) -> f32 {
-        if let Some(first) = self.fonts.first() {
-            first.ascent()
-        } else {
+        if self.fonts.is_empty() {
             self.row_height
+        } else {
+            self.font_impl(0).ascent()
         }
     }
 
     fn glyph_info_no_cache_or_fallback(&mut self, c: char) -> Option<(FontIndex, GlyphInfo)> {
-        for (font_index, font_impl) in self.fonts.iter().enumerate() {
-            if let Some(glyph_info) = font_impl.glyph_info(c) {
+        for font_index in 0..self.fonts.len() {
+            if !self.sources[font_index].may_draw(c) {
+                continue;
+            }
+            if let Some(glyph_info) = self.font_impl(font_index).glyph_info(c) {
                 self.glyph_info_cache.insert(c, (font_index, glyph_info));
                 return Some((font_index, glyph_info));
             }

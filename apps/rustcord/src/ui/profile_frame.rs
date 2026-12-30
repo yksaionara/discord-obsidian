@@ -74,6 +74,17 @@ enum Anchor {
     Center,
 }
 
+/// How far a frame reaches past the card it is around.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Overflow {
+    pub top: f32,
+    pub bottom: f32,
+    pub side: f32,
+}
+
+/// A frame around a popout is left out in a window this short, as in Discord.
+pub(super) const SHORT_WINDOW: f32 = 480.0;
+
 /// A frame's pictures around a card, to be drawn behind and in front of it.
 #[derive(Default)]
 pub(super) struct FrameShapes {
@@ -124,6 +135,16 @@ impl RustCord {
         let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
         self.api_get_once(&format!("frame:{sku}"), format!("/collectibles-products/{sku}?locale={locale}"));
         Some(sku)
+    }
+
+    /// The room frame `sku` takes around a popout `width` wide: Discord keeps
+    /// it free, so the frame isn't cut off at the window's edge.
+    pub(super) fn frame_overflow(&self, ctx: &egui::Context, sku: Option<Id>, width: f32) -> Overflow {
+        let Some(sku) = sku.filter(|_| ctx.screen_rect().height() > SHORT_WINDOW) else { return Overflow::default() };
+        let Some(Ok(answer)) = self.api_results.get(&format!("frame:{sku}")) else { return Overflow::default() };
+        let Some(product) = frame_of(answer) else { return Overflow::default() };
+        let scale = width / product.inner_width.max(1.0);
+        Overflow { top: product.overflow_top * scale, bottom: product.overflow_bottom * scale, side: product.overflow_horizontal * scale }
     }
 
     /// Frame `sku` around `card`, once every picture of it has come.

@@ -289,6 +289,50 @@ impl RustCord {
         WebPurposes { player, page }
     }
 
+    /// Turning it on says what that does: people wonder later why nothing moves.
+    fn set_high_performance(&mut self, on: bool) {
+        self.prefs.high_performance = on;
+        self.save_prefs();
+        self.apply_discord_settings();
+        if on {
+            self.toast(crate::i18n::tr("Animations are off now. Point at a GIF to play it."), false);
+        }
+    }
+
+    fn set_battery_saver(&mut self, on: bool) {
+        self.prefs.battery_saver = on;
+        self.battery_checked = None;
+        self.save_prefs();
+        self.battery_tick();
+    }
+
+    /// Where Settings has the switches for what moves: that High Performance
+    /// Mode or Battery Saver stops it all, and a way out of it.
+    pub(super) fn animations_off_notice(&mut self, ui: &mut Ui, t: &Theme) {
+        if !super::high_performance() {
+            return;
+        }
+        let own = self.prefs.high_performance;
+        let text = crate::i18n::tr(if own { "Animations are off because High Performance Mode is on." } else { "Animations are off because Battery Saver is on." });
+        let mut off = false;
+        egui::Frame::none().fill(crate::style::overlay(0.08)).rounding(8.0).inner_margin(egui::Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                off = super::button::Button::primary("Turn Off").size(super::button::Size::Sm).show(ui, t).clicked();
+                ui.add_space(12.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).font(crate::style::medium(16.0)).color(t.text_normal)).wrap());
+                });
+            });
+        });
+        ui.add_space(16.0);
+        if off && own {
+            self.set_high_performance(false);
+        } else if off {
+            self.set_battery_saver(false);
+        }
+    }
+
     pub(super) fn process_viewer_tab(&mut self, ui: &mut Ui, t: &Theme) {
         // A fresh sample every second while the page is open.
         if self.process_viewer.sampled.is_none_or(|at| at.elapsed() >= SAMPLE_EVERY) {
@@ -301,19 +345,14 @@ impl RustCord {
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(crate::i18n::tr("What Discord Obsidian is using right now: its own process and any helpers it has started. Updated every second while this page is open.")).size(14.0).color(t.text_muted)).wrap());
         ui.add_space(16.0);
-        let desc = "Turns off extras so Discord Obsidian asks less of your PC: nothing animates, animated emoji stay still, stickers move only when you point at them, and Spotify links show a plain card until you press play. Your Discord settings stay as they are.";
+        let desc = "Turns animations off, so Discord Obsidian uses less of your PC. GIFs and stickers move only while you point at them; emoji, avatars and menus stay still.";
         if let Some(on) = super::settings::toggle_row(ui, t, "High Performance Mode", desc, self.prefs.high_performance) {
-            self.prefs.high_performance = on;
-            self.save_prefs();
-            self.apply_discord_settings();
+            self.set_high_performance(on);
         }
         if crate::battery::power() != crate::battery::Power::NoBattery || self.prefs.battery_saver {
             let desc = if crate::battery::saving() { "On right now, as this PC runs on its battery." } else { "Does the same by itself while this PC runs on its battery." };
             if let Some(on) = super::settings::toggle_row(ui, t, "Battery Saver", desc, self.prefs.battery_saver) {
-                self.prefs.battery_saver = on;
-                self.battery_checked = None;
-                self.save_prefs();
-                self.battery_tick();
+                self.set_battery_saver(on);
             }
         }
         ui.add_space(16.0);

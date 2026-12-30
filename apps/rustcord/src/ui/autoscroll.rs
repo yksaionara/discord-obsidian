@@ -85,8 +85,8 @@ impl Active {
 
 impl Autoscroll {
     /// From `raw_input_hook`: starts and stops autoscroll and keeps from egui
-    /// the input it uses. `enabled` is false while the middle button is the
-    /// Push-to-Talk key (holding it to talk mustn't scroll anything).
+    /// the input it uses. `enabled` is false while the middle button is one
+    /// you talk or mute with (holding it for that mustn't scroll anything).
     pub fn filter(&mut self, ctx: &Context, raw: &mut RawInput, enabled: bool) {
         let link_at = ctx.data(|d| d.get_temp::<Rect>(Id::new(LINK_AT)));
         let events = std::mem::take(&mut raw.events);

@@ -16,7 +16,7 @@ use crate::{
     PlaybackFrame,
     crypto::{Dave, Encryption, Identity, MAX_PACKET, MODE, RTX_PAYLOAD_TYPE},
     transport::{
-        PEER_GRACE, UdpFailures, acknowledges, connect, discovery, discovery_request, id,
+        PEER_GRACE, UdpFailures, UdpPing, acknowledges, connect, discovery, discovery_request, id,
         json_send, negotiation_timeout, number, public_ip, resumable_close, send, tls_connector,
         transient_receive, transition, udp_keepalive,
     },
@@ -80,13 +80,14 @@ pub(crate) fn dave_group(rtc_server: u64) -> Result<u64, &'static str> {
 /// Video stops that no loss explains still need a keyframe request, so recovery cannot depend
 /// on the depacketizer noticing a gap. Ask again after this long without a decoded picture.
 const VIDEO_STALL: Duration = Duration::from_secs(1);
-/// A stream that has played is asked for a keyframe only after this long, as Discord's client
-/// does (loss is noticed at once by the depacketizer): a still screen sends few pictures, and
-/// a keyframe of it is blurred again.
-const KEYFRAME_STALL: Duration = Duration::from_secs(3);
-/// Packets without pictures for this long end the connection, for the application to ask
-/// for the stream again.
-const VIDEO_LOST: Duration = Duration::from_secs(8);
+/// As above, when no packets come either (WebRTC's longest wait for a picture). Each request
+/// that changes nothing doubles it.
+const VIDEO_QUIET: Duration = Duration::from_secs(3);
+/// Packets without a picture for this long: receiving starts over, as if the stream had been
+/// closed and opened again.
+const VIDEO_STUCK: Duration = Duration::from_secs(4);
+/// Not while one large picture is still coming in, unless it takes this long.
+const VIDEO_LARGE: Duration = Duration::from_secs(10);
 /// Discord stops forwarding video when a viewer's sink wants lapse, so refresh them while
 /// watching, and sooner while video is stalled.
 const SINK_WANTS_INTERVAL: Duration = Duration::from_secs(5);
@@ -339,12 +340,7 @@ pub(crate) fn stream_video_packet(
         rtp.ssrc = media;
         rtp.sequence = sequence;
         rtp.payload_type = codec.payload_types().0;
-    }
-    if !rtp.payload.is_empty() {
-        receivers.follow_restart(rtp.ssrc, rtp.sequence, rtp.timestamp);
-        if !receivers.in_codec(rtp.ssrc, rtp.sequence, codec) {
-            return None;
-        }
+        rtp.recovered = true;
     }
     Some(rtp)
 }
@@ -395,8 +391,9 @@ fn announce_video(
     }
     for (ssrc, rtx) in sources {
         receivers.announce(user, ssrc)?;
-        if let Some(rtx) = rtx {
-            receivers.announce_rtx(ssrc, rtx)?;
+        match rtx.filter(|rtx| *rtx != 0) {
+            Some(rtx) => receivers.announce_rtx(ssrc, rtx)?,
+            None => receivers.assume_rtx(ssrc),
         }
     }
     retain_sources(decoder, receivers);
@@ -535,62 +532,99 @@ fn receive_stream_video(
     dropped
 }
 
-/// Notices video that stopped without observable loss.
+/// Notices video that stopped without observable loss. Packets that make no picture mean
+/// something is wrong here. No packets at all mostly mean a still picture (phones send nothing
+/// for one), where every request would only cost the streamer another keyframe.
 struct VideoWatch {
-    last_picture_at: Instant,
     pictures: u64,
-    /// Video packets since the last picture, and when the first and last of them came.
-    unseen: Option<(u64, Instant, Instant)>,
+    last_picture_at: Instant,
+    /// Video packets since then, the first and the last of them.
+    packets: u32,
+    first_packet_at: Instant,
+    last_packet_at: Instant,
+    /// Pictures since the last request.
+    answers: u64,
+    /// Requests in a row that brought a single picture at most.
+    fruitless: u32,
+    next_ask: Instant,
+    next_restart: Instant,
+    restarts: u32,
 }
 impl VideoWatch {
-    fn new() -> Self {
+    fn new(now: Instant) -> Self {
         Self {
-            last_picture_at: Instant::now(),
             pictures: 0,
-            unseen: None,
+            last_picture_at: now,
+            packets: 0,
+            first_packet_at: now,
+            last_packet_at: now,
+            answers: 0,
+            fruitless: 0,
+            next_ask: now,
+            next_restart: now + VIDEO_STUCK,
+            restarts: 0,
         }
     }
-    /// A media packet came, about to be queued in `receivers`. Repeats of what was already
-    /// received don't count: a paused sender probes the network with them.
-    fn packet(&mut self, receivers: &Receivers, rtp: &crate::crypto::Rtp, now: Instant) {
-        if rtp.payload.is_empty() || !receivers.advances(rtp.ssrc, rtp.sequence) {
-            return;
+    fn packet(&mut self, now: Instant) {
+        if self.packets == 0 {
+            self.first_packet_at = now;
         }
-        let (count, first, _) = self.unseen.unwrap_or((0, now, now));
-        self.unseen = Some((count + 1, first, now));
+        self.packets = self.packets.saturating_add(1);
+        self.last_packet_at = now;
     }
-    /// Video that played keeps arriving but hasn't made a picture for `VIDEO_LOST`, whatever
-    /// was asked for: a new connection starts over. (Before the first picture the application
-    /// decides, and a paused stream sends nothing.)
-    fn lost(&self, now: Instant) -> bool {
-        self.pictures > 0
-            && self.unseen.is_some_and(|(count, first, last)| {
-                count >= 30 && now.saturating_duration_since(first) >= VIDEO_LOST && now.saturating_duration_since(last) < VIDEO_STALL
-            })
+    /// Starting over didn't help either: only a new connection is left, which the application
+    /// makes when this one ends. (Before the first picture it decides itself how long to wait.)
+    fn lost(&self) -> bool {
+        self.pictures > 0 && self.restarts > 1
     }
-    /// Returns true while video is stalled: no picture arrived recently, or none was ever
-    /// announced. Every announced sender is asked for a keyframe (at most one a second) until
-    /// the first picture and after `KEYFRAME_STALL` without one; pictures that do arrive meanwhile are still decoded.
-    fn tick(
-        &mut self,
-        receivers: &mut Receivers,
-        decoder: Option<&DecoderQueue>,
-        now: Instant,
-    ) -> bool {
-        let Some(decoder) = decoder else { return false };
+    /// Returns true while video is stalled: packets keep coming (or never came at all), but
+    /// no picture did for a while. Pictures that do arrive meanwhile are still decoded.
+    fn tick(&mut self, receivers: &mut Receivers, decoder: &DecoderQueue, now: Instant) -> bool {
         let pictures = decoder.counters.pictures.load(Ordering::Relaxed);
-        if pictures != self.pictures {
+        if pictures != self.pictures || !receivers.has_sources() {
+            self.answers += pictures.wrapping_sub(self.pictures);
+            if self.answers > 2 {
+                self.fruitless = 0;
+                self.next_ask = now;
+            }
             self.pictures = pictures;
             self.last_picture_at = now;
-            self.unseen = None;
+            self.packets = 0;
+            self.next_restart = now + VIDEO_STUCK;
+            self.restarts = 0;
+            return false;
         }
-        // A clean stop leaves nothing marked lost, so only elapsed time can reveal it.
-        let since = now.saturating_duration_since(self.last_picture_at);
-        let stalled = since >= VIDEO_STALL;
-        if stalled && (self.pictures == 0 || since >= KEYFRAME_STALL) {
+        let quiet = now.saturating_duration_since(self.last_picture_at);
+        if self.packets >= 5 && now.saturating_duration_since(self.last_packet_at) < VIDEO_STALL {
+            // (After a still picture, the packets of the next one are only just coming.)
+            let quiet = now.saturating_duration_since(self.first_packet_at);
+            // A sharp picture takes its time over a slow connection. As long as all of it comes,
+            // asking for another or starting over would only throw it away.
+            let coming = quiet < VIDEO_LARGE && receivers.arriving();
+            // (One request a second at most, see `take_keyframe_requests`.)
+            if quiet >= VIDEO_STALL && !coming {
+                receivers.request_refresh_all();
+            }
+            if now >= self.next_restart && !coming {
+                self.restarts += 1;
+                self.next_restart = now + VIDEO_STUCK;
+                log::warn!("Go Live: {} packets and no picture for {} s, starting over", self.packets, quiet.as_secs());
+                receivers.start_over();
+                for user in receivers.users() {
+                    remove_decoder(decoder, user);
+                }
+            }
+            return quiet >= VIDEO_STALL;
+        }
+        self.next_restart = now + VIDEO_STUCK;
+        let patience = if receivers.unfinished() { VIDEO_STALL } else { VIDEO_QUIET } * (1 << self.fruitless.min(4));
+        if quiet >= patience && now >= self.next_ask {
             receivers.request_refresh_all();
+            self.next_ask = now + patience;
+            self.fruitless += 1;
+            self.answers = 0;
         }
-        stalled
+        self.pictures == 0 && quiet >= VIDEO_STALL
     }
 }
 
@@ -660,7 +694,7 @@ pub(crate) async fn run_stream(
     let mut transport_feedback =
         crate::transport_feedback::TransportFeedback::new(Instant::now().into_std());
     let mut receive_reports = crate::video_feedback::ReceiveReports::new(Instant::now().into_std());
-    let mut watch = VideoWatch::new();
+    let mut watch = VideoWatch::new(Instant::now());
     let mut receive_tick = Instant::now();
     let mut share_audio = share_audio_for(video.as_ref())?;
     // Audio has its own RTP sequence space; the video SSRC keeps `sequence`.
@@ -697,6 +731,7 @@ pub(crate) async fn run_stream(
     let mut udp: Option<UdpSocket> = None;
     let mut next_udp_ping = Instant::now();
     let mut udp_ping_sequence = 0;
+    let mut udp_ping = UdpPing::default();
     let mut udp_failures = UdpFailures::default();
     let mut discovering = false;
     let mut discovery_deadline = Instant::now();
@@ -821,6 +856,7 @@ pub(crate) async fn run_stream(
                 decoder.counters.decode_us.load(Ordering::Relaxed) + 3000,
             ));
         }
+        let busy = decoder.as_ref().is_some_and(|decoder| !decoder.has_room());
         // Probe clusters and the minimum send rate's padding, once the share is announced.
         let padding_at = if announced && rtx_ssrc != 0 && video.is_some() && encryption.is_some() && udp.is_some() {
             bwe.padding_at(Instant::now())
@@ -891,10 +927,18 @@ pub(crate) async fn run_stream(
             }
             _ = async {
                 match playout.deadline() {
-                    Some(deadline) => tokio::time::sleep_until(Instant::from_std(deadline)).await,
+                    Some(deadline) => {
+                        let earliest = Instant::now() + if busy { Duration::from_millis(4) } else { Duration::ZERO };
+                        tokio::time::sleep_until(earliest.max(Instant::from_std(deadline))).await
+                    }
                     None => std::future::pending().await,
                 }
             } => {
+                // Pictures that waited for a late packet come all at once: what the decoder
+                // can't take yet waits on, instead of breaking the chain of pictures.
+                if decoder.as_ref().is_some_and(|decoder| !decoder.has_room()) {
+                    continue;
+                }
                 if !announced || !dave.ready || dave.transitioning() || encryption.is_none() {
                     if playout.clear() {
                         receivers.require_all_keyframes();
@@ -936,6 +980,7 @@ pub(crate) async fn run_stream(
                 }
                 if !discovering && now >= next_udp_ping && let Some(socket) = &udp {
                     udp_keepalive(socket, &mut udp_failures, &mut udp_ping_sequence)?;
+                    udp_ping.sent(Instant::now(), udp_ping_sequence);
                     next_udp_ping = now + Duration::from_secs(5);
                 }
                 if let Some(interval) = heartbeat_ms && now >= heartbeat_at {
@@ -1042,24 +1087,24 @@ pub(crate) async fn run_stream(
                         udp_failures.send(socket, &crypto.seal_rtcp(&header, &body)?, "Stream NACK send failed")?;
                     }
                 }
-                let stalled = watch.tick(&mut receivers, decoder.as_ref(), now);
-                if secure && watch.lost(now) {
+                let stalled = decoder.as_ref().is_some_and(|decoder| watch.tick(&mut receivers, decoder, now));
+                if secure && watch.lost() {
                     return Err("The stream's video stopped arriving whole");
                 }
                 if decoder.is_some() && now >= next_receive_stats {
                     let outcomes = receivers.take_stats();
                     let late = playout.take_late();
                     stats.late(late);
-                    // Why pictures went missing, when any did: lost packets, repairs that
-                    // came too late, pictures refused until a keyframe, late decodes.
-                    if outcomes.incomplete + outcomes.refused + outcomes.lost_packets + late > 0 {
-                        log::info!("Go Live receive (10 s): {} pictures complete, {} incomplete; packets {} repaired, {} lost, {} repaired too late; {} pictures waited for a keyframe, {late} decoded late",
-                            outcomes.complete, outcomes.incomplete, outcomes.repaired, outcomes.lost_packets, outcomes.late_repairs, outcomes.refused);
+                    // Why pictures went missing, when any did: lost packets, pictures refused
+                    // until a keyframe, late decodes, a video that moved in its numbering.
+                    if outcomes.incomplete + outcomes.refused + outcomes.lost_packets + outcomes.restarts + late > 0 {
+                        log::info!("Go Live receive (10 s): {} pictures complete, {} incomplete; packets {} repaired, {} lost, {} ignored, {} jumps; {} pictures waited for a keyframe, {late} decoded late",
+                            outcomes.complete, outcomes.incomplete, outcomes.repaired, outcomes.lost_packets, outcomes.ignored, outcomes.restarts, outcomes.refused);
                     }
                     if secure && stalled {
-                        log::warn!("Go Live video stalled in the last 10 s: {} video source(s) announced, {rejected_video} rejected video packets, {routed_video} routed packets ({} unknown SSRC, {} sent again, {} padding), {} incomplete pictures, {} complete before DAVE",
+                        log::warn!("Go Live video stalled in the last 10 s: {} video source(s) announced, {rejected_video} rejected video packets, {routed_video} routed packets ({} unknown SSRC, {} padding), {} incomplete pictures, {} complete before DAVE",
                             receivers.media_sources().count(),
-                            outcomes.unknown_ssrc, outcomes.repeated, outcomes.padding_packets, outcomes.incomplete, outcomes.complete);
+                            outcomes.unknown_ssrc, outcomes.padding_packets, outcomes.incomplete, outcomes.complete);
                     }
                     rejected_video = 0;
                     routed_video = 0;
@@ -1223,6 +1268,11 @@ pub(crate) async fn run_stream(
                 if length > MAX_PACKET {
                     continue;
                 }
+                if let Some(ms) = udp_ping.arrived(Instant::now(), &packet[..length]) {
+                    receivers.set_round_trip(Duration::from_millis(ms.into()));
+                    emit(StreamStatus::Ping(ms));
+                    continue;
+                }
                 let Some(crypto) = &encryption else { continue };
                 if let Some(video) = &video && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc) {
                     let now = Instant::now();
@@ -1296,13 +1346,18 @@ pub(crate) async fn run_stream(
                 }
                 let Some(rtp) = stream_video_packet(&mut receivers, rtp) else { continue };
                 routed_video += 1;
-                watch.packet(&receivers, &rtp, Instant::now());
-                if video.is_none() && receivers.has_source(rtp.ssrc) {
+                if receivers.has_source(rtp.ssrc) {
                     stats.bytes(length);
-                    receive_reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, received_at);
+                    // A repair doesn't undo the loss it repairs, and the number it carries
+                    // says nothing about the packets between.
+                    if !rtp.recovered {
+                        receive_reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, received_at);
+                        if !rtp.payload.is_empty() {
+                            watch.packet(Instant::now());
+                        }
+                    }
                 }
-                receivers.orient(rtp.ssrc, rtp.sequence, rtp.rotation);
-                let first = receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload);
+                let first = receivers.receive(rtp);
                 stats.dropped(receive_stream_video(&mut receivers, &mut playout, &mut sync, &mut dave, first));
             }
             event = ws.next() => {
@@ -1350,8 +1405,9 @@ pub(crate) async fn run_stream(
                             6 => {
                                 let nonce = data["t"].as_u64();
                                 if acknowledges(awaiting_ack, missed_acks, nonce) {
-                                    if nonce == awaiting_ack {
+                                    if nonce == awaiting_ack && !udp_ping.fresh(Instant::now()) {
                                         let rtt = Instant::now().saturating_duration_since(heartbeat_sent);
+                                        receivers.set_round_trip(rtt);
                                         emit(StreamStatus::Ping(u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)));
                                     }
                                     awaiting_ack = None;
