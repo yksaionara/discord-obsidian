@@ -45,6 +45,9 @@ concurrency:
 jobs:
   build:
     runs-on: windows-2025
+    env:
+      # Optimising all crates together takes most of the build.
+      CARGO_PROFILE_RELEASE_LTO: "off"
     outputs:
       version: ${{ steps.setup.outputs.version }}
     steps:
@@ -64,9 +67,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Check Cargo.lock is up to date
-        run: cargo fetch --locked
 
       - name: Build
         run: cargo build --locked --release -p rustcord
@@ -99,6 +99,9 @@ jobs:
 
   test:
     runs-on: windows-2025
+    env:
+      # Less to write and link. A failed test still says its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -116,9 +119,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Check Cargo.lock is up to date
-        run: cargo fetch --locked
 
       - name: Test
         run: |
