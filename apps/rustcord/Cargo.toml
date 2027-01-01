@@ -11,6 +11,8 @@ discord = { path = "../../crates/discord" }
 rencord = { path = "../../crates/rencord" }
 nowplaying = { path = "../../crates/nowplaying" }
 voice = { path = "../../crates/voice" }
+# The errors of `discord`'s requests.
+anyhow = "1"
 chrono = "0.4"
 # The PC's time zone for the client identity (already in the graph through chrono).
 iana-time-zone = "0.1"
@@ -165,7 +167,9 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
     # Whether the PC runs on its battery, for Battery Saver (src/battery.rs).
     "Win32_System_Power",
     # The Process Viewer's graphics card figures (gpu_use.rs)
-    "Win32_System_Performance"] }
+    "Win32_System_Performance",
+    # Passkeys: only the types, the library is looked for at run time (src/passkey.rs).
+    "Win32_Networking_WindowsWebServices"] }
 # Video decoding (Media Foundation), the spell checker and COM helpers.
 windows = { version = "0.58", features = [
     "Foundation_Numerics",

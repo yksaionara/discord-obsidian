@@ -2,8 +2,9 @@
 //!
 //! The embedded web pages (Discord's login page, captchas, media players) are
 //! WebKitGTK views. wry places them inside RustCord's window through X11, so
-//! RustCord runs as an X11 window (XWayland on a Wayland desktop), and GTK has
-//! to be started on the UI thread and given its events every frame.
+//! RustCord runs as an X11 window (XWayland on a Wayland desktop) where there
+//! is an X server, and GTK has to be started on the UI thread and given its
+//! events every frame.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -12,12 +13,21 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static GTK_READY: AtomicBool = AtomicBool::new(false);
 
 static FORCED_X11: AtomicBool = AtomicBool::new(false);
+
+/// Why the X server the desktop names can't be used, if it can't: RustCord's
+/// window is a Wayland one then, without web pages in it.
+static NO_X_SERVER: OnceLock<String> = OnceLock::new();
+
+/// The connection `prefer_x11` found the X server with, kept until the window
+/// has its own: some desktops start XWayland when the first program connects
+/// and end it as the last one leaves.
+static X_SERVER: Mutex<Option<x11rb::rust_connection::RustConnection>> = Mutex::new(None);
 
 /// The variables `prefer_x11` changed, with the values they had before (`None`:
 /// not set). The programs RustCord starts get these back: a browser opened
@@ -44,6 +54,16 @@ pub fn prefer_x11() {
         changed.push(("WEBKIT_DISABLE_DMABUF_RENDERER", None));
     }
     if let (Some(wayland), Some(_)) = (std::env::var_os("WAYLAND_DISPLAY"), std::env::var_os("DISPLAY")) {
+        // A desktop without XWayland can still name a display (#772): asking
+        // for an X11 window there ended RustCord before it had one.
+        match x11rb::connect(None) {
+            Err(e) => {
+                let _ = NO_X_SERVER.set(e.to_string());
+                let _ = DESKTOP_ENV.set(changed);
+                return;
+            }
+            Ok((connection, _)) => *X_SERVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(connection),
+        }
         changed.push(("WAYLAND_DISPLAY", Some(wayland)));
         changed.push(("GDK_BACKEND", std::env::var_os("GDK_BACKEND")));
         std::env::remove_var("WAYLAND_DISPLAY");
@@ -77,6 +97,9 @@ pub fn init() {
     if FORCED_X11.load(Ordering::Relaxed) {
         log::info!("linux: running as an X11 window (XWayland), for the embedded web pages");
     }
+    if let Some(why) = NO_X_SERVER.get() {
+        log::warn!("linux: the X server at DISPLAY can't be used ({why}), so RustCord runs as a Wayland window; Discord's login page and web players need XWayland");
+    }
     match gtk::init() {
         Ok(()) => GTK_READY.store(true, Ordering::Relaxed),
         Err(e) => log::warn!("linux: GTK didn't start ({e}); Discord's login page and web players are unavailable"),
@@ -98,6 +121,8 @@ fn window_display(cc: &eframe::CreationContext<'_>) -> Option<std::ptr::NonNull<
 /// there, then had libXcursor's default pointers. They're the ones chosen for
 /// GTK programs instead, as GTK does for its own windows.
 pub fn use_desktop_pointers(cc: &eframe::CreationContext<'_>) {
+    // (The window has its own connection now.)
+    X_SERVER.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some(display) = window_display(cc) else { return };
     let Ok(xcursor) = x11_dl::xcursor::Xcursor::open() else { return };
     let display = display.as_ptr().cast();
@@ -195,6 +220,9 @@ pub fn keep_x_errors_apart(cc: &eframe::CreationContext<'_>) {
 
 /// `Err` with a message for the person when web pages can't be shown.
 pub fn web_pages_available() -> Result<(), String> {
+    if NO_X_SERVER.get().is_some() {
+        return Err(crate::i18n::tr("Web pages, such as Discord's login page, need XWayland, which isn't running on this desktop. Install it, then start Discord Obsidian again.").into());
+    }
     if GTK_READY.load(Ordering::Relaxed) {
         Ok(())
     } else {

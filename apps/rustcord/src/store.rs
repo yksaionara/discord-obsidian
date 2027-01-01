@@ -706,10 +706,11 @@ pub struct Store {
     /// ChannelStatusStore): as Discord sent it, and as shown (custom emoji
     /// as `:name:`).
     pub voice_status: HashMap<Id, HashMap<Id, (String, String)>>,
-    /// Voice channels with a call going on (a start time), by server, from
-    /// CHANNEL_INFO and VOICE_CHANNEL_START_TIME_UPDATE: their speaker icon
-    /// turns green, as in Discord.
-    pub voice_live: HashMap<Id, HashSet<Id>>,
+    /// When the calls going on in voice channels began (Unix seconds), by
+    /// server then channel, from CHANNEL_INFO and
+    /// VOICE_CHANNEL_START_TIME_UPDATE: the speaker icon turns green and the
+    /// row counts how long, as in Discord.
+    pub voice_started: HashMap<Id, HashMap<Id, u64>>,
     /// Servers whose statuses and start times were asked for (gateway op 43)
     /// on this connection; READY, RESUMED and the server's GUILD_CREATE or
     /// GUILD_DELETE clear it, as in Discord.
@@ -726,6 +727,11 @@ pub struct Store {
     /// Your account's email and phone checks; None until a live READY (the
     /// saved one leaves them out).
     pub account_checks: Option<AccountChecks>,
+    /// Your account's own flags (`flags`: Discord's private ones too), and
+    /// what Discord wants done before the account goes on. Only from a live
+    /// READY: see `ui/account_alerts.rs`.
+    pub own_flags: u64,
+    pub required_action: Option<String>,
     /// What Discord knows of your age, for the sensitive content filters.
     pub age: crate::sensitive::Age,
     /// Your email address (for "We have sent you a new verification
@@ -1147,6 +1153,10 @@ impl Store {
         self.forum_memo.get_mut().1.clear();
         self.me = read(&d["user"]);
         self.account_checks = AccountChecks::from_user(&d["user"]);
+        // (What the saved READY says of these may long be settled.)
+        let live = self.account_checks.is_some();
+        self.own_flags = d["user"]["flags"].as_u64().filter(|_| live).unwrap_or(0);
+        self.required_action = d["required_action"].as_str().filter(|_| live).map(String::from);
         self.age = crate::sensitive::Age::from_ready(d);
         self.account_email = d["user"]["email"].as_str().map(String::from);
         self.account_mfa = d["user"]["mfa_enabled"].as_bool().unwrap_or(false);
@@ -1519,7 +1529,7 @@ impl Store {
         self.my_member.remove(&id);
         self.join_requests.remove(&id);
         self.voice_status.remove(&id);
-        self.voice_live.remove(&id);
+        self.voice_started.remove(&id);
         self.stage_instances.retain(|_, s| s.guild != Some(id));
         self.lurking.remove(&id);
         // Its members and member lists: kept for good before, a server left.
@@ -2901,18 +2911,18 @@ impl Store {
     /// call start time in one server, replacing what was known there.
     pub fn channel_info(&mut self, d: &Value) {
         let Some(g) = Id::from_value(&d["guild_id"]) else { return };
-        let (mut status, mut live) = (HashMap::new(), HashSet::new());
+        let (mut status, mut started) = (HashMap::new(), HashMap::new());
         for c in d["channels"].as_array().into_iter().flatten() {
             let Some(id) = Id::from_value(&c["id"]) else { continue };
             if let Some(text) = c["status"].as_str().filter(|s| !s.is_empty()) {
                 status.insert(id, (text.to_string(), plain_voice_status(text)));
             }
-            if !c["voice_start_time"].is_null() {
-                live.insert(id);
+            if let Some(at) = c["voice_start_time"].as_f64() {
+                started.insert(id, at as u64);
             }
         }
         self.voice_status.insert(g, status);
-        self.voice_live.insert(g, live);
+        self.voice_started.insert(g, started);
     }
 
     /// VOICE_CHANNEL_STATUS_UPDATE: a voice channel's status set or cleared.
@@ -2928,12 +2938,11 @@ impl Store {
     /// VOICE_CHANNEL_START_TIME_UPDATE: a call in a voice channel began or ended.
     pub fn voice_start_time_update(&mut self, d: &Value) {
         let (Some(g), Some(id)) = (Id::from_value(&d["guild_id"]), Id::from_value(&d["id"])) else { return };
-        let live = self.voice_live.entry(g).or_default();
-        if d["voice_start_time"].is_null() {
-            live.remove(&id);
-        } else {
-            live.insert(id);
-        }
+        let started = self.voice_started.entry(g).or_default();
+        match d["voice_start_time"].as_f64() {
+            Some(at) => started.insert(id, at as u64),
+            None => started.remove(&id),
+        };
     }
 
     /// A voice channel's status as shown, if it has one.
@@ -2951,9 +2960,10 @@ impl Store {
         self.voice_status.get(&g)?.get(&c.id)
     }
 
-    /// A voice channel has a call going on.
-    pub fn voice_is_live(&self, c: &Channel) -> bool {
-        c.kind == channel_kind::GUILD_VOICE && c.guild_id.and_then(|g| self.voice_live.get(&g)).is_some_and(|l| l.contains(&c.id))
+    /// When the call going on in a voice channel began (Unix seconds).
+    pub fn voice_started_at(&self, c: &Channel) -> Option<u64> {
+        let g = c.guild_id.filter(|_| c.kind == channel_kind::GUILD_VOICE)?;
+        self.voice_started.get(&g)?.get(&c.id).copied()
     }
 
     /// Mark a channel read locally. Returns what to tell Discord, if it changed.
@@ -3549,6 +3559,9 @@ impl Store {
             self.account_checks = Some(c);
             self.account_email = v["email"].as_str().map(String::from);
             self.account_mfa = v["mfa_enabled"].as_bool().unwrap_or(false);
+        }
+        if let Some(flags) = v["flags"].as_u64() {
+            self.own_flags = flags;
         }
     }
 
@@ -5384,13 +5397,16 @@ mod tests {
         ] }));
         assert_eq!(store.voice_status_of(&voice(&store, 11)), Some("gaming :pog: <3"));
         assert_eq!(store.voice_status_raw(&voice(&store, 11)), Some("gaming <:pog:123> <3"));
-        assert!(store.voice_is_live(&voice(&store, 11)) && !store.voice_is_live(&voice(&store, 12)));
+        assert_eq!(store.voice_started_at(&voice(&store, 11)), Some(1_764_900_000));
+        assert_eq!(store.voice_started_at(&voice(&store, 12)), None);
+        store.voice_start_time_update(&json!({ "id": "12", "guild_id": "500", "voice_start_time": 1_764_900_060 }));
+        assert_eq!(store.voice_started_at(&voice(&store, 12)), Some(1_764_900_060));
         store.voice_status_update(&json!({ "id": "11", "guild_id": "500", "status": "" }));
         store.voice_status_update(&json!({ "id": "12", "guild_id": "500", "status": "<a:dance:9>" }));
         assert_eq!(store.voice_status_of(&voice(&store, 11)), None);
         assert_eq!(store.voice_status_of(&voice(&store, 12)), Some(":dance:"));
         store.voice_start_time_update(&json!({ "id": "11", "guild_id": "500", "voice_start_time": null }));
-        assert!(!store.voice_is_live(&voice(&store, 11)));
+        assert_eq!(store.voice_started_at(&voice(&store, 11)), None);
         // A new CHANNEL_INFO replaces that server's.
         store.channel_info(&json!({ "guild_id": "500", "channels": [] }));
         assert_eq!(store.voice_status_of(&voice(&store, 12)), None);

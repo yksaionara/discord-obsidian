@@ -153,23 +153,11 @@ impl Overlay {
     }
 }
 
-/// The lock shortcut being pressed right now (for recording it): a key held
-/// with Shift, Ctrl or Alt, or an F key on its own, as (key, modifiers).
-/// A key that types on its own would fire with every word typed in a game.
-pub fn combo_pressed() -> Option<(u32, u32)> {
-    use crate::hotkey::pressed;
-    let mods = [(0x12, MOD_ALT), (0x11, MOD_CONTROL), (0x10, MOD_SHIFT)].into_iter().filter(|(vk, _)| pressed(*vk)).fold(0, |m, (_, bit)| m | bit);
-    combo(key_down(pressed)?, mods)
-}
-
-/// A keyboard key that is `down` (no mouse button), the modifiers and
-/// Windows keys aside.
-pub fn key_down(down: impl Fn(u32) -> bool) -> Option<u32> {
-    (0x08..=0xfe_u32).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x5b | 0x5c | 0xa0..=0xa5)).find(|vk| down(*vk))
-}
-
-/// The same from the keys RustCord's window was given (Linux and macOS,
-/// where the keyboard isn't read from the system).
+/// The lock shortcut being pressed right now (for recording it), from the
+/// keys RustCord's window was given: on Linux and macOS, where the keyboard
+/// isn't read from the system (`hotkey::Recording` does on Windows). A key held
+/// with Shift, Ctrl or Alt, or an F key on its own, as (key, modifiers): one
+/// that types would be taken from the game each time it's pressed.
 pub fn combo_typed(input: &egui::InputState) -> Option<(u32, u32)> {
     input.events.iter().find_map(|e| match e {
         egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } => {
@@ -225,7 +213,7 @@ pub(crate) fn virtual_key(key: egui::Key) -> Option<u32> {
     })
 }
 
-/// `key` with `mods`, if that makes a shortcut (see [`combo_pressed`]).
+/// `key` with `mods`, if that makes a shortcut (see [`combo_typed`]).
 fn combo(key: u32, mods: u32) -> Option<(u32, u32)> {
     let f_key = (0x70..=0x87).contains(&key);
     (mods != 0 || f_key).then_some((key, mods))
@@ -235,9 +223,9 @@ fn combo(key: u32, mods: u32) -> Option<(u32, u32)> {
 pub fn shortcut_keys(key: u32, mods: u32) -> Vec<String> {
     let mut keys: Vec<String> = [(MOD_CONTROL, "CTRL"), (MOD_ALT, "ALT"), (MOD_SHIFT, "SHIFT")].into_iter().filter(|(bit, _)| mods & bit != 0).map(|(_, name)| name.to_string()).collect();
     // Mouse buttons held with a toggle shortcut's mouse button.
-    use crate::hotkey::{MIDDLE_BUTTON, MOD_MIDDLE, MOD_MOUSE4, MOD_MOUSE5};
+    use crate::hotkey::{second_key, MIDDLE_BUTTON, MOD_MIDDLE, MOD_MOUSE4, MOD_MOUSE5};
     keys.extend([(MOD_MIDDLE, MIDDLE_BUTTON), (MOD_MOUSE4, 5), (MOD_MOUSE5, 6)].into_iter().filter(|(bit, _)| mods & bit != 0).map(|(_, vk)| crate::hotkey::name(vk).to_uppercase()));
-    keys.push(crate::hotkey::name(key).to_uppercase());
+    keys.extend([second_key(mods), key].into_iter().filter(|vk| *vk != 0).map(|vk| crate::hotkey::name(vk).to_uppercase()));
     keys
 }
 
@@ -268,6 +256,46 @@ fn image_key(url: &str, px: u32) -> ImageKey {
     let mut h = std::hash::DefaultHasher::new();
     (url, px).hash(&mut h);
     h.finish()
+}
+
+/// An emoji's picture in the overlay, at most this large there.
+const EMOJI_PX: u32 = 32;
+
+/// At most this many emoji are sent for one picture of the overlay (a server's
+/// whole channel list can be in it).
+const MOST_EMOJI: usize = 96;
+
+/// The key of an emoji's picture.
+fn emoji_key(emoji: &str) -> ImageKey {
+    image_key(&crate::emoji::twemoji_url(emoji), EMOJI_PX)
+}
+
+/// The emoji in the texts of other people that the overlay shows, each once.
+fn emoji_in(model: &Model) -> Vec<String> {
+    let voice = model.voice.iter().flat_map(|v| v.members.iter().map(|m| &m.name).chain([&v.channel_name]).chain(&v.guild_name));
+    let chat = model.chat.iter().flat_map(|c| c.messages.iter().flat_map(|l| [&l.author, &l.text]).chain([&c.title]).chain(&c.subtitle).chain(c.recent.iter().map(|(_, name)| name)));
+    let browse = model.browse.iter().flat_map(|b| b.channels.iter().map(|(_, name, _)| name));
+    let notices = model.notices.iter().flat_map(|n| [&n.title, &n.body]);
+    let mut found: Vec<String> = Vec::new();
+    for text in voice.chain(notices).chain(chat).chain(browse).filter(|t| !t.is_ascii()) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while let Some(rest) = chars.get(i..).filter(|r| !r.is_empty()) {
+            let Some(n) = crate::emoji::emoji_len(&chars, i) else {
+                i += 1;
+                continue;
+            };
+            let emoji: String = rest[..n].iter().collect();
+            if !found.contains(&emoji) {
+                found.push(emoji);
+                if found.len() == MOST_EMOJI {
+                    return found;
+                }
+            }
+            i += n;
+        }
+    }
+    found
 }
 
 impl RustCord {
@@ -765,6 +793,9 @@ impl RustCord {
         if let Some(at) = self.overlay.browse.filter(|_| self.overlay.unlocked) {
             model.browse = Some(self.overlay_browse(at));
         }
+        for emoji in emoji_in(&model) {
+            self.overlay_image(crate::emoji::twemoji_url(&emoji), EMOJI_PX, false);
+        }
         model
     }
 
@@ -963,6 +994,19 @@ mod tests {
             browse: None,
             notices,
         }
+    }
+
+    #[test]
+    fn emoji_in_names_and_messages_are_sent_along() {
+        let mut model = full_model(Instant::now());
+        assert!(emoji_in(&model).is_empty());
+        model.voice.as_mut().unwrap().members[1].name = "🎮 Kovanth 👍🏽".into();
+        let chat = model.chat.as_mut().unwrap();
+        chat.messages[0].text = "gg 🎮 ❤️ 1 #".into();
+        chat.title = "🇩🇪-général".into();
+        assert_eq!(emoji_in(&model), ["🎮", "👍🏽", "❤️", "🇩🇪"]);
+        // The overlay finds an emoji's picture under the key it was sent with.
+        assert_eq!(emoji_key("🎮"), image_key(&crate::emoji::twemoji_url("🎮"), EMOJI_PX));
     }
 
     /// Unlocked, a widget is dragged from anywhere on it that isn't a text box.

@@ -21,7 +21,7 @@ pub(super) use results::{jump_pill, pager_dock, PAGER_H, SEARCH_MAX_RESULTS, WID
 pub use suggest::SearchSuggest;
 
 use crate::app::RustCord;
-use chrono::{Datelike, Days, Months, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate, TimeZone};
 use discord::http::{SearchQuery, SearchSort};
 use discord::model::{Id, Message, DISCORD_EPOCH};
 
@@ -322,9 +322,18 @@ fn parse_date(v: &str) -> Option<NaiveDate> {
 /// The first message ID of `day`, from your local midnight, as Discord web
 /// works it out for `before:` / `during:` / `after:`.
 fn day_start(day: NaiveDate) -> Option<Id> {
-    let t = day.and_hms_opt(0, 0, 0)?.and_local_timezone(chrono::Local).earliest()?;
+    let t = first_local_minute(day, |local| chrono::Local.from_local_datetime(&local).earliest())?;
     let ms = u64::try_from(t.timestamp_millis()).ok()?.checked_sub(DISCORD_EPOCH)?;
     Some(Id(ms << 22))
+}
+
+/// The first instant of `day` that `at` gives a local time for: midnight,
+/// or the first minute after it when a daylight-saving jump skips midnight (as
+/// it does in Santiago, Havana and Beirut). A date skipped whole (Samoa,
+/// 2011-12-30) starts at the next day's midnight.
+fn first_local_minute<T>(day: NaiveDate, at: impl Fn(chrono::NaiveDateTime) -> Option<T>) -> Option<T> {
+    let midnight = day.and_hms_opt(0, 0, 0)?;
+    (0..=24 * 60).find_map(|minute| at(midnight.checked_add_signed(chrono::Duration::minutes(minute))?))
 }
 
 /// Discord web keeps five searches per place (a server, or a DM).
@@ -517,5 +526,21 @@ mod tests {
         assert_eq!(back.date_naive(), day);
         assert_eq!(back.format("%H:%M:%S").to_string(), "00:00:00");
         assert_eq!(id.0 & ((1 << 22) - 1), 0);
+    }
+
+    #[test]
+    fn a_day_whose_midnight_is_skipped_starts_at_the_first_minute_after() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 8).unwrap();
+        let midnight = day.and_hms_opt(0, 0, 0).unwrap();
+        // A timezone that jumps from 23:59 the night before to 01:00, as Havana
+        // (8 March 2026), Santiago (6 September 2026) and Beirut (29 March 2026) do.
+        let skips_midnight = |local: chrono::NaiveDateTime| (local.time() >= midnight.time() + chrono::Duration::hours(1)).then_some(local);
+        assert_eq!(first_local_minute(day, skips_midnight), day.and_hms_opt(1, 0, 0));
+        // A normal day still starts at midnight.
+        assert_eq!(first_local_minute(day, Some), Some(midnight));
+        // A date skipped whole, as Samoa skipped 30 December 2011, starts the next day.
+        let skipped_day = chrono::NaiveDate::from_ymd_opt(2011, 12, 30).unwrap();
+        let after_skip = skipped_day.and_hms_opt(0, 0, 0).unwrap() + chrono::Duration::days(1);
+        assert_eq!(first_local_minute(skipped_day, |local| (local >= after_skip).then_some(local)), Some(after_skip));
     }
 }

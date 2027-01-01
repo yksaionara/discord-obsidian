@@ -378,5 +378,19 @@
     "plural": "filterCount",
     "one": "in {filterCount} DM",
     "other": "in {filterCount} DMs"
-  }
+  },
+  "Hey, something looks off with your account so we limited your access, but sometimes we make mistakes.": "Hey, something looks off with your account so we’ve limited your access – but sometimes we make mistakes.",
+  "I'm sure, use a backup code": "I’m sure, use a backup code",
+  "If you have access to any of your other methods, select “Verify with something else” to go back.": "If you have access to any of your other methods, select ‘Verify with something else’ to go back.",
+  "Please check your email and follow the instructions to verify your account.  If you did not receive an email or if it expired, you can resend one.": "Please check your email and follow the instructions to verify your account. If you did not receive an email or if it has expired, you can resend one.",
+  "Push to Talk Release Delay": "Push-to-talk Release Delay",
+  "This extra step shows it's really you.": "This extra step shows that it’s really you.",
+  "This server has temporarily lost access to some Discord features because it broke Discord's rules for servers. Please see the [Help Center]($link) for more information.": "This server has temporarily lost access to some Discord features because it broke Discord’s rules for servers. Please see the [Help Centre]($link) for more information.",
+  "This server's features are limited": "This server’s features are limited",
+  "You've completed this Quest, but something went wrong with pulling up your reward. Refresh your Discord client before trying to claim again.": "You’ve completed this Quest, but something went wrong with pulling up your reward. Refresh your Discord client before trying to claim again.",
+  "You've done a lot of Quests today!": "You’ve done a lot of Quests today!",
+  "Your Orbs balance is now {orbsBalance}. Great work, let's get spending.": "Your Orbs balance is now {orbsBalance}. Great work, let’s get spending.",
+  "Your Wishlist is private - only you can see it.": "Your Wishlist is private – only you can see it.",
+  "{decorationName} is now yours FOR-EV-ERRRR! You can use it anytime on your profile page.": "{decorationName} is now yours FOR-EV-ERRRR! You can use it at any time on your profile page.",
+  "{guildName} has temporarily lost access to some Discord features because it broke Discord's rules for servers. Please see the [Help Center]($link) for more information.": "{guildName} has temporarily lost access to some Discord features because it broke Discord’s rules for servers. Please see the [Help Centre]($link) for more information."
 }

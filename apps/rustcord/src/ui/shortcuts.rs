@@ -101,6 +101,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         "Navigation",
         &[
             edit(not_mac("Navigate between servers", &[&[K::Mod, K::Alt, K::Up], &[K::Mod, K::Alt, K::Down]]), &["server_up", "server_down"]),
+            all("Navigate between servers", &[&[K::Mod, K::Text("1–9")]]),
             edit(not_mac("Navigate between channels", &[&[K::Alt, K::Up], &[K::Alt, K::Down]]), &["channel_up", "channel_down"]),
             edit(not_mac("Navigate forward and backward in page history", &[&[K::Alt, K::Left], &[K::Alt, K::Right]]), &["back", "forward"]),
             edit(mac("Navigate forward and backward in page history", &[&[K::Mod, K::Text("[")], &[K::Mod, K::Text("]")]]), &["back", "forward"]),
@@ -240,6 +241,7 @@ pub(crate) enum Action {
     Settings,
     Combos,
     Search,
+    SearchAll,
     Back,
     Forward,
     ZoomIn,
@@ -250,6 +252,7 @@ pub(crate) enum Action {
     CloseWindow,
     /// Discord's Ctrl + Alt + ↑ / ↓: the server above / below (`true`: below).
     Server(bool),
+    ServerAt(usize),
     /// Alt + ↑ / ↓: the channel above / below.
     Channel(bool),
     /// Alt + Shift + ↑ / ↓: the next unread channel up / down.
@@ -369,7 +372,7 @@ const SPECS: &[KeybindSpec] = &[
         action: Action::Combos,
         defaults: &[Def::modified(Key::Slash, false, false).any_shift(), Def::modified(Key::Questionmark, false, false).any_shift()],
     },
-    KeybindSpec { id: "search", action: Action::Search, defaults: &[Def::modified(Key::F, false, false)] },
+    KeybindSpec { id: "search", action: Action::Search, defaults: &[Def::modified(Key::F, false, false), Def::modified(Key::F, false, true)] },
     KeybindSpec {
         id: "back",
         action: Action::Back,
@@ -446,7 +449,8 @@ fn answers(s: &KeybindSpec, mac: bool, overrides: &crate::keybinds::KeybindOverr
 /// the Custom Keybinds, which work in any app.
 pub(crate) fn conflicts(overrides: &crate::keybinds::KeybindOverrides, mac: bool, id: &str, candidate: &crate::keybinds::Binding) -> bool {
     let inbox = candidate.modifier && !candidate.alt && candidate.key() == Some(if candidate.shift { Key::E } else { Key::I });
-    inbox
+    let numbered = candidate.modifier && !candidate.alt && !candidate.shift && candidate.key().is_some_and(|k| numbered_server(k).is_some());
+    inbox || numbered
         || candidate.edits_text(mac)
         || candidate.virtual_key().is_some_and(|(vk, mods)| crate::hotkey::is_toggle(vk, mods))
         || SPECS.iter().any(|s| s.id != id && answers(s, mac, overrides, candidate))
@@ -550,7 +554,13 @@ pub(crate) fn action_with(key: Key, m: Modifiers, mac: bool, overrides: &crate::
         .iter()
         .filter(|s| !overrides.contains_key(s.id))
         .find(|s| s.defaults.iter().any(|d| d.on.matches(mac) && d.matches(key, m)))
-        .map(|s| s.action)
+        .map(|s| if s.action == Action::Search && m.shift { Action::SearchAll } else { s.action })
+        .or_else(|| {
+            if !m.command || m.alt || m.shift {
+                return None;
+            }
+            numbered_server(key).map(Action::ServerAt)
+        })
 }
 
 /// The app-wide action for a key press with the built-in shortcuts.
@@ -593,6 +603,13 @@ pub(super) fn other_dialog_up(ctx: &egui::Context) -> bool {
                 && (l.id == settings || m.area_rect(l.id).is_some_and(|r| r.contains_rect(screen)))
         })
     })
+}
+
+/// Whether a menu, popout or dialog is up (as of the last frame, so also one
+/// that Escape has just closed).
+pub(super) fn popout_up(ctx: &egui::Context) -> bool {
+    let menu = |m: &egui::Memory| m.any_popup_open() || m.layer_ids().any(|l| l.order == Order::Foreground && m.areas().visible_last_frame(&l));
+    ctx.memory(menu) || other_dialog_up(ctx)
 }
 
 /// The dance arrows' keys, left to right.
@@ -680,10 +697,7 @@ impl RustCord {
     /// then each folder's.
     fn rail_guilds(&self) -> Vec<Id> {
         let in_folders: Vec<Id> = self.store.folders.iter().flat_map(|f| f.guild_ids.iter().copied()).filter(|g| self.store.guilds.contains_key(g)).collect();
-        let placed: HashSet<Id> = in_folders.iter().copied().collect();
-        let mut order: Vec<Id> = self.store.guild_order.iter().copied().filter(|g| !placed.contains(g)).collect();
-        order.extend(in_folders);
-        order
+        server_order(&self.store.guild_order, in_folders)
     }
 
     /// The rail's places top to bottom: Home (`None`), the Favourites server
@@ -794,7 +808,7 @@ impl RustCord {
         }
     }
 
-    fn focus_search(&self, ctx: &egui::Context) {
+    fn focus_search(&mut self, ctx: &egui::Context, prefill: bool) {
         if self.settings_open {
             if !super::connections::dialog_open(ctx) {
                 // (The Plugins page has a search of its own.)
@@ -811,8 +825,8 @@ impl RustCord {
             if !self.requests_open && self.store_page.is_none() && self.friends_tab != crate::features::FriendsTab::AddFriend {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("friends_search_edit")));
             }
-        } else if self.current_channel.is_some() && !self.guild_page_active() && !self.showing_call_view() {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new("chat_search_input")));
+        } else if let Some(ch) = self.current_channel.filter(|_| !self.guild_page_active() && !self.showing_call_view()) {
+            self.focus_channel_search(ctx, ch, prefill);
         }
     }
 
@@ -873,7 +887,7 @@ impl RustCord {
         if self.settings_open && crate::keybinds::recording(ctx).is_some() {
             return;
         }
-        let signed_in = self.screen == Screen::Main && self.captcha.is_none();
+        let signed_in = self.screen == Screen::Main && !self.checks.is_up() && !self.account_held();
         let combos = self.shortcuts_open;
         let keybinds = &self.prefs.keybinds;
         // (A Custom Keybind answers in any app, this window too.)
@@ -993,10 +1007,22 @@ impl RustCord {
                     self.open_keyboard_combos(ctx);
                 }
             }
-            Action::Search => self.focus_search(ctx),
+            Action::Search | Action::SearchAll => self.focus_search(ctx, act == Action::Search),
             Action::Back | Action::Forward => {
                 if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
                     self.navigate_history(act == Action::Forward);
+                }
+            }
+            Action::ServerAt(index) => {
+                if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                    if let Some(&place) = self.rail_places().get(index) {
+                        if place.is_none() && self.current_guild.is_none() {
+                            self.nav_to(None, None);
+                        } else {
+                            self.guild_pages.open = None;
+                            self.select_guild(place);
+                        }
+                    }
                 }
             }
             Action::Server(down) | Action::Channel(down) | Action::Unread(down) | Action::Mention(down) => {
@@ -1405,9 +1431,29 @@ fn paint_groups(ui: &mut Ui, t: &Theme, w: f32, (groups, h): (Vec<Group>, f32)) 
     }
 }
 
+fn numbered_server(key: Key) -> Option<usize> {
+    [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9]
+        .iter().position(|k| *k == key)
+}
+
+fn server_order(guilds: &[Id], in_folders: Vec<Id>) -> Vec<Id> {
+    let placed: HashSet<Id> = in_folders.iter().copied().collect();
+    guilds.iter().copied().filter(|g| !placed.contains(g)).chain(in_folders).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_servers_follow_the_flattened_rail() {
+        assert_eq!(server_order(&[Id(1), Id(2), Id(3)], vec![Id(3), Id(1)]), [Id(2), Id(3), Id(1)]);
+        for mac in [true, false] {
+            let m = Modifiers { command: true, ..Default::default() };
+            assert_eq!(action(Key::Num1, m, mac), Some(Action::ServerAt(0)));
+            assert_eq!(action(Key::Num9, m, mac), Some(Action::ServerAt(8)));
+        }
+    }
 
     #[test]
     fn side_mouse_buttons_navigate_history() {
@@ -1524,6 +1570,7 @@ mod tests {
             assert_eq!(action(Key::Minus, m, mac), Some(Action::ZoomOut));
             assert_eq!(action(Key::Num0, m, mac), Some(Action::ZoomReset));
             let shifted = Modifiers { shift: true, ..m };
+            assert_eq!(action(Key::F, shifted, mac), Some(Action::SearchAll));
             assert_eq!(action(Key::M, shifted, mac), Some(Action::Mute));
             assert_eq!(action(Key::D, shifted, mac), Some(Action::Deafen));
             // ⌘M (minimize on macOS) doesn't mute.

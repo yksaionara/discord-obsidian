@@ -50,8 +50,26 @@ const TITLE: f32 = 42.7;
 const DIVIDER: f32 = 17.0;
 const PAD_BOTTOM: f32 = 8.0;
 
-/// The "@word" or "#word" ending at the caret (a character index), if the
-/// caret is in one: the sigil, its index and the word. The sigil has to
+/// Where the last word of `chars` starts: after a space or an emoji, which is
+/// a picture of its own in the box (Discord's rule too).
+fn last_word(chars: &[char]) -> usize {
+    let mut word = chars.iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+    let mut i = word;
+    while i < chars.len() {
+        let custom = (chars[i] == '<').then(|| super::chat::custom_emoji_parts(&chars[i..])).flatten().map(|(len, ..)| len);
+        match custom.or_else(|| crate::emoji::emoji_len(chars, i)) {
+            Some(len) => {
+                i += len;
+                word = i;
+            }
+            None => i += 1,
+        }
+    }
+    word
+}
+
+/// The "@word", "#word" or ":word" ending at the caret (a character index), if
+/// the caret is in one: the sigil, its index and the word. The sigil has to
 /// start a word (or follow a "(", as in Discord), so an e-mail address isn't
 /// one.
 pub fn query_at(text: &str, caret: usize) -> Option<(char, usize, String)> {
@@ -59,7 +77,7 @@ pub fn query_at(text: &str, caret: usize) -> Option<(char, usize, String)> {
     if chars.len() < caret {
         return None;
     }
-    let word = chars.iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+    let word = last_word(&chars);
     let at = (word..chars.len()).find(|&i| matches!(chars[i], '@' | '#' | ':') && (i == word || chars[i - 1] == '('))?;
     let sigil = chars[at];
     if caret - at > 33 {
@@ -1409,6 +1427,12 @@ mod tests {
         assert_eq!(query_at("mail me@example.com", 19), None);
         assert_eq!(query_at("hello", 5), None);
         assert_eq!(query_at("a\n@é", 4), Some(('@', 2, "é".into())));
+        // Right behind an emoji, a server's own too, a word starts.
+        assert_eq!(query_at("ha😄:he", 6), Some((':', 3, "he".into())));
+        assert_eq!(query_at("👍🏽@fer", 6), Some(('@', 2, "fer".into())));
+        assert_eq!(query_at("<:crab:123456789012345678>:he", 29), Some((':', 26, "he".into())));
+        assert_eq!(query_at("😄he", 3), None);
+        assert_eq!(query_at("<:crab:12", 9), None);
     }
 
     #[test]

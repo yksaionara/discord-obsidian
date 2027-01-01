@@ -44,7 +44,11 @@ thread_local! {
 /// for something that shows it: the pointer going in or out gets a frame at
 /// once, where egui's own answer can be [`REST`] late. (Anything that takes
 /// clicks or drags needs no watching.)
+///
+/// The right and bottom edges aren't part of it: on the line between two rows
+/// only the second one has the pointer, where egui says both do.
 pub fn pointer_over(ui: &egui::Ui, rect: Rect) -> bool {
+    let rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x.next_down(), rect.max.y.next_down()));
     let seen = ui.clip_rect().intersect(rect);
     if seen.is_positive() {
         WATCHED.with_borrow_mut(|w| w.push((ui.layer_id(), seen)));
@@ -68,7 +72,11 @@ pub(crate) fn touched(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>) ->
         sum ^= sum >> 29;
     };
 
-    let (top, moved) = ctx.memory(|m| (m.layer_id_at(pos), m.layer_transforms.clone()));
+    let layers: Vec<LayerId> = ctx.viewport_for(viewport, |v| v.prev_pass.widgets.layer_ids().collect());
+    let (top, moved, through) = ctx.memory(|m| {
+        let through: Vec<LayerId> = layers.into_iter().filter(|layer| m.areas().lets_through(layer)).collect();
+        (m.layer_id_at(pos), m.layer_transforms.clone(), through)
+    });
     let in_layer = |layer: &LayerId| moved.get(layer).map_or(pos, |t| t.inverse() * pos);
     if let Some(top) = top {
         add(top.id.value());
@@ -80,7 +88,7 @@ pub(crate) fn touched(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>) ->
         let mut click = (radius * radius, 0);
         let mut drag = (radius * radius, 0);
         for (layer, widgets) in v.prev_pass.widgets.layers() {
-            if !layer.order.allow_interaction() {
+            if !layer.order.allow_interaction() || through.contains(layer) {
                 continue;
             }
             let pos = in_layer(layer);
@@ -330,6 +338,26 @@ mod tests {
         // The watched strip.
         assert_ne!(at(20.0, 30.0), at(230.0, 110.0));
         assert_eq!(at(230.0, 110.0), at(240.0, 105.0));
+    }
+
+    #[test]
+    fn on_the_line_between_two_rows_only_one_has_the_pointer() {
+        let ctx = Context::default();
+        for (y, row) in [(119.0, 100.0), (120.0, 120.0), (121.0, 120.0)] {
+            let mut over = Vec::new();
+            // (A layer is known from the frame after its first.)
+            for _ in 0..2 {
+                frame(&ctx, vec![Event::PointerMoved(pos2(50.0, y))], |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let rows = [100.0, 120.0].into_iter();
+                        over = rows
+                            .filter(|top| pointer_over(ui, Rect::from_min_size(pos2(20.0, *top), vec2(200.0, 20.0))))
+                            .collect();
+                    });
+                });
+            }
+            assert_eq!(over, [row], "pointer at {y}");
+        }
     }
 
     #[test]

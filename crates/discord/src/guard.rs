@@ -266,11 +266,21 @@ fn note_at(method: &Method, path: &str, body: Option<&Value>, now: Instant) {
     }
 }
 
-/// Discord answered 429.
-pub fn rate_limited() {
+/// Discord answered 429 to a request on `route` (`ratelimit::route_key`).
+pub fn rate_limited(route: &str) {
+    if by_itself(route) {
+        return;
+    }
     if let Ok(mut st) = STATE.lock() {
         st.count(Kind::RateLimited, Instant::now());
     }
+}
+
+/// Whether RustCord asks for `route` by itself, for your status: the pictures
+/// and names of the songs and games in it. Nothing to tell a person who skips
+/// a few songs in their browser to slow down for; the log has it.
+fn by_itself(route: &str) -> bool {
+    route.ends_with("/external-assets") || route.contains("/oauth2/applications/")
 }
 
 /// Warnings waiting to be shown (cheap when there are none).
@@ -293,6 +303,17 @@ mod tests {
         assert_eq!(kinds(&Method::POST, "/invites/abc"), vec![Kind::Joins]);
         assert_eq!(kinds(&Method::PUT, "/users/@me/relationships/5"), vec![Kind::FriendList]);
         assert!(kinds(&Method::GET, "/channels/1/messages?limit=50").is_empty());
+    }
+
+    /// A song's cover is RustCord's own doing, a message yours.
+    #[test]
+    fn your_status_warns_nobody() {
+        let route = |method: Method, path: &str| crate::ratelimit::route_key(&method, path);
+        assert!(by_itself(&route(Method::POST, "/applications/1583616718948012064/external-assets")));
+        assert!(by_itself(&route(Method::GET, "/oauth2/applications/1583616718948012064/assets")));
+        assert!(by_itself(&route(Method::GET, "/oauth2/applications/1583616718948012064/rpc")));
+        assert!(!by_itself(&route(Method::POST, "/channels/1/messages")));
+        assert!(!by_itself(&route(Method::GET, "/users/1/profile")));
     }
 
     /// What the log says went out before a login ended: kinds of requests and

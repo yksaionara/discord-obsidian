@@ -18,10 +18,11 @@ use eframe::egui::{self, pos2, text::LayoutJob, vec2, Color32, CursorIcon, FontI
 /// The version running now.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The window inside its 1 px edge, its padding, and Discord's tallest one.
+/// The window inside its 1 px edge, its padding, and how tall it gets at most:
+/// what doesn't fit is scrolled to. (Discord's goes to 800.)
 const W: f32 = 478.0;
 const PAD: f32 = 24.0;
-const MAX_H: f32 = 800.0;
+const MAX_H: f32 = 780.0;
 /// The title and date above the scrolling part, and the buttons under it.
 const HEAD_H: f32 = 100.0;
 const FOOT_H: f32 = 88.0;
@@ -84,6 +85,7 @@ impl RustCord {
                     && self.store.me.is_some()
                     && !self.settings_open
                     && !self.christmas
+                    && !self.new_year.up()
                     && !self.update_confirm
                     && ctx.input(|i| i.focused);
             }
@@ -117,6 +119,8 @@ fn show(ctx: &egui::Context, t: &Theme, notes: &ReleaseNotes) -> bool {
     close |= modal_frame_on(ctx, t, ID, egui::Order::Tooltip, width, |ui| {
         close |= modal_head(ui, t, ID, width, tr("What's New"), date.as_deref());
         ui.add_space(24.0);
+        // (Its scroll bar is always there: it says that there is more.)
+        ui.spacing_mut().scroll = egui::style::ScrollStyle { dormant_handle_opacity: 0.45, ..super::scroll::thin_bar() };
         let body = super::scroll::vertical().max_height(tallest.max(60.0)).show(ui, |ui| {
             egui::Frame::none().inner_margin(egui::Margin::symmetric(PAD, 0.0)).show(ui, |ui| {
                 ui.set_width(width - 2.0 * PAD);
@@ -132,9 +136,14 @@ fn show(ctx: &egui::Context, t: &Theme, notes: &ReleaseNotes) -> bool {
                 ui.add_space(4.0);
             });
         });
-        // Discord's line over a body that scrolls.
-        if body.content_size.y > body.inner_rect.height() + 0.5 {
-            ui.painter().hline(body.inner_rect.x_range(), body.inner_rect.top() - 0.5, egui::Stroke::new(1.0_f32, t.border_subtle));
+        // Discord's line over a body that scrolls, and one under it while more follows.
+        let (seen, rest) = (body.inner_rect, body.content_size.y - body.inner_rect.height());
+        if rest > 0.5 {
+            let line = egui::Stroke::new(1.0_f32, t.border_subtle);
+            ui.painter().hline(seen.x_range(), seen.top() - 0.5, line);
+            if body.state.offset.y < rest - 0.5 {
+                ui.painter().hline(seen.x_range(), seen.bottom() + 0.5, line);
+            }
         }
         let (foot, _) = ui.allocate_exact_size(vec2(width, FOOT_H), Sense::hover());
         let button = Button::primary("Got it").size(Size::Md);
@@ -157,11 +166,13 @@ fn banner(ui: &mut Ui, version: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), BANNER_H), Sense::hover());
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     p.rect_filled(r, 8.0, Color32::BLACK);
-    // Two rings, running off the corners (clear of a beta's longer version).
+    // Two rings, running off the corners.
     for (at, radius) in [(r.left_bottom() + vec2(10.0, 6.0), 64.0), (r.right_top() + vec2(-4.0, -4.0), 84.0)] {
         p.circle_stroke(at, radius, egui::Stroke::new(24.0_f32, ORANGE));
     }
-    let text = p.layout_no_wrap(spoken(version), bold_font(36.0), Color32::WHITE);
+    // (A beta's longer version has to stay clear of them.)
+    let size = if version.contains("-beta.") { 32.0 } else { 36.0 };
+    let text = p.layout_no_wrap(spoken(version), bold_font(size), Color32::WHITE);
     let icon = 64.0;
     let left = r.center().x - (icon + 16.0 + text.size().x) / 2.0;
     egui::Image::new(super::badges::rustcord_icon()).rounding(14.0).paint_at(ui, Rect::from_min_size(pos2(left, r.center().y - icon / 2.0), vec2(icon, icon)));

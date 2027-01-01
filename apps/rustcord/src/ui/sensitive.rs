@@ -8,9 +8,10 @@ use super::chat::{spoiler_colors, UiAction};
 use crate::app::RustCord;
 use crate::sensitive::{self as filters, Place, Scan, ScanRequest, BLOCK, BLUR, EXPLICIT, GORE, SHOW};
 use crate::style::{icon, icon_font, medium, overlay, Theme};
-use discord::model::{Attachment, Embed, Id, Message, UnfurledMedia};
+use discord::model::{Attachment, Component, Embed, Id, Message, UnfurledMedia};
 use discord::settings_proto::Leaf;
-use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Rect, Response, Rounding, Sense, Stroke, TextFormat, Ui, Vec2};
+use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Rect, Galley, Pos2, Response, Rounding, Sense, Stroke, TextFormat, Ui, Vec2};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const WARNING_ICON: &[u8] = include_bytes!("../../assets/sensitive/image-warning.svg");
@@ -144,14 +145,10 @@ impl RustCord {
     }
 
     /// Covered again: a video of it (`id`: the attachment's, or the message's
-    /// for embeds) stops playing.
+    /// for embeds and components) stops playing.
     fn stop_covered_video(&mut self, id: Id) {
         let Some(url) = self.video_player.as_ref().map(|p| p.url.clone()) else { return };
-        let is = |u: &str| u == url;
-        let plays = |m: &Message| {
-            m.attachments.iter().any(|a| (a.id == id || m.id == id) && (is(&a.url) || is(&a.proxy_url)))
-                || m.id == id && m.embeds.iter().filter_map(|e| e.video.as_ref()).any(|v| is(&v.url) || v.proxy_url.as_deref().is_some_and(is))
-        };
+        let plays = |m: &Message| message_plays_video(m, id, &url);
         let shown = [self.current_channel, self.thread_panel].into_iter().flatten().filter_map(|c| self.store.messages.get(&c)).any(|cm| cm.list.iter().any(plays));
         if shown {
             self.video_player = None;
@@ -424,20 +421,12 @@ impl RustCord {
         let side = full >= 164.0 + 47.0 + 300.0;
         let top = ui.cursor().top();
         let left = ui.cursor().left();
-        let tabs = [("Mature Sexual Media", EXPLICIT), ("Graphic Media", GORE)];
-        let mut tab_rects = Vec::new();
-        for (i, (name, _)) in tabs.iter().enumerate() {
-            let r = if side {
-                Rect::from_min_size(pos2(left, top + 13.0 + 56.0 * i as f32), vec2(164.0, 36.0))
-            } else {
-                Rect::from_min_size(pos2(left, top + 40.0 * i as f32), vec2(full, 36.0))
-            };
-            tab_rects.push((r, *name, i));
-        }
+        let tabs = filter_tabs(ui, ["Mature Sexual Media", "Graphic Media"].map(crate::i18n::tr), side, pos2(left, top), full);
+        let tabs_bottom = tabs[1].0.bottom();
         if !side {
-            ui.add_space(40.0 * tabs.len() as f32 + 8.0);
+            ui.add_space(tabs_bottom - top + 12.0);
         }
-        for (r, name, i) in tab_rects {
+        for (i, (r, name)) in tabs.into_iter().enumerate() {
             let resp = ui.interact(r, tab_id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let selected = i == tab;
             let brand = t.brand_shade(Color32::from_rgb(121, 141, 249));
@@ -447,7 +436,7 @@ impl RustCord {
                 (Rect::from_min_size(r.min, vec2(1.0, r.height())), if resp.hovered() { t.interactive_hover } else { t.interactive_normal })
             };
             ui.painter().rect_filled(bar, 0.0, if selected { brand } else { t.border_subtle });
-            ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(name), FontId::proportional(16.0), text);
+            ui.painter().galley(pos2(r.left() + TAB_TEXT, r.center().y - name.size().y / 2.0), name, text);
             if resp.clicked() && !selected {
                 ui.data_mut(|d| d.insert_temp(tab_id, i));
             }
@@ -487,7 +476,7 @@ impl RustCord {
             "Helps detect image-based media that may contain sexually explicit or suggestive material involving adults."
         };
         child.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(about)).size(14.0).line_height(Some(18.0)).color(t.text_muted)).wrap());
-        let bottom = child.min_rect().bottom().max(if side { tab_rects_bottom(top) } else { 0.0 });
+        let bottom = child.min_rect().bottom().max(if side { tabs_bottom } else { 0.0 });
         ui.allocate_rect(Rect::from_min_max(pos2(left, ui.cursor().top()), pos2(left + full, bottom)), Sense::hover());
         ui.add_space(24.0);
 
@@ -539,9 +528,34 @@ fn slot(v: impl std::hash::Hash, n: usize) -> usize {
     h.finish() as usize % n
 }
 
-/// Where the tab column ends (two tabs, 56 px apart).
-fn tab_rects_bottom(top: f32) -> f32 {
-    top + 13.0 + 56.0 + 36.0
+/// Where a tab's name starts, right of its bar.
+const TAB_TEXT: f32 = 10.0;
+
+/// The filters' two tabs from `at`: a column beside the rows (`side`), or
+/// above them, `full` wide. Discord's are 36 px tall, 20 px apart; a name
+/// too long for its line (most languages') wraps, and its tab grows.
+fn filter_tabs(ui: &Ui, names: [&str; 2], side: bool, at: Pos2, full: f32) -> [(Rect, Arc<Galley>); 2] {
+    // (16 px into the 47 px before the rows: German's longest word fits.)
+    let (first, gap, w) = if side { (13.0, 20.0, 180.0) } else { (0.0, 4.0, full) };
+    let mut top = at.y + first;
+    names.map(|name| {
+        let name = ui.painter().layout(name.to_string(), FontId::proportional(16.0), Color32::PLACEHOLDER, w - TAB_TEXT);
+        let r = Rect::from_min_size(pos2(at.x, top), vec2(w, (name.size().y + 8.0).max(36.0)));
+        top = r.bottom() + gap;
+        (r, name)
+    })
+}
+
+/// What a level's name leaves beside it, in the field and in the open list:
+/// its icon on the left, the chevron or the tick on the right.
+const LEVEL_ROOM: f32 = 74.0;
+
+/// How wide the level dropdowns are in a row `row` wide: Discord's 140 px,
+/// or what the longest of `names` needs (the same for each row, so their
+/// icons line up).
+fn levels_width(ui: &Ui, names: [&str; 3], row: f32) -> f32 {
+    let widest = names.map(|n| ui.painter().layout_no_wrap(n.to_string(), FontId::proportional(16.0), Color32::PLACEHOLDER).size().x).into_iter().fold(0.0, f32::max);
+    (widest.ceil() + LEVEL_ROOM).min(row * 0.6).max(140.0)
 }
 
 /// The `api` tag of a scan request.
@@ -602,12 +616,13 @@ fn paint_lead(ui: &Ui, lead: Lead, center: egui::Pos2, color: Color32) {
 /// level's icon and name, a chevron). Some(level) when another is picked.
 fn level_row(ui: &mut Ui, t: &Theme, salt: (u8, usize), title: &str, current: u64, options: &[u64], enabled: bool) -> Option<u64> {
     let w = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(w, 49.0), Sense::hover());
-    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
+    let field_w = levels_width(ui, [SHOW, BLUR, BLOCK].map(|l| crate::i18n::tr(level_label(l).0)), w);
     let title_color = if enabled { t.header_primary } else { t.text_muted };
-    let field = Rect::from_min_size(pos2(row.right() - 140.0, row.top() + 4.0), vec2(140.0, 40.0));
-    let title_w = (field.left() - row.left() - 8.0).max(40.0);
-    let title_galley = ui.painter().layout(crate::i18n::tr(title).to_string(), medium(16.0), title_color, title_w);
+    let title_galley = ui.painter().layout(crate::i18n::tr(title).to_string(), medium(16.0), title_color, (w - field_w - 8.0).max(40.0));
+    // (Taller for a title of three lines.)
+    let (row, _) = ui.allocate_exact_size(vec2(w, (title_galley.size().y + 8.0).max(49.0)), Sense::hover());
+    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
+    let field = Rect::from_min_size(pos2(row.right() - field_w, row.center().y - 20.5), vec2(field_w, 40.0));
     ui.painter().galley(pos2(row.left(), row.center().y - 0.5 - title_galley.size().y / 2.0), title_galley, title_color);
 
     let id = ui.id().with(("sensitive-level", salt));
@@ -625,7 +640,7 @@ fn level_row(ui: &mut Ui, t: &Theme, salt: (u8, usize), title: &str, current: u6
     };
     let (name, lead) = level_label(current);
     paint_lead(ui, lead, pos2(field.left() + 21.0, field.center().y), color);
-    ui.painter().text(pos2(field.left() + 37.0, field.center().y), Align2::LEFT_CENTER, crate::i18n::tr(name), FontId::proportional(16.0), color);
+    super::settings::text_line(ui, field.left() + 37.0, field.center().y, crate::i18n::tr(name), FontId::proportional(16.0), color, field_w - LEVEL_ROOM + 1.0);
     // (Discord turns the chevron up while the list is open.)
     let chevron = if open { super::voice_menu::CHEVRON_UP } else { icon::CHEVRON_DOWN };
     ui.painter().text(pos2(field.right() - 16.0, field.center().y), Align2::CENTER_CENTER, chevron, icon_font(18.0), color);
@@ -646,7 +661,7 @@ fn level_row(ui: &mut Ui, t: &Theme, salt: (u8, usize), title: &str, current: u6
             .shadow(egui::epaint::Shadow { offset: vec2(0.0, 2.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(41) })
             .inner_margin(4.0)
             .show(ui, |ui| {
-                ui.set_width(140.0 - 10.0);
+                ui.set_width(field_w - 10.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 for &level in options {
                     if option_row(ui, t, level, level == current).clicked() {
@@ -683,11 +698,142 @@ fn option_row(ui: &mut Ui, t: &Theme, level: u64, selected: bool) -> Response {
     ui.painter().rect_filled(rect, 4.0, fill);
     let (name, lead) = level_label(level);
     paint_lead(ui, lead, pos2(rect.left() + 16.0, rect.center().y), t.header_primary);
-    ui.painter().text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::tr(name), FontId::proportional(16.0), t.header_primary);
+    super::settings::text_line(ui, rect.left() + 32.0, rect.center().y, crate::i18n::tr(name), FontId::proportional(16.0), t.header_primary, w + 10.0 - LEVEL_ROOM + 1.0);
     if selected {
         let c = pos2(rect.right() - 18.0, rect.center().y);
         ui.painter().circle_filled(c, 9.0, t.accent);
         super::select::paint_tick(ui.painter(), c, 14.0, Color32::WHITE);
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod long_name_tests {
+    use super::*;
+
+    /// Runs `check` in a page `w` wide, with RustCord's fonts.
+    fn page(w: f32, mut check: impl FnMut(&Ui)) {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 700.0))), ..Default::default() };
+        let _ = ctx.run(input(), |_| {});
+        let _ = ctx.run(input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| check(ui));
+        });
+    }
+
+    /// Each language with its texts for `names` (the English where it has none).
+    fn languages<const N: usize>(names: [&str; N]) -> Vec<(String, [String; N])> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("i18n");
+        let mut all = Vec::new();
+        for file in std::fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|e| e == "json") {
+                let texts: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                all.push((path.file_stem().unwrap().to_string_lossy().into_owned(), names.map(|n| texts[n].as_str().unwrap_or(n).to_string())));
+            }
+        }
+        assert!(all.len() >= 30, "{} languages", all.len());
+        all
+    }
+
+    /// Russian's "Mature Sexual Media" ran under the rows beside it (#655):
+    /// a tab's name stays inside its tab in every language, and the tabs
+    /// off each other, beside the rows and above them.
+    #[test]
+    fn a_tab_holds_its_name_in_every_language() {
+        page(900.0, |ui| {
+            for (lang, names) in languages(["Mature Sexual Media", "Graphic Media"]) {
+                for (side, full) in [(true, 696.0), (false, 300.0)] {
+                    let tabs = filter_tabs(ui, [&names[0], &names[1]], side, pos2(20.0, 100.0), full);
+                    for (r, name) in &tabs {
+                        assert!(TAB_TEXT + name.size().x <= r.width(), "{lang}: {:?} is {} wide in {}", name.text(), name.size().x, r.width());
+                        assert!(name.size().y <= r.height(), "{lang}: {:?} is {} tall in {}", name.text(), name.size().y, r.height());
+                        assert!(!side || r.width() < 164.0 + 47.0, "{lang}: the tab reaches the rows");
+                    }
+                    assert!(tabs[0].0.bottom() < tabs[1].0.top(), "{lang}: the tabs overlap");
+                }
+            }
+        });
+    }
+
+    /// English keeps Discord's places: 36 px tabs, 56 px apart.
+    #[test]
+    fn short_tabs_stay_where_discord_has_them() {
+        page(900.0, |ui| {
+            let at = pos2(20.0, 100.0);
+            let tops = |side| filter_tabs(ui, ["Mature Media", "Graphic Media"], side, at, 300.0).map(|(r, _)| (r.top() - at.y, r.height()));
+            assert_eq!(tops(true), [(13.0, 36.0), (69.0, 36.0)]);
+            assert_eq!(tops(false), [(0.0, 36.0), (40.0, 36.0)]);
+        });
+    }
+
+    /// Russian's "Block" was drawn over the chevron and the tick (#655).
+    #[test]
+    fn a_level_fits_its_dropdown_in_every_language() {
+        page(900.0, |ui| {
+            for (lang, names) in languages(["Show", "Blur", "Block"]) {
+                let w = levels_width(ui, [&names[0], &names[1], &names[2]], 485.0);
+                for name in &names {
+                    let text = ui.painter().layout_no_wrap(name.clone(), FontId::proportional(16.0), Color32::WHITE).size().x;
+                    assert!(text + LEVEL_ROOM <= w, "{lang}: {name:?} is {text} wide in a dropdown of {w}");
+                }
+            }
+            assert_eq!(levels_width(ui, ["Show", "Blur", "Block"], 485.0), 140.0, "English keeps Discord's width");
+        });
+    }
+}
+
+/// Whether `m` owns a playing video at `url` (under attachment/message `id`),
+/// across attachments, embeds, and Components V2 media trees.
+fn message_plays_video(m: &Message, id: Id, url: &str) -> bool {
+    let is = |u: &str| u == url;
+    m.attachments.iter().any(|a| (a.id == id || m.id == id) && (is(&a.url) || is(&a.proxy_url)))
+        || (m.id == id
+            && (m.embeds.iter().filter_map(|e| e.video.as_ref()).any(|v| is(&v.url) || v.proxy_url.as_deref().is_some_and(is))
+                || component_has_media_url(&m.components, url)
+                || m.embeds.iter().any(|e| component_has_media_url(&e.components, url))))
+}
+
+fn component_has_media_url(comps: &[Component], url: &str) -> bool {
+    let matches = |media: &UnfurledMedia| media.url == url || media.proxy_url.as_deref() == Some(url);
+    comps.iter().any(|c| {
+        c.media.as_ref().is_some_and(matches)
+            || c.items.iter().any(|i| matches(&i.media))
+            || c.accessory.as_deref().is_some_and(|a| component_has_media_url(std::slice::from_ref(a), url))
+            || c.component.as_deref().is_some_and(|child| component_has_media_url(std::slice::from_ref(child), url))
+            || component_has_media_url(&c.components, url)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn re_covering_a_sensitive_component_video_stops_playback() {
+        let video = "https://images-ext-1.discordapp.net/external/h/https/example.com/reel.mp4";
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "id": "42",
+            "channel_id": "1",
+            "components": [{
+                "type": 17,
+                "components": [{
+                    "type": 12,
+                    "items": [{
+                        "media": {
+                            "url": "https://example.com/reel.mp4",
+                            "proxy_url": video,
+                            "content_type": "video/mp4"
+                        }
+                    }]
+                }]
+            }]
+        }))
+        .unwrap();
+        assert!(message_plays_video(&m, Id(42), video));
+        assert!(message_plays_video(&m, Id(42), "https://example.com/reel.mp4"));
+        assert!(!message_plays_video(&m, Id(99), video));
+        assert!(!message_plays_video(&m, Id(42), "https://example.com/other.mp4"));
+    }
 }

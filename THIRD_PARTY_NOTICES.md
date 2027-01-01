@@ -269,8 +269,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 RustCord's connection to Discord (`crates/discord`: the API and the gateway) is made with
 [BoringSSL](https://boringssl.googlesource.com/boringssl), Google's TLS library, the one Chrome
 uses, so that the connection looks like the browser RustCord names. It is compiled from source by
-the [btls-sys](https://github.com/0x676e67/btls) 0.5.6 crate and used through
-[wreq](https://github.com/0x676e67/wreq) 0.16.5 and wreq-util 0.2.1 (all Apache-2.0).
+the [btls-sys](https://github.com/0x676e67/btls) crate, taken from its own repository (commit
+129887582a53), and used through [wreq](https://github.com/0x676e67/wreq) 0.16.5 and wreq-util 0.2.1
+(all Apache-2.0). `crates/vendor/wreq` is wreq 0.16.5 (its licence text is in the folder) without its
+examples and tests and with two changes: it can put a random value in front of the signature
+algorithms (`src/tls.rs`), and it spells the WebSocket's `Connection: Upgrade` as Chrome does.
 BoringSSL is under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); its
 `third_party/fiat` code (fiat-crypto) is MIT OR Apache-2.0 OR BSD-1-Clause.
 
@@ -364,6 +367,13 @@ microphone Windows blocks is told apart from one that is missing, and the defaul
 microphone still open after a sound device was unplugged. For Linux (`src/host/pulseaudio`), PulseAudio
 is reached over one shared connection under RustCord's name, its default devices are the server's
 to place and a silent microphone doesn't hold up the call.
+
+## arboard
+
+`crates/vendor/arboard` is [arboard](https://github.com/1Password/arboard) 3.7.0 (MIT OR Apache-2.0,
+its licence texts are in the folder) without its examples, changed for X11
+(`src/platform/linux/x11.rs`): copied text is handed over under every name it is offered by, so
+programs on Wayland can paste it.
 
 ## Discord's artwork and fonts
 

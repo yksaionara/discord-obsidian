@@ -1115,6 +1115,13 @@ impl Areas {
         None
     }
 
+    /// RustCord: whether the pointer goes through this layer to what is under it. It does for an
+    /// area that takes no part in interaction (see [`crate::Area::interactable`]).
+    pub fn lets_through(&self, layer_id: &LayerId) -> bool {
+        let area = self.areas.get(&layer_id.id);
+        area.map_or(false, |area| !area.interactable)
+    }
+
     pub fn visible_last_frame(&self, layer_id: &LayerId) -> bool {
         self.visible_last_frame.contains(layer_id)
     }

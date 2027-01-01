@@ -53,6 +53,9 @@ pub(crate) struct StreamCredentials {
     pub server: u64,
     pub session: Zeroizing<String>,
     pub token: Zeroizing<String>,
+    /// Somebody agreed to watch it without end-to-end encryption, should Discord run it that
+    /// way. (What RustCord sends always has it.)
+    pub agreed_plain: bool,
 }
 
 /// Progress of one stream connection.
@@ -76,6 +79,14 @@ pub(crate) fn dave_group(rtc_server: u64) -> Result<u64, &'static str> {
         .filter(|id| *id != 0)
         .ok_or("Unsupported Discord stream media-session identifier")
 }
+
+/// Discord runs the stream without end-to-end encryption, and nobody agreed to watch it so.
+/// (The application knows these two by their words, see `golive.rs`.)
+const NOT_END_TO_END: &str = "Discord did not negotiate encrypted stream media";
+/// It had it until now.
+const NO_LONGER_END_TO_END: &str = "Discord requested a stream encryption downgrade";
+/// It has it from now on: a new connection starts with it.
+const END_TO_END_NOW: &str = "Stream connection closed, as it is end-to-end encrypted from now on";
 
 /// Video stops that no loss explains still need a keyframe request, so recovery cannot depend
 /// on the depacketizer noticing a gap. Ask again after this long without a decoded picture.
@@ -725,7 +736,8 @@ pub(crate) async fn run_stream(
         }}),
     )
     .await?;
-    let mut dave = Dave::with_identity(credentials.user, None, group, identity)?;
+    let mut dave = Dave::with_identity(credentials.user, None, group, identity)?
+        .agreed_plain(credentials.agreed_plain && video.is_none());
     let mut encryption: Option<Encryption> = None;
     let mut secured_at: Option<Instant> = None;
     let mut udp: Option<UdpSocket> = None;
@@ -818,9 +830,7 @@ pub(crate) async fn run_stream(
         // A transition must discard the rest of an access unit encrypted with the old
         // epoch before any further packet is sent, including between paced batches.
         if !announced
-            || !dave.ready
-            || dave.transitioning()
-            || !dave.session.is_ready()
+            || !dave.can_send()
             || video
                 .as_ref()
                 .is_none_or(|video| !video.ready.load(Ordering::Acquire))
@@ -829,7 +839,7 @@ pub(crate) async fn run_stream(
             history.clear();
             outgoing_keyframe = false;
         }
-        if !announced || !dave.ready || dave.transitioning() || !dave.session.is_ready() {
+        if !announced || !dave.can_send() {
             mixer.clear();
             sync.clear();
             if playout.clear() {
@@ -1011,7 +1021,7 @@ pub(crate) async fn run_stream(
                     emit(if waiting { StreamStatus::WaitingForPeer } else { StreamStatus::Securing });
                     waiting_announced = waiting;
                 }
-                let secure = dave.ready && dave.session.is_ready() && !dave.transitioning() && encryption.is_some() && !discovering;
+                let secure = dave.can_send() && encryption.is_some() && !discovering;
                 // A rekey can begin after initial readiness cleared the allocation deadline.
                 if !secure && !waiting {
                     deadline.get_or_insert(now + Duration::from_secs(30));
@@ -1335,7 +1345,7 @@ pub(crate) async fn run_stream(
                     if !dave.contains(user) {
                         continue;
                     }
-                    let Ok(opus) = dave.session.decrypt(user, davey::MediaType::AUDIO, &rtp.payload) else {
+                    let Some(opus) = dave.decrypt(user, davey::MediaType::AUDIO, &rtp.payload) else {
                         continue;
                     };
                     mixer.push(rtp.ssrc, rtp.sequence, rtp.timestamp, opus, &mut sync, Instant::now().into_std());
@@ -1467,8 +1477,14 @@ pub(crate) async fn run_stream(
                                 if let Some(video) = &video {
                                     video.av1.store(av1, Ordering::Release);
                                 }
-                                if data["mode"].as_str() != Some(MODE) || data["dave_protocol_version"].as_u64() != Some(1) {
-                                    return Err("Discord did not negotiate encrypted stream media");
+                                if data["mode"].as_str() != Some(MODE) {
+                                    return Err("Required stream transport encryption is unavailable");
+                                }
+                                match data["dave_protocol_version"].as_u64() {
+                                    Some(1) => {}
+                                    // (The viewer is asked, and may connect again.)
+                                    Some(0) | None => dave.enter_transport_only().map_err(|_| NOT_END_TO_END)?,
+                                    Some(_) => return Err("Unsupported stream DAVE version"),
                                 }
                                 let values = data["secret_key"].take();
                                 let values = values.as_array().ok_or("Missing stream transport key")?;
@@ -1481,7 +1497,9 @@ pub(crate) async fn run_stream(
                                 }
                                 encryption = Some(Encryption::new(&key));
                                 secured_at = Some(Instant::now());
-                                send(&mut ws, Message::Binary(dave.key_package()?.into())).await?;
+                                if !dave.transport_only() {
+                                    send(&mut ws, Message::Binary(dave.key_package()?.into())).await?;
+                                }
                                 emit(StreamStatus::Securing);
                             }
                             14 => {
@@ -1566,9 +1584,19 @@ pub(crate) async fn run_stream(
                                     }
                                 }
                             }
+                            // (Without DAVE there is no group to change.)
+                            21 | 24 if dave.transport_only() => {
+                                if number(data, "protocol_version")? != 0 {
+                                    return Err(END_TO_END_NOW);
+                                }
+                                if op == 21 && transition(data)? != 0 {
+                                    json_send(&mut ws, json!({"op":23,"d":{"transition_id":transition(data)?}})).await?;
+                                }
+                            }
+                            22 if dave.transport_only() => {}
                             21 => {
                                 if number(data, "protocol_version")? != 1 {
-                                    return Err("Discord requested a stream encryption downgrade");
+                                    return Err(NO_LONGER_END_TO_END);
                                 }
                                 announced = false;
                                 awaiting_keyframe = true;
@@ -1612,6 +1640,10 @@ pub(crate) async fn run_stream(
                             return Err("Truncated stream DAVE signaling");
                         }
                         seq_ack = i64::from(u16::from_be_bytes([bytes[0], bytes[1]]));
+                        // Group messages mean nothing without a group.
+                        if dave.transport_only() {
+                            continue;
+                        }
                         match bytes[2] {
                             25 => dave.session.set_external_sender(&bytes[3..]).map_err(|_| "Stream DAVE external sender validation failed")?,
                             27 => {

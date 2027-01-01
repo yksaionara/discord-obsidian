@@ -29,6 +29,13 @@ pub fn file(demo: bool) -> Option<PathBuf> {
     crate::paths::config_dir().map(|d| d.join("window.json"))
 }
 
+/// Where a test window (`RUSTCORD_DEV_WINDOW`) opens windows of its own:
+/// where it stands, so out of sight when it is.
+pub fn test_place(ctx: &eframe::egui::Context) -> Option<eframe::egui::Pos2> {
+    crate::diagnostics::dev_var_os("RUSTCORD_DEV_WINDOW")?;
+    ctx.input(|i| i.viewport().outer_rect).map(|r| r.min)
+}
+
 pub fn load(file: Option<&Path>) -> Option<Placement> {
     file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str(&s).ok())
 }

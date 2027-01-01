@@ -241,7 +241,7 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         ctx.request_repaint();
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("DiscordObsidian").build() else { return };
+    let Ok(client) = discord::trust::client().timeout(Duration::from_secs(60)).user_agent("DiscordObsidian").build() else { return };
     let mut next = Instant::now() + first;
     // The latest release's ETag, and the version it named.
     let mut seen: Option<String> = None;

@@ -7,7 +7,6 @@ use crate::app::RustCord;
 use crate::backend::Command;
 use crate::features::AddServerRequest;
 use crate::style::{bold_font, icon, icon_font, medium, Theme};
-use crate::ui::captcha::Challenged;
 use discord::model::Id;
 use eframe::egui::{
     self, load::Bytes, pos2, text::LayoutJob, vec2, Align, Align2, Color32, FontFamily, FontId, ImageSource, Key, Order, Pos2, Rect,
@@ -43,6 +42,7 @@ pub struct AddServer {
     /// box behind the dialog, say).
     keyboard: Option<Step>,
     icon: Option<PickedIcon>,
+    crop: Option<super::crop::Crop>,
     invite: String,
     error: Option<String>,
     /// A request is on its way (buttons wait).
@@ -269,7 +269,7 @@ fn close_button(ui: &mut Ui, t: &Theme, modal: Rect) -> bool {
 
 impl AddServer {
     fn new() -> Self {
-        Self { step: Step::Landing, template: 0, name: String::new(), named: false, keyboard: None, icon: None, invite: String::new(), error: None, busy: false }
+        Self { step: Step::Landing, template: 0, name: String::new(), named: false, keyboard: None, icon: None, crop: None, invite: String::new(), error: None, busy: false }
     }
 
     /// The dialog opened on `page` (`RUSTCORD_DEV_VIEW=add-server:<page>`).
@@ -310,29 +310,29 @@ impl RustCord {
     }
 
     /// The answer to a create / join: open the server, or say why not.
-    pub fn add_server_done(&mut self, request: AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>, code: Option<u64>) {
+    pub fn add_server_done(&mut self, request: AddServerRequest, result: Result<Id, String>, code: Option<u64>) {
         let stopped = code == Some(crate::invites::UNKNOWN_MESSAGE) && !matches!(request, AddServerRequest::Create(_));
         if stopped {
             self.invites.stopped_at = Some(std::time::Instant::now());
         }
-        if captcha.is_none() && !matches!(request, AddServerRequest::Create(_)) {
+        if !matches!(request, AddServerRequest::Create(_)) {
             self.did_risky(super::lock_window::Risky::Join);
         }
-        if let (Ok(guild), None) = (&result, &captcha) {
+        if let Ok(guild) = &result {
             match &request {
                 AddServerRequest::Join { code, .. } => self.joined_server(code, *guild),
                 AddServerRequest::Accept { key, .. } => self.joined_server(key, *guild),
                 AddServerRequest::Create(_) => {}
             }
         }
-        if let (AddServerRequest::Accept { key, .. }, None) = (&request, &captcha) {
+        if let AddServerRequest::Accept { key, .. } = &request {
             // From an invite card or the invite window.
             let key = key.clone();
             self.invite_joined(&key, result, code);
             return;
         }
-        match (result, captcha) {
-            (Ok(guild), _) => {
+        match result {
+            Ok(guild) => {
                 log::info!("add server: {} {guild}", if matches!(request, AddServerRequest::Create(_)) { "created" } else { "joined" });
                 self.add_server = None;
                 self.gate.joined = Some(guild);
@@ -342,10 +342,7 @@ impl RustCord {
                     self.open_when_joined = Some(guild);
                 }
             }
-            (Err(_), Some(challenge)) => {
-                self.ask_captcha(Challenged::Server(request), challenge);
-            }
-            (Err(e), None) => {
+            Err(e) => {
                 log::warn!("add server: {e}");
                 let e = if stopped { super::invite_card::stopped_join().to_string() } else { e };
                 if let Some(a) = self.add_server.as_mut() {
@@ -364,11 +361,15 @@ impl RustCord {
             self.open_when_joined = None;
             self.select_guild(Some(g));
         }
-        // A captcha for it is being solved: that dialog is the one showing.
-        if self.captcha.as_ref().is_some_and(|c| matches!(c.wanted, Challenged::Server(_))) {
+        let Some(mut st) = self.add_server.take() else { return };
+        if st.crop.is_some() {
+            if let Some(img) = super::crop::Crop::show(&mut st.crop, ctx, &self.theme) {
+                let uri = format!("bytes://add-server-icon-{}", super::server_settings::next_seq());
+                st.icon = Some(PickedIcon { data_uri: img.data_uri, uri, bytes: img.bytes });
+            }
+            self.add_server = Some(st);
             return;
         }
-        let Some(mut st) = self.add_server.take() else { return };
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         // The dimmed app behind it; a click there closes the dialog.
@@ -406,10 +407,7 @@ impl RustCord {
             Some(Act::PickIcon) => {
                 if let Some(path) = crate::file_dialog::new().set_title(crate::i18n::tr("Upload a Server Icon")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
                     match super::server_settings::prepare_image(&path, 1024, 8 << 20) {
-                        Ok(img) => {
-                            let uri = format!("bytes://add-server-icon-{}", super::server_settings::next_seq());
-                            st.icon = Some(PickedIcon { data_uri: img.data_uri, uri, bytes: img.bytes });
-                        }
+                        Ok(img) => st.crop = Some(super::crop::Crop::new(img.bytes, 1.0)),
                         Err(e) => self.toast(e, true),
                     }
                 }
@@ -420,9 +418,10 @@ impl RustCord {
                     body["icon"] = st.icon.as_ref().map(|i| i.data_uri.clone()).into();
                     st.busy = true;
                     st.error = None;
-                    self.backend.send(Command::AddServer { request: AddServerRequest::Create(body), captcha: None });
+                    self.backend.send(Command::AddServer(AddServerRequest::Create(body)));
                 }
             }
+            Some(Act::Join) if self.limited_first() => {}
             Some(Act::Join) => match discord::http::invite_code(&st.invite) {
                 Some(code) => {
                     st.busy = true;
@@ -430,7 +429,7 @@ impl RustCord {
                     self.joining_server(&code);
                     let request = AddServerRequest::Join { code, input: st.invite.trim().to_string(), session: self.gateway_session.clone() };
                     self.risky = Some((std::time::Instant::now(), super::lock_window::Risky::Join));
-                    self.backend.send(Command::AddServer { request, captcha: None });
+                    self.backend.send(Command::AddServer(request));
                 }
                 None => st.error = Some("The invite is invalid or has expired.".into()),
             },

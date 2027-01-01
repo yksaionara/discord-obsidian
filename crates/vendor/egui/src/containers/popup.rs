@@ -184,6 +184,14 @@ fn show_tooltip_at_dyn<'c, R>(
         .and_then(|area| area.size)
         .unwrap_or(vec2(64.0, 32.0));
 
+    // RustCord: a tooltip with nothing to click in it lets the pointer through, so that it never
+    // takes the hover from what is under it (its own widget too, where there is no room beside it).
+    let layer = LayerId::new(Order::Tooltip, tooltip_area_id);
+    let interactive = ctx.viewport(|vp| {
+        let mut widgets = vp.prev_pass.widgets.get_layer(layer);
+        widgets.any(|w| w.enabled && w.sense.interactive())
+    });
+
     let screen_rect = ctx.screen_rect();
 
     let (pivot, anchor) = find_tooltip_position(
@@ -200,6 +208,7 @@ fn show_tooltip_at_dyn<'c, R>(
         .fixed_pos(anchor)
         .default_width(ctx.style().spacing.tooltip_width)
         .sense(Sense::hover()) // don't click to bring to front
+        .interactable(interactive)
         .show(ctx, |ui| {
             // By default the text in tooltips aren't selectable.
             // This means that most tooltips aren't interactable,

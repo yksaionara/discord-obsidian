@@ -328,8 +328,6 @@ checksum = "fb5dfbc6d8d2675589ccbe4d0fd61df2419075625f8c1a62325e718e2b0049f9"
 [[package]]
 name = "arboard"
 version = "3.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aeb9553e62312c8756a5979254fc6d7da8bbeb5986a1e17037fab932f7037917"
 dependencies = [
  "clipboard-win",
  "image",
@@ -859,8 +857,7 @@ dependencies = [
 [[package]]
 name = "btls"
 version = "0.5.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c5e60b8c8d282c86360cab651ded04ab0335a7b5390c8d34145cbeab8cacf5f"
+source = "git+https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#129887582a538b8f4dcf371d15c953335312ca37"
 dependencies = [
  "bitflags 2.13.2",
  "btls-sys",
@@ -872,8 +869,7 @@ dependencies = [
 [[package]]
 name = "btls-sys"
 version = "0.5.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b1b8638a2e1c38a5ae4efa90ae57e643baec35a30d03fc5b399b893adc4954b"
+source = "git+https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#129887582a538b8f4dcf371d15c953335312ca37"
 dependencies = [
  "bindgen",
  "cmake",
@@ -1774,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1782,13 +1778,18 @@ dependencies = [
  "chrono",
  "flate2",
  "futures-util",
+ "http",
+ "http2",
  "log",
  "rand 0.8.8",
  "reqwest",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite 0.29.0",
+ "webpki-root-certs",
  "wreq",
  "wreq-util",
 ]
@@ -2005,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "egui-d3d11"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "bytemuck",
  "egui",
@@ -4239,7 +4240,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -4253,7 +4254,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying-mac-helper"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4925,6 +4926,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "openssl-probe"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "option-ext"
@@ -5794,7 +5801,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "chrono",
  "discord",
@@ -5983,9 +5990,10 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.6.30"
+version = "0.6.31"
 dependencies = [
  "ab_glyph",
+ "anyhow",
  "arboard",
  "base64 0.22.1",
  "block2 0.6.2",
@@ -6109,6 +6117,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework 3.7.0",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6185,6 +6205,12 @@ checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "scoped-tls"
@@ -7364,8 +7390,7 @@ dependencies = [
 [[package]]
 name = "tokio-btls"
 version = "0.5.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e1fd638ec35427faf3b8f412e0fdd6fae76591d79dba40f38fa667d22bc44dd"
+source = "git+https://github.com/0x676e67/btls?rev=129887582a538b8f4dcf371d15c953335312ca37#129887582a538b8f4dcf371d15c953335312ca37"
 dependencies = [
  "btls",
  "tokio",
@@ -9295,8 +9320,6 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 [[package]]
 name = "wreq"
 version = "0.16.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bd7407ff4feea0ca2f386fb3e0187314fd93692230487e10ef67933af3e7f57"
 dependencies = [
  "btls",
  "btls-sys",

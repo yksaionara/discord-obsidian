@@ -53,6 +53,8 @@ pub async fn run(mut rx: UnboundedReceiver<Msg>, presence: Presence) {
     let mut http: Option<discord::Http> = None;
     let mut looker = Looker::default();
     let mut again: Option<tokio::time::Instant> = None;
+    // The first change since the last look.
+    let mut unseen: Option<tokio::time::Instant> = None;
     // A message that came during a look (and cut it short).
     let mut early: Option<Option<Msg>> = None;
     loop {
@@ -60,10 +62,15 @@ pub async fn run(mut rx: UnboundedReceiver<Msg>, presence: Presence) {
             Some(msg) => Some(msg),
             None => tokio::select! {
                 msg = rx.recv() => Some(msg),
-                () = changed.notified() => None,
+                () = changed.notified() => {
+                    let now = tokio::time::Instant::now();
+                    again = Some(settled(*unseen.get_or_insert(now), now));
+                    continue;
+                }
                 () = async { tokio::time::sleep_until(again.unwrap_or_else(tokio::time::Instant::now)).await }, if again.is_some() => None,
             },
         };
+        unseen = None;
         match msg {
             Some(None) => break,
             Some(Some(Msg::Share { on, http: h })) => {
@@ -104,6 +111,12 @@ pub async fn run(mut rx: UnboundedReceiver<Msg>, presence: Presence) {
     }
 }
 
+/// When to look at what plays after a change at `now`, the first one since the
+/// last look having come at `first`.
+fn settled(first: tokio::time::Instant, now: tokio::time::Instant) -> tokio::time::Instant {
+    (now + SETTLE).min(first + SETTLED)
+}
+
 /// SoundCloud's "by" and "in" in the languages it comes in.
 const BY: &[&str] = &["by", "von", "par", "de", "di", "door", "por", "av", "od", "przez"];
 const IN: &[&str] = &["in", "dans", "en", "em", "på", "w"];
@@ -139,6 +152,16 @@ const PAUSED_FOR: Duration = Duration::from_secs(30 * 60);
 /// How often a browser song nothing says is SoundCloud's is looked at again
 /// (its tab may come to the front).
 const RECHECK: Duration = Duration::from_secs(15);
+/// How long it stays quiet after a change before the song is looked at: whoever
+/// skips through a queue passes over songs nobody needs to hear of, and each
+/// asked SoundCloud for its track and Discord for its cover, until Discord
+/// answered "too many requests" (2026-12-31).
+const SETTLE: Duration = Duration::from_secs(2);
+/// The longest a player that never stays quiet is waited for.
+const SETTLED: Duration = Duration::from_secs(10);
+/// How often Discord is asked for a cover at most: once the first few are used
+/// up it takes one every 4 seconds.
+const PICTURES_EVERY: Duration = Duration::from_secs(5);
 /// How many tracks are remembered (replays ask SoundCloud nothing).
 const KEPT: usize = 64;
 
@@ -262,6 +285,8 @@ struct Looker {
     assets: HashMap<String, String>,
     /// When asking Discord for pictures last failed (asked again a minute later).
     assets_failed_at: Option<Instant>,
+    /// When Discord was last asked for pictures.
+    assets_asked_at: Option<Instant>,
 }
 
 impl Looker {
@@ -312,10 +337,11 @@ impl Looker {
             Some(PAUSED_FOR.saturating_sub(paused) + Duration::from_secs(1))
         };
         let (track, since_ms) = (lock.track.clone(), lock.since_ms);
-        let assets = match (&track, APP_ID) {
+        let (assets, rest_in) = match (&track, APP_ID) {
             (Some(t), Some(app)) => self.pictures(http, app, t).await,
-            _ => HashMap::new(),
+            _ => Default::default(),
         };
+        let again = [again, rest_in].into_iter().flatten().min();
         (Some(activity(&p, track.as_deref(), since_ms, now_ms, &assets, self.site.as_ref().and_then(|s| s.logo.as_deref()))), again)
     }
 
@@ -438,12 +464,15 @@ impl Looker {
     /// SoundCloud's logo, the pause badge and the cover as Discord pictures
     /// (`mp:` paths), asked for once each, two at a time (Discord's most per
     /// ask). The logo and badge go first: they're asked for once a session.
-    async fn pictures(&mut self, http: &discord::Http, app: &str, t: &Track) -> HashMap<String, String> {
+    /// With those it has, in how long the others can be asked for.
+    async fn pictures(&mut self, http: &discord::Http, app: &str, t: &Track) -> (HashMap<String, String>, Option<Duration>) {
         let urls: Vec<String> = self.site.as_ref().and_then(|s| s.logo.clone()).into_iter().chain([pause_badge()]).chain(t.artwork_at("t500x500")).collect();
         let wanted: Vec<String> = urls.iter().filter(|u| !self.assets.contains_key(*u)).cloned().collect();
         // (A failed ask, unlike a refusal, is tried again a minute later.)
-        if !wanted.is_empty() && self.assets_failed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
-            self.assets_failed_at = None;
+        let due = !wanted.is_empty() && self.assets_failed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(60));
+        let rest_in = if due { self.assets_asked_at.and_then(|at| PICTURES_EVERY.checked_sub(at.elapsed())) } else { None };
+        if due && rest_in.is_none() {
+            (self.assets_failed_at, self.assets_asked_at) = (None, Some(Instant::now()));
             for pair in wanted.chunks(2) {
                 match http.request(reqwest::Method::POST, &format!("/applications/{app}/external-assets"), Some(json!({ "urls": pair }))).await {
                     Ok(v) => {
@@ -468,14 +497,15 @@ impl Looker {
                 self.assets.clear();
             }
         }
-        urls.iter().filter_map(|u| self.assets.get(u).filter(|p| !p.is_empty()).map(|p| (u.clone(), p.clone()))).collect()
+        let have = urls.iter().filter_map(|u| self.assets.get(u).filter(|p| !p.is_empty()).map(|p| (u.clone(), p.clone()))).collect();
+        (have, rest_in)
     }
 }
 
 /// Fetches `url` (at most `max` bytes), without cookies.
 async fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = CLIENT.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent("Mozilla/5.0").build().unwrap_or_default());
+    let client = CLIENT.get_or_init(|| discord::trust::client().timeout(Duration::from_secs(20)).user_agent("Mozilla/5.0").build().unwrap_or_default());
     let mut resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?;
     if !resp.status().is_success() {
         return Err(format!("answered {}", resp.status().as_u16()));
@@ -625,6 +655,38 @@ mod tests {
 
     fn chrome(title: &str, artist: &str, album: &str, playing: bool) -> Player {
         Player { id: "Chrome".into(), browser: true, title: title.into(), artist: artist.into(), album: album.into(), playing, ..Default::default() }
+    }
+
+    /// Songs skipped over aren't looked at, only the one that stays; and one
+    /// that never stays quiet is, after a while.
+    #[test]
+    fn a_song_is_looked_at_once_it_stays() {
+        let t0 = tokio::time::Instant::now();
+        let after = |ms: u64| t0 + Duration::from_millis(ms);
+        assert_eq!(settled(t0, t0), after(2000));
+        assert_eq!(settled(t0, after(600)), after(2600));
+        assert_eq!(settled(t0, after(7900)), after(9900));
+        assert_eq!(settled(t0, after(9000)), after(10_000));
+        assert_eq!(settled(t0, after(60_000)), after(10_000));
+    }
+
+    /// A cover isn't asked for right after the last one. It says when it can
+    /// be, and until then the status goes without it.
+    #[tokio::test]
+    async fn covers_are_asked_for_now_and_then() {
+        let track = |cover: &str| Track { title: "Night".into(), artwork: Some(format!("https://i1.sndcdn.com/{cover}-large.jpg")), ..Default::default() };
+        let mut looker = Looker { assets_asked_at: Some(Instant::now()), ..Default::default() };
+        looker.assets.insert(pause_badge(), "mp:pause".into());
+        looker.assets.insert("https://i1.sndcdn.com/known-t500x500.jpg".into(), "mp:known".into());
+        // (Nothing goes out: `http` has no login, and an ask would fail.)
+        let http = discord::Http::new(None);
+        let (have, rest_in) = looker.pictures(&http, "1", &track("new")).await;
+        assert_eq!(have.len(), 1);
+        assert!(rest_in.is_some_and(|d| d > Duration::from_secs(4) && d <= PICTURES_EVERY), "{rest_in:?}");
+        assert!(looker.assets_failed_at.is_none());
+        // One it has costs nothing.
+        let (have, rest_in) = looker.pictures(&http, "1", &track("known")).await;
+        assert_eq!((have.len(), rest_in), (2, None));
     }
 
     #[test]

@@ -22,7 +22,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const FRAME_TAG: &str = "#vframe=";
-/// Frames are scaled down to what Discord shows at most (400×300).
+/// Frames are scaled down to what Discord shows at most (400×300), unless
+/// more of the screen's pixels are asked for (see [`shown_key`]).
 const MAX_W: usize = 400;
 const MAX_H: usize = 300;
 /// Longer clips keep every n-th frame so memory stays bounded.
@@ -32,12 +33,17 @@ const MAX_FRAMES: usize = 150;
 const MAX_THUMB_FRAMES: usize = 75;
 const THUMB_TAG: &str = "@thumb=";
 const EFFECT_TAG: &str = "@effect=";
+const SHOWN_TAG: &str = "@shown=";
+/// Most pixels a frame decoded for its place on screen has (640×400): more
+/// than nearly every GIF is made of, and a long clip stays at ~25 MB.
+const SHOWN_AREA: f32 = 640.0 * 400.0;
 /// Largest size a profile effect layer is decoded to (Discord's are smaller).
 const EFFECT_MAX: (usize, usize) = (640, 1100);
 
 /// The key of profile effect layer `url`'s clip decoded for a card `w` px
 /// wide (rounded up to 64 so cards of nearly the same size share it): the
 /// layer is drawn as wide as the card, so pixels beyond that are never seen.
+/// Nameplates are decoded for the width they're drawn at the same way.
 pub fn effect_key(url: &str, w: f32) -> String {
     let up = ((w.max(64.0) / 64.0).ceil() as usize * 64).min(EFFECT_MAX.0);
     format!("{url}#{EFFECT_TAG}{up}")
@@ -49,6 +55,18 @@ pub fn effect_key(url: &str, w: f32) -> String {
 pub fn thumb_key(url: &str, w: f32, h: f32) -> String {
     let up = |v: f32| ((v.max(32.0) / 32.0).ceil() as usize * 32).min(MAX_W.max(MAX_H));
     format!("{url}{THUMB_TAG}{}x{}", up(w), up(h))
+}
+
+/// The key of `url`'s clip decoded for the `w`×`h` px of the screen it is
+/// drawn at, when that is more than the usual 400×300: on a scaled screen, or
+/// in the picture viewer, a clip of the usual size looked soft. While this
+/// one is being decoded, one of the same file in another size stands in.
+pub fn shown_key(url: &str, w: f32, h: f32) -> std::borrow::Cow<'_, str> {
+    if (w <= MAX_W as f32 && h <= MAX_H as f32) || w * h <= 0.0 {
+        return url.into();
+    }
+    let k = (SHOWN_AREA / (w * h)).sqrt().min(1.0);
+    format!("{url}#{SHOWN_TAG}{}x{}", (w * k).ceil(), (h * k).ceil()).into()
 }
 
 /// (largest width, largest height, most frames) a GIF or MP4 clip is decoded to.
@@ -64,8 +82,11 @@ fn decode_limits_within(key: &str, normal: (usize, usize)) -> (usize, usize, usi
         // As wide as the card; the height follows the picture's shape.
         return (w.clamp(1, EFFECT_MAX.0), EFFECT_MAX.1, MAX_FRAMES);
     }
-    let thumb = fragment.rsplit_once(THUMB_TAG).and_then(|(_, s)| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.trim_end_matches('~').parse().ok()?)));
-    match thumb {
+    let size = |tag: &str| fragment.rsplit_once(tag).and_then(|(_, s)| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.trim_end_matches('~').parse().ok()?)));
+    if let Some((w, h)) = size(SHOWN_TAG) {
+        return (w, h, MAX_FRAMES);
+    }
+    match size(THUMB_TAG) {
         Some((w, h)) => (usize::min(w, MAX_W), usize::min(h, MAX_W), MAX_THUMB_FRAMES),
         None => (normal.0, normal.1, MAX_FRAMES),
     }
@@ -987,6 +1008,13 @@ pub fn has_decoders() -> bool {
     })
 }
 
+/// The application's context as tests have it: the one [`frame_uri`] asks.
+#[cfg(test)]
+pub fn context_for_tests() -> egui::Context {
+    install(&egui::Context::default());
+    CTX.get().expect("just installed").clone()
+}
+
 /// The clip could not be decoded (a codec Windows doesn't have, a broken file).
 pub fn failed(url: &str) -> bool {
     let Some(loader) = LOADER.get() else { return false };
@@ -1067,6 +1095,11 @@ fn frame_of(ctx: &egui::Context, url: &str, playing: bool, own_clock: Option<(u6
             Some(State::Decoding | State::Failed(_)) => Look::Wait(None),
         }
     };
+    // While this size is being decoded, another one of the same file shows.
+    let meanwhile = || {
+        let other = own_clock.is_none().then(|| loader.other_size(url)).flatten()?;
+        frame_of(ctx, &other, playing, None)
+    };
     let clip = match look {
         Look::Clip(c, redecode) => {
             // Its frames were released and it plays again: decode it again
@@ -1080,12 +1113,12 @@ fn frame_of(ctx: &egui::Context, url: &str, playing: bool, own_clock: Option<(u6
             if let Some(after) = again {
                 ctx.request_repaint_after(after);
             }
-            return None;
+            return meanwhile();
         }
         Look::Start => {
             // Asking for frame 0 fetches the file and starts decoding.
             let _ = ctx.try_load_image(&format!("{url}{FRAME_TAG}0"), SizeHint::default());
-            return None;
+            return meanwhile();
         }
     };
     let total = *clip.ends_ms.last()?;
@@ -1187,6 +1220,15 @@ pub fn release_idle() {
 }
 
 impl VideoLoader {
+    /// The key of a clip that is decoded, of the same file as `key`'s but for
+    /// another place on screen (see [`shown_key`]; the usual size counts too).
+    fn other_size(&self, key: &str) -> Option<String> {
+        let file = |key: &str| (!key.contains(THUMB_TAG) && !key.contains(EFFECT_TAG)).then(|| clip_source(key).to_string());
+        let this = file(key)?;
+        let clips = self.clips.lock().ok()?;
+        clips.iter().find(|(k, s)| matches!(s, State::Ready(..)) && k.as_str() != key && k.starts_with(&this) && file(k).as_ref() == Some(&this)).map(|(k, _)| k.clone())
+    }
+
     /// Decode a released clip again. Its file may have to come back from
     /// disk first: then this is simply tried again on the next frame.
     fn redecode(&self, ctx: &egui::Context, url: &str) {
@@ -1357,7 +1399,7 @@ unsafe fn audio_stream_to_play(reader: &windows::Win32::Media::MediaFoundation::
 #[cfg(windows)]
 fn enabled_audio_track_at(url: &str) -> Option<(usize, usize, u32)> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().ok()?;
+    let client = discord::trust::client().timeout(std::time::Duration::from_secs(10)).build().ok()?;
     enabled_audio_track(&mut |at, len| {
         rt.block_on(async {
             let range = format!("bytes={at}-{}", at + len.max(1) as u64 - 1);
@@ -3619,6 +3661,44 @@ mod tests {
         assert_eq!(clip_source(&key), url);
         let frame = format!("{key}{FRAME_TAG}12");
         assert_eq!(split_frame_uri(&frame), Some((key.as_str(), 12)));
+    }
+
+    #[test]
+    fn clips_decode_for_their_place_on_screen() {
+        // Up to Discord's 400×300 the clip is the one everything shares.
+        let (clip, gif) = ("https://media.example/a.mp4", "https://a/x.gif");
+        assert_eq!(shown_key(clip, 400.0, 225.0), clip);
+        assert_eq!(decode_limits(clip), (400, 300, MAX_FRAMES));
+        // On a screen at 125 %: as many pixels as it covers.
+        let key = shown_key(clip, 500.0, 281.25);
+        assert_eq!(decode_limits(&key), (500, 282, MAX_FRAMES));
+        assert_eq!(clip_source(&key), clip);
+        // A large one keeps its shape, with a bound on its pixels.
+        let (w, h, _) = decode_limits(&shown_key(clip, 1600.0, 900.0));
+        assert!(w * h <= 260_000 && (w as f32 / h as f32 - 16.0 / 9.0).abs() < 0.02, "{w}x{h}");
+        // A GIF file's key: found again, and never one egui plays itself.
+        let key = shown_key(gif, 500.0, 400.0);
+        let key = clip_key(&key);
+        assert_eq!(decode_limits_within(&key, EFFECT_MAX), (500, 400, MAX_FRAMES));
+        assert_eq!(clip_source(&key), gif);
+        assert!(!egui_plays(&format!("{key}{FRAME_TAG}3")));
+        assert_eq!(clip_key(&key), key);
+    }
+
+    #[test]
+    fn another_size_stands_in_until_a_clip_is_decoded() {
+        let loader = VideoLoader::default();
+        let clip = "https://media.example/a.mp4";
+        let large = shown_key(clip, 600.0, 338.0).into_owned();
+        assert_eq!(loader.other_size(&large), None);
+        let ready = || State::Ready(Arc::new(Clip { frames: Vec::new(), packed: Frames::default(), ends_ms: vec![10] }), Instant::now());
+        for key in [format!("{clip}?x"), format!("{clip}#{THUMB_TAG}64x64"), large.clone()] {
+            loader.clips.lock().unwrap().insert(key, ready());
+        }
+        assert_eq!(loader.other_size(&large), None, "another file, a picker's tile and the clip itself don't count");
+        loader.clips.lock().unwrap().insert(clip.into(), ready());
+        assert_eq!(loader.other_size(&large).as_deref(), Some(clip));
+        assert_eq!(loader.other_size(clip), Some(large));
     }
 
     #[test]

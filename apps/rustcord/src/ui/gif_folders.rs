@@ -48,6 +48,11 @@ impl Library {
         Self { index, ..Default::default() }
     }
 
+    /// The folder that is open; none for "All".
+    pub fn open_folder(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     fn rename(&mut self, old: Option<&str>, new: Option<String>) {
         if let Some(old) = old {
             self.index.folders.retain(|name| name != old);

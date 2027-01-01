@@ -32,6 +32,11 @@ mod camera_dshow;
 #[cfg(target_os = "windows")]
 #[path = "screen/capture_windows.rs"]
 mod capture;
+#[cfg(target_os = "windows")]
+pub use capture::{note_what_started_this, runs_above, tell_successor};
+#[cfg(any(windows, test))]
+#[path = "screen/whole_output_windows.rs"]
+pub(crate) mod whole_output_windows;
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 #[path = "screen/convert.rs"]
 mod convert;
@@ -1169,6 +1174,7 @@ impl ScreenEncoder {
     fn finish(&mut self) -> Result<Option<Encoded>, &'static str> {
         match self.take(true) {
             Ok(encoded) => Ok(encoded),
+            Err(hardware::LATE) => Ok(None),
             Err(reason) => {
                 // The next picture restarts the stream on whatever encoder takes over.
                 self.hardware_failed(reason)?;
@@ -1298,6 +1304,20 @@ impl ScreenEncoder {
         let (width, height) = (self.settings.width as usize, self.settings.height as usize);
         self.move_to(frame)?;
         let force_keyframe = force_keyframe || self.restart;
+        // A busy graphics card left two pictures in the encoder: this one waits for room, or
+        // is left out.
+        let mut older = None;
+        if self.hardware.as_ref().is_some_and(|encoder| encoder.in_flight() > 1) {
+            match self.take(true) {
+                Ok(encoded) => older = encoded,
+                Err(hardware::LATE) => {
+                    self.restart = force_keyframe;
+                    return Ok(None);
+                }
+                Err(reason) => self.hardware_failed(reason)?,
+            }
+        }
+        let force_keyframe = force_keyframe || self.restart;
         if let Some(hardware) = self.hardware.as_mut() {
             let submitted = match (&mut *hardware, &frame.gpu) {
                 (Gpu::Nvenc(encoder), Some(picture)) if encoder.on(&picture.device) => {
@@ -1311,11 +1331,23 @@ impl ScreenEncoder {
                 self.restart = false;
                 self.forced.push_back((force_keyframe, captured));
                 // One picture stays in the encoder; any older one is waited for.
+                if older.is_some() {
+                    return Ok(older.take());
+                }
                 let wait = self.hardware.as_ref().is_some_and(|encoder| encoder.in_flight() > 1);
-                self.take(wait)
+                match self.take(wait) {
+                    // (It comes with a later picture.)
+                    Err(hardware::LATE) => Ok(None),
+                    taken => taken,
+                }
             });
             match taken {
                 Ok(encoded) => return Ok(encoded),
+                // The encoder never saw this picture, so the next one follows the last it did.
+                Err(hardware::LATE) => {
+                    self.restart = force_keyframe;
+                    return Ok(older);
+                }
                 Err(reason) => self.hardware_failed(reason)?,
             }
             if self.hardware.is_some() {

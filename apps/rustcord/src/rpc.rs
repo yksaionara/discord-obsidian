@@ -505,8 +505,17 @@ pub fn to_gateway(client_id: &str, name: &str, a: &Value, assets: &HashMap<Strin
     }
     out["metadata"] = json!({});
     if let Some(buttons) = a["buttons"].as_array() {
-        out["buttons"] = buttons.iter().map(|b| b["label"].clone()).collect();
-        out["metadata"]["button_urls"] = buttons.iter().map(|b| b["url"].clone()).collect();
+        // A button is nothing without both its label and its URL: a partial one is
+        // left out rather than paired with another's half.
+        let (labels, urls): (Vec<&str>, Vec<&str>) = buttons
+            .iter()
+            .filter_map(|b| Some((b["label"].as_str()?, b["url"].as_str()?)))
+            .take(2)
+            .unzip();
+        if !labels.is_empty() {
+            out["buttons"] = json!(labels);
+            out["metadata"] = json!({ "button_urls": urls });
+        }
     }
     out
 }
@@ -759,6 +768,27 @@ mod tests {
             "buttons": [{ "label": "View beatmap", "url": "https://osu.ppy.sh/beatmaps/123?mode=osu" }],
         });
         assert_eq!(refused(osu), None);
+    }
+
+    #[test]
+    fn rpc_buttons_need_both_a_label_and_a_url() {
+        let assets = HashMap::new();
+        // A label without a URL and a URL without a label don't make a button between them.
+        let split = json!({ "buttons": [{ "label": "One" }, { "url": "https://example.com/two" }] });
+        let g = to_gateway("123", "Some Game", &split, &assets, JoinPrivacy::default());
+        assert!(g["buttons"].is_null());
+        assert!(g["metadata"]["button_urls"].is_null());
+
+        // An incomplete button is skipped; the complete ones keep their own label and URL, up to two.
+        let mixed = json!({ "buttons": [
+            { "label": "One", "url": "https://example.com/1" },
+            { "label": "Two" },
+            { "label": "Three", "url": "https://example.com/3" },
+            { "label": "Four", "url": "https://example.com/4" },
+        ] });
+        let g = to_gateway("123", "Some Game", &mixed, &assets, JoinPrivacy::default());
+        assert_eq!(g["buttons"], json!(["One", "Three"]));
+        assert_eq!(g["metadata"]["button_urls"], json!(["https://example.com/1", "https://example.com/3"]));
     }
 
     #[test]

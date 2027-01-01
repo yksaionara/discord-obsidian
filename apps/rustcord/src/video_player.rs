@@ -412,9 +412,17 @@ impl rodio::Source for StreamSource {
 }
 
 impl VideoPlayer {
+    /// Whether RustCord plays videos on this system (not on Macs yet).
+    pub const PLAYS: bool = cfg!(any(windows, target_os = "linux"));
+
     /// Start playing `url`.
     pub fn start(ctx: &egui::Context, url: String, muted: bool, volume: f32) -> Self {
         Self::launch(ctx, url, muted, volume, None, false, None)
+    }
+
+    /// Start playing `url` from `at` seconds.
+    pub fn start_at(ctx: &egui::Context, url: String, muted: bool, volume: f32, at: f64) -> Self {
+        Self::launch(ctx, url, muted, volume, (at > 0.0).then_some(at), false, None)
     }
 
     /// Start playing `url` (from its downloaded copy `local`, if there is
@@ -474,6 +482,14 @@ impl VideoPlayer {
         fresh.texture = self.texture.take();
         fresh.fullscreen = self.fullscreen;
         *self = fresh;
+    }
+
+    /// It played to its end.
+    pub fn finished(&self) -> bool {
+        match &self.suspended {
+            Some((_, finished, _)) => *finished,
+            None => self.shared.lock().unwrap_or_else(|e| e.into_inner()).finished,
+        }
     }
 
     pub fn state(&self) -> VideoState {
@@ -709,16 +725,14 @@ fn download_to_file(url: &str, stop: &AtomicBool) -> Result<String, DownloadErro
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{:016x}.{}", rand::random::<u64>(), video_extension(url)));
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    // (Errors without the address: attachment links are signed.)
-    rt.block_on(async {
-        let r = reqwest::get(url).await.map_err(|e| e.without_url().to_string())?;
-        if matches!(r.status(), reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
-            return Err(DownloadError::Gone);
-        }
-        let mut r = r.error_for_status().map_err(|e| e.without_url().to_string())?;
+    let done = rt.block_on(async {
+        let mut r = discord::pictures::get(url).await.map_err(|e| match e.status {
+            Some(404 | 410) => DownloadError::Gone,
+            _ => DownloadError::Failed(e.to_string()),
+        })?;
         let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
         let mut written = 0u64;
-        while let Some(piece) = r.chunk().await.map_err(|e| e.without_url().to_string())? {
+        while let Some(piece) = r.chunk().await.map_err(|e| e.to_string())? {
             if stop.load(Ordering::Relaxed) {
                 return Err(DownloadError::Failed("stopped".to_string()));
             }
@@ -729,8 +743,11 @@ fn download_to_file(url: &str, stop: &AtomicBool) -> Result<String, DownloadErro
             file.write_all(&piece).map_err(|e| e.to_string())?;
         }
         Ok::<(), DownloadError>(())
-    })?;
-    Ok(path.to_string_lossy().into_owned())
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    done.map(|()| path.to_string_lossy().into_owned())
 }
 
 fn run(url: &str, local: Option<String>, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Context) -> Result<(), String> {
@@ -963,7 +980,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
 
 #[cfg(not(windows))]
 fn play_once(_: &str, _: &Arc<Mutex<Shared>>, _: &Arc<Ctl>, _: &egui::Context) -> Result<(), String> {
-    Err(crate::i18n::tr("Videos play on Windows only for now.").into())
+    Err(crate::i18n::tr("Discord Obsidian can't play videos on a Mac yet.").into())
 }
 
 /// Is this attachment a video Discord would play inline?

@@ -8,8 +8,8 @@
 //! a `0 2px 8px` shadow, 4 px padding and 40 px rows with 4 px corners, the
 //! picked row tinted and ticked on the right.
 //!
-//! The API follows egui's `ComboBox` (long text ends in "…"), with
-//! [`option`] / [`option_value`] for the rows.
+//! The API follows egui's `ComboBox` (long text ends in "…", and shows whole
+//! on hover), with [`option`] / [`option_value`] for the rows.
 
 use crate::style::{icon, Theme};
 use eframe::egui::{
@@ -53,6 +53,17 @@ fn one_line(ui: &Ui, t: &Theme, text: WidgetText, max_w: f32) -> Arc<egui::Galle
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     ui.fonts(|f| f.layout_job(job))
+}
+
+/// The whole of a text [`one_line`] had to cut, in a tooltip.
+fn whole_on_hover(resp: Response, galley: &egui::Galley) -> Response {
+    if galley.elided {
+        resp.on_hover_ui(|ui| {
+            ui.label(galley.text());
+        })
+    } else {
+        resp
+    }
 }
 
 /// Discord's tick (its 24 px check path, drawn as a stroke).
@@ -119,7 +130,7 @@ impl Select {
         let id = ui.make_persistent_id(self.salt);
         let w = self.width.unwrap_or_else(|| ui.available_width()).max(48.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, self.field_height), Sense::click());
-        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+        let mut resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let opening = resp.clicked() && !ui.memory(|m| m.is_popup_open(id));
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(id));
@@ -137,6 +148,9 @@ impl Select {
             }
             let x = rect.left() + 13.0 + self.emoji.as_deref().map_or(0.0, |e| paint_emoji(ui, e, pos2(rect.left() + 13.0, rect.center().y)));
             let galley = one_line(ui, &t, self.text, rect.right() - 40.0 - x);
+            if !open {
+                resp = whole_on_hover(resp, &galley);
+            }
             ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
             super::paint_icon(p, Rect::from_center_size(pos2(rect.right() - 21.0, rect.center().y), vec2(20.0, 20.0)), icon::CHEVRON_DOWN, t.header_primary);
         }
@@ -223,7 +237,7 @@ fn option_row(ui: &mut Ui, selected: bool, emoji: Option<&str>, text: WidgetText
     let w = ui.available_width();
     let lead = if emoji.is_some() { 28.0 } else { 0.0 };
     let galley = one_line(ui, &t, text, w - 8.0 - lead - 32.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if selected {
             t.controls.active
@@ -237,6 +251,7 @@ fn option_row(ui: &mut Ui, selected: bool, emoji: Option<&str>, text: WidgetText
         if let Some(e) = emoji {
             paint_emoji(ui, e, pos2(rect.left() + 8.0, rect.center().y));
         }
+        resp = whole_on_hover(resp, &galley);
         p.galley(pos2(rect.left() + 8.0 + lead, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
         if selected {
             paint_tick(p, pos2(rect.right() - 14.0, rect.center().y), 20.0, t.header_primary);
@@ -338,5 +353,53 @@ mod tests {
         assert!(ctx.memory(|m| m.any_popup_open()), "the click opened the list");
         let on_list = pos2(100.0, 70.0);
         assert!(ctx.layer_id_at(on_list).is_some_and(|l| l.id != egui::Id::new("dialog")), "the list is on top of the dialog");
+    }
+
+    /// The texts drawn whole after the pointer rested at `at`, on a select
+    /// whose field and second row are `long`, `open` or not.
+    fn drawn_after_hover(long: &str, open: bool, at: Pos2) -> Vec<String> {
+        let ctx = Context::default();
+        crate::style::install_fonts(&ctx);
+        let field = pos2(100.0, 20.0);
+        let mut steps = vec![(field, None), (field, None)];
+        if open {
+            steps.extend([(field, Some(true)), (field, Some(false))]);
+        }
+        steps.extend([(at, None); 20]);
+        let mut texts = Vec::new();
+        // (50 ms apart: egui sees the pointer move over a tenth of a second.)
+        for (n, (at, pressed)) in steps.into_iter().enumerate() {
+            let mut events = vec![Event::PointerMoved(at)];
+            if let Some(pressed) = pressed {
+                events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            }
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), time: Some(n as f64 * 0.05), events, ..Default::default() };
+            let out = ctx.run(input, |ctx| {
+                Area::new(egui::Id::new("dialog")).order(Order::Foreground).fixed_pos(Pos2::ZERO).show(ctx, |ui| {
+                    ui.set_min_size(vec2(600.0, 500.0));
+                    Select::from_id_salt("pick").width(196.0).selected_text(long).show_ui(ui, |ui| {
+                        option(ui, false, "One");
+                        option(ui, true, long);
+                    });
+                });
+            });
+            texts = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if !t.galley.elided => Some(t.galley.text().to_string()),
+                _ => None,
+            }).collect();
+        }
+        texts
+    }
+
+    /// A text cut by "…" shows whole in a tooltip, on the field and in the
+    /// list (#655); one that fits has none.
+    #[test]
+    fn a_cut_text_shows_whole_on_hover() {
+        let long = "Проверять сообщения от пользователей не в друзьях";
+        let (field, second_row) = (pos2(100.0, 20.0), pos2(100.0, 110.0));
+        assert!(drawn_after_hover(long, false, field).iter().any(|t| t == long), "on the field");
+        assert!(drawn_after_hover(long, true, second_row).iter().any(|t| t == long), "in the list");
+        assert!(!drawn_after_hover(long, false, pos2(500.0, 400.0)).iter().any(|t| t == long), "nothing without the pointer");
+        assert_eq!(drawn_after_hover("Two", false, field).iter().filter(|t| *t == "Two").count(), 1, "no tooltip for a text that fits");
     }
 }

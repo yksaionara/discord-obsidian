@@ -13,7 +13,7 @@
 
 use crate::ui::app_icon::AppIconSpec;
 use discord::model::Id;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub enum TrayAction {
     Quit,
     /// A RustCord notification was clicked: where it goes (None: nowhere,
     /// just the window).
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     Notification(Option<NotificationTarget>),
     /// Something else was picked on a message's notification: RustCord does
     /// it without showing its window.
@@ -73,7 +73,7 @@ impl NotificationTarget {
 /// sender's avatar, at an address RustCord loads pictures from; RustCord's
 /// logo without one) and where clicking it goes.
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub struct Notification {
     pub title: String,
     /// Where the message is: "#general, Rust Lounge", or a group's name.
@@ -116,7 +116,7 @@ pub enum MessagePick {
 }
 
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, closed_from_outside, watch_close, cloak, close_notification, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_app_icon, set_badge, set_quitting, set_tray_state, taskbar_restarted, shown, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, closed_from_outside, watch_close, cloak, close_notification, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, picks_read, remove, round_corners, set_app_icon, set_badge, set_main_window, set_quitting, set_tray_state, taskbar_restarted, shown, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 /// Windows' own notifications.
 #[cfg(windows)]
 mod toast;
@@ -126,9 +126,13 @@ pub use linux::{clear_notifications, close_notification, notify, remove, set_app
 mod appearance;
 #[cfg(target_os = "linux")]
 pub use appearance::{watch_appearance, system_animations, system_high_contrast, system_light_theme};
+#[cfg(target_os = "macos")]
+mod mac_notify;
+#[cfg(target_os = "macos")]
+pub use mac_notify::{clear_notifications, close_notification, notify, start, take_notification_clicks};
 
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
     None
 }
@@ -161,16 +165,16 @@ pub fn closed_from_outside() -> bool {
 /// A desktop notification, silent: RustCord plays its own sound. Windows has
 /// one from the tray icon, Linux on the session bus; elsewhere the Dock badge
 /// is all there is.
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn notify(_: Notification) {}
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn clear_notifications() {}
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn close_notification(_: Id) {}
 
-/// Clicks on notifications waiting to be opened (Linux has them; elsewhere a
-/// click reaches the app through the tray icon).
-#[cfg(not(target_os = "linux"))]
+/// Clicks on notifications waiting to be opened (Linux and macOS have them;
+/// elsewhere a click reaches the app through the tray icon).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn take_notification_clicks() -> Vec<TrayAction> {
     Vec::new()
 }
@@ -1027,6 +1031,10 @@ mod win {
     static TX: OnceLock<Mutex<Sender<TrayAction>>> = OnceLock::new();
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+    /// RustCord's main window (see [`wake_main`]).
+    static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+    /// Something was picked that the UI thread hasn't read yet.
+    static UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
     /// Explorer restarted since [`taskbar_restarted`] last asked (the badge went with it).
     static TASKBAR_RESTARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1060,11 +1068,58 @@ mod win {
     }
 
     pub(super) fn send(a: TrayAction) {
+        let wakes = !matches!(a, TrayAction::ToggleMute | TrayAction::ToggleDeafen | TrayAction::Message { .. });
+        if wakes {
+            UNREAD.store(true, Ordering::Release);
+        }
         if let Some(tx) = TX.get().and_then(|t| t.lock().ok()) {
             let _ = tx.send(a);
         }
         if let Some(ctx) = CTX.get() {
             ctx.request_repaint();
+        }
+        if wakes {
+            let _ = std::thread::Builder::new().name("rustcord-wake".into()).spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                if UNREAD.load(Ordering::Acquire) {
+                    log::warn!("tray: the window didn't react to a pick, bringing it back from here");
+                    wake_main();
+                }
+            });
+        }
+    }
+
+    /// The UI thread has read what was picked: no need to wake it.
+    pub fn picks_read() {
+        UNREAD.store(false, Ordering::Release);
+    }
+
+    /// The main window's handle, kept for [`wake_main`].
+    pub fn set_main_window(hwnd: isize) {
+        MAIN_HWND.store(hwnd, Ordering::Release);
+    }
+
+    /// Bring the main window back without the UI thread (#690). Its frames run
+    /// on the window's paint messages, and in the notification area something
+    /// can keep those from coming: it then never sees what was picked. Only
+    /// once it hasn't, as this shows the window before `from_tray` has put it
+    /// back on the taskbar.
+    fn wake_main() {
+        let h = MAIN_HWND.load(Ordering::Acquire) as HWND;
+        if h.is_null() {
+            return;
+        }
+        // SAFETY: RustCord's own main window.
+        unsafe {
+            if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
+                // As it comes back: this may arrive once `from_tray` has
+                // brought it up, and "restore" would make a maximized
+                // window small then.
+                let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+                wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                let maximized = GetWindowPlacement(h, &mut wp) != 0 && wp.flags & WPF_RESTORETOMAXIMIZED != 0;
+                ShowWindowAsync(h, if maximized { SW_SHOWMAXIMIZED } else { SW_RESTORE });
+            }
         }
     }
 
@@ -2217,9 +2272,16 @@ mod win {
     pub fn from_tray(hwnd: isize) {
         unsafe {
             let h = hwnd as HWND;
+            // (`wake_main` may have brought it up already. Maximized as a
+            // tool window, it covers the taskbar: maximize it once more.)
+            let up = IsIconic(h) == 0;
+            let again = up && IsZoomed(h) != 0;
             ShowWindow(h, SW_HIDE);
             SetWindowLongW(h, GWL_EXSTYLE, EX_STYLE.load(Ordering::Relaxed) as i32);
-            ShowWindow(h, SW_RESTORE);
+            if again {
+                minimize(h, true, true);
+            }
+            ShowWindow(h, if up && !again { SW_SHOW } else { SW_RESTORE });
         }
     }
 
@@ -2475,6 +2537,11 @@ mod win {
         QUIT.store(RegisterWindowMessageW(quit.as_ptr()) as isize, Ordering::Relaxed);
         let show = wide(SHOW_MESSAGE);
         SHOW.store(RegisterWindowMessageW(show.as_ptr()) as isize, Ordering::Relaxed);
+        // While RustCord runs as administrator, these come from programs that don't: the
+        // taskbar, a RustCord started again, the installer.
+        for message in [&TASKBAR_CREATED, &QUIT, &SHOW] {
+            ChangeWindowMessageFilterEx(hwnd, message.load(Ordering::Relaxed) as u32, MSGFLT_ALLOW, std::ptr::null_mut());
+        }
         add_icon(hwnd);
         toast::forget_left_behind();
         let mut msg: MSG = std::mem::zeroed();

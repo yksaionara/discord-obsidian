@@ -96,7 +96,7 @@ impl RustCord {
         let parent = self.store.channels.get(&channel).filter(|c| channel_kind::is_thread(c.kind)).and_then(|c| c.parent_id);
         match pick(&self.prefs.message_sounds, guild, channel, parent, author, reading).cloned() {
             Some(sound) => self.play_own_sound(&sound),
-            None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message)),
+            None => self.audio.message(reading, self.cue_volume(crate::audio::Cue::Message)),
         }
     }
 
@@ -230,7 +230,7 @@ impl RustCord {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Volume")).size(13.0).color(t.text_muted));
                 let r = volume_slider(ui, t, &mut self.prefs.message_sounds[i].volume, 100.0, 200.0);
-                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                if super::slider_keys::let_go(&r) {
                     self.save_prefs();
                     play = true;
                 }
@@ -263,10 +263,10 @@ impl RustCord {
                 None if own => {
                     match self.prefs.message_sounds.iter().find(|s| s.of == SoundFor::All).cloned() {
                         Some(s) => self.play_own_sound(&s),
-                        None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message)),
+                        None => self.audio.message(matches!(of, SoundFor::Reading), self.cue_volume(crate::audio::Cue::Message)),
                     }
                 }
-                None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message)),
+                None => self.audio.message(matches!(of, SoundFor::Reading), self.cue_volume(crate::audio::Cue::Message)),
             }
         }
     }

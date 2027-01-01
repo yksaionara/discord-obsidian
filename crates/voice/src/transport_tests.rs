@@ -747,29 +747,33 @@ async fn lost_discovery_probes_are_repeated_and_a_normal_close_resumes() {
 }
 
 /// RustCord: a peer's camera, end to end. The loopback server announces a video stream for
-/// "bob" (opcode 12) and sends one DAVE-encrypted H.264 keyframe over UDP until the client
-/// has decoded it into that user's camera feed. Then a sequence gap precedes a
-/// complete prediction. It should still be displayed even though no new IDR arrives.
+/// "bob" (opcode 12) and sends a DAVE-encrypted H.264 keyframe over UDP until the client
+/// has decoded it into that user's camera feed. Then a sequence gap precedes
+/// complete predictions. They should still be displayed even though no new IDR arrives.
+/// (Windows' decoder can hand a picture over late, with the next one: each is followed by one.)
 #[tokio::test]
 async fn a_peers_camera_keeps_decoding_complete_pictures_after_a_gap() {
-    fn pictures() -> (Vec<u8>, Vec<u8>) {
+    /// A dark green keyframe and the grey predictions after it.
+    fn pictures() -> (Vec<u8>, Vec<Vec<u8>>) {
         use openh264::{
             OpenH264API,
             encoder::{Encoder, EncoderConfig},
             formats::YUVBuffer,
         };
         let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), EncoderConfig::new().skip_frames(false)).unwrap();
-        let frame = YUVBuffer::new(64, 64);
-        let mut idr = Vec::new();
-        encoder.encode(&frame).unwrap().write_vec(&mut idr);
+        let mut encode = |frame: &YUVBuffer| {
+            let mut data = Vec::new();
+            encoder.encode(frame).unwrap().write_vec(&mut data);
+            data
+        };
+        let idr = encode(&YUVBuffer::new(64, 64));
         let mut yuv = vec![128; 64 * 64 * 3 / 2];
         yuv[..64 * 64].fill(48);
-        let frame = YUVBuffer::from_vec(yuv, 64, 64);
-        let mut prediction = Vec::new();
-        encoder.encode(&frame).unwrap().write_vec(&mut prediction);
+        let grey = YUVBuffer::from_vec(yuv, 64, 64);
+        let predictions: Vec<_> = (0..20).map(|_| encode(&grey)).collect();
         assert!(crate::video_codec::is_keyframe(&idr));
-        assert!(!prediction.is_empty() && !crate::video_codec::is_keyframe(&prediction));
-        (idr, prediction)
+        assert!(predictions.iter().all(|data| !data.is_empty() && !crate::video_codec::is_keyframe(data)));
+        (idr, predictions)
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -812,21 +816,27 @@ async fn a_peers_camera_keeps_decoding_complete_pictures_after_a_gap() {
         // Bob turns his camera on.
         text(&mut ws, json!({"op":12,"seq":5,"d":{"user_id":"2","audio_ssrc":43,"video_ssrc":50,"rtx_ssrc":51,
             "streams":[{"type":"video","rid":"100","ssrc":50,"active":true,"quality":100,"rtx_ssrc":51}]}})).await;
-        let (idr, prediction) = pictures();
+        let (idr, predictions) = pictures();
+        let mut predictions = predictions.iter();
         let mut transport = Encryption::new(&[7; 32]);
         let mut sequence = 100u16;
         let mut timestamp = 9_000u32;
         let mut wanted_tx = Some(wanted_tx);
-        let mut sent_idr = false;
+        let mut after_gap = false;
+        let mut turns = 0;
         loop {
-            let picture = if !sent_idr && wanted_tx.is_none() {
-                sent_idr = true;
-                Some(&idr)
-            } else if gap_rx.try_recv().is_ok() {
-                sequence = sequence.wrapping_add(1);
-                Some(&prediction)
-            } else {
+            let picture = if wanted_tx.is_some() {
                 None
+            } else if after_gap {
+                predictions.next()
+            } else if gap_rx.try_recv().is_ok() {
+                after_gap = true;
+                sequence = sequence.wrapping_add(1);
+                predictions.next()
+            } else {
+                // The keyframe, and again every half second.
+                turns += 1;
+                (turns % 5 == 1).then_some(&idr)
             };
             if let Some(picture) = picture {
                 let encrypted = bob.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, picture).unwrap();
@@ -883,8 +893,9 @@ async fn a_peers_camera_keeps_decoding_complete_pictures_after_a_gap() {
     assert_eq!(feeds.users(), vec![2]);
     timeout(Duration::from_secs(5), wanted_rx).await.expect("video was asked for").unwrap();
     gap_tx.send(()).unwrap();
-    timeout(Duration::from_secs(3), async {
-        while !feeds.latest(2).is_some_and(|next| next.seq > frame.seq) {
+    timeout(Duration::from_secs(5), async {
+        // (The keyframe has no red in it, grey has.)
+        while !feeds.latest(2).is_some_and(|next| next.seq > frame.seq && next.bytes[0] > 16) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

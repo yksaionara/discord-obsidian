@@ -26,6 +26,10 @@ const ATTENUATION_RELEASE: f32 = 0.1;
 
 struct Input {
     id: u64,
+    audio: Mutex<Audio>,
+}
+
+struct Audio {
     receive: Receiver<PlaybackFrame>,
     /// Playback percentage, 0..=500.
     volume: Arc<AtomicU16>,
@@ -34,7 +38,9 @@ struct Input {
 
 #[derive(Default)]
 pub(crate) struct StreamMix {
-    inputs: Mutex<Vec<Input>>,
+    /// Only watch changes take this lock. The call tick copies one Arc under the snapshot lock.
+    changes: Mutex<()>,
+    inputs: Mutex<Arc<Vec<Arc<Input>>>>,
     next_id: AtomicU64,
     /// How much the streams are lowered right now (`f32` bits, 0.0: not at all). Only the
     /// call loop's tick reads and writes it.
@@ -49,16 +55,24 @@ pub(crate) struct Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         if let Some(mix) = self.mix.upgrade() {
-            mix.lock().retain(|input| input.id != self.id);
+            mix.change(|inputs| inputs.retain(|input| input.id != self.id));
         }
     }
 }
 
 impl StreamMix {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Input>> {
-        self.inputs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn snapshot(&self) -> Arc<Vec<Arc<Input>>> {
+        self.inputs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Build the replacement outside the snapshot lock. A slow registration cannot
+    /// interrupt streams already playing, even while allocating their queues.
+    fn change(&self, update: impl FnOnce(&mut Vec<Arc<Input>>)) {
+        let _writer = self.changes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut next = self.snapshot();
+        update(Arc::make_mut(&mut next));
+        let mut current = self.inputs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::swap(&mut *current, &mut next);
     }
 
     /// Add one watched stream: its PCM goes into the returned sender (eight frames deep).
@@ -68,12 +82,11 @@ impl StreamMix {
     ) -> (SyncSender<PlaybackFrame>, Registration) {
         let (send, receive) = sync_channel(8);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.lock().push(Input {
+        let input = Arc::new(Input {
             id,
-            receive,
-            volume,
-            playout: Playout::default(),
+            audio: Mutex::new(Audio { receive, volume, playout: Playout::default() }),
         });
+        self.change(|inputs| inputs.push(input));
         (
             send,
             Registration {
@@ -86,7 +99,7 @@ impl StreamMix {
     /// How many watched streams are in the mix.
     #[cfg(test)]
     pub fn inputs(&self) -> usize {
-        self.lock().len()
+        self.snapshot().len()
     }
 
     /// One call tick: add every watched stream, in stereo, to `call` (None when no
@@ -100,10 +113,7 @@ impl StreamMix {
             crate::settings::scale(&mut frame, voices);
             both(&frame)
         });
-        // Registration never blocks the media clock: a contended tick skips stream audio.
-        let Ok(mut inputs) = self.inputs.try_lock() else {
-            return call;
-        };
+        let inputs = self.snapshot();
         if inputs.is_empty() {
             return call;
         }
@@ -119,9 +129,11 @@ impl StreamMix {
         let step = (to - from) / 960.0;
         let mut output = call;
         let boost = crate::volume_limit() > 200;
-        for input in inputs.iter_mut() {
-            let volume = input.volume.load(Ordering::Relaxed);
-            let Some(frame) = input.playout.next(&input.receive, volume, enabled, stalled) else {
+        for input in inputs.iter() {
+            // Only the call loop accesses the receiver and its playout cursor.
+            let mut audio = input.audio.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Audio { receive, volume, playout } = &mut *audio;
+            let Some(frame) = playout.next(receive, volume.load(Ordering::Relaxed), enabled, stalled) else {
                 continue;
             };
             if let Some(presentation) = &frame.presentation {
@@ -144,6 +156,18 @@ impl StreamMix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watch_change_in_progress_does_not_silence_an_existing_stream() {
+        let _serial = crate::settings::test_serial();
+        let mix = Arc::new(StreamMix::default());
+        let (send, _registration) = mix.register(Arc::new(AtomicU16::new(100)));
+        for _ in 0..3 {
+            send.send([0.25; 960].into()).unwrap();
+        }
+        let _changing = mix.changes.lock().unwrap();
+        assert_eq!(mix.mix(None, true, false, false).unwrap()[0], [0.25; 2]);
+    }
 
     #[test]
     fn mixer_keeps_the_voice_and_stream_sliders_independent() {
@@ -183,7 +207,7 @@ mod tests {
         }
         assert_eq!(mix.mix(None, true, false, false), None);
         drop(registration);
-        assert!(mix.lock().is_empty());
+        assert!(mix.snapshot().is_empty());
     }
 
     #[test]

@@ -1070,7 +1070,7 @@ impl RustCord {
         let t = self.theme.clone();
         let mut clear = false;
         Frame::none()
-            .fill(t.bg_secondary)
+            .fill(super::box_bar(&t, t.bg_secondary))
             .rounding(egui::Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 })
             .inner_margin(Margin::symmetric(14.0, 7.0))
             .show(ui, |ui| {

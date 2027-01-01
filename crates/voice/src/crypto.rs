@@ -502,8 +502,10 @@ pub(crate) struct Dave {
     /// The channel is a Stage: Discord may run it without DAVE, and its audience is not
     /// held to the group's size.
     stage: bool,
-    /// This Stage runs without DAVE: media carries only the transport encryption. Kept
-    /// apart from the MLS state, so an empty session can never pass for a secured one.
+    /// Somebody agreed to watch this stream without DAVE, should Discord run it that way.
+    agreed_plain: bool,
+    /// This Stage or stream runs without DAVE: media carries only the transport encryption.
+    /// Kept apart from the MLS state, so an empty session can never pass for a secured one.
     transport_only: bool,
 }
 impl Dave {
@@ -536,6 +538,7 @@ impl Dave {
             identity,
             pending_commit: None,
             stage: false,
+            agreed_plain: false,
             transport_only: false,
         })
     }
@@ -543,11 +546,15 @@ impl Dave {
         self.stage = stage;
         self
     }
+    pub fn agreed_plain(mut self, agreed: bool) -> Self {
+        self.agreed_plain = agreed;
+        self
+    }
     /// Discord chose DAVE version 0 for this connection. Stages are the only channels
-    /// that may run without end-to-end encryption, as in Discord's own client; everywhere
-    /// else this ends the call.
+    /// that may run without end-to-end encryption, as in Discord's own client, and a stream
+    /// may once its viewer agreed to that; everywhere else this ends the call.
     pub fn enter_transport_only(&mut self) -> Result<(), &'static str> {
-        if !self.stage {
+        if !self.stage && !self.agreed_plain {
             return Err("Required DAVE version 1 encryption was not negotiated");
         }
         self.transport_only = true;
@@ -958,7 +965,7 @@ mod tests {
         );
     }
     #[test]
-    fn only_a_stage_may_go_without_dave() {
+    fn only_a_stage_or_an_agreed_stream_may_go_without_dave() {
         let opus = b"synthetic opus";
         let mut call = Dave::new(1, None, 3).unwrap();
         assert!(call.enter_transport_only().is_err());
@@ -982,6 +989,13 @@ mod tests {
         assert!(!stage.disconnect(9).unwrap());
         assert!(stage.can_send() && !stage.should_wait_for_peer());
         assert!(stage.disconnect(1).is_err());
+
+        // So may a stream, but only once its viewer agreed.
+        assert!(Dave::new(1, None, 3).unwrap().agreed_plain(false).enter_transport_only().is_err());
+        let mut stream = Dave::new(1, None, 3).unwrap().agreed_plain(true);
+        assert!(!stream.can_send() && stream.decrypt(9, davey::MediaType::VIDEO, opus).is_none());
+        stream.enter_transport_only().unwrap();
+        assert_eq!(stream.decrypt(9, davey::MediaType::VIDEO, opus).unwrap(), opus);
     }
     #[test]
     fn a_stage_audience_is_not_held_to_the_group_size() {

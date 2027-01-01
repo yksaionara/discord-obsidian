@@ -72,6 +72,58 @@ struct Rates {
     kbps: u32,
 }
 
+/// What there is to say about your own stream's sound, and what you said to it.
+#[derive(Default)]
+pub(crate) struct SoundNotices {
+    silent: AtomicBool,
+    /// The shared program (its process ID) that can't be recorded, until the person has said
+    /// whether everything this computer plays is to be heard in its place.
+    unheard: AtomicU32,
+    /// The program for which it is.
+    everything_for: AtomicU32,
+}
+
+impl SoundNotices {
+    /// Something else is shared from here on: what was to be said about the last is over.
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub fn anew(&self) {
+        self.silent.store(false, Ordering::Relaxed);
+        self.unheard.store(0, Ordering::Relaxed);
+    }
+    /// What this computer plays can't be recorded: the stream has no sound.
+    pub fn silent(&self) {
+        self.silent.store(true, Ordering::Relaxed);
+    }
+    /// Whether that has yet to be told.
+    pub fn take_silent(&self) -> bool {
+        self.silent.swap(false, Ordering::Relaxed)
+    }
+    /// The shared program `app` can't be recorded: asks what is to be heard, unless that has
+    /// been said for this one.
+    #[cfg(any(windows, test))]
+    pub fn unheard(&self, app: u32) {
+        if !self.everything_for(app) {
+            self.unheard.store(app, Ordering::Relaxed);
+        }
+    }
+    /// The program to ask about.
+    pub fn question(&self) -> Option<u32> {
+        Some(self.unheard.load(Ordering::Relaxed)).filter(|&app| app != 0)
+    }
+    /// The answer for `app`, and only for it: another program may be shared by now.
+    pub fn answer(&self, app: u32, everything: bool) {
+        if everything {
+            self.everything_for.store(app, Ordering::Relaxed);
+        }
+        let _ = self.unheard.compare_exchange(app, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    /// Whether everything is to be heard in place of `app`.
+    #[cfg(any(windows, test))]
+    pub fn everything_for(&self, app: u32) -> bool {
+        app != 0 && self.everything_for.load(Ordering::Relaxed) == app
+    }
+}
+
 /// One stream's counters. Writers only touch atomics; `snapshot` takes a short lock.
 #[derive(Default)]
 pub(crate) struct Counters {
@@ -85,8 +137,8 @@ pub(crate) struct Counters {
     late: AtomicU64,
     keyframe_requests: AtomicU64,
     keyframes: AtomicU64,
-    /// The share was to have sound, and it can't be recorded.
-    pub no_sound: Arc<AtomicBool>,
+    /// What came of the share's sound, for the person to know.
+    pub sound: Arc<SoundNotices>,
     /// Why the share is captured in a slower way than Windows has, when a setting would help.
     pub held_back: Told,
     rates: Mutex<Rates>,
@@ -232,6 +284,39 @@ impl Rates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everything_is_shared_only_for_the_program_it_was_agreed_for() {
+        let notices = SoundNotices::default();
+        assert!(!notices.everything_for(0) && notices.question().is_none());
+        notices.unheard(7);
+        assert_eq!(notices.question(), Some(7));
+        assert!(!notices.everything_for(7));
+        // Another program is shared while the question is open: the answer isn't for that one.
+        notices.anew();
+        assert!(notices.question().is_none());
+        notices.unheard(8);
+        notices.answer(7, true);
+        assert_eq!(notices.question(), Some(8));
+        assert!(notices.everything_for(7) && !notices.everything_for(8));
+        notices.answer(8, false);
+        assert!(notices.question().is_none() && !notices.everything_for(8));
+        // Back to the first one, whose answer is known.
+        notices.anew();
+        notices.unheard(7);
+        assert!(notices.question().is_none() && notices.everything_for(7));
+    }
+
+    #[test]
+    fn a_stream_without_sound_is_told_once() {
+        let notices = SoundNotices::default();
+        assert!(!notices.take_silent());
+        notices.silent();
+        assert!(notices.take_silent() && !notices.take_silent());
+        notices.silent();
+        notices.anew();
+        assert!(!notices.take_silent());
+    }
 
     #[test]
     fn rates_average_about_a_second_and_decay_when_the_stream_stops() {

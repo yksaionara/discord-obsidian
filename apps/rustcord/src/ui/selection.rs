@@ -575,6 +575,17 @@ fn selection_shapes(block: &TextBlock, range: Range<usize>, color: Color32) -> V
         if n < from.row || n > to.row {
             continue;
         }
+        if row.glyphs.iter().any(|g| g.is_rtl()) {
+            let first = if n == from.row { from.column } else { 0 };
+            let last = if n == to.row { to.column } else { row.glyphs.len() };
+            for (left, right) in row_spans(row, first..last) {
+                let rect = Rect::from_min_max(egui::pos2(left, row.min_y()), egui::pos2(right, row.max_y())).translate(at.to_vec2()).intersect(block.clip);
+                if rect.is_positive() {
+                    shapes.push(Shape::rect_filled(rect, 0.0, color));
+                }
+            }
+            continue;
+        }
         let left = if n == from.row {
             row.x_offset(from.column)
         } else {
@@ -604,6 +615,28 @@ fn selection_shapes(block: &TextBlock, range: Range<usize>, color: Color32) -> V
         }
     }
     shapes
+}
+
+/// Where the characters `columns` of a row with right-to-left text are, from
+/// left to right: characters that follow each other in the text can be apart
+/// on screen where the direction changes, so there can be several stretches.
+pub(super) fn row_spans(row: &egui::epaint::text::Row, columns: Range<usize>) -> Vec<(f32, f32)> {
+    let last = columns.end.min(row.glyphs.len());
+    let mut spans: Vec<(f32, f32)> = row.glyphs[columns.start.min(last)..last]
+        .iter()
+        .filter(|g| g.advance_width > 0.0)
+        .map(|g| (g.pos.x, g.pos.x + g.advance_width))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // (Letters next to each other can be a fraction of a pixel apart.)
+    spans.dedup_by(|next, before| {
+        let touches = next.0 <= before.1 + 1.0;
+        if touches {
+            before.1 = before.1.max(next.1);
+        }
+        touches
+    });
+    spans
 }
 
 fn slice_chars(text: &str, range: Range<usize>) -> String {
@@ -678,6 +711,24 @@ mod tests {
         assert_eq!(word_bounds("I don't", 4), 2..7);
         assert_eq!(word_bounds("", 0), 0..0);
         assert_eq!(word_bounds("hi", 9), 0..2);
+    }
+
+    #[test]
+    fn a_selection_over_two_directions_is_in_pieces() {
+        let _ = egui::Context::default().run(Default::default(), |ctx| {
+            let mut job = egui::text::LayoutJob::simple("אבג abc".into(), egui::FontId::proportional(14.0), Color32::WHITE, f32::INFINITY);
+            job.bidi = egui::epaint::text::BidiMode::Plaintext;
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            let row = &galley.rows[0];
+            // On screen: "abc", the space, then the Hebrew letters from the
+            // right. So its last letter, the space and "a" are two pieces.
+            assert_eq!(row_spans(row, 0..7).len(), 1);
+            let pieces = row_spans(row, 2..5);
+            assert_eq!(pieces.len(), 2);
+            assert_eq!(pieces[0].0, row.glyphs[4].pos.x);
+            assert_eq!(pieces[1].0, row.glyphs[3].pos.x);
+            assert!(row_spans(row, 7..7).is_empty() && row_spans(row, 9..12).is_empty());
+        });
     }
 
     #[test]

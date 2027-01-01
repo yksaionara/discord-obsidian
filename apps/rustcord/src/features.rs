@@ -223,6 +223,9 @@ pub struct ComposeTools {
     /// You clicked away from this channel's message box: it stays without the
     /// cursor until you click it again, type, or change channel.
     pub blurred: Option<Id>,
+    /// Nothing had the keyboard as the last frame ended (egui lets go of a
+    /// text box on Escape before anything can ask whose key it was).
+    pub keys_free: bool,
     /// Discord's "Your message is too long." alert: (the message's length,
     /// the limit, and the channel whose message "Upload as File" turns into
     /// message.txt, offered without Nitro where files may be attached).
@@ -573,7 +576,7 @@ pub enum ServerDialog {
     DeleteChannel { channel: Id, category: bool },
 }
 
-/// What "Add a Server" asks Discord for (kept to send again after a captcha).
+/// What "Add a Server" asks Discord for.
 #[derive(Clone, Debug)]
 pub enum AddServerRequest {
     /// `POST /guilds` with this body.
@@ -648,6 +651,18 @@ pub struct GifPicker {
     pub edited: Option<std::time::Instant>,
     /// Every clip and still the picker has shown: let go when it closes.
     pub shown: std::collections::HashSet<String>,
+    /// The list drawn last: its page, and what was searched for.
+    pub place: Option<(GifPage, String)>,
+}
+
+impl GifPicker {
+    /// The list about to be drawn is the one at `place`. True if the last one
+    /// wasn't: it starts at its top, as every list does once the picker opens.
+    pub fn goes_to(&mut self, place: (GifPage, String)) -> bool {
+        let another = self.place.as_ref() != Some(&place);
+        self.place = Some(place);
+        another
+    }
 }
 
 /// Something chosen in the emoji picker.
@@ -691,13 +706,7 @@ pub struct AccountEdit {
     pub device_name: String,
     /// Which request the answer in flight belongs to.
     pub step: u8,
-    /// Discord asked to verify it's you: (ticket, the ways it accepts).
-    pub mfa: Option<(String, Vec<String>)>,
-    pub mfa_kind: String,
-    pub mfa_data: String,
     pub error: Option<String>,
-    /// The request to send again once verified.
-    pub pending: Option<(reqwest::Method, String, Option<serde_json::Value>)>,
 }
 
 /// RustCord-only preferences (Discord keeps these per device too).
@@ -790,6 +799,8 @@ pub struct LocalPrefs {
     pub badge_offered: bool,
     /// The Christmas 2026 greeting was closed (`ui::christmas`).
     pub christmas_2026_seen: bool,
+    /// The greeting for 2027 was closed (`ui::new_year`).
+    pub new_year_2027_seen: bool,
     /// "Show what's new after an update" (Settings → About), and the version
     /// whose "What's New" window was last due here.
     pub show_whats_new: bool,
@@ -806,6 +817,9 @@ pub struct LocalPrefs {
     /// graphics driver drawing the frameless window out of place (see
     /// window_frame.rs), which makes it Some(true).
     pub windows_title_bar: Option<bool>,
+    /// OpenGL draws the windows, not Direct3D (Windows): for a graphics
+    /// driver that gets Direct3D wrong. Read as RustCord starts.
+    pub opengl: bool,
     /// RustCord's own Minimize, Maximize and Close in the title bar (Linux).
     /// None until chosen: shown, unless a tiling window manager arranges the
     /// window (see window_buttons.rs).
@@ -832,6 +846,7 @@ pub struct LocalPrefs {
     /// Sounds: a new DM or mention, one in the channel you're reading, an incoming call.
     pub sound_message: bool,
     pub sound_current_channel: bool,
+    pub expression_picker_width: f32,
     pub sound_ring: bool,
     /// "Disable All Notification Sounds" (voice chimes included).
     pub sounds_off: bool,
@@ -1080,11 +1095,13 @@ impl Default for LocalPrefs {
             share_rustcord: true,
             badge_offered: false,
             christmas_2026_seen: false,
+            new_year_2027_seen: false,
             show_whats_new: true,
             whats_new_seen: String::new(),
             skin_tone: 0,
             minimize_to_tray: true,
             windows_title_bar: None,
+            opengl: false,
             window_buttons: None,
             frame_checked: String::new(),
             start_minimized: false,
@@ -1096,6 +1113,7 @@ impl Default for LocalPrefs {
             quiet: Default::default(),
             sound_message: true,
             sound_current_channel: false,
+            expression_picker_width: 498.0,
             sound_ring: true,
             sounds_off: false,
             notification_volume: 100.0,
@@ -1225,18 +1243,29 @@ impl Default for BoxButtons {
     }
 }
 
-/// The saved "Use Windows' Title Bar", read before the window is made (the
-/// rest of the preferences are read later, with the app).
-pub fn windows_title_bar(dir: Option<&Path>) -> bool {
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct Saved {
-        windows_title_bar: Option<bool>,
+/// The preferences that decide how the window is made, read before it is (the
+/// rest are read later, with the app). They only count on Windows.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct WindowPrefs {
+    /// "Use Windows' Title Bar".
+    windows_title_bar: Option<bool>,
+    /// "Draw with OpenGL".
+    opengl: bool,
+}
+
+impl WindowPrefs {
+    pub fn load(dir: Option<&Path>) -> Self {
+        dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
-    dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok())
-        .and_then(|s| serde_json::from_str::<Saved>(&s).ok())
-        .and_then(|s| s.windows_title_bar)
-        .unwrap_or(false)
+
+    pub fn windows_title_bar(&self) -> bool {
+        cfg!(windows) && self.windows_title_bar == Some(true)
+    }
+
+    pub fn opengl(&self) -> bool {
+        cfg!(windows) && self.opengl
+    }
 }
 
 /// Whether "Window Transparency" is on, read before the window is made: off
@@ -2369,6 +2398,7 @@ impl RustCord {
             results: cached.map(Ok),
             edited: None,
             shown: Default::default(),
+            place: None,
         });
         // (Back from another tab to the Trending page.)
         if self.compose.expression.as_ref().is_some_and(|p| p.gif_page == GifPage::Trending) {

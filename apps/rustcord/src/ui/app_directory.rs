@@ -42,7 +42,7 @@ impl RustCord {
         match self.api_take(AUTHORIZE) {
             Some(Ok(v)) if v["location"].is_string() || v.is_object() => self.toast_success(crate::i18n::tr("App added to the server.")),
             Some(Err(e)) => {
-                // Captcha or anything else Discord wants a browser for: its own page.
+                // What didn't work here may work on Discord's own page.
                 self.toast(format!("Couldn't add the app here ({e}); opening Discord's page for it."), true);
                 if let (Some(app), Some(g)) = (&dir.app, dir.guild) {
                     ctx.open_url(egui::OpenUrl::new_tab(install_url(app, g)));

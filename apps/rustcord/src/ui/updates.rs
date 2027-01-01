@@ -22,7 +22,7 @@ impl RustCord {
     /// The title bar button or Settings' "Restart": restart into the update,
     /// asking first during a call.
     pub fn install_update(&mut self, ctx: &egui::Context) {
-        if self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty() {
+        if self.in_call() {
             self.update_confirm = true;
         } else {
             self.run_update(ctx);

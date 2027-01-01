@@ -47,6 +47,9 @@ pub struct Saved {
     /// In the order they were added (the switcher's order).
     pub list: Vec<Account>,
     pub active: Option<Id>,
+    /// Made-up accounts for a picture (the demo): never written down.
+    #[serde(skip)]
+    made_up: bool,
 }
 
 /// The account's own config folder (its place in the app, its last status).
@@ -202,7 +205,16 @@ impl Saved {
         saved
     }
 
+    /// Made-up accounts, for the demo's pictures.
+    pub fn for_demo() -> Self {
+        let account = |id, name: &str| Account { id: Id(id), username: name.into(), ..Default::default() };
+        Self { list: vec![account(301, "noah"), account(302, "ellie.w")], active: None, made_up: true }
+    }
+
     pub fn save(&self) {
+        if self.made_up {
+            return;
+        }
         let Some(dir) = crate::paths::config_dir() else { return };
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(json) = serde_json::to_vec_pretty(self) {

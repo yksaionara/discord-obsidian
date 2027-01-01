@@ -19,6 +19,7 @@ pub mod message_filter;
 pub mod message_logger;
 pub mod message_select;
 pub mod mic_soundboard;
+pub mod quest_helper;
 pub mod voice_effects;
 pub mod new_guild_settings;
 mod no_blocked_messages;
@@ -211,6 +212,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(new_guild_settings::NewGuildSettings::default()),
         Box::new(DoNotTrack),
         Box::new(BetterSessions),
+        Box::new(quest_helper::QuestHelper),
     ]
 }
 

@@ -247,7 +247,7 @@ const MAX_ANSWER: usize = 64 * 1024;
 fn client() -> Result<reqwest::Client, String> {
     // The registry never redirects; following one could send the request to
     // another host, or over plain http.
-    reqwest::Client::builder()
+    discord::trust::client()
         .timeout(Duration::from_secs(20))
         .user_agent("DiscordObsidian")
         .redirect(reqwest::redirect::Policy::none())

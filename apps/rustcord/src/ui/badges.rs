@@ -324,25 +324,33 @@ pub fn tooltip(ui: &mut Ui, t: &Theme, b: &BadgeInfo) {
 /// its 16 × 8 caret pointing down at it (surface-high, 1 px border-subtle,
 /// 8 px corners, 0 12 24 rgba(0,0,0,.24) shadow).
 pub fn tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, b: &BadgeInfo) {
-    hover_card(ui, anchor, t, b.id, |ui| tooltip(ui, t, b));
+    hover_card(ui, anchor, t, b.id, 16.0, 0.0, |ui| tooltip(ui, t, b));
 }
 
-/// The card [`tooltip_above`] draws, around any contents.
-fn hover_card(ui: &Ui, anchor: Rect, t: &Theme, id: u32, add_contents: impl FnOnce(&mut Ui)) {
+/// Discord's plain tooltip above `anchor`: the same card and caret around
+/// centred text (14/18 medium), 8 px above and below it, kept 8 px inside
+/// the window.
+pub(super) fn text_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, id: egui::Id, text: &str) {
+    hover_card(ui, anchor, t, id, 8.0, 8.0, |ui| line(ui, text, crate::style::medium(14.0), t.text_normal, 18.0));
+}
+
+/// The card [`tooltip_above`] draws, around any contents, with `pad` above
+/// and below them and at least `edge` between it and the window's edges.
+fn hover_card(ui: &Ui, anchor: Rect, t: &Theme, id: impl std::hash::Hash, pad: f32, edge: f32, add_contents: impl FnOnce(&mut Ui)) {
     // (Its caret's tip stops 3 px above the badge.)
     let tip_bottom = anchor.top() - 11.0;
     let area = egui::Area::new(egui::Id::new(("badge_tooltip", id)))
         .order(Order::Tooltip)
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(pos2(anchor.center().x, tip_bottom))
-        .constrain(true)
+        .constrain_to(ui.ctx().screen_rect().shrink(edge))
         .interactable(false)
         .show(ui.ctx(), |ui| {
             Frame::none()
                 .fill(t.surface_high)
                 .rounding(8.0)
                 .shadow(egui::epaint::Shadow { offset: vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) })
-                .inner_margin(Margin { left: 12.0, right: 12.0, top: 16.0, bottom: 16.0 })
+                .inner_margin(Margin::symmetric(12.0, pad))
                 .show(ui, add_contents);
         });
     // Its border is inside the 200 px (a frame's own straddles the edge),
@@ -421,7 +429,7 @@ pub fn rustcord_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, m: &crate::regis
     // (The card reads its art by address.)
     ui.ctx().include_bytes(RUSTCORD_ICON_URI, RUSTCORD_ICON);
     let b = rustcord_badge(m, chrono::Utc::now().timestamp().max(0) as u64);
-    hover_card(ui, anchor, t, RUSTCORD_BADGE, |ui| {
+    hover_card(ui, anchor, t, RUSTCORD_BADGE, 16.0, 0.0, |ui| {
         tooltip(ui, t, &b);
         if m.online {
             ui.add_space(4.0);

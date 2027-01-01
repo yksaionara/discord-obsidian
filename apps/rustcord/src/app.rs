@@ -5,7 +5,6 @@ use crate::backend::{Backend, Command, Event};
 use crate::hibernate::{GameMode, View};
 use crate::store::{Page, Store};
 use crate::style::{self, Theme};
-use crate::ui::captcha::{CaptchaPrompt, Challenged};
 use crate::ui::lock_window::{LockWindow, Risky, Why};
 use discord::gateway::GatewayEvent;
 use discord::http::{ProfileAsk, ProfilePlace};
@@ -55,6 +54,9 @@ pub struct LoginState {
     pub warned: bool,
     /// Where the login page goes: under the title bar and the notice bar.
     pub webview_rect: Option<egui::Rect>,
+    /// "Choose an account" is up instead of the page: other accounts are
+    /// saved, and none of them connects until it is picked.
+    pub choose: Option<crate::ui::switch_accounts::ManageAccounts>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,13 +143,65 @@ fn ready_place(
 pub const REPLACE_RUNNING: &str = "--replace";
 
 /// Has OpenGL draw the windows where Direct3D would, for a graphics driver
-/// that gets Direct3D wrong. (Everywhere but on Windows OpenGL draws them
-/// anyway.)
+/// that gets Direct3D wrong, as Settings → System's switch does. (Everywhere
+/// but on Windows OpenGL draws them anyway.)
 pub const OPENGL: &str = "--opengl";
 
 /// Starts a RustCord with this one's command line, which takes over from it:
 /// it is passed [`REPLACE_RUNNING`], and `more`.
 pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut cmd = crate::linux::desktop_command(exe);
+    #[cfg(not(target_os = "linux"))]
+    let mut cmd = std::process::Command::new(exe);
+    #[cfg(windows)]
+    voice::tell_successor(&mut cmd);
+    cmd.args(successor_words(more)).spawn().map(drop)
+}
+
+/// [`start_successor`], but the new RustCord runs as administrator. Windows asks the person
+/// first, and this waits for the answer: an error if it was no.
+#[cfg(windows)]
+pub fn start_successor_as_administrator(exe: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    // (A test window's successor wouldn't know that it is one: what an administrator's
+    // program gets is its command line, not the environment of the one that asked for it.)
+    if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    let words: Vec<String> = successor_words(&[]).iter().map(|word| quoted(word)).collect();
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (verb, file, words) = (wide("runas".as_ref()), wide(exe.as_os_str()), wide(words.join(" ").as_ref()));
+    let (window, folder) = (std::ptr::null_mut(), std::ptr::null());
+    // SAFETY: strings that end in 0 and live as long as the call.
+    let started = unsafe { ShellExecuteW(window, verb.as_ptr(), file.as_ptr(), words.as_ptr(), folder, SW_SHOWNORMAL) };
+    // (More than 32 is a success; that is all its "handle" says.)
+    if started as isize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// A word of a command line, as Windows programs take it apart again.
+#[cfg(windows)]
+fn quoted(word: &str) -> String {
+    if !word.is_empty() && !word.contains([' ', '\t', '"']) {
+        return word.into();
+    }
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for c in word.chars() {
+        // Backslashes count double before a quotation mark, and only there.
+        if c == '"' {
+            quoted.extend(std::iter::repeat_n('\\', backslashes + 1));
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        quoted.push(c);
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes));
+    quoted + "\""
+}
+
+/// This RustCord's command line as its successor gets it (see [`start_successor`]).
+fn successor_words(more: &[&str]) -> Vec<String> {
     // (A restart isn't a sign-in: the new window doesn't start in the tray.)
     // (Nor is it for the link this one was started with, whose words count for nothing.)
     let given: Vec<String> = if crate::deep_links::of_this_launch().is_some() { Vec::new() } else { std::env::args().skip(1).collect() };
@@ -160,11 +214,29 @@ pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Resul
         args.push(REPLACE_RUNNING.into());
     }
     args.extend(more.iter().map(|a| a.to_string()));
-    #[cfg(target_os = "linux")]
-    let mut cmd = crate::linux::desktop_command(exe);
-    #[cfg(not(target_os = "linux"))]
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(args).spawn().map(drop)
+    args
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn words_come_out_of_a_command_line_as_they_went_in() {
+    let words = ["--replace", "", "two words", r"C:\a folder\", r"C:\folder\", r#"a "b\" c"#, r#"\"#, r#"x\\" "#];
+    let line: Vec<u16> = std::iter::once("rustcord.exe").chain(words).map(quoted).collect::<Vec<_>>().join(" ").encode_utf16().chain([0]).collect();
+    let mut count = 0;
+    // SAFETY: Windows' own reader of command lines; what it returns is read and freed here.
+    let read: Vec<String> = unsafe {
+        let list = windows_sys::Win32::UI::Shell::CommandLineToArgvW(line.as_ptr(), &mut count);
+        assert!(!list.is_null());
+        let text = |at: usize| {
+            let start = *list.add(at);
+            let length = (0..).take_while(|&i| *start.add(i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(start, length))
+        };
+        let read = (1..count as usize).map(text).collect();
+        windows_sys::Win32::Foundation::LocalFree(list.cast());
+        read
+    };
+    assert_eq!(read, words);
 }
 
 /// Whether this RustCord takes part in the single-instance hand-over (a
@@ -475,7 +547,7 @@ pub struct RustCord {
     /// The same with a file.
     pub pending_dm_file: Option<(Id, String, discord::model::Upload)>,
     /// "Report a Problem", while it's open.
-    pub report: Option<crate::ui::report::Report>,
+    pub problem: Option<crate::ui::problem::Problem>,
     /// A call (with the camera: true) to start once a newly opened DM
     /// channel with this user arrives.
     pub pending_dm_call: Option<(Id, bool)>,
@@ -542,10 +614,14 @@ pub struct RustCord {
     pub lock_window: Option<LockWindow>,
     /// The last thing you did that Discord has ended logins right after.
     pub risky: Option<(Instant, Risky)>,
-    /// A captcha Discord demanded for a message, waiting for the person to solve it.
-    pub captcha: Option<CaptchaPrompt>,
+    /// What Discord wants done before it takes a request (`ui/checks.rs`).
+    pub checks: crate::ui::checks::Checks,
+    /// What Discord says about the account itself.
+    pub account_alerts: crate::ui::account_alerts::AccountAlerts,
     /// Held while there is a video to watch (see `screens_on.rs`).
     pub screens_on: Option<crate::screens_on::ScreensOn>,
+    /// `LocalPrefs::opengl` as it was when RustCord started, which it goes by.
+    pub started_with_opengl: bool,
     /// When the login page opened (dev aid `RUSTCORD_DEV_VIEW=login-done`).
     pub login_opened_at: Option<Instant>,
     /// Login page after a successful login: hidden, destroyed a bit later.
@@ -765,8 +841,8 @@ pub struct RustCord {
     pub quests: Option<Result<discord::commerce::QuestList, String>>,
     /// Orbs balance (Quests' currency).
     pub orbs: Option<u64>,
-    /// Quests page: "Claimed Quests" tab instead of "All Quests".
-    pub quests_claimed_tab: bool,
+    /// The Quests page: its tab, what's open on it and what it waits for.
+    pub quest_page: crate::ui::quests::QuestPage,
     pub shop: Option<Result<discord::commerce::Shop, String>>,
     /// Your subscriptions, as `ui::nitro` last loaded them (Nitro Home,
     /// and whether custom emoji are yours to use).
@@ -859,6 +935,8 @@ pub struct RustCord {
     pub badge_window: Option<crate::ui::badges::BadgeWindow>,
     /// The Christmas greeting is up.
     pub christmas: bool,
+    /// The countdown to 2027 and its greeting (`ui::new_year`).
+    pub new_year: crate::ui::new_year::NewYear,
     /// The "What's New" window is up (`ui::whats_new`).
     pub whats_new: bool,
     /// The settings backup "Restore these settings?" asks about.
@@ -1017,6 +1095,10 @@ pub struct RustCord {
     pub tag_picker: Option<Pos2>,
     /// A profile's open "More" menu.
     pub profile_more: Option<crate::ui::ProfileMore>,
+    /// Discord's report window, and what it was asked for while Discord
+    /// hasn't sent the form yet (the request, and what is reported).
+    pub report: Option<crate::ui::report::Report>,
+    pub report_asked: Option<(String, crate::ui::report::About)>,
     /// "Remove Friend" picked on a profile, waiting for its confirmation:
     /// (who, their username).
     pub remove_friend: Option<(Id, String)>,
@@ -1143,6 +1225,7 @@ impl RustCord {
         }
         // As main.rs made the window.
         let native_frame = cfg!(windows) && prefs.windows_title_bar == Some(true);
+        let started_with_opengl = prefs.opengl;
         // Recheck drivers previously cleared by PrintWindow alone (#440).
         let frame_check_key = format!("screen: {gpu}");
         let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != frame_check_key;
@@ -1237,7 +1320,7 @@ impl RustCord {
             guild_pages: Default::default(),
             pending_dm: None,
             pending_dm_file: None,
-            report: None,
+            problem: None,
             pending_dm_call: None,
             audio: crate::audio::AudioPlayer::with_volume(crate::audio::MediaVolume { level: prefs.media_volume, muted: prefs.media_muted }),
             video_player: None,
@@ -1270,8 +1353,10 @@ impl RustCord {
             login_view: None,
             lock_window: None,
             risky: None,
-            captcha: None,
+            checks: Default::default(),
+            account_alerts: Default::default(),
             screens_on: None,
+            started_with_opengl,
             login_opened_at: None,
             retired_login_view: None,
             group_invite: None,
@@ -1386,7 +1471,7 @@ impl RustCord {
             store_page: None,
             quests: None,
             orbs: None,
-            quests_claimed_tab: false,
+            quest_page: Default::default(),
             shop: None,
             nitro: None,
             nitro_perk_sync: None,
@@ -1461,6 +1546,7 @@ impl RustCord {
             badges_wanted: Default::default(),
             badge_window: None,
             christmas: false,
+            new_year: Default::default(),
             whats_new: false,
             restoring: None,
             client_theme: Default::default(),
@@ -1512,6 +1598,8 @@ impl RustCord {
             golive_ui: Default::default(),
             tag_picker: None,
             profile_more: None,
+            report: None,
+            report_asked: None,
             remove_friend: None,
         };
 
@@ -1541,9 +1629,15 @@ impl RustCord {
         // also completes one by itself 10 s after the page opens.
         let dev = crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").unwrap_or_default();
         // =login-ended and =login-locked: with the window about account locks
-        // that Discord ending a login, or refusing one, brings.
-        if demo && matches!(dev.as_str(), "login" | "login-done" | "login-ended" | "login-locked") {
+        // that Discord ending a login, or refusing one, brings. =login-choose:
+        // with other accounts saved.
+        if demo && matches!(dev.as_str(), "login" | "login-done" | "login-ended" | "login-locked" | "login-choose") {
             app.screen = Screen::Login;
+            if dev == "login-choose" {
+                app.accounts = crate::accounts::Saved::for_demo();
+                app.login.choose = Some(Default::default());
+                app.login.notice = Some(crate::i18n::trf("Discord ended {name}'s session. Log in again.", &[("name", &"maya")]));
+            }
             app.lock_window = match dev.as_str() {
                 "login-ended" => Some(LockWindow::new(Why::Ended(Some(Risky::FriendRequest)))),
                 "login-locked" => Some(LockWindow::new(Why::NewPassword)),
@@ -1558,6 +1652,10 @@ impl RustCord {
             app.token = Some(token);
             app.conn = ConnState::Connecting;
             app.screen = Screen::Main;
+        } else if !app.accounts.list.is_empty() {
+            // (Closed on "Choose an account", or the system's credential store
+            // wouldn't hand the login over just now.)
+            app.login.choose = Some(Default::default());
         }
         app
     }
@@ -1621,7 +1719,7 @@ impl RustCord {
         self.account = account;
         self.token = Some(token.clone());
         self.conn = ConnState::Connecting;
-        self.login.notice = None;
+        (self.login.notice, self.login.choose) = (None, None);
         self.adding_account = false;
         self.screen = Screen::Main;
         self.backend.send(Command::Login { session: self.session, account, token });
@@ -1676,6 +1774,14 @@ impl RustCord {
         // waiting for Discord would be sent as the next account.
         self.uploads.clear();
         self.compose = Default::default();
+        // Half a friend request, what was looked for among your friends, and
+        // a favourite that waits for its DM.
+        self.add_friend_input.clear();
+        self.add_friend_note.clear();
+        self.friends_search.clear();
+        self.pending_favorite_dms.clear();
+        self.favorites_menu = None;
+        self.favorites_dialog = None;
         // Its notification (with its sender's avatar) goes too, those on
         // their way never show, and clicking one opens nothing.
         crate::tray::clear_notifications();
@@ -1697,6 +1803,7 @@ impl RustCord {
         self.account_menu = None;
         self.manage_accounts = None;
         self.settings_open = false;
+        self.login.choose = None;
         self.adding_account = self.account.is_some();
         self.screen = Screen::Login;
     }
@@ -1917,6 +2024,8 @@ impl RustCord {
         if picks.is_empty() {
             return;
         }
+        #[cfg(windows)]
+        crate::tray::picks_read();
         use crate::tray::TrayAction;
         for pick in picks {
             match pick {
@@ -2083,7 +2192,10 @@ impl RustCord {
         self.stranger_confirm = None;
         self.call_check = None;
         self.call_refused = None;
-        self.captcha = None;
+        self.checks = Default::default();
+        self.account_alerts = Default::default();
+        // (A new email or password is typed there.)
+        self.account_edit = Default::default();
         // (The last account's playlists and devices.)
         self.spotify_panel = Default::default();
         self.friend_nickname = None;
@@ -2107,6 +2219,10 @@ impl RustCord {
         self.golive_ui.message_previews = Default::default();
         self.reactions_dialog = None;
         self.message_confirm = None;
+        // (Sent as they are now, both would be the next account's.)
+        self.report = None;
+        self.report_asked = None;
+        self.profile_editor.closed();
         self.fake_modal = None;
         self.fake_incoming = None;
         self.viewer = None;
@@ -2136,6 +2252,7 @@ impl RustCord {
         self.group_admin = None;
         self.badge_window = None;
         self.christmas = false;
+        self.new_year = Default::default();
         self.whats_new = false;
         self.badges_view = None;
         self.forget_searches();
@@ -2189,6 +2306,7 @@ impl RustCord {
         self.dismissed_calls.clear();
         self.gif_trending = None;
         self.quests = None;
+        self.quest_page = Default::default();
         self.shop = None;
         self.nitro = None;
         self.nitro_perk_sync = None;
@@ -2196,9 +2314,8 @@ impl RustCord {
     }
 
     /// Log out the running account: the session is ended at Discord, and its
-    /// login and everything kept for it are forgotten here. Another saved
-    /// account takes over if there is one. The receiver hears when Discord has
-    /// answered (None in the demo, which has no session).
+    /// login and everything kept for it are forgotten here. The receiver hears
+    /// when Discord has answered (None in the demo, which has no session).
     pub fn logout(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
         let (done, ended) = std::sync::mpsc::channel();
         self.backend.send(Command::Logout { done: Some(done) });
@@ -2231,31 +2348,34 @@ impl RustCord {
     }
 
     /// The running account is gone (logged out, or Discord ended its session):
-    /// it is forgotten here, and the next saved account takes over, or the
-    /// login page shows when there is none.
+    /// it is forgotten here, and the login screen shows, with the other saved
+    /// accounts to choose from. As on Discord's website, none of them connects
+    /// by itself: when Discord has just acted against one account, signing in
+    /// with the next from the same place a second later is the last thing to do.
     fn account_gone(&mut self) {
         // (Its place isn't saved: everything of it is being forgotten.)
         if let Some(id) = self.account.take() {
             self.accounts.forget(id);
         }
-        let next = self.accounts.list.iter().find_map(|a| crate::accounts::token(a.id).map(|t| (a.id, t)));
-        self.leave_account(next.as_ref().map(|(id, _)| *id));
-        match next {
-            Some((id, token)) => {
-                self.accounts.set_active(id);
-                self.start_session(Some(id), token);
-            }
-            None => {
-                // The last account: what they all shared goes too (pictures,
-                // the provider players' sign-ins).
-                crate::cache::clear_shared();
-                self.token = None;
-                self.screen = Screen::Login;
-                // What the ended session still sends is from a session gone
-                // too (a request's late 401 would otherwise land in the next
-                // login's data).
-                self.session += 1;
-            }
+        self.leave_account(None);
+        self.token = None;
+        self.adding_account = false;
+        self.screen = Screen::Login;
+        self.choose_account();
+        // What the ended session still sends is from a session gone too (a
+        // request's late 401 would otherwise land in the next login's data).
+        self.session += 1;
+    }
+
+    /// The login screen without a running account: the saved ones to choose
+    /// from, or Discord's login page when there is none.
+    pub(crate) fn choose_account(&mut self) {
+        let none = self.accounts.list.is_empty();
+        self.login.choose = (!none).then(Default::default);
+        if none {
+            // The last account: what they all shared goes too (pictures, the
+            // provider players' sign-ins).
+            crate::cache::clear_shared();
         }
     }
 
@@ -2288,13 +2408,9 @@ impl RustCord {
                 None => crate::i18n::tr("Discord ended this session. Log in again.").to_string(),
             }
         };
-        if self.screen == Screen::Login {
-            self.login.notice = Some(text);
-            self.login.warned = true;
-            self.lock_window = Some(LockWindow::new(Why::Ended(risky)));
-        } else {
-            self.toast(text, true);
-        }
+        self.login.notice = Some(text);
+        self.login.warned = true;
+        self.lock_window = Some(LockWindow::new(Why::Ended(risky)));
     }
 
     fn reset_session(&mut self) {
@@ -2494,11 +2610,8 @@ impl RustCord {
                     }
                 }
             },
-            Event::SendCaptcha { msg, challenge } => self.ask_captcha(Challenged::Message(msg), challenge),
-            Event::FriendCaptcha { user, challenge, request } => self.ask_captcha(Challenged::Friend(user, request), challenge),
-            Event::FriendRequestCaptcha { name, note, challenge } => self.ask_captcha(Challenged::FriendNamed(name, note), challenge),
-            Event::ApiCaptcha { request, challenge } => self.ask_captcha(Challenged::Request(request), challenge),
-            Event::AddServer { request, result, captcha, code } => self.add_server_done(request, result, captcha, code),
+            Event::Check(news) => self.check_news(news),
+            Event::AddServer { request, result, code } => self.add_server_done(request, result, code),
             Event::InviteApplication { key, invite } => self.invite_application(&key, &invite),
             Event::InviteLookedUp { key, answer } => self.invite_looked_up(key, answer),
             Event::GiftLookedUp { code, answer } => self.gifts.answered(&code, &answer, Instant::now()),
@@ -2521,9 +2634,14 @@ impl RustCord {
             Event::StatusSaved { error } => self.status_saved(error),
             Event::GuildSettingsSaved { guild, error } => self.notify_saved(guild, error),
             Event::SendFailed { channel, nonce, error, uploads } => {
-                log::warn!("send: message to {channel} failed: {error}");
                 self.send_failed(channel, &nonce, uploads);
-                self.toast(crate::i18n::trf("Message failed to send: {error}", &[("error", &error)]), true);
+                match error {
+                    Some(error) => {
+                        log::warn!("send: message to {channel} failed: {error}");
+                        self.toast(crate::i18n::trf("Message failed to send: {error}", &[("error", &error)]), true);
+                    }
+                    None => log::info!("send: message to {channel} not sent: the captcha for it was closed"),
+                }
             }
             Event::Error(e) => self.toast(e, true),
             Event::Bytes { url, result } if self.soundboard.waiting(&url) => {
@@ -2704,6 +2822,7 @@ impl RustCord {
                     if orbs.is_some() {
                         self.orbs = orbs;
                     }
+                    self.claim_finished_quests();
                 }
                 // Keep what RustCord had if a refresh fails.
                 Err(e) if !matches!(self.quests, Some(Ok(_))) => self.quests = Some(Err(e)),
@@ -2772,7 +2891,7 @@ impl RustCord {
                     log::warn!("sensitive media scan: {e}");
                 }
             }
-            Event::Api { tag, result } if tag.starts_with("reaction-remove:") => {
+            Event::Api { tag, result } if tag.starts_with("reaction-remove:") || tag == "call-reaction" => {
                 self.api_pending.remove(&tag);
                 if let Err(e) = result {
                     self.toast(crate::i18n::trf("Couldn't update reaction: {e}", &[("e", &e)]), true);
@@ -3001,6 +3120,8 @@ impl RustCord {
                 }
                 // Calls don't survive a new session; Discord announces the live ones again.
                 self.calls.clear();
+                // (Whether a stream you agreed to is still the same one, nobody said.)
+                self.golive_ui.plain_streams.clear();
                 // Nor do the archived threads loaded (as in Discord web).
                 self.older_threads.clear();
                 // Discord web asks for events' interested counts afresh in a new session.
@@ -3064,7 +3185,16 @@ impl RustCord {
             "INTERACTION_FAILURE" => {
                 let nonce = d["nonce"].as_str().unwrap_or("");
                 if !self.autocomplete_failed(Some(nonce)) && !self.interaction_done(nonce, false) {
-                    self.toast(crate::i18n::tr("The application did not respond."), true);
+                    let id = Id::from_value(&d["id"]);
+                    let deferred = self.store.messages.values_mut().flat_map(|c| c.list.iter_mut().rev()).find(|m| {
+                        m.loading() && ((id.is_some() && m.interaction_metadata.as_ref().and_then(|i| i.id) == id)
+                            || (!nonce.is_empty() && m.nonce_string().as_deref() == Some(nonce)))
+                    });
+                    if let Some(m) = deferred {
+                        m.meta.command_failed = true;
+                    } else {
+                        self.toast(crate::i18n::tr("The application did not respond"), true);
+                    }
                 }
             }
             "INTERACTION_SUCCESS" => {
@@ -3313,6 +3443,9 @@ impl RustCord {
                     self.store.remember_member(g, &m);
                 }
                 let Some(mut msg) = discord::model::read::<Message>(&d) else { return };
+                if msg.flags & crate::ui::account_alerts::URGENT_MESSAGE != 0 {
+                    self.store.own_flags |= crate::ui::account_alerts::URGENT;
+                }
                 self.store.learn_games(&msg.mention_games);
                 self.rencord.message_create(&mut msg);
                 // A post's first message, for its card in the open forum.
@@ -3332,7 +3465,10 @@ impl RustCord {
                         msg.mention_everyone, &plugin.settings,
                     ))
                 });
-                let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| self.notification_about(&msg));
+                // The selected channel has its own cue even on Mentions Only.
+                let selected = self.prefs.sound_current_channel && self.reading_for_sound(channel)
+                    && self.store.me_id().is_some_and(|me| author != me) && self.store.notify_level_for(channel) != 2;
+                let alert = (!ephemeral && (selected || self.store.should_alert(&msg))).then(|| self.notification_about(&msg));
                 if let Some(c) = self.store.channels.get_mut(&channel).filter(|_| !ephemeral) {
                     c.last_message_id = Some(msg.id);
                 }
@@ -3370,6 +3506,11 @@ impl RustCord {
                 }
             }
             // Your settings changed (here or in another Discord app).
+            "QUESTS_USER_STATUS_UPDATE" => {
+                if let Ok(status) = serde_json::from_value(d["user_status"].clone()) {
+                    self.quest_status(status);
+                }
+            }
             "USER_SETTINGS_PROTO_UPDATE" => {
                 let s = &d["settings"];
                 if s["type"].as_u64() == Some(1) {
@@ -3400,6 +3541,9 @@ impl RustCord {
                 let (was_live, was_here) = (live(self), here(self));
                 self.store.voice_state_update(&d);
                 self.stage_voice_state(&d);
+                if let Some(user) = user.filter(|_| !live(self)) {
+                    self.plain_stream_ended(user);
+                }
                 if was_live != live(self) && (was_here || here(self)) {
                     self.voice_cue(if was_live { crate::audio::Cue::StreamEnded } else { crate::audio::Cue::StreamStarted });
                 }
@@ -3409,6 +3553,10 @@ impl RustCord {
             // (Several voice changes at once, each as it would come alone.)
             "STAGE_INSTANCE_CREATE" | "STAGE_INSTANCE_UPDATE" => self.store.stage_instance_update(&d),
             "STAGE_INSTANCE_DELETE" => self.store.stage_instance_delete(&d),
+            "USER_REQUIRED_ACTION_UPDATE" => {
+                self.store.required_action = d["required_action"].as_str().map(String::from);
+                log::info!("account: Discord wants done first: {}", self.store.required_action.as_deref().unwrap_or("nothing"));
+            }
             "GUILD_JOIN_REQUEST_CREATE" | "GUILD_JOIN_REQUEST_UPDATE" => {
                 let mut r = d["request"].clone();
                 if r.is_object() && r.get("guild_id").is_none() {
@@ -3987,6 +4135,11 @@ impl RustCord {
                 self.stranger_confirm = self.store.me_id();
                 return;
             }
+            // Your stream's program can't be recorded; an answer changes nothing.
+            "stream-sound" => {
+                self.golive_ui.sound_question = true;
+                return;
+            }
             // "Briefly leave voice?" before an update; confirming only shows a toast.
             "update-confirm" => {
                 self.update_confirm = true;
@@ -3997,15 +4150,15 @@ impl RustCord {
                 self.updater = Some(crate::updater::Updater::preview(dev == "update-ready"));
                 return;
             }
-            // The captcha dialog with hCaptcha's or Cloudflare Turnstile's public test
-            // key (they pass without a puzzle); nothing is sent to Discord.
-            "captcha" | "captcha-turnstile" => {
-                use crate::captcha_view::{Challenge, Service};
-                let (service, sitekey) = if dev == "captcha" { (Service::HCaptcha, "10000000-ffff-ffff-ffff-000000000001") } else { (Service::Turnstile, "1x00000000000000000000AA") };
-                let challenge = Challenge { service, sitekey: sitekey.into(), rqdata: None, rqtoken: None, session_id: None };
-let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
-                let wanted = if friend { Challenged::Friend(Id(1), Default::default()) } else { Challenged::Message(Default::default()) };
-                self.ask_captcha(wanted, challenge);
+            // What Discord can want before it takes a request ("captcha",
+            // "captcha-turnstile", "verify", "limited" …, see there).
+            _ if ["captcha", "verify", "limited"].iter().any(|what| dev.starts_with(what)) => {
+                self.pretend_check(&dev);
+                return;
+            }
+            // What it can say about the account itself.
+            _ if ["urgent", "bar-limited", "new-password", "held:"].iter().any(|what| dev.starts_with(what)) => {
+                self.pretend_account_alert(&dev);
                 return;
             }
             "favorites" => {
@@ -4172,6 +4325,10 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
                 self.christmas = true;
                 return;
             }
+            "new-year" => {
+                self.new_year.open(self.ctx.input(|i| i.time));
+                return;
+            }
             "whats-new" => {
                 self.whats_new = true;
                 return;
@@ -4254,12 +4411,11 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
                 }
                 return;
             }
-            "full-profile" => {
-                // The first friend's full profile (the DM list order).
-                let friend = self.store.dm_list().iter().copied().filter_map(|c| self.store.channels.get(&c)).find_map(|c| {
-                    c.recipients.first().filter(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 1)).cloned()
-                });
-                if let Some(u) = friend {
+            "full-profile" | "full-profile-request" => {
+                // The first friend's full profile (the DM list order), or that of the first
+                // who sent a friend request.
+                let kind = if dev == "full-profile" { 1 } else { 3 };
+                if let Some((_, u)) = self.dev_person(kind) {
                     self.current_guild = None;
                     self.open_full_profile(u, None);
                     if let Some(fp) = self.full_profile.as_mut() {
@@ -4268,12 +4424,11 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
                 }
                 return;
             }
-            "profile-friend" => {
-                // The first friend's popout (the DM list order).
-                let friend = self.store.dm_list().iter().copied().filter_map(|c| self.store.channels.get(&c)).find_map(|c| {
-                    c.recipients.first().filter(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 1)).cloned()
-                });
-                if let Some(u) = friend {
+            "profile-friend" | "profile-request" => {
+                // The first friend's popout (the DM list order), or that of the first who sent a
+                // friend request.
+                let kind = if dev == "profile-friend" { 1 } else { 3 };
+                if let Some((_, u)) = self.dev_person(kind) {
                     self.current_guild = None;
                     self.open_profile(u, None, Pos2::new(self.ctx.screen_rect().center().x - 150.0, 60.0));
                     if let Some(p) = self.profile.as_mut() {
@@ -4309,12 +4464,13 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
                 }
                 return;
             }
-            "dm" | "dm-game" | "dm-system" | "gif" => {}
+            "dm" | "dm-game" | "dm-system" | "dm-request" | "gif" => {}
             d if d.starts_with("inbox") => {}
             _ => return,
         }
         let dms: Vec<Id> = self.store.dm_list().to_vec();
-        let pick = dms.into_iter().find(|id| {
+        let request = (dev == "dm-request").then(|| self.dev_person(3)).flatten().map(|(dm, _)| dm);
+        let pick = request.or_else(|| dms.into_iter().find(|id| {
             let Some(c) = self.store.channels.get(id) else { return false };
             let Some(u) = c.recipients.first().filter(|_| c.kind == channel_kind::DM) else { return false };
             match dev.as_str() {
@@ -4322,7 +4478,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
                 "dm-game" => self.store.presences.get(&u.id).is_some_and(|p| p.game().is_some()),
                 _ => true,
             }
-        });
+        }));
         self.current_guild = None;
         self.select_channel(pick);
         match dev.as_str() {
@@ -4349,6 +4505,17 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             }
             _ => {}
         }
+    }
+
+    /// Dev aid: the first person of this kind of relationship who has a DM with you (friends in
+    /// the DM list's order), and that DM.
+    fn dev_person(&self, kind: u8) -> Option<(Id, discord::model::User)> {
+        let listed = self.store.dm_list();
+        let listed = listed.iter().filter_map(|id| self.store.channels.get(id));
+        listed.chain(self.store.channels.private()).filter(|c| c.kind == channel_kind::DM).find_map(|c| {
+            let u = c.recipients.first().filter(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == kind))?;
+            Some((c.id, u.clone()))
+        })
     }
 
     /// The other person in the open 1:1 DM (not group DMs).
@@ -4654,6 +4821,15 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         open.iter().filter(|(_, on)| *on).fold(0, |bits, (s, _)| bits | s.bit())
     }
 
+    /// Whether something other than the chat is what one looks at: a page,
+    /// a panel, a window over it.
+    pub(crate) fn over_chat(&self) -> bool {
+        use crate::decompress::Surface as S;
+        let around = [S::Video, S::EmbedPlayer, S::Watching, S::GoLive, S::Call];
+        let around = around.iter().fold(0, |bits, s| bits | s.bit());
+        self.open_surfaces() & !around != 0
+    }
+
     /// Hand back what a menu, popout, player, stream or call took, shortly
     /// after it closes: the pictures only it drew, then the memory (see
     /// `decompress`).
@@ -4766,21 +4942,12 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         self.backend.send(Command::ApiUpload { tag: tag.to_string(), path: path.into(), fields, file });
     }
 
-    /// Send (or, with `mfa`, send again verified) the account change in
-    /// `account_edit.pending`; the answer arrives under "us:acct".
-    pub fn account_request(&mut self, mfa: Option<(String, String, String)>) {
-        let Some((method, path, body)) = self.account_edit.pending.clone() else { return };
-        self.api_results.remove("us:acct");
-        self.api_pending.insert("us:acct".to_string());
-        self.backend.send(Command::Account { tag: "us:acct".into(), method, path, body, mfa });
-    }
-
-    /// A change Discord may want verified (two-factor): the answer under
-    /// `tag` can be `{"__mfa": {ticket, methods}}`, see [`Command::Account`].
-    pub fn api_verified(&mut self, tag: &str, method: reqwest::Method, path: impl Into<String>, body: Option<Value>, mfa: Option<(String, String, String)>) {
+    /// [`Self::api`] for a form that shows what Discord says about it: an
+    /// error is Discord's words alone.
+    pub fn api_form(&mut self, tag: &str, method: reqwest::Method, path: impl Into<String>, body: Option<Value>) {
         self.api_results.remove(tag);
         self.api_pending.insert(tag.to_string());
-        self.backend.send(Command::Account { tag: tag.to_string(), method, path: path.into(), body, mfa });
+        self.backend.send(Command::Account { tag: tag.to_string(), method, path: path.into(), body });
     }
 
     /// GET `path` under `tag` again, keeping the answer RustCord has on
@@ -6022,6 +6189,10 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         self.sensitive_masks.set(None);
     }
 
+    fn reading_for_sound(&self, channel: Id) -> bool {
+        self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat()
+    }
+
     /// A DM or a mention arrived: the Windows notification and the sound
     /// (Settings → Notifications), unless you're looking at that channel.
     fn message_alert(&mut self, author: Id, notification: crate::tray::Notification, suppress_sound: bool) {
@@ -6031,7 +6202,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         if muted || blocked || self.store.my_status == "dnd" || self.prefs.quiet.now() {
             return;
         }
-        let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
+        let reading = self.reading_for_sound(channel);
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
         if sound && !suppress_sound && self.prefs.sounds_allowed() {
             self.message_sound(guild, channel, author, reading);
@@ -6285,6 +6456,10 @@ impl RustCord {
             self.login.warned = false;
             return;
         }
+        if self.login.choose.is_some() {
+            self.retire_login_view();
+            return;
+        }
         let Some(rect) = self.login.webview_rect else { return };
         let ppp = self.ctx.pixels_per_point();
         let Some(v) = &self.login_view else {
@@ -6295,7 +6470,8 @@ impl RustCord {
             let started = Instant::now();
             match crate::login_view::LoginView::open(frame, &self.ctx, rect, ppp, self.theme.bg_tertiary, proxy) {
                 Ok(v) => {
-                    log::info!("login: login page opened ({} ms)", started.elapsed().as_millis());
+                    let engine = crate::login_view::engine_version().map_or(String::new(), |v| format!(", web engine {v}"));
+                    log::info!("login: login page opened ({} ms{engine})", started.elapsed().as_millis());
                     self.login_view = Some(v);
                     self.login_opened_at = Some(Instant::now());
                     self.warn_before_login();
@@ -6322,6 +6498,7 @@ impl RustCord {
             self.lock_window = Some(LockWindow::new(Why::NewPassword));
         }
         let mut token = v.token();
+        let new_password = v.new_password();
         // Dev aid (demo only): RUSTCORD_DEV_VIEW=login-done completes a login
         // 10 s after the page opened, the same way a real one does.
         if self.demo
@@ -6335,6 +6512,7 @@ impl RustCord {
             self.retire_login_view();
             self.login_handed_at = Some(Instant::now());
             self.login_with_token(token);
+            self.account_alerts.new_password = new_password;
         } else if v.failed() {
             // (After the login: one that came before the page went still counts.)
             self.retire_login_view();
@@ -6365,6 +6543,11 @@ impl RustCord {
     /// The main window (0 where that isn't known).
     pub(crate) fn main_window(&self) -> isize {
         self.hwnd
+    }
+
+    /// You're in a call, stream your screen or watch a stream.
+    pub(crate) fn in_call(&self) -> bool {
+        self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty()
     }
 
     /// The main window is in the notification area or minimized.
@@ -6582,12 +6765,104 @@ fn dev_synth(ctx: &egui::Context, hz: f32, secs: f32, events: impl Fn(u32) -> Ve
     });
 }
 
+/// A `rest` dev-input line at work: the pointer stands still on one point of the window after
+/// another, to find what goes on changing under it by itself. (A note that takes the hover from the
+/// row it is shown for goes, comes back, and goes again.)
+#[cfg(any(debug_assertions, feature = "dev-hooks"))]
+struct DevRest {
+    /// The points still to go, the next one last.
+    points: Vec<egui::Pos2>,
+    at: egui::Pos2,
+    /// What was hovered and which areas were up, by name, for each frame since the pointer came.
+    seen: Vec<std::collections::BTreeMap<String, String>>,
+    found: String,
+    began: Instant,
+    file: String,
+}
+
+#[cfg(any(debug_assertions, feature = "dev-hooks"))]
+impl DevRest {
+    /// `rest STEP FILE`: the middle and the edges of everything there is to
+    /// point at, no two points closer than STEP px; the answer in FILE.
+    fn new(ctx: &egui::Context, step: f32, file: &str) -> Self {
+        /// About a minute's worth.
+        const MOST: usize = 450;
+        // (Hover texts come at once, so that they are part of it.)
+        ctx.style_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let (window, step) = (ctx.screen_rect().shrink(3.0), step.max(4.0));
+        let seen = ctx.viewport(|v| v.this_pass.widgets.layers().flat_map(|(_, all)| all).map(|w| w.interact_rect.intersect(window)).collect::<Vec<_>>());
+        let things: Vec<egui::Rect> = seen.into_iter().filter(|r| r.is_positive() && r.area() < window.area() / 3.0).collect();
+        // (All the middles before any edge.)
+        let edge = |r: &egui::Rect, side: egui::Vec2| r.center() + side * (r.size() / 2.0 - egui::Vec2::splat(2.0)).max(egui::Vec2::ZERO);
+        let sides = [egui::vec2(0.0, 0.0), egui::vec2(-1.0, 0.0), egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0), egui::vec2(0.0, 1.0)];
+        let mut taken = std::collections::HashSet::new();
+        let mut points: Vec<egui::Pos2> = sides.iter().flat_map(|side| things.iter().map(|r| edge(r, *side))).filter(|p| taken.insert(((p.x / step) as i32, (p.y / step) as i32))).collect();
+        let found = format!("{} things, {} points, {} of them left out\n", things.len(), points.len(), points.len().saturating_sub(MOST));
+        points.truncate(MOST);
+        points.reverse();
+        Self { points, at: egui::Pos2::ZERO, seen: Vec::new(), found, began: Instant::now(), file: file.to_string() }
+    }
+
+    /// Before each frame, with what the last one saw. False once every point has had its turn.
+    fn frame(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) -> bool {
+        /// Frames for a point to settle in, to look at it, and to be sure about one that changes.
+        const SETTLE: usize = 4;
+        const LOOK: usize = 5;
+        const SURE: usize = 26;
+        let mut now = ctx.viewport(|v| {
+            let hovered = v.interact_widgets.hovered.iter().map(|id| {
+                let what = v.prev_pass.widgets.get(*id).map(|w| format!("{:?} {:?} in {}", w.rect, w.sense, w.layer_id.short_debug_format()));
+                (format!("hover {id:?}"), what.unwrap_or_default())
+            });
+            hovered.collect::<std::collections::BTreeMap<_, _>>()
+        });
+        for layer in ctx.memory(|m| m.areas().visible_layer_ids()) {
+            let place = egui::AreaState::load(ctx, layer.id).map(|a| format!("{:?}", a.rect()));
+            now.insert(format!("area {}", layer.short_debug_format()), place.unwrap_or_default());
+        }
+        self.seen.push(now);
+        let settled = self.seen.get(SETTLE..).unwrap_or_default();
+        let changes = settled.windows(2).filter(|two| !two[0].keys().eq(two[1].keys())).count();
+        if settled.len() < LOOK || changes >= 2 && settled.len() < SURE {
+            return true;
+        }
+        if changes >= 4 {
+            let all = settled.iter().flatten().collect::<std::collections::BTreeMap<_, _>>();
+            let some: Vec<String> = all.into_iter().filter(|(name, _)| !settled.iter().all(|one| one.contains_key(*name))).map(|(name, what)| format!("    {name} {what}")).collect();
+            self.found += &format!("{} {}: {changes} changes in {} frames\n{}\n", self.at.x, self.at.y, settled.len(), some.join("\n"));
+        }
+        self.seen.clear();
+        let Some(next) = self.points.pop() else {
+            let _ = std::fs::write(&self.file, format!("{}done in {:.0} s\n", self.found, self.began.elapsed().as_secs_f32()));
+            return false;
+        };
+        self.at = next;
+        raw.events.push(egui::Event::PointerMoved(next));
+        true
+    }
+}
+
 fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     use std::sync::Mutex;
     static QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static PRESSED: Mutex<Option<egui::Pos2>> = Mutex::new(None);
     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_INPUT").is_none() {
         return;
+    }
+    #[cfg(any(debug_assertions, feature = "dev-hooks"))]
+    static REST: Mutex<Option<DevRest>> = Mutex::new(None);
+    #[cfg(any(debug_assertions, feature = "dev-hooks"))]
+    if let Ok(mut rest) = REST.lock() {
+        if let Some(at_work) = rest.as_mut() {
+            if !at_work.frame(ctx, raw) {
+                *rest = None;
+            }
+            ctx.request_repaint();
+            return;
+        }
     }
     if let Ok(mut q) = DEV_SYNTH.lock() {
         raw.events.append(&mut q);
@@ -6739,6 +7014,14 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
         // `globalkey 135`: F24 counts as held (in any app); `globalkey 0`: let go.
         #[cfg(any(debug_assertions, feature = "dev-hooks"))]
         ("globalkey", [vk, ..]) => crate::hotkey::DEV_KEY.store(*vk as u32, std::sync::atomic::Ordering::Release),
+        // `rest 24 C:\shots\rest.txt`: see [`DevRest`].
+        #[cfg(any(debug_assertions, feature = "dev-hooks"))]
+        ("rest", [step, ..]) => {
+            if let (Ok(mut to), Some((_, file))) = (REST.lock(), rest.split_once(' ')) {
+                *to = Some(DevRest::new(ctx, *step, file.trim()));
+            }
+            ctx.request_repaint();
+        }
         ("shot", _) => {
             if let Ok(mut to) = SHOT.lock() {
                 *to = Some(rest.trim().to_string());
@@ -6974,6 +7257,8 @@ impl eframe::App for RustCord {
                     crate::tray::watch_close(w.hwnd.get());
                     crate::window_place::follow_display(w.hwnd.get());
                     #[cfg(windows)]
+                    crate::tray::set_main_window(self.hwnd);
+                    #[cfg(windows)]
                     crate::window_resize::enable(self.hwnd, !self.native_frame);
                     crate::tray::round_corners(w.hwnd.get());
                     crate::tray::set_app_icon(w.hwnd.get(), self.prefs.app_icon.spec());
@@ -7031,7 +7316,7 @@ impl eframe::App for RustCord {
             // blank page): a hidden, idle one kept the window at 60 fps for
             // the two minutes it is kept warm.
             let embed_live = self.embed_view.as_ref().is_some_and(|v| v.idle().is_none_or(|idle| idle < Duration::from_secs(3)));
-            let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.captcha.as_ref().is_some_and(|c| c.view.is_some()) || embed_live;
+            let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.checks.page_open() || embed_live;
             crate::linux::pump(ctx, web_page_open);
             // A restart replaces this instance; a normal launch shows it.
             if crate::linux::quit_asked() {
@@ -7070,6 +7355,7 @@ impl eframe::App for RustCord {
             }
         }
         self.close_to_tray(ctx);
+        self.checks_first(ctx);
         self.handle_shortcuts(ctx);
         let arrived = self.pump_events();
         self.note_changes(ctx, arrived);
@@ -7125,8 +7411,10 @@ impl eframe::App for RustCord {
         self.mod_poll();
         self.hibernation_tick(ctx);
         let hibernated = crate::hibernate::active();
+        // (Discord wants something done first: nothing else shows.)
+        let held = self.account_held();
         if hibernated {
-            self.game_mode_ui(ctx);
+            self.game_mode_ui(ctx, held);
         } else {
             // Under a Nitro client theme: the gradient behind everything (gaps
             // between panels show it, not the window's clear colour).
@@ -7149,6 +7437,7 @@ impl eframe::App for RustCord {
             }
             match self.screen {
                 Screen::Login => self.login_ui(ctx),
+                Screen::Main if held => self.account_held_ui(ctx),
                 Screen::Main => self.main_ui(ctx, hidden),
             }
         }
@@ -7203,20 +7492,23 @@ impl eframe::App for RustCord {
             None => {}
         }
         self.manage_login_view(frame);
-        self.captcha_ui(ctx, frame);
         self.manage_players(ctx, frame);
-        if !hibernated {
+        if !hibernated && !held {
             self.settings_window(ctx);
             self.message_log(ctx);
             self.keyboard_combos_ui(ctx);
             self.request_log_ui(ctx);
             self.spam_warnings_ui(ctx);
             self.voice_warning_ui(ctx);
+            self.switch_voice_ui(ctx);
             self.invite_window_ui(ctx);
             self.gift_window_ui(ctx);
             self.leaving_ui(ctx);
             self.fake_nitro_ui(ctx);
+            self.new_password_ui(ctx);
+            self.urgent_message_ui(ctx);
         }
+        self.checks_ui(ctx, frame);
         self.incoming_call_ui(ctx);
         self.toasts_ui(ctx);
         // (Again: what was just switched off sends nothing more.)
@@ -7236,6 +7528,7 @@ impl eframe::App for RustCord {
         }
         // (A call's own window stays as it is in Game Mode.)
         self.call_popout_ui(ctx);
+        self.stream_popout_ui(ctx);
         self.lock_window_ui(ctx);
         // Typing indicators expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (nobody typing, no
@@ -7286,7 +7579,7 @@ impl eframe::App for RustCord {
         ctx.input(|i| crate::presence::note(&i.events));
         {
             let (input, foreground) = ctx.input(|i| (!i.events.is_empty(), i.focused && i.viewport().minimized != Some(true)));
-            let in_call = self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
+            let in_call = self.in_call();
             let busy = self.audio.is_playing() || self.gif_picker.is_some() || self.emoji_picker.is_some();
             crate::diagnostics::idle::note(input, foreground, busy, in_call);
         }

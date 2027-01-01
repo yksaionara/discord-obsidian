@@ -476,24 +476,8 @@ fn draw_items(items: &[Value], t: f64, tf: Transform, opacity: f32, px: &mut Pix
     let (local, o) = items.iter().find(|i| i["ty"] == "tr").map_or((Transform::identity(), 1.0), |tr| transform(tr, t));
     let tf = tf.pre_concat(local);
     let opacity = opacity * o;
-    // Trim paths inside this group apply to the shapes before them.
-    let trim_here = items.iter().filter(|i| i["ty"] == "tm" && i["hd"].as_bool() != Some(true)).map(|tm| {
-        let s = scalar(&tm["s"], t, 0.0) / 100.0;
-        let e = scalar(&tm["e"], t, 100.0) / 100.0;
-        let off = scalar(&tm["o"], t, 0.0) / 360.0;
-        let mut a = s.min(e) + off;
-        a -= a.floor();
-        let b = a + (s.max(e) - s.min(e));
-        (a, b.min(a + 1.0))
-    }).next().or(outer_trim);
-    let apply_trim = |g: Geom| -> Vec<Geom> {
-        match trim_here {
-            None => vec![g],
-            Some((a, b)) if b - a >= 0.999 => vec![g],
-            Some((a, b)) if b <= 1.0 => trim(&g, a, b).into_iter().collect(),
-            Some((a, b)) => trim(&g, a, 1.0).into_iter().chain(trim(&g, 0.0, b - 1.0)).collect(),
-        }
-    };
+    // Trim paths inside this group apply to its shapes, else the trim from outside.
+    let trim_here = trim_range(items, t).or(outer_trim);
     // Geometry of each item, in order (nested groups contribute theirs).
     let mut per_item: Vec<Vec<(Geom, Transform)>> = Vec::with_capacity(items.len());
     let mut groups: Vec<Option<usize>> = Vec::with_capacity(items.len());
@@ -509,7 +493,7 @@ fn draw_items(items: &[Value], t: f64, tf: Transform, opacity: f32, px: &mut Pix
                 groups.push(Some(i));
             }
             _ => {
-                per_item.push(item_geom(item, t).into_iter().flat_map(apply_trim).map(|g| (g, tf)).collect());
+                per_item.push(item_geom(item, t).into_iter().flat_map(|g| trimmed(g, trim_here)).map(|g| (g, tf)).collect());
                 groups.push(None);
             }
         }
@@ -603,18 +587,45 @@ fn draw_items(items: &[Value], t: f64, tf: Transform, opacity: f32, px: &mut Pix
     }
 }
 
+/// A group's trim-paths range (start and end along a path's length, 0..1),
+/// from its visible `tm` items, if any.
+fn trim_range(items: &[Value], t: f64) -> Option<(f64, f64)> {
+    items.iter().filter(|i| i["ty"] == "tm" && i["hd"].as_bool() != Some(true)).map(|tm| {
+        let s = scalar(&tm["s"], t, 0.0) / 100.0;
+        let e = scalar(&tm["e"], t, 100.0) / 100.0;
+        let off = scalar(&tm["o"], t, 0.0) / 360.0;
+        let mut a = s.min(e) + off;
+        a -= a.floor();
+        let b = a + (s.max(e) - s.min(e));
+        (a, b.min(a + 1.0))
+    }).next()
+}
+
+/// `g` cut to `range`: the whole thing when there is none or it covers it,
+/// and split in two when the range wraps past the end.
+fn trimmed(g: Geom, range: Option<(f64, f64)>) -> Vec<Geom> {
+    match range {
+        None => vec![g],
+        Some((a, b)) if b - a >= 0.999 => vec![g],
+        Some((a, b)) if b <= 1.0 => trim(&g, a, b).into_iter().collect(),
+        Some((a, b)) => trim(&g, a, 1.0).into_iter().chain(trim(&g, 0.0, b - 1.0)).collect(),
+    }
+}
+
 /// A group's geometry (no drawing), for the styles of the group around it.
 fn group_geometry(items: &[Value], t: f64, tf: Transform, outer_trim: Option<(f64, f64)>) -> Vec<(Geom, Transform)> {
     let (local, _) = items.iter().find(|i| i["ty"] == "tr").map_or((Transform::identity(), 1.0), |tr| transform(tr, t));
     let tf = tf.pre_concat(local);
+    // The group's own trim applies to its paths, else the trim from outside.
+    let trim_here = trim_range(items, t).or(outer_trim);
     let mut out = Vec::new();
     for item in items {
         if item["hd"].as_bool() == Some(true) {
             continue;
         }
         match item["ty"].as_str().unwrap_or("") {
-            "gr" => out.extend(group_geometry(inside(item), t, tf, outer_trim)),
-            _ => out.extend(item_geom(item, t).into_iter().map(|g| (g, tf))),
+            "gr" => out.extend(group_geometry(inside(item), t, tf, trim_here)),
+            _ => out.extend(item_geom(item, t).into_iter().flat_map(|g| trimmed(g, trim_here)).map(|g| (g, tf))),
         }
     }
     out
@@ -788,5 +799,28 @@ mod tests {
     fn easing_ends() {
         assert!((ease(0.42, 0.0, 0.58, 1.0, 0.5) - 0.5).abs() < 0.01);
         assert_eq!(ease(0.3, 0.1, 0.7, 0.9, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_groups_trim_path_cuts_the_shapes_of_its_nested_groups() {
+        // A square drawn in a nested group (with no style of its own), painted
+        // by a fill in the group around it, cut in half by that group's trim.
+        let json = br#"{"v":"5.7.0","fr":30,"ip":0,"op":1,"w":100,"h":100,"layers":[
+            {"ty":4,"ind":1,"ip":0,"op":1,"st":0,
+             "ks":{"o":{"a":0,"k":100},"r":{"a":0,"k":0},"p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]}},
+             "shapes":[{"ty":"gr","it":[
+                {"ty":"gr","it":[
+                    {"ty":"rc","p":{"a":0,"k":[50,50]},"s":{"a":0,"k":[80,80]},"r":{"a":0,"k":0}},
+                    {"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]},
+                {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0}},
+                {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}},
+                {"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}]}]}]}"#;
+        let a = Animation::parse(json).unwrap();
+        let px = a.render(0.0, 100).unwrap();
+        let red = |x: u32, y: u32| px.pixel(x, y).map_or(0, |c| c.red());
+        // The first half of the square's outline runs down the right side and
+        // back along the bottom: the bottom-right half is painted, the top-left isn't.
+        assert!(red(70, 70) > 200);
+        assert_eq!(red(20, 20), 0);
     }
 }

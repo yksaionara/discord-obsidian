@@ -87,6 +87,7 @@ impl Popups {
         swap(&mut a.focus_composer, &mut b.focus_composer);
         swap(&mut a.ime_channel, &mut b.ime_channel);
         swap(&mut a.blurred, &mut b.blurred);
+        swap(&mut a.keys_free, &mut b.keys_free);
         swap(&mut a.mention_dismissed, &mut b.mention_dismissed);
         swap(&mut a.mention_pick, &mut b.mention_pick);
         swap(&mut a.mention_nav, &mut b.mention_nav);
@@ -177,6 +178,7 @@ impl RustCord {
             if let Some([x, y, w, h]) = window.initial {
                 builder = builder.with_position([x, y]).with_inner_size([w, h]);
             }
+            builder.position = crate::window_place::test_place(ctx).or(builder.position);
             ctx.show_viewport_immediate(viewport(), builder, |ctx, class| {
                 if class != egui::ViewportClass::Immediate || ctx.input(|i| i.viewport().close_requested()) {
                     return;

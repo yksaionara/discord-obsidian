@@ -1543,6 +1543,11 @@ fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
 /// button and the body. Returns true when closed by ×, Escape or a click on
 /// the dimmed app.
 pub(super) fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
+    dialog_under(ctx, t, |_| {}, title, subtitle, width, body)
+}
+
+/// [`dialog`] with something `above` its title.
+pub(super) fn dialog_under(ctx: &egui::Context, t: &Theme, above: impl FnOnce(&mut Ui), title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
     crate::style::backdrop(ctx, "guild_dialog_dim", Order::Foreground, 150);
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     let area = egui::Area::new(egui::Id::new("guild_dialog")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
@@ -1555,6 +1560,7 @@ pub(super) fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Opti
             .show(ui, |ui| {
                 ui.set_width(width);
                 let top = ui.cursor().min;
+                above(ui);
                 ui.label(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary));
                 if let Some(s) = subtitle {
                     ui.add_space(4.0);

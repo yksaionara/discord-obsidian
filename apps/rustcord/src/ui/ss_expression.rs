@@ -1035,7 +1035,8 @@ fn sound_fields(ui: &mut Ui, t: &Theme, form: &mut SoundForm, server: &[GuildEmo
     super::section(ui, t, "Sound Volume");
     ui.horizontal(|ui| {
         ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(80.0);
-        ui.add(egui::Slider::new(&mut form.volume, 0.0..=100.0).show_value(false));
+        let r = ui.add(egui::Slider::new(&mut form.volume, 0.0..=100.0).step_by(1.0).show_value(false));
+        crate::ui::slider_keys::focus(&r);
         ui.label(RichText::new(format!("{:.0}%", form.volume)).size(14.0).color(t.text_normal));
     });
 }

@@ -306,11 +306,8 @@ pub struct Window {
 pub enum Step {
     Confirm,
     Claimed,
-    /// It didn't work: why, and whether the browser may do better (a captcha).
-    Failed {
-        why: String,
-        browser: bool,
-    },
+    /// It didn't work, and why.
+    Failed(String),
 }
 
 /// Everything about gifts in messages.

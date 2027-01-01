@@ -430,12 +430,14 @@ fn websocket_config(stage: bool) -> WebSocketConfig {
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SIGNAL * 2)
 }
-/// TLS with normal certificate validation against the Mozilla roots and an explicit ring
-/// provider, so the connection never depends on a process-wide rustls default (none is
-/// installed in RustCord, and two enabled providers would make the default ambiguous).
+/// TLS with normal certificate validation against the Mozilla roots (and [`crate::trust`]'s) and
+/// an explicit ring provider, so the connection never depends on a process-wide rustls default
+/// (none is installed in RustCord, and two enabled providers would make the default ambiguous).
 pub(crate) fn tls_connector() -> Result<Connector, &'static str> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let own = TRUSTED.get().copied().unwrap_or_default();
+    roots.add_parsable_certificates(own.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -447,6 +449,8 @@ pub(crate) fn tls_connector() -> Result<Connector, &'static str> {
 }
 /// See [`crate::set_user_agent`].
 pub(crate) static USER_AGENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// See [`crate::trust`].
+pub(crate) static TRUSTED: std::sync::OnceLock<&[rustls::pki_types::CertificateDer<'static>]> = std::sync::OnceLock::new();
 
 /// Open the voice WebSocket (`wss://` in production; tests use loopback `ws://`).
 pub(crate) async fn open_socket(

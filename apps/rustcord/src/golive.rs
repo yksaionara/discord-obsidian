@@ -12,6 +12,7 @@ use crate::app::RustCord;
 use crate::backend::Command;
 use crate::live_picture::LivePicture;
 use crate::style::{icon_font, overlay, Theme};
+use crate::ui::button::Button;
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, RichText, Rounding, Sense, Stroke, Ui};
 use serde_json::Value;
@@ -144,9 +145,14 @@ fn connection_lost(reason: &str) -> bool {
     LOST.iter().any(|r| reason.contains(r))
 }
 
+/// Whether Discord runs the stream without end-to-end encryption.
+fn not_end_to_end(reason: &str) -> bool {
+    reason.contains("did not negotiate encrypted") || reason.contains("encryption downgrade")
+}
+
 /// Why a stream ended, said the way a person reads it.
 fn explain_stream(reason: &str) -> String {
-    if reason.contains("did not negotiate encrypted") || reason.contains("encryption downgrade") {
+    if not_end_to_end(reason) {
         crate::i18n::tr("this stream isn't end-to-end encrypted, and Discord Obsidian only joins encrypted ones.").into()
     } else {
         reason.to_string()
@@ -205,6 +211,8 @@ pub struct Watching {
     /// How far you've zoomed into the picture, and where.
     pub zoom: Zoom,
     pub fullscreen: bool,
+    /// You agreed to watch it without end-to-end encryption.
+    plain: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
     /// Asked for again after a dropped connection: (tries so far, since when).
@@ -316,6 +324,15 @@ pub struct GoLiveUi {
     pub message_previews: MessagePreviews,
     /// Watched streams whose connection dropped, to be asked for again.
     rewatch: Vec<Rewatch>,
+    /// The demo shows the question of [`App::sound_question_ui`].
+    pub sound_question: bool,
+    /// Windows is asking whether RustCord may restart as administrator: whether it was let.
+    pub restarting: Option<std::sync::mpsc::Receiver<bool>>,
+    /// Whose stream has no end-to-end encryption, and in which channel: whether to watch it
+    /// anyway is asked (see [`App::plain_question_ui`]).
+    pub plain_question: Option<(Id, Id)>,
+    /// The streams (channel and streamer) you agreed to watch so, until they end.
+    pub plain_streams: std::collections::HashSet<(Id, Id)>,
     /// Toggle Screen Share looks for the window of the game you're playing:
     /// the call it was pressed in (its `VoiceSession::gen`), and the answer.
     pub game_window: Option<(u64, std::sync::mpsc::Receiver<Option<voice::ScreenSource>>)>,
@@ -1048,6 +1065,7 @@ impl RustCord {
             muted: self.voice_ui.prefs.stream_mutes.contains(&streamer.0),
             zoom: Zoom::default(),
             fullscreen: false,
+            plain: self.golive_ui.plain_streams.contains(&(channel, streamer)),
             viewers: Vec::new(),
             retry: None,
             connected_at: None,
@@ -1072,6 +1090,99 @@ impl RustCord {
             w.connected = true;
             w.handle = Some(Arc::new(voice::WatchHandle::pretend(width, height, fps as u32, eframe::new_picture)));
         }
+    }
+
+    /// Windows doesn't let Discord Obsidian record the program you stream: whether your
+    /// viewers are to hear everything this PC plays instead. Discord Obsidian doesn't
+    /// decide that by itself: you shared one window, not the rest. (The question
+    /// is about this one: it goes away when something else is shared.) If the
+    /// program runs as administrator, Discord Obsidian can do so too.
+    pub fn sound_question_ui(&mut self, ctx: &egui::Context) {
+        match self.golive_ui.restarting.as_ref().map(|told| told.try_recv()) {
+            Some(Ok(true)) => {
+                log::info!("restarting as administrator");
+                return self.quit(ctx);
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
+            // (Not let: the question stays.)
+            Some(_) => self.golive_ui.restarting = None,
+        }
+        let handle = self.go_live.as_ref().and_then(|g| g.handle.as_ref());
+        let asked = handle.and_then(|h| h.unheard_program());
+        let Some(program) = asked.or(self.golive_ui.sound_question.then_some(0)) else { return };
+        #[cfg(windows)]
+        let above = program == 0 || voice::runs_above(program);
+        #[cfg(not(windows))]
+        let above = program == 0;
+        let text = crate::i18n::tr(if above {
+            "This program runs as administrator, so Windows doesn't let Discord Obsidian record it. Discord Obsidian can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call."
+        } else {
+            "Windows doesn't let Discord Obsidian record this program. If it runs as administrator, start Discord Obsidian as administrator too. Or let your viewers hear everything this PC plays, except the call."
+        });
+        let waiting = self.golive_ui.restarting.is_some();
+        let mut restart = false;
+        let answer = crate::ui::button::Alert::new("stream_sound", crate::i18n::tr("Your stream has no sound"), Button::primary("Share All Sound")).subtitle(text).show(ctx, &self.theme, |ui| {
+            if above {
+                let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
+                let button = Button::secondary("Restart as Administrator").size(crate::ui::button::Size::Md).loading(waiting);
+                restart = button.show_at(ui, &self.theme, row, egui::Id::new("stream_sound_restart")).clicked();
+            }
+        });
+        #[cfg(windows)]
+        if restart && !waiting && program != 0 {
+            let exe = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok());
+            let (tell, told) = std::sync::mpsc::channel();
+            let ctx = ctx.clone();
+            // (On a thread of its own: Windows' question can stay open for as long as it likes.)
+            std::thread::spawn(move || {
+                let started = exe.is_some_and(|exe| match crate::app::start_successor_as_administrator(&exe) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("couldn't restart as administrator: {e}");
+                        false
+                    }
+                });
+                let _ = tell.send(started);
+                ctx.request_repaint();
+            });
+            self.golive_ui.restarting = Some(told);
+        }
+        #[cfg(not(windows))]
+        let _ = restart;
+        if answer.confirm || answer.cancel {
+            if let Some(handle) = handle {
+                handle.share_all_sound(program, answer.confirm);
+            }
+            self.golive_ui.sound_question = false;
+        }
+    }
+
+    /// The stream you wanted to watch has no end-to-end encryption, or no longer has it:
+    /// whether to watch it anyway. Discord Obsidian joins no such stream unasked.
+    pub fn plain_question_ui(&mut self, ctx: &egui::Context) {
+        let Some((streamer, channel)) = self.golive_ui.plain_question else { return };
+        // The question goes away with the call or the stream.
+        let there = self.voice.as_ref().is_some_and(|v| v.connected && v.channel == channel);
+        if !there || !self.store.voice_flags_in(channel, streamer).streaming {
+            self.golive_ui.plain_question = None;
+            return;
+        }
+        let text = crate::i18n::tr("The connection to Discord is encrypted, but Discord itself could see and hear this stream. Do you want to watch it anyway?");
+        let title = crate::i18n::tr("This stream isn't end-to-end encrypted");
+        let answer = crate::ui::button::Alert::new("stream_plain", title, Button::primary("Watch Anyway")).subtitle(text).show(ctx, &self.theme, |_| {});
+        if answer.confirm || answer.cancel {
+            self.golive_ui.plain_question = None;
+        }
+        if answer.confirm {
+            self.golive_ui.plain_streams.insert((channel, streamer));
+            self.watch_stream(streamer);
+        }
+    }
+
+    /// `streamer`'s stream is over: whether you'd watch their next one without end-to-end
+    /// encryption is a new question.
+    pub fn plain_stream_ended(&mut self, streamer: Id) {
+        self.golive_ui.plain_streams.retain(|(_, who)| *who != streamer);
     }
 
     /// Takes watch `i` off the list and closes its connection (without telling Discord).
@@ -1141,6 +1252,7 @@ impl RustCord {
         self.stop_watching();
         self.share_picker = None;
         self.golive_ui.game_window = None;
+        self.golive_ui.plain_streams.clear();
     }
 
     // ---- gateway ------------------------------------------------------------------
@@ -1225,7 +1337,8 @@ impl RustCord {
                         self.toast(crate::i18n::trf("Your stream ended: {reason}", &[("reason", &w)]), true);
                     }
                 } else if let Some(i) = watched {
-                    self.drop_watch(i);
+                    let ended = self.drop_watch(i);
+                    self.plain_stream_ended(ended.streamer);
                     self.toast(why.unwrap_or(crate::i18n::tr("The stream ended.")), false);
                 }
                 return;
@@ -1239,13 +1352,13 @@ impl RustCord {
     fn maybe_connect_streams(&mut self) {
         let Some(user) = self.store.me_id() else { return };
         let Some(session_id) = self.voice.as_ref().and_then(|v| v.session_id.clone()) else { return };
-        let cfg = |s: &Setup| -> Option<voice::StreamConfig> {
+        let cfg = |s: &Setup, agreed_plain: bool| -> Option<voice::StreamConfig> {
             let (rtc_server_id, rtc_channel_id) = s.rtc?;
             let (token, endpoint) = s.server.clone()?;
-            Some(voice::StreamConfig { user_id: user.0, session_id: session_id.clone(), token, endpoint, rtc_server_id, rtc_channel_id })
+            Some(voice::StreamConfig { user_id: user.0, session_id: session_id.clone(), token, endpoint, rtc_server_id, rtc_channel_id, agreed_plain })
         };
         if let Some(g) = self.go_live.as_mut().filter(|g| !g.setup.started) {
-            if let Some(c) = cfg(&g.setup) {
+            if let Some(c) = cfg(&g.setup, false) {
                 g.setup.started = true;
                 g.setup.again_at = None;
                 g.follow_window();
@@ -1258,7 +1371,7 @@ impl RustCord {
             }
         }
         for w in self.watching.iter_mut().filter(|w| !w.setup.started) {
-            if let Some(c) = cfg(&w.setup) {
+            if let Some(c) = cfg(&w.setup, w.plain) {
                 w.setup.started = true;
                 w.gen = next_gen();
                 if let Some(h) = w.handle.take() {
@@ -1290,7 +1403,7 @@ impl RustCord {
 
     pub fn on_stream_event(&mut self, gen: u64, e: voice::StreamEvent) {
         let mine = self.go_live.as_ref().is_some_and(|g| g.gen == gen);
-        let watched = self.watching.iter().find(|w| w.gen == gen).map(|w| w.streamer);
+        let watched = self.watching.iter().find(|w| w.gen == gen).map(|w| (w.streamer, w.channel, w.plain));
         match e {
             voice::StreamEvent::Connected => {
                 if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
@@ -1335,8 +1448,11 @@ impl RustCord {
                 if mine {
                     self.stop_go_live();
                     self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &explain_stream(&r))]), true);
-                } else if let Some(streamer) = watched {
-                    if !self.rewatch_later(streamer) {
+                } else if let Some((streamer, channel, plain)) = watched {
+                    if not_end_to_end(&r) && !plain {
+                        self.stop_watch(streamer);
+                        self.golive_ui.plain_question = Some((streamer, channel));
+                    } else if !self.rewatch_later(streamer) {
                         self.stop_watch(streamer);
                         self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &explain_stream(&r))]), true);
                     }
@@ -1408,7 +1524,7 @@ impl RustCord {
             self.ctx.request_repaint_after(Duration::from_millis(500));
         }
         // The call went away: so do its streams.
-        if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty()) {
+        if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty() || !self.golive_ui.plain_streams.is_empty()) {
             self.end_streams();
         }
         // "Watch Stream" from the channel list joined the call first: now watch.
@@ -1423,7 +1539,7 @@ impl RustCord {
             }
         }
         self.send_stream_still();
-        if self.go_live.as_ref().and_then(|g| g.handle.as_ref()).is_some_and(|h| h.lost_sound()) {
+        if self.go_live.as_ref().and_then(|g| g.handle.as_ref()).is_some_and(|h| h.without_sound()) {
             self.toast(crate::i18n::tr("Your stream has no sound: Discord Obsidian couldn't record what this PC plays. Restarting the PC may help."), true);
         }
         if let Some(why) = self.go_live.as_ref().and_then(|g| g.handle.as_ref()).and_then(|h| h.held_back()) {

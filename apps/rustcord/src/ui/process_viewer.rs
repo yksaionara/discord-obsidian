@@ -281,7 +281,7 @@ impl RustCord {
         });
         let page = if self.login_view.is_some() {
             Some(crate::i18n::tr("Login page").into())
-        } else if self.captcha.as_ref().is_some_and(|c| c.view.is_some()) {
+        } else if self.checks.page_open() {
             Some(crate::i18n::tr("Captcha").into())
         } else {
             None

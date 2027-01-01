@@ -15,6 +15,7 @@ use crate::i18n::{tr, trf};
 use crate::role_changes::{Change, NextChange};
 use crate::store::{RoleRank, Store};
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, POPOUT_SHADOW, Theme};
+use discord::checks::Request;
 use discord::model::{channel_kind, permissions, Channel, Id, User};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, Label, Layout, Margin, Modifiers, Order, Pos2, Rect, Response,
@@ -150,10 +151,6 @@ pub(super) enum Dialog {
     /// The code Discord emailed you to confirm the transfer (an owner
     /// without two-factor).
     TransferCode { guild: Id, user: User, code: String, error: Option<String> },
-    /// Discord's "verify it's you" for the transfer (an owner with
-    /// two-factor): the ticket, the ways RustCord can answer, the one picked
-    /// and what was typed. `code` is the emailed one, when there was one.
-    TransferMfa { guild: Id, user: User, code: Option<String>, ticket: String, methods: Vec<String>, kind: String, typed: String, error: Option<String> },
 }
 
 /// A request in flight and what its answer changes.
@@ -174,8 +171,8 @@ enum Op {
     Block { on: bool, name: String },
     PruneCount { guild: Id, days: u32 },
     Prune { guild: Id, count: u64 },
-    /// The server handed to `user` (with the emailed `code`, if any).
-    Transfer { guild: Id, user: User, code: Option<String> },
+    /// The server handed to `user`.
+    Transfer { guild: Id, user: User },
     /// The email with the code for that (sent again with `resend`).
     TransferCode { guild: Id, user: User, resend: bool },
 }
@@ -187,6 +184,7 @@ enum Pick {
     Profile,
     Mention,
     Message,
+    Ring(Id),
     AddNote,
     FakeMessage,
     FriendNickname,
@@ -598,16 +596,13 @@ fn transfer_notice(ui: &mut Ui, t: &Theme, warning: bool, template: &str, link: 
         });
 }
 
-/// [`text_box`]'s look for one line that may be a password.
-fn secret_box(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, secret: bool) -> Response {
-    let focused = ui.memory(|m| m.has_focus(id));
-    Frame::none()
-        .fill(t.input_bg)
-        .rounding(8.0)
-        .stroke(Stroke::new(1.0_f32, if focused { t.text_link } else { overlay(0.2) }))
-        .inner_margin(Margin::symmetric(12.0, 10.0))
-        .show(ui, |ui| ui.add(TextEdit::singleline(text).id(id).password(secret).frame(false).char_limit(128).desired_width(ui.available_width()).font(FontId::proportional(15.0)).text_color(t.text_normal)))
-        .inner
+/// The member whose roles `request` changes: (server, member).
+fn whose_roles(request: &Request) -> Option<(Id, Id)> {
+    let (guild, rest) = request.path.strip_prefix("/guilds/")?.split_once("/members/")?;
+    let (user, role) = rest.split_once('/').unwrap_or((rest, ""));
+    let theirs = role.starts_with("roles/") || request.body.as_ref().is_some_and(|body| body.get("roles").is_some());
+    let id = |text: &str| text.parse().ok().map(Id);
+    if theirs { id(guild).zip(id(user)) } else { None }
 }
 
 /// Unix seconds from Discord's ISO-8601 time (None for null / unparsable).
@@ -707,11 +702,11 @@ impl RustCord {
         self.moderation.pending.push((tag, op));
     }
 
-    /// [`Self::mod_send`] for a change Discord may want verified first.
-    fn mod_send_verified(&mut self, op: Op, method: Method, path: String, body: Option<Value>, mfa: Option<(String, String, String)>) {
+    /// [`Self::mod_send`] for a dialog that shows what Discord says about it.
+    fn mod_send_form(&mut self, op: Op, method: Method, path: String, body: Option<Value>) {
         self.moderation.seq += 1;
         let tag = format!("mod:{}", self.moderation.seq);
-        self.api_verified(&tag, method, path, body, mfa);
+        self.api_form(&tag, method, path, body);
         self.moderation.pending.push((tag, op));
     }
 
@@ -720,15 +715,15 @@ impl RustCord {
     /// the second factor; otherwise an emailed code comes first.
     fn mod_transfer(&mut self, guild: Id, user: User) {
         if self.store.account_mfa || self.store.account_email.is_none() {
-            self.mod_transfer_send(guild, user, None, None);
+            self.mod_transfer_send(guild, user, None);
         } else {
-            self.mod_send_verified(Op::TransferCode { guild, user, resend: false }, Method::PUT, format!("/guilds/{guild}/pincode"), None, None);
+            self.mod_send_form(Op::TransferCode { guild, user, resend: false }, Method::PUT, format!("/guilds/{guild}/pincode"), None);
         }
     }
 
-    fn mod_transfer_send(&mut self, guild: Id, user: User, code: Option<String>, mfa: Option<(String, String, String)>) {
+    fn mod_transfer_send(&mut self, guild: Id, user: User, code: Option<String>) {
         let body = json!({ "owner_id": user.id.to_string(), "code": code });
-        self.mod_send_verified(Op::Transfer { guild, user, code }, Method::PATCH, format!("/guilds/{guild}"), Some(body), mfa);
+        self.mod_send_form(Op::Transfer { guild, user }, Method::PATCH, format!("/guilds/{guild}"), Some(body));
     }
 
     /// A transfer request is on its way (the dialog's button waits).
@@ -818,19 +813,7 @@ impl RustCord {
                 self.api_results.remove(&member_search_tag(guild));
                 log::info!("moderation: pruned {count} members");
             }
-            Op::Transfer { guild, user, code } => {
-                if let Some(mfa) = v.get("__mfa") {
-                    // The ways RustCord can answer (a security key or a texted code needs discord.com).
-                    let methods: Vec<String> = mfa["methods"].as_array().into_iter().flatten().filter_map(|m| m["type"].as_str()).filter(|k| matches!(*k, "totp" | "password" | "backup")).map(String::from).collect();
-                    let Some(kind) = methods.first().cloned() else {
-                        self.moderation.dialog = None;
-                        self.toast(tr("Discord wants a security key or a texted code for this, which Discord Obsidian can't do: make this change on discord.com."), true);
-                        return;
-                    };
-                    let ticket = mfa["ticket"].as_str().unwrap_or_default().to_string();
-                    self.moderation.dialog = Some(Dialog::TransferMfa { guild, user, code, ticket, methods, kind, typed: String::new(), error: None });
-                    return;
-                }
+            Op::Transfer { guild, user } => {
                 // Discord closes the dialogs and Server Settings; the crown
                 // moves now (GUILD_UPDATE says the same a moment later).
                 self.moderation.dialog = None;
@@ -889,14 +872,9 @@ impl RustCord {
             }
             Op::Prune { .. } => "prune members",
             Op::Transfer { .. } => match self.moderation.dialog.as_mut() {
-                // Told in the dialog that asked; a refused verification needs a fresh one.
+                // Told in the dialog that asked.
                 Some(Dialog::TransferCode { error, .. }) => {
                     *error = Some(e);
-                    return;
-                }
-                Some(Dialog::TransferMfa { error, typed, .. }) => {
-                    *error = Some(e);
-                    typed.clear();
                     return;
                 }
                 _ => "transfer ownership",
@@ -1080,14 +1058,18 @@ impl RustCord {
         self.mod_send(Op::Role { guild, user, change: (change.role, change.add) }, method, path, body, "");
     }
 
-    /// A request that waited for a captcha goes out again: a role change made
-    /// anew, as others may have changed that member's roles meanwhile. False:
-    /// they have left.
-    pub(super) fn renew_role_change(&self, request: &mut crate::backend::ApiRequest) -> bool {
-        let Some(&(_, Op::Role { guild, user, .. })) = self.moderation.pending.iter().find(|(tag, _)| *tag == request.tag) else { return true };
-        let Some(change) = self.store.next_role_change(guild, user) else { return false };
-        (request.method, request.path, request.body) = self.role_request(guild, user, &change);
-        true
+    /// `request` has waited for the person (a captcha) and goes out again: a
+    /// role change made anew, as others may have changed that member's roles
+    /// meanwhile. None: they have left.
+    pub(super) fn after_waiting(&self, request: Request) -> Option<Request> {
+        let Some((guild, user)) = whose_roles(&request) else { return Some(request) };
+        let ours = |op: &Op| matches!(op, Op::Role { guild: g, user: u, .. } if (*g, *u) == (guild, user));
+        if !self.moderation.pending.iter().any(|(_, op)| ours(op)) {
+            return Some(request);
+        }
+        let change = self.store.next_role_change(guild, user)?;
+        let (method, path, body) = self.role_request(guild, user, &change);
+        Some(Request { method, path, body })
     }
 
     /// Whether the role hierarchy lets you hand out `role` (managed and linked
@@ -1218,6 +1200,9 @@ impl RustCord {
                 rows.item(ui, None, "Mention", false, Pick::Mention);
                 if !is_me {
                     rows.item(ui, None, "Message", false, Pick::Message);
+                    if let Some((channel, label)) = self.ring_action(uid) {
+                        rows.item(ui, None, label, false, Pick::Ring(channel));
+                    }
                     rows.item(ui, None, "Add Note", false, Pick::AddNote);
                     if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
                         rows.item(ui, None, "Fake Message", false, Pick::FakeMessage);
@@ -1445,6 +1430,7 @@ impl RustCord {
                     self.compose.focus_composer = true;
                 }
             }
+            Pick::Ring(channel) => self.ring_person(channel, uid),
             Pick::Message => self.open_dm_with(uid, String::new()),
             // The full profile holds the note ("Only visible to you").
             Pick::AddNote => self.open_full_profile(user, Some(g)),
@@ -1508,7 +1494,7 @@ impl RustCord {
         let mut recount: Option<(Id, u32)> = None;
         // Transfer Ownership: start it, send it (code, verification), or email the code again.
         let mut transfer_start: Option<(Id, User)> = None;
-        let mut transfer_send: Option<(Id, User, Option<String>, Option<(String, String, String)>)> = None;
+        let mut transfer_send = None;
         let mut transfer_resend: Option<(Id, User)> = None;
         let busy = self.mod_transfer_busy();
         match &mut dialog {
@@ -1754,62 +1740,21 @@ impl RustCord {
                 close = (close || a.cancel) && !busy;
                 if (a.go || enter) && !busy {
                     *error = None;
-                    transfer_send = Some((g, user.clone(), Some(code.trim().to_string()), None));
+                    transfer_send = Some((g, user.clone(), code.trim().to_string()));
                 }
                 if resend && !busy {
                     transfer_resend = Some((g, user.clone()));
-                }
-            }
-            Dialog::TransferMfa { guild, user, code, ticket, methods, kind, typed, error } => {
-                let (g, uid) = (*guild, user.id);
-                let mut enter = false;
-                let a = modal(ctx, &t, "Verify it's you", ("Confirm", Btn::Primary, !busy && !typed.trim().is_empty()), |ui| {
-                    if methods.len() > 1 {
-                        for m in methods.iter() {
-                            let title = match m.as_str() {
-                                "totp" => "Authenticator app code",
-                                "backup" => "Backup code",
-                                _ => "Password",
-                            };
-                            if radio_row(ui, &t, title, kind == m) && kind != m {
-                                *kind = m.clone();
-                                typed.clear();
-                            }
-                        }
-                        ui.add_space(12.0);
-                    }
-                    let (title, secret) = match kind.as_str() {
-                        "totp" => ("6-DIGIT CODE FROM YOUR AUTHENTICATOR APP", false),
-                        "backup" => ("8-DIGIT BACKUP CODE", false),
-                        _ => ("PASSWORD", true),
-                    };
-                    label(ui, &t, title);
-                    let r = secret_box(ui, &t, egui::Id::new(("mod_transfer_mfa", uid.0)), typed, secret);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        r.request_focus();
-                    }
-                    enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if let Some(e) = error.as_deref() {
-                        ui.add_space(6.0);
-                        ui.add(Label::new(RichText::new(e).size(13.0).color(t.danger)).wrap());
-                    }
-                });
-                close = (close || a.cancel) && !busy;
-                if (a.go || enter) && !busy && !typed.trim().is_empty() {
-                    *error = None;
-                    let answer = super::settings::mfa_answer(kind, typed);
-                    transfer_send = Some((g, user.clone(), code.clone(), Some((ticket.clone(), kind.clone(), answer))));
                 }
             }
         }
         if let Some((g, user)) = transfer_start {
             self.mod_transfer(g, user);
         }
-        if let Some((g, user, code, mfa)) = transfer_send {
-            self.mod_transfer_send(g, user, code, mfa);
+        if let Some((g, user, code)) = transfer_send {
+            self.mod_transfer_send(g, user, Some(code));
         }
         if let Some((g, user)) = transfer_resend {
-            self.mod_send_verified(Op::TransferCode { guild: g, user, resend: true }, Method::PUT, format!("/guilds/{g}/pincode"), None, None);
+            self.mod_send_form(Op::TransferCode { guild: g, user, resend: true }, Method::PUT, format!("/guilds/{g}/pincode"), None);
         }
         if let Some((g, days)) = recount {
             self.mod_send(Op::PruneCount { guild: g, days }, Method::GET, format!("/guilds/{g}/prune?days={days}"), None, "");

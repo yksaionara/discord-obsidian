@@ -129,7 +129,6 @@ pub fn save_video(ctx: &egui::Context, url: &str) {
             Ok(()) => (crate::i18n::tr("Video Saved").to_string(), false),
             Err(e) => {
                 log::warn!("media copy: couldn't save the video: {e}");
-                let _ = std::fs::remove_file(&path);
                 (crate::i18n::tr("Unable to save video").to_string(), true)
             }
         };
@@ -140,19 +139,27 @@ pub fn save_video(ctx: &egui::Context, url: &str) {
     });
 }
 
-/// `url` into the file at `path`, piece by piece.
+/// `url` into the file at `path`, piece by piece. (It has another name until
+/// it's whole: a file that was there stays if this one never comes.)
 fn download(url: &str, path: &std::path::Path) -> Result<(), String> {
     use std::io::Write;
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    // (Errors without the address: attachment links are signed.)
-    rt.block_on(async {
-        let mut r = reqwest::get(url).await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url().to_string())?;
-        let mut file = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
-        while let Some(piece) = r.chunk().await.map_err(|e| e.without_url().to_string())? {
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{:08x}.part", rand::random::<u32>()));
+    let part = std::path::PathBuf::from(part);
+    let done = rt.block_on(async {
+        let mut r = discord::pictures::get(url).await.map_err(|e| e.to_string())?;
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&part).map_err(|e| e.to_string())?);
+        while let Some(piece) = r.chunk().await.map_err(|e| e.to_string())? {
             file.write_all(&piece).map_err(|e| e.to_string())?;
         }
         file.flush().map_err(|e| e.to_string())
-    })
+    });
+    let done = done.and_then(|()| std::fs::rename(&part, path).map_err(|e| e.to_string()));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
 }
 
 /// A voice message as the Ogg Opus file Discord keeps; anything else in its

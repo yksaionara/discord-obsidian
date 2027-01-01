@@ -441,3 +441,98 @@ mod tests {
         assert_eq!(hits.drag.unwrap().id, Id::new("fg-right-label"));
     }
 }
+
+/// RustCord: what is only there to be looked at leaves the hover to what is under it.
+#[cfg(test)]
+mod notes {
+    use emath::{pos2, vec2, Rect};
+
+    use crate::{
+        show_tooltip_at, Area, CentralPanel, Context, Event, Id, Order, Pos2, RawInput, Sense, Ui,
+    };
+
+    const POINTER: Pos2 = pos2(100.0, 100.0);
+
+    /// Rests the pointer on a row that calls `note` whenever it is hovered, and says for each of
+    /// ten frames whether it was.
+    fn rest_on_a_row(mut note: impl FnMut(&Ui)) -> Vec<bool> {
+        let ctx = Context::default();
+        let mut hovered = Vec::new();
+        for frame in 0..12 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                time: Some(f64::from(frame) / 60.0),
+                events: vec![Event::PointerMoved(POINTER)],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let row = Rect::from_center_size(POINTER, vec2(200.0, 40.0));
+                    let over = ui.interact(row, Id::new("row"), Sense::hover()).hovered();
+                    if over {
+                        note(ui);
+                    }
+                    hovered.push(over);
+                });
+            });
+        }
+        // (A widget is known from the frame after its first.)
+        hovered.split_off(2)
+    }
+
+    #[test]
+    fn an_area_that_takes_no_part_leaves_the_row_hovered() {
+        let hovered = rest_on_a_row(|ui| {
+            let note = Area::new(Id::new("note")).order(Order::Tooltip);
+            let at = POINTER - vec2(10.0, 5.0);
+            note.fixed_pos(at).interactable(false).show(ui.ctx(), |ui| {
+                // (Text can be selected, so it takes clicks and drags too.)
+                ui.label("Recorded: yesterday");
+                ui.button("Not one to press").clicked()
+            });
+        });
+        assert_eq!(hovered, [true; 10]);
+    }
+
+    #[test]
+    fn a_tooltip_over_its_own_row_leaves_it_hovered() {
+        let hovered = rest_on_a_row(|ui| {
+            let above = POINTER - vec2(0.0, 12.0);
+            show_tooltip_at(ui.ctx(), ui.layer_id(), Id::new("tip"), above, |ui| {
+                ui.label("What this is");
+            });
+        });
+        assert_eq!(hovered, [true; 10]);
+    }
+
+    /// The pointer goes from a row down to the button in its tooltip, which waits for it.
+    #[test]
+    fn a_tooltip_with_a_button_can_still_be_used() {
+        let ctx = Context::default();
+        ctx.style_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let mut on_button = Vec::new();
+        for frame in 0..40u8 {
+            let down = 1.5 * f32::from(frame.saturating_sub(10));
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                time: Some(f64::from(frame) / 60.0),
+                events: vec![Event::PointerMoved(POINTER + vec2(-60.0, down))],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let row = Rect::from_center_size(POINTER, vec2(200.0, 40.0));
+                    let row = ui.interact(row, Id::new("row"), Sense::hover());
+                    row.on_hover_ui(|ui| {
+                        let button = ui.add_sized([80.0, 40.0], crate::Button::new("Open"));
+                        on_button.push(button.hovered());
+                    });
+                });
+            });
+        }
+        assert!(on_button.ends_with(&[true; 3]), "{on_button:?}");
+    }
+}

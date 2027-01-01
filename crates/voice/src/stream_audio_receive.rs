@@ -11,7 +11,7 @@ use opus2::{Channels, Decoder};
 use std::time::Instant;
 
 // 320 ms at the shortest legal 2.5 ms packetization: enough for the
-// 240 ms adaptive target plus scheduling/reorder headroom. Bytes remain bounded.
+// 120 ms adaptive target plus scheduling/reorder headroom. Bytes remain bounded.
 const PACKETS: usize = 128;
 struct Packet {
     sequence: u16,
@@ -111,6 +111,14 @@ impl Source {
         {
             self.latest = Some((sequence, timestamp));
         }
+        // With no successor to prove loss, concealment may have run ahead of
+        // the next packet. Keep its onset when it arrives just after its turn.
+        if self.missing != 0 && self.packets.is_empty() && self.next == Some(sequence)
+            && self.cursor.is_some_and(|cursor| (1..=2880).contains(&cursor.wrapping_sub(timestamp)))
+        {
+            self.cursor = Some(timestamp);
+            self.offset = self.length;
+        }
         self.next.get_or_insert(sequence);
         if self.cursor.is_none() {
             self.cursor = Some(timestamp);
@@ -173,13 +181,28 @@ impl Source {
                         break;
                     }
                     self.missing += 1;
+                    // Only the immediate successor can repair a missing packet.
+                    // Leave it queued for normal decoding at its own timestamp.
+                    let successor = first.map(|index| &self.packets[index]).filter(|packet| {
+                        self.next == Some(packet.sequence.wrapping_sub(1))
+                            && gap.is_some_and(|samples| samples <= 5760 && samples % 120 == 0)
+                            && crate::jitter::may_carry_fec(&packet.opus)
+                    });
+                    let repaired = successor.and_then(|packet| {
+                        let count = packet.timestamp.wrapping_sub(cursor) as usize;
+                        self.decoder.decode_float(&packet.opus, self.pcm[..count].as_flattened_mut(), true).ok()
+                    });
                     let count = gap.map_or(960, |gap| gap as usize).min(960);
                     self.pcm_timestamp = cursor;
-                    self.length = self
-                        .decoder
-                        .decode_float(&[], self.pcm[..count].as_flattened_mut(), false)
-                        .inspect_err(|_| self.stats[2] += 1)
-                        .unwrap_or(0);
+                    self.length = if let Some(length) = repaired {
+                        self.next = successor.map(|packet| packet.sequence);
+                        length
+                    } else {
+                        self.decoder
+                            .decode_float(&[], self.pcm[..count].as_flattened_mut(), false)
+                            .inspect_err(|_| self.stats[2] += 1)
+                            .unwrap_or(0)
+                    };
                     self.stats[1] += self.length as u64;
                     self.offset = 0;
                     if self.length == 0 {
@@ -224,8 +247,12 @@ impl Source {
         }
         if filled == 0 && self.packets.is_empty() && self.offset == self.length {
             self.stats[3] += 1;
+            // End this run of concealment. A short sound after silence needs
+            // its own tail, even when it contains just one Opus packet.
             self.cursor = None;
             self.started = false;
+            self.missing = 0;
+            self.level_error = 0.0;
             clock.restart_audio(self.ssrc);
             return None;
         }
@@ -367,6 +394,72 @@ mod tests {
     use opus2::{Application, Encoder};
     use std::time::Duration;
     #[test]
+    fn a_packet_arriving_one_tick_late_keeps_its_onset() {
+        let start = Instant::now();
+        let mut sync = Sync::default();
+        let mut audio = Audio::default();
+        audio.announce(7, 70).unwrap();
+        let silence = vec![0xf8, 0xff, 0xfe];
+        let mut encoder = Encoder::new(48_000, Channels::Mono, Application::Audio).unwrap();
+        let tone: crate::Frame = std::array::from_fn(|i| (i as f32 * 0.05).sin() * 0.2);
+        let mut bytes = [0; 1275];
+        let length = encoder.encode_float(&tone, &mut bytes).unwrap();
+        let late = bytes[..length].to_vec();
+        // What a decoder makes of the silence, a tick with nothing, and the late packet.
+        let mut reference = Decoder::new(48_000, Channels::Stereo).unwrap();
+        let mut expected = [0.0; 1920];
+        for packet in [&silence[..], &[], &late[..]] {
+            assert_eq!(reference.decode_float(packet, &mut expected, false).unwrap(), 960);
+        }
+        assert!(expected.iter().any(|sample| sample.abs() > 0.005), "the late packet has a sound in it");
+        audio.push(70, 0, 0, silence, &mut sync, start);
+        for ms in [100, 120] {
+            audio.pop(&mut sync, start + Duration::from_millis(ms)).unwrap();
+        }
+        let now = start + Duration::from_millis(140);
+        audio.push(70, 1, 960, late, &mut sync, now);
+        let frame = audio.pop(&mut sync, now).unwrap();
+        assert!(frame.as_flattened().iter().zip(expected).all(|(a, b)| (*a - b).abs() < 0.0001));
+        assert_eq!(audio.sources[0].cursor, Some(1920));
+    }
+
+    #[test]
+    fn one_lost_packet_uses_the_successor_once_for_repair_and_once_for_audio() {
+        let start = Instant::now();
+        let mut sync = Sync::default();
+        let mut audio = Audio::default();
+        audio.announce(7, 70).unwrap();
+        let mut encoder = Encoder::new(48_000, Channels::Mono, Application::Voip).unwrap();
+        encoder.set_bitrate(opus2::Bitrate::Bits(16_000)).unwrap();
+        encoder.set_inband_fec(true).unwrap();
+        encoder.set_packet_loss_perc(20).unwrap();
+        let mut reference = Decoder::new(48_000, Channels::Stereo).unwrap();
+        let mut bytes = [0; 1275];
+        let mut packets = Vec::new();
+        for n in 0..3 {
+            let tone: crate::Frame = std::array::from_fn(|i| ((n * 960 + i) as f32 * 0.05).sin() * 0.2);
+            let length = encoder.encode_float(&tone, &mut bytes).unwrap();
+            packets.push(bytes[..length].to_vec());
+        }
+        assert!(crate::jitter::may_carry_fec(&packets[2]));
+        for n in [0, 2] {
+            audio.push(70, n as u16, n as u32 * 960, packets[n].clone(), &mut sync, start);
+        }
+        for (tick, index) in [0, 2, 2].into_iter().enumerate() {
+            let mut expected = [0.0; 1920];
+            assert_eq!(reference.decode_float(&packets[index], &mut expected, tick == 1).unwrap(), 960);
+            let frame = audio.pop(&mut sync, start + Duration::from_millis(100 + tick as u64 * 20)).unwrap();
+            assert!(frame.as_flattened().iter().zip(expected).all(|(a, b)| (*a - b).abs() < 0.0001));
+            if tick == 1 {
+                assert_eq!(audio.sources[0].next, Some(2));
+                assert_eq!(audio.sources[0].packets.len(), 1);
+            }
+        }
+        assert_eq!(audio.sources[0].next, Some(3));
+        assert_eq!(audio.take_stats()[1], 960);
+    }
+
+    #[test]
     fn audio_rebuffering_keeps_video_and_queued_pcm_current_until_the_session_changes() {
         let start = Instant::now();
         let mut sync = Sync::default();
@@ -400,6 +493,10 @@ mod tests {
             start + Duration::from_secs(1),
         );
         assert!(video.is_current());
+        for ms in [1100, 1120, 1140, 1160] {
+            assert!(audio.pop(&mut sync, start + Duration::from_millis(ms)).is_some());
+        }
+        assert_eq!(audio.take_stats()[1], 6 * 960);
         sync.clear();
         assert!(!video.is_current());
         assert!(!queued.unwrap().is_current());

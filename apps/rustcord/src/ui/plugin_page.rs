@@ -22,7 +22,7 @@ const MIN_W: f32 = 200.0;
 /// A category box's height.
 const BOX_H: f32 = 136.0;
 /// A plugin tile's height.
-const TILE_H: f32 = 136.0;
+const TILE_H: f32 = 156.0;
 /// The space inside a box or tile.
 const PAD: f32 = 14.0;
 /// The plugin window's width.
@@ -324,9 +324,9 @@ fn tiles(ui: &mut Ui, t: &Theme, search: &plugin_search::PluginSearch, entries: 
     }
 }
 
-/// A plugin's tile: its name and switch, what it does (and the setting the
-/// search found), its tags and who made it. Returns whether it was clicked (to
-/// open its window) and the switch's new state if it was flipped.
+/// A plugin's tile: its tags and switch, its name, what it does (and the
+/// setting the search found) and who made it. Returns whether it was clicked
+/// (to open its window) and the switch's new state if it was flipped.
 fn tile(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[String], with_category: bool) -> (bool, Option<bool>) {
     let id = egui::Id::new(("plugin_tile", e.meta.id));
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -338,8 +338,18 @@ fn tile(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[Strin
     let switch = Rect::from_min_size(pos2(inner.right() - 40.0, inner.top() - 1.0), vec2(40.0, 24.0));
     let mut on = e.on();
     let toggled = toggle_switch(&mut ui.new_child(UiBuilder::new().max_rect(switch)), &mut on, t).changed().then_some(on);
-    let name = fit(ui, plugin_search::marked(t, e.meta.name, words, true, bold_font(15.0), t.header_primary, switch.left() - 10.0 - inner.left()), 1);
-    p.galley(pos2(inner.left(), switch.center().y - name.size().y / 2.0), name, t.header_primary);
+    // Its tags, on a line of their own: who made it takes all of the last one.
+    let (mut x, end) = (inner.left(), switch.left() - 10.0);
+    if e.meta.vencord_equivalent.is_some() {
+        x = chip(ui, &p, (x, end), inner.top() + 8.0, tr(" Vencord port ").trim(), t.accent, Color32::WHITE) + 6.0;
+    }
+    if with_category {
+        x = chip(ui, &p, (x, end), inner.top() + 8.0, tr(about(Section::Category(e.meta.category)).0), overlay(0.12), t.header_secondary);
+    }
+    // (The name goes under them, clear of the switch, or up beside it.)
+    let (top, room) = if x > inner.left() { (inner.top() + 20.0, inner.width()) } else { (inner.top(), end - inner.left()) };
+    let name = fit(ui, plugin_search::marked(t, e.meta.name, words, true, bold_font(15.0), t.header_primary, room), 1);
+    p.galley(pos2(inner.left(), top + 11.0 - name.size().y / 2.0), name, t.header_primary);
     // What it does, or why it stopped; above the bottom line, the setting the
     // search found.
     let found = (hit.place == Place::Setting && !words.is_empty()).then(|| hit.settings.first().and_then(|&s| e.settings.defs().get(s))).flatten();
@@ -348,37 +358,29 @@ fn tile(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[Strin
         None => (tr(e.meta.description), t.text_muted),
     };
     let what = fit(ui, plugin_search::marked(t, text, words, false, FontId::proportional(13.0), color, inner.width()), if found.is_some() { 2 } else { 3 });
-    p.galley(pos2(inner.left(), inner.top() + 32.0), what, color);
+    p.galley(pos2(inner.left(), top + 32.0), what, color);
     let mid = inner.bottom() - 8.0;
     if let Some(def) = found {
         let line = trf("Setting: {name}", &[("name", &tr(def.label))]);
         let g = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(12.0), t.header_secondary, inner.width()), 1);
         p.galley(pos2(inner.left(), mid - 21.0 - g.size().y / 2.0), g, t.header_secondary);
     }
-    // The bottom line: tags, then who made it.
-    let mut x = inner.left();
-    if e.meta.vencord_equivalent.is_some() {
-        x = chip(ui, &p, x, mid, tr(" Vencord port ").trim(), t.accent, Color32::WHITE) + 6.0;
-    }
-    if with_category {
-        x = chip(ui, &p, x, mid, tr(about(Section::Category(e.meta.category)).0), overlay(0.12), t.header_secondary) + 6.0;
-    }
+    // The bottom line: who made it.
     let mut right = inner.right();
     if !e.settings.defs().is_empty() {
         p.text(pos2(right - 7.0, mid), Align2::CENTER_CENTER, icon::SETTINGS, icon_font(14.0), if hover > 0.5 { t.interactive_hover } else { t.interactive_normal });
         right -= 22.0;
     }
     let line = trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
-    if right - x > 30.0 {
-        let g = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(12.0), t.text_muted, right - x), 1);
-        p.galley(pos2(x, mid - g.size().y / 2.0), g, t.text_muted);
-    }
+    let g = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(12.0), t.text_muted, right - inner.left()), 1);
+    p.galley(pos2(inner.left(), mid - g.size().y / 2.0), g, t.text_muted);
     (resp.clicked(), toggled)
 }
 
-/// A small tag at `x`, centred on `mid`. Returns its right edge.
-fn chip(ui: &Ui, p: &Painter, x: f32, mid: f32, text: &str, fill: Color32, color: Color32) -> f32 {
-    let g = ui.fonts(|f| f.layout_no_wrap(text.to_string(), bold_font(11.0), color));
+/// A small tag at `x`, centred on `mid`, which ends before `end`. Returns its
+/// right edge.
+fn chip(ui: &Ui, p: &Painter, (x, end): (f32, f32), mid: f32, text: &str, fill: Color32, color: Color32) -> f32 {
+    let g = fit(ui, LayoutJob::simple(text.to_string(), bold_font(11.0), color, end - x - 10.0), 1);
     let r = Rect::from_min_size(pos2(x, mid - 8.0), vec2(g.size().x + 10.0, 16.0));
     p.rect_filled(r, 4.0, fill);
     p.galley(pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, color);
@@ -392,13 +394,22 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
     // it. (Asked for outright: the window keeps the size of its first, sizing
     // frame, which would cut the list short.)
     let tall = (ctx.screen_rect().height() * 0.6).max(160.0);
-    let closed = super::guild_menu::dialog(ctx, t, e.meta.name, Some(e.meta.description), WINDOW_W, |ui| {
+    let tag = |ui: &mut Ui| {
+        if e.meta.vencord_equivalent.is_some() {
+            // (Clear of the ✕ on the right.)
+            let (r, _) = ui.allocate_exact_size(vec2(WINDOW_W - 40.0, 16.0), Sense::hover());
+            chip(ui, ui.painter(), (r.left(), r.right()), r.center().y, tr(" Vencord port ").trim(), t.accent, Color32::WHITE);
+            ui.add_space(6.0);
+        }
+    };
+    let closed = super::guild_menu::dialog_under(ctx, t, tag, e.meta.name, Some(e.meta.description), WINDOW_W, |ui| {
         ui.horizontal(|ui| {
             let by = trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
-            ui.label(RichText::new(by).size(12.5).color(t.text_muted));
-            if e.meta.vencord_equivalent.is_some() {
-                ui.label(RichText::new(tr(" Vencord port ")).size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
-            }
+            ui.vertical(|ui| {
+                // (The switch takes 40 px.)
+                ui.set_width(ui.available_width() - 56.0);
+                ui.add(egui::Label::new(RichText::new(by).size(12.5).color(t.text_muted)).wrap());
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut on = e.on();
                 if toggle_switch(ui, &mut on, t).changed() {

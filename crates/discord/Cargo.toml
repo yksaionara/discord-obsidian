@@ -24,6 +24,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # the README. system-proxy: read manual proxies on Windows and macOS.
 wreq = { version = "0.16.5", default-features = false, features = ["webpki-roots", "system-proxy", "tokio-rt", "json", "multipart", "gzip", "deflate", "brotli", "zstd", "ws", "cookies", "stream"] }
 wreq-util = { version = "0.2.1", default-features = false, features = ["emulation"] }
+# The certificates this PC trusts besides the public ones (an antivirus's, a
+# company's proxy's), as browsers take them; and the public ones, to tell them
+# apart. (Both libraries above bring rustls and the public list anyway.)
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-native-certs = "0.8.5"
+webpki-root-certs = "1"
 # Upload bodies read from disk while they are sent.
 bytes = "1.9"
 serde = { version = "1", features = ["derive"] }
@@ -37,4 +43,7 @@ flate2 = "1"
 [dev-dependencies]
 # A gateway on this PC for the tests (the version wreq's WebSockets already use).
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# An API over HTTP/2 on this PC (wreq's own).
+http = "1"
+http2 = "0.5"
 tokio = { version = "1", features = ["net", "test-util"] }

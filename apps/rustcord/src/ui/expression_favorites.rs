@@ -80,6 +80,8 @@ impl RustCord {
         let has_markdown = copy_markdown.is_some() && matches!(&menu.target, FavTarget::Emoji { custom: Some(_), .. } | FavTarget::Emoji { unicode: Some(_), .. });
         let (mut toggle, mut copy) = (false, None);
         let area = egui::Area::new(egui::Id::new(MENU)).order(Order::Tooltip).fixed_pos(menu.at).constrain(true).show(ctx, |ui| {
+            // (A press on the picker, for the next menu, raises that over this one.)
+            ui.ctx().move_to_top(ui.layer_id());
             super::ctx_menu_frame(&t).show(ui, |ui| {
                 ui.set_width(188.0);
                 ui.spacing_mut().item_spacing.y = 1.0;

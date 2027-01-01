@@ -484,6 +484,8 @@ impl RustCord {
                 self.gifts.claimed(code);
                 Step::Claimed
             }
+            // (The window still asks whether to accept it.)
+            Err(refused) if refused.given_up => return,
             Err(refused) => {
                 log::info!(
                     "claiming a gift failed (HTTP {:?}, code {:?})",
@@ -491,12 +493,7 @@ impl RustCord {
                     refused.code
                 );
                 self.gifts.refused(code, refused.code);
-                let captcha =
-                    crate::captcha_view::Challenge::from_error(&refused.message).is_some();
-                Step::Failed {
-                    why: why(refused, &gift.name),
-                    browser: captcha,
-                }
+                Step::Failed(why(refused, &gift.name))
             }
         };
         if let Some(win) = self.gifts.window.as_mut().filter(|w| w.code == code) {
@@ -504,7 +501,7 @@ impl RustCord {
             return;
         }
         match step {
-            Step::Failed { why, .. } => self.toast_failure(why),
+            Step::Failed(why) => self.toast_failure(why),
             _ if gift.name.is_empty() => self.toast_success(tr("Noice!")),
             _ => self.toast_success(trf("You got {gift}!", &[("gift", &gift.name)])),
         }
@@ -572,34 +569,19 @@ impl RustCord {
                 "Sweet!",
             ),
             Step::Claimed => (tr("Noice!").to_string(), thanks(&gift), "Noice!"),
-            Step::Failed { why, browser } => (
-                tr("Sad Trombone").to_string(),
-                why.clone(),
-                if *browser {
-                    "Open in Browser"
-                } else {
-                    "Oh ok."
-                },
-            ),
+            Step::Failed(why) => (tr("Sad Trombone").to_string(), why.clone(), "Oh ok."),
         };
         let button = Button::primary(action).loading(busy && win.step == Step::Confirm);
-        let mut alert = Alert::new("gift_window", &title, button)
+        let alert = Alert::new("gift_window", &title, button)
             .subtitle(&body)
-            .enter_confirms();
-        alert = if matches!(win.step, Step::Failed { browser: true, .. }) {
-            alert.cancel("Close")
-        } else {
-            alert.alone()
-        };
+            .enter_confirms()
+            .alone();
         let answer = alert.show(ctx, &t, |_| {});
         if answer.confirm && win.step == Step::Confirm {
             if !busy {
                 self.claim_gift(win.code, win.channel);
             }
         } else if answer.confirm || answer.cancel {
-            if answer.confirm && matches!(win.step, Step::Failed { browser: true, .. }) {
-                super::leaving::open_link(ctx, &format!("https://discord.gift/{}", win.code));
-            }
             self.gifts.window = None;
         }
     }
@@ -863,7 +845,7 @@ mod tests {
         let refused = |status, code| Refusal {
             status,
             code,
-            message: String::new(),
+            given_up: false,
         };
         assert!(why(&refused(Some(400), Some(50050)), "Nitro").contains("beat you to the punch"));
         assert!(why(&refused(Some(400), Some(100_023)), "Nitro").ends_with("subscribed to Nitro."));

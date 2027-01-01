@@ -512,6 +512,12 @@ impl ContextImpl {
                 }
             });
 
+            // RustCord: an area that takes no part in interaction hides nothing under it either,
+            // as `Areas::layer_id_at` has it. The texts in one used to take the hover away from
+            // the very thing it was shown for: a note about a row went, came back, and went again
+            // while the pointer was on it.
+            layers.retain(|layer| !self.memory.areas().lets_through(layer));
+
             viewport.hits = if let Some(pos) = viewport.input.pointer.interact_pos() {
                 let interact_radius = self.memory.options.style().interaction.interact_radius;
 
@@ -752,14 +758,53 @@ impl Default for Context {
     }
 }
 
+/// RustCord: [`Context::read`] and [`Context::write`] hold the context's lock while their closure
+/// runs. Asking the same context something else from in there waits for itself, for ever, and the
+/// window with it. Debug builds and tests stop with an error at that place instead.
+#[cfg(debug_assertions)]
+struct Asking;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    /// The contexts this thread is asking right now.
+    static ASKING: RefCell<Vec<*const ()>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(debug_assertions)]
+impl Asking {
+    fn of(ctx: &Context) -> Self {
+        let ctx = Arc::as_ptr(&ctx.0).cast::<()>();
+        ASKING.with_borrow_mut(|asking| {
+            assert!(
+                !asking.contains(&ctx),
+                "egui is asked inside one of its own questions: the window would wait for itself for ever"
+            );
+            asking.push(ctx);
+        });
+        Self
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for Asking {
+    fn drop(&mut self) {
+        // (Gone already where a thread that ends still asks.)
+        let _ = ASKING.try_with(|asking| asking.borrow_mut().pop());
+    }
+}
+
 impl Context {
     /// Do read-only (shared access) transaction on Context
     fn read<R>(&self, reader: impl FnOnce(&ContextImpl) -> R) -> R {
+        #[cfg(debug_assertions)]
+        let _asking = Asking::of(self);
         reader(&self.0.read())
     }
 
     /// Do read-write (exclusive access) transaction on Context
     fn write<R>(&self, writer: impl FnOnce(&mut ContextImpl) -> R) -> R {
+        #[cfg(debug_assertions)]
+        let _asking = Asking::of(self);
         writer(&mut self.0.write())
     }
 
@@ -3762,6 +3807,24 @@ fn context_impl_send_sync() {
 #[cfg(test)]
 mod test {
     use super::Context;
+
+    /// RustCord: see [`super::Asking`].
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "inside one of its own questions")]
+    fn asking_egui_inside_its_own_question_is_noticed() {
+        let ctx = Context::default();
+        ctx.input_mut(|_| ctx.cumulative_pass_nr());
+    }
+
+    /// RustCord: see [`super::Asking`].
+    #[test]
+    fn one_context_can_be_asked_inside_anothers_question() {
+        let (one, other) = (Context::default(), Context::default());
+        one.input_mut(|_| other.input_mut(|_| {}));
+        one.input(|_| {});
+        other.input_mut(|_| one.input(|_| {}));
+    }
 
     #[test]
     fn test_single_pass() {

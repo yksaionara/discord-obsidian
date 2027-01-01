@@ -490,7 +490,7 @@ impl Line {
                     }
                 }
                 Drawn::Plain(text, font, color) => {
-                    super::paint_emoji_line(ui, painter, at, text, font.clone(), *color, true);
+                    super::paint_emoji_line(ui, painter, at, text, font.clone(), *color, true, None);
                 }
             }
         }

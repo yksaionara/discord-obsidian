@@ -99,6 +99,10 @@ use zeroize::Zeroizing;
 pub use audio::{call_input_level_db, call_microphone_problem, MicrophoneProblem};
 pub use mic_app::AppAudio;
 pub use ogg_opus::{OPUS_RATE, OggOpus};
+/// What started Discord Obsidian, so that a shared window of it never brings the call: noted
+/// at the start, and handed on to one that takes over from this one.
+#[cfg(target_os = "windows")]
+pub use screen::{note_what_started_this, runs_above, tell_successor};
 pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
@@ -113,6 +117,12 @@ pub use settings::{
 /// discord.com as their origin.
 pub fn set_user_agent(user_agent: String) {
     let _ = transport::USER_AGENT.set(user_agent);
+}
+
+/// The certificate authorities this PC trusts besides the public ones, for the
+/// voice sockets (set once at startup, like the user agent).
+pub fn trust(certificates: &'static [rustls::pki_types::CertificateDer<'static>]) {
+    let _ = transport::TRUSTED.set(certificates);
 }
 
 /// Microphone level (dBFS) above which audio is sent and you show as speaking.
@@ -766,6 +776,9 @@ pub struct StreamConfig {
     /// STREAM_CREATE `rtc_channel_id` (else `rtc_server_id`). Informational: Serein's tested
     /// mapping derives the DAVE group from `rtc_server_id`, so this is not sent anywhere.
     pub rtc_channel_id: u64,
+    /// For [`VoiceHandle::watch_stream`]: the person agreed to watch it without end-to-end
+    /// encryption. Otherwise a stream that has none is refused.
+    pub agreed_plain: bool,
 }
 impl fmt::Debug for StreamConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -776,6 +789,7 @@ impl fmt::Debug for StreamConfig {
             .field("endpoint", &self.endpoint)
             .field("rtc_server_id", &self.rtc_server_id)
             .field("rtc_channel_id", &self.rtc_channel_id)
+            .field("agreed_plain", &self.agreed_plain)
             .finish()
     }
 }
@@ -1089,10 +1103,18 @@ impl StreamHandle {
         drop(old);
         Ok(())
     }
-    /// True once for each time it turned out that what this computer plays can't be recorded,
-    /// so the stream has no sound though it was asked for.
-    pub fn lost_sound(&self) -> bool {
-        self.inner.preview.stats.no_sound.swap(false, Ordering::Relaxed)
+    /// Whether it has turned out that the stream can have no sound, once each time.
+    pub fn without_sound(&self) -> bool {
+        self.inner.preview.stats.sound.take_silent()
+    }
+    /// The shared program (its process ID) that can't be recorded, as long as nobody has said
+    /// whether the viewers are to hear everything this computer plays instead, except the call.
+    pub fn unheard_program(&self) -> Option<u32> {
+        self.inner.preview.stats.sound.question()
+    }
+    /// The answer to that for this program.
+    pub fn share_all_sound(&self, program: u32, everything: bool) {
+        self.inner.preview.stats.sound.answer(program, everything);
     }
     /// Why this PC shares in a slower way than Windows has, when a setting of Windows would
     /// change that. Told once.
@@ -1245,6 +1267,7 @@ impl VoiceHandle {
                     server: cfg.rtc_server_id,
                     session: Zeroizing::new(cfg.session_id),
                     token: Zeroizing::new(cfg.token),
+                    agreed_plain: false,
                 };
                 let emitter = events.clone();
                 timer::isolated("obsidian-stream", move || async move {
@@ -1331,6 +1354,7 @@ impl VoiceHandle {
                     server: cfg.rtc_server_id,
                     session: Zeroizing::new(cfg.session_id),
                     token: Zeroizing::new(cfg.token),
+                    agreed_plain: cfg.agreed_plain,
                 };
                 let emitter = events.clone();
                 timer::isolated("obsidian-watch", move || async move {
@@ -1393,6 +1417,7 @@ mod tests {
             endpoint: endpoint.into(),
             rtc_server_id: 31,
             rtc_channel_id: 30,
+            agreed_plain: false,
         }
     }
     fn collector<E: Send + 'static>() -> (Arc<dyn Fn(E) + Send + Sync>, mpsc::Receiver<E>) {

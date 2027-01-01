@@ -702,6 +702,8 @@ struct Ss {
     // Server → Overview
     guild: Option<Edit<GuildDraft>>,
     icon: IconEdit,
+    crop: Option<super::crop::Crop>,
+    crop_field: Option<&'static str>,
     /// Server Profile: what `/guilds/{id}/profile` holds, and the game search's words.
     profile: Option<Edit<ProfileDraft>>,
     game_query: String,
@@ -744,6 +746,8 @@ impl Ss {
             pending: Vec::new(),
             guild: None,
             icon: IconEdit::Keep,
+            crop: None,
+            crop_field: None,
             profile: None,
             game_query: String::new(),
             profile_ui: Default::default(),
@@ -843,6 +847,7 @@ enum Act {
     Save,
     Refetch(String, String),
     PickIcon,
+    PickBackground(&'static str),
     CreateRole,
     DuplicateRole(Id),
     DeleteRole(Id),
@@ -1101,7 +1106,7 @@ impl RustCord {
         self.ss_poll(&mut st);
         forum_settings::take_emoji(ctx, &mut st);
         let mut acts = Vec::new();
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open()) && !roles_page::role_menu_open(ctx) {
+        if st.crop.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open()) && !roles_page::role_menu_open(ctx) {
             if st.modal.is_some() {
                 st.modal = None;
             } else if st.tag_ui.colors_open {
@@ -1123,6 +1128,25 @@ impl RustCord {
             // The emoji picker a forum's settings opened stays above the tag dialog.
             if self.emoji_picker.as_ref().is_some_and(|p| matches!(p.target, crate::features::PickerTarget::Settings { .. })) {
                 ctx.set_sublayer(egui::LayerId::new(Order::Tooltip, egui::Id::new("ss_modal")), egui::LayerId::new(Order::Tooltip, egui::Id::new("emoji_picker")));
+            }
+        }
+        if st.crop.is_some() {
+            acts.clear();
+            if let Some(img) = super::crop::Crop::show(&mut st.crop, ctx, &t) {
+                if let Some(field) = st.crop_field {
+                    if let Target::Server(g) = st.target {
+                        self.ss_patch_guild(g, json!({ field: img.data_uri }));
+                    }
+                } else {
+                    self.ctx.forget_image(ICON_PREVIEW);
+                    self.ctx.include_bytes(ICON_PREVIEW, egui::load::Bytes::Shared(img.bytes));
+                    // (Its main colour, for the default banner.)
+                    if let Ok(egui::load::ImagePoll::Ready { image }) = self.ctx.try_load_image(ICON_PREVIEW, egui::SizeHint::default()) {
+                        let rgba: Vec<u8> = image.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied).collect();
+                        crate::palette::remember(ICON_PREVIEW, crate::palette::pair(&rgba, image.size[0], image.size[1]));
+                    }
+                    st.icon = IconEdit::New { data_uri: img.data_uri.into() };
+                }
             }
         }
         for a in acts {
@@ -1345,9 +1369,6 @@ impl RustCord {
                     let mut text = format!("{}: {e}", tr(p.failure()));
                     if matches!(p, Pending::SaveTag) && (e.contains("429") || e.to_lowercase().contains("rate limit")) {
                         text = tr("Too many server tag updates. Please try again later.").into();
-                    }
-                    if matches!(p, Pending::DeleteGuild) && (e.to_lowercase().contains("two factor") || e.contains("60003")) {
-                        text.push_str(tr(" (Discord wants your two-factor code: delete it on discord.com)"));
                     }
                     self.toast(text, true);
                     if let (Pending::MoveRoles(before), Some(g)) = (p, self.ss_guild(st.target)) {
@@ -1633,20 +1654,20 @@ impl RustCord {
             }
             Act::Save => self.ss_save(st),
             Act::Refetch(tag, path) => self.api(&tag, Method::GET, path, None),
-            Act::PickIcon => {
-                let Some(path) = crate::file_dialog::new().set_title(tr("Choose a server icon")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
+            Act::PickIcon | Act::PickBackground(_) => {
+                let field = if let Act::PickBackground(key) = act { Some(key) } else { None };
+                let (title, size, limit, aspect) = if field.is_some() {
+                    ("Choose an image", 1920, 10 << 20, 16.0 / 9.0)
+                } else {
+                    ("Choose a server icon", 1024, 8 << 20, 1.0)
+                };
+                let Some(path) = crate::file_dialog::new().set_title(tr(title)).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
                     return;
                 };
-                match prepare_image(&path, 1024, 8 << 20) {
+                match prepare_image(&path, size, limit) {
                     Ok(img) => {
-                        self.ctx.forget_image(ICON_PREVIEW);
-                        self.ctx.include_bytes(ICON_PREVIEW, egui::load::Bytes::Shared(img.bytes));
-                        // (Its main colour, for the default banner.)
-                        if let Ok(egui::load::ImagePoll::Ready { image }) = self.ctx.try_load_image(ICON_PREVIEW, egui::SizeHint::default()) {
-                            let rgba: Vec<u8> = image.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied).collect();
-                            crate::palette::remember(ICON_PREVIEW, crate::palette::pair(&rgba, image.size[0], image.size[1]));
-                        }
-                        st.icon = IconEdit::New { data_uri: img.data_uri.into() };
+                        st.crop = Some(super::crop::Crop::new(img.bytes, aspect));
+                        st.crop_field = field;
                     }
                     Err(e) => self.toast(e, true),
                 }
@@ -1824,21 +1845,6 @@ impl RustCord {
             }
             Act::PickRoleIcon => self.ss_pick_role_icon(st),
             Act::Run(f) => f(self),
-        }
-    }
-
-    /// Boost Perks: pick an image and save it as the server's `field`
-    /// ("banner" or "splash") right away.
-    fn ss_upload_guild_image(&mut self, g: Id, field: &str) {
-        let Some(path) = crate::file_dialog::new().set_title(tr("Choose an image")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
-            return;
-        };
-        match prepare_image(&path, 1920, 10 << 20) {
-            Ok(img) => {
-                let body = json!({ field: img.data_uri });
-                self.api(&tag_guild(g), Method::PATCH, format!("/guilds/{g}"), Some(body));
-            }
-            Err(e) => self.toast(e, true),
         }
     }
 
@@ -2282,24 +2288,29 @@ impl RustCord {
         section(ui, t, "SERVER WIDGET");
         help(ui, t, "Embed an HTML widget on your website to display your online members, voice channels and invite link.");
         ui.add_space(12.0);
-        let wtag = tag_widget(g);
+        // (Under a tag of its own: a failed save leaves what is loaded alone.)
+        let (wtag, save) = (tag_widget(g), format!("ss:widget-save:{g}"));
+        self.on_answer(acts, save.clone(), move |app, r| match r {
+            Ok(v) => drop(app.api_results.insert(tag_widget(g), Ok(v))),
+            Err(e) => app.toast(trf("Couldn't save the server settings: {e}", &[("e", &e)]), true),
+        });
+        let saving = self.api_busy(&save);
+        let send = move |body: Value| Act::Run(Box::new(move |app: &mut RustCord| app.api(&save, Method::PATCH, format!("/guilds/{g}/widget"), Some(body))));
         match self.api_result(&wtag) {
             Some(Ok(w)) => {
                 let mut on = vbool(w, "enabled");
                 let mut channel = vid(w, "channel_id");
-                if switch_row(ui, t, "Enable Server Widget", None, &mut on) {
-                    let body = json!({ "enabled": on, "channel_id": opt_id(channel) });
-                    acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api(&tag_widget(g), Method::PATCH, format!("/guilds/{g}/widget"), Some(body)))));
+                if ui.add_enabled_ui(!saving, |ui| switch_row(ui, t, "Enable Server Widget", None, &mut on)).inner {
+                    acts.push(send.clone()(json!({ "enabled": on, "channel_id": opt_id(channel) })));
                 }
                 help(ui, t, "By enabling the widget, your server profile will be visible to others outside your server members.");
                 if on {
                     ui.add_space(12.0);
                     section(ui, t, "INVITE CHANNEL");
                     let before = channel;
-                    channel_combo(ui, t, "ss_widget_channel", &mut channel, &text, "No Invite", false);
+                    ui.add_enabled_ui(!saving, |ui| channel_combo(ui, t, "ss_widget_channel", &mut channel, &text, "No Invite", false));
                     if channel != before {
-                        let body = json!({ "enabled": true, "channel_id": opt_id(channel) });
-                        acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api(&tag_widget(g), Method::PATCH, format!("/guilds/{g}/widget"), Some(body)))));
+                        acts.push(send(json!({ "enabled": true, "channel_id": opt_id(channel) })));
                     }
                     ui.add_space(8.0);
                     let id = g.to_string();
@@ -2335,6 +2346,7 @@ impl RustCord {
 
     fn ss_boost_perks(&self, ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, g: Id) {
         title(ui, t, "Boost Perks");
+        self.poll_guild_patch(acts, g);
         let Some(gs) = self.store.guilds.get(&g) else { return };
         let Some(edit) = st.guild.as_mut() else {
             self.ss_loaded(ui, t, &tag_guild(g), &format!("/guilds/{g}"), acts);
@@ -2388,13 +2400,13 @@ impl RustCord {
                 continue;
             }
             let has = self.api_result(&tag_guild(g)).and_then(|r| r.as_ref().ok()).is_some_and(|v| v[field].is_string());
+            let ready = !self.guild_saving(g);
             ui.horizontal(|ui| {
-                if btn(ui, t, Btn::Primary, "Upload Image", true).clicked() {
-                    acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.ss_upload_guild_image(g, key))));
+                if btn(ui, t, Btn::Primary, "Upload Image", ready).clicked() {
+                    acts.push(Act::PickBackground(key));
                 }
-                if has && btn(ui, t, Btn::Secondary, "Remove", true).clicked() {
-                    let body = json!({ key: Value::Null });
-                    acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api(&tag_guild(g), Method::PATCH, format!("/guilds/{g}"), Some(body)))));
+                if has && btn(ui, t, Btn::Secondary, "Remove", ready).clicked() {
+                    safety_pages::patch_guild(acts, g, json!({ key: Value::Null }));
                 }
             });
         }
@@ -2421,26 +2433,56 @@ impl RustCord {
             }
             return;
         }
-        let vtag = format!("ss:vanity:{g}");
-        let Some(Ok(v)) = self.api_result(&vtag) else {
-            acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api_get_once(&format!("ss:vanity:{g}"), format!("/guilds/{g}/vanity-url")))));
-            super::chat_placeholder::text_rows(ui, 3, t.text_normal, 2);
-            return;
-        };
+        self.ss_custom_link(ui, t, acts, g);
+    }
+
+    /// The custom invite link. It is loaded and saved under two tags: a save
+    /// that waits (Discord wants to see that it's you first) or fails leaves
+    /// the link that is loaded alone.
+    fn ss_custom_link(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id) {
+        let (tag, path) = (format!("ss:vanity:{g}"), format!("/guilds/{g}/vanity-url"));
+        let save = format!("ss:vanity-save:{g}");
+        let id = egui::Id::new(("ss_vanity", g.0));
+        let failed = id.with("failed");
+        let loaded = tag.clone();
+        self.on_answer(acts, save.clone(), move |app, r| match r {
+            Ok(v) => {
+                app.api_results.insert(loaded, Ok(v));
+                app.ctx.data_mut(|d| {
+                    d.remove::<String>(id);
+                    d.remove::<String>(failed);
+                });
+            }
+            Err(e) => app.ctx.data_mut(|d| d.insert_temp(failed, e)),
+        });
+        self.ss_want(acts, tag.clone(), path.clone());
+        let Some(v) = self.ss_loaded(ui, t, &tag, &path, acts) else { return };
         let current = vstr(v, "code").to_string();
         let uses = vu64(v, "uses");
-        let id = egui::Id::new(("ss_vanity", g.0));
+        let saving = self.api_busy(&save);
         let mut code = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("discord.gg/").color(t.text_muted));
-            input(ui, t, id.with("edit"), &mut code, "your-server", 1, 25, 220.0);
-            let changed = code.trim() != current;
-            if btn(ui, t, Btn::Primary, "Save", changed && !code.trim().is_empty()).clicked() {
+        // (As tall as the field, so what stands before it is centred on it.)
+        let row = vec2(ui.available_width(), 40.0);
+        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+            ui.label(RichText::new("discord.gg/").size(15.0).color(t.text_muted));
+            let field = ui.add_enabled_ui(!saving, |ui| input(ui, t, id.with("edit"), &mut code, "your-server", 1, 25, 220.0)).inner;
+            if field.changed() {
+                ui.data_mut(|d| d.remove::<String>(failed));
+            }
+            let ready = !saving && !code.trim().is_empty() && code.trim() != current;
+            if btn(ui, t, Btn::Primary, if saving { "Saving…" } else { "Save" }, ready).clicked() {
                 let body = json!({ "code": code.trim() });
-                acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api(&format!("ss:vanity:{g}"), Method::PATCH, format!("/guilds/{g}/vanity-url"), Some(body)))));
+                acts.push(Act::Run(Box::new(move |app: &mut RustCord| {
+                    app.ctx.data_mut(|d| d.remove::<String>(failed));
+                    app.api(&save, Method::PATCH, path, Some(body));
+                })));
             }
         });
         ui.data_mut(|d| d.insert_temp(id, code));
+        if let Some(why) = ui.data(|d| d.get_temp::<String>(failed)) {
+            ui.add_space(6.0);
+            ui.label(RichText::new(why).size(14.0).color(t.danger));
+        }
         if !current.is_empty() {
             ui.add_space(6.0);
             help(ui, t, &trf("discord.gg/{code} has been used {uses} times.", &[("code", &current), ("uses", &uses)]));
@@ -4324,16 +4366,8 @@ pub(super) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usi
             return Err(trf("Animated GIFs must be under {kb} KB.", &[("kb", &(max_bytes / 1024))]));
         }
     }
-    let img = crate::net_images::decode_limited(&bytes).map_err(|e| trf("That file isn't an image Discord Obsidian can read ({e}).", &[("e", &e)]))?;
-    let img = if img.width() > max_dim || img.height() > max_dim {
-        // A big photo: a fast shrink to twice the size first, then Lanczos3 for
-        // the last step. (Lanczos3 over a whole 50-megapixel photo took seconds,
-        // with the window stopped meanwhile; this looks the same.)
-        let img = if img.width() > max_dim * 2 || img.height() > max_dim * 2 { img.thumbnail(max_dim * 2, max_dim * 2) } else { img };
-        img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
-    } else {
-        img
-    };
+    let img = crate::net_images::decode_upright(&bytes).map_err(|e| trf("That file isn't an image Discord Obsidian can read ({e}).", &[("e", &e)]))?;
+    let img = crate::net_images::shrink(img, max_dim);
     let mut png = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| trf("Couldn't convert the image: {e}", &[("e", &e)]))?;
     let (out, mime) = if png.len() <= max_bytes {

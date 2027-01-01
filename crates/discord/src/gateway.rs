@@ -34,7 +34,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
@@ -118,6 +118,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Connections in a row that may fail before the next one starts a new
 /// session instead of resuming the old (web: `gatewayBackoff.fails > 4`).
 const MAX_FAILS: u32 = 4;
+
+/// New sessions a login may start within an hour before the next ones wait
+/// [`SLOW_SESSIONS`] seconds each. A day of ordinary use takes a few; whatever
+/// goes wrong, RustCord isn't what signs in over and over.
+const SESSIONS_AN_HOUR: usize = 10;
+const SLOW_SESSIONS: u64 = 300;
 /// A session last heard from longer ago isn't resumed (web's rule): Discord
 /// has ended it by then, after the PC slept for example.
 const RESUMABLE: Duration = Duration::from_secs(3 * 60);
@@ -258,6 +264,9 @@ struct SessionState {
     /// When the current session came up (READY or RESUMED). One that stays
     /// up a while ends a run of 4003s, however it ends.
     up_since: Option<Instant>,
+    /// When the last [`SESSIONS_AN_HOUR`] sessions were started (IDENTIFY), by
+    /// the PC's clock: time it slept counts.
+    started: std::collections::VecDeque<SystemTime>,
     /// Payloads to send as soon as a session is up (see [`MAX_PENDING`]).
     pending: Vec<Value>,
     /// What the app sent last (op, size, start of it), to name the culprit
@@ -300,11 +309,24 @@ impl SessionState {
     /// happening, each waits longer: Discord isn't asked over and over.
     fn pause(&self) -> u64 {
         let brief = if self.brief < 2 { 0 } else { (1u64 << (self.brief - 1).min(6)).min(60) };
-        self.backoff.max(brief)
+        self.backoff.max(brief).max(if self.session_id.is_none() { self.slowed() } else { 0 })
+    }
+
+    /// Seconds until a new session may start: after so many within an hour,
+    /// [`SLOW_SESSIONS`] lie between one and the next.
+    fn slowed(&self) -> u64 {
+        // (One in the future: the clock was set back since.)
+        let ago = |t: &SystemTime| t.elapsed().map_or(u64::MAX, |t| t.as_secs());
+        let many = self.started.len() >= SESSIONS_AN_HOUR && self.started.front().is_some_and(|t| ago(t) < 3600);
+        self.started.back().filter(|_| many).map_or(0, |t| SLOW_SESSIONS.saturating_sub(ago(t)))
     }
 
     /// IDENTIFY, and whether its READY has to be in the compact form.
-    fn identify(&self) -> (String, bool) {
+    fn identify(&mut self) -> (String, bool) {
+        if self.started.len() >= SESSIONS_AN_HOUR {
+            self.started.pop_front();
+        }
+        self.started.push_back(SystemTime::now());
         let capabilities = capabilities(self.classic);
         (identify(&self.token, &self.presence.local, capabilities), capabilities.is_some())
     }
@@ -393,7 +415,11 @@ where
 
         // Back off, keeping whatever the app asks for meanwhile (member list
         // subscriptions, voice state…) for the next session.
-        let deadline = Instant::now() + Duration::from_secs(state.pause());
+        let pause = state.pause();
+        if state.session_id.is_none() && state.slowed() > 0 {
+            log::warn!("gateway: {SESSIONS_AN_HOUR} sessions started within an hour; the next one in {pause} s");
+        }
+        let deadline = Instant::now() + Duration::from_secs(pause);
         loop {
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => break,
@@ -786,7 +812,11 @@ where
     // with the same user agent and origin as every REST request, and with
     // the headers in the browser's order, not a bare handshake that no
     // browser makes.
-    let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
+    // (A WebSocket is always over HTTP/1.1.)
+    let mut builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation(crate::http::Wire::Http1));
+    if let Some(store) = crate::trust::store() {
+        builder = builder.tls_cert_store(store);
+    }
     // Local test gateways must never send their fake login to a configured proxy.
     #[cfg(test)]
     let builder = builder.no_proxy();
@@ -799,10 +829,27 @@ where
     for (name, value) in crate::fingerprint::websocket_headers() {
         request = request.header(name, value);
     }
+    // A browser offers to have every message compressed. Discord's gateway has
+    // always turned that down (it compresses in its own way), and RustCord
+    // couldn't read such messages: should it say yes one day, RustCord
+    // connects again without the offer.
+    static OFFER: AtomicBool = AtomicBool::new(true);
+    if OFFER.load(Ordering::Relaxed) {
+        let (name, value) = crate::fingerprint::WEBSOCKET_COMPRESSION;
+        request = request.header(name, value);
+    }
     let request = request.orig_headers(crate::fingerprint::header_order(&crate::fingerprint::WEBSOCKET_HEADER_ORDER));
-    let connect = async { request.send().await?.into_websocket().await };
+    let connect = async {
+        let answer = request.send().await?;
+        let taken = answer.headers().contains_key(crate::fingerprint::WEBSOCKET_COMPRESSION.0);
+        anyhow::Ok((answer.into_websocket().await?, taken))
+    };
     let ws = match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
-        Ok(Ok(ws)) => ws,
+        Ok(Ok((_, true))) => {
+            OFFER.store(false, Ordering::Relaxed);
+            return SessionEnd::Reconnect("the gateway wants to compress messages".into());
+        }
+        Ok(Ok((ws, false))) => ws,
         Ok(Err(e)) => return st.unreachable(format!("couldn't connect: {e}")),
         Err(_) => return st.unreachable("couldn't connect: timed out".into()),
     };
@@ -826,6 +873,9 @@ where
     if st.session_id.is_some() && st.heard.is_some_and(|at| at.elapsed().is_ok_and(|t| t > RESUMABLE)) {
         log::info!("gateway: the session was last heard from minutes ago; starting a new one");
         st.forget();
+        if st.slowed() > 0 {
+            return SessionEnd::Reconnect("too many new sessions".into());
+        }
     }
     st.heard = Some(SystemTime::now());
 
@@ -1002,8 +1052,9 @@ where
                                 st.forget();
                             }
                             // The old session is over: web starts a new one right
-                            // away, over the same connection.
-                            if std::mem::take(&mut resuming) && !again {
+                            // away, over the same connection. (After too many of
+                            // them it waits like any other.)
+                            if std::mem::take(&mut resuming) && !again && st.slowed() == 0 {
                                 log::info!("gateway: the old session is over; starting a new one");
                                 let (text, asks) = st.identify();
                                 compact = asks;
@@ -1312,7 +1363,64 @@ mod tests {
         assert_eq!((st.session_id.as_deref(), st.fails), (Some("s1"), 0));
     }
 
+    /// However a session ends, no more than [`SESSIONS_AN_HOUR`] follow each other at once.
+    #[tokio::test]
+    async fn a_session_that_is_over_waits_after_too_many() {
+        for heard in [None, Some(SystemTime::now() - 2 * RESUMABLE)] {
+            let (url, server) = answering_gateway(&[&[HELLO, r#"{"op":9,"d":false}"#], &[NEW_SESSION]]).await;
+            let mut st = resumable();
+            st.heard = heard;
+            st.started = vec![SystemTime::now(); SESSIONS_AN_HOUR].into();
+            let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+            assert!(matches!(session(&url, &mut st, &mut cmds, &|_| {}).await, SessionEnd::Reconnect(_)));
+            assert!(server.await.unwrap().iter().all(|sent| !sent.starts_with(r#"{"op":2"#)));
+            assert!(st.session_id.is_none() && (SLOW_SESSIONS - 10..=SLOW_SESSIONS).contains(&st.pause()));
+        }
+    }
+
     const RESUMED: &str = r#"{"op":0,"t":"RESUMED","s":8,"d":{}}"#;
+
+    /// The socket is asked for as Chromium 159 asks for one (recorded on
+    /// 2026-12-31), and a gateway that takes the compression a browser offers
+    /// is asked again without it.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn the_socket_is_asked_for_as_a_browser_asks() {
+        use crate::fingerprint::WEBSOCKET_HEADER_ORDER;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/?encoding=json&v=9", listener.local_addr().unwrap());
+        let ask = || async {
+            let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+            session(&url, &mut resumable(), &mut cmds, &|_| {}).await
+        };
+        let answer = |more: &'static str| {
+            let listener = &listener;
+            async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    assert_ne!(socket.read_buf(&mut head).await.unwrap(), 0);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let lines: Vec<_> = head.lines().skip(1).filter_map(|line| line.split_once(": ")).map(|(name, value)| (name.to_string(), value.to_string())).collect();
+                let key = lines.iter().find(|(name, _)| name == "Sec-WebSocket-Key").map(|(_, key)| key.as_bytes()).unwrap();
+                let accept = tokio_tungstenite::tungstenite::handshake::derive_accept_key(key);
+                let answer = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n{more}\r\n");
+                socket.write_all(answer.as_bytes()).await.unwrap();
+                lines
+            }
+        };
+        let names = |lines: &[(String, String)]| lines.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+        let (end, lines) = tokio::join!(ask(), answer("Sec-WebSocket-Extensions: permessage-deflate\r\n"));
+        assert!(matches!(end, SessionEnd::Reconnect(why) if why.contains("compress")));
+        assert_eq!(names(&lines), WEBSOCKET_HEADER_ORDER);
+        for (name, value) in [("Connection", "Upgrade"), ("Upgrade", "websocket"), ("Sec-WebSocket-Version", "13"), ("Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits")] {
+            assert!(lines.contains(&(name.into(), value.into())), "{name}: {lines:?}");
+        }
+        let (_, lines) = tokio::join!(ask(), answer(""));
+        assert_eq!(names(&lines), WEBSOCKET_HEADER_ORDER[..11]);
+    }
 
     #[tokio::test]
     async fn a_session_that_ends_later_gets_a_connection_of_its_own() {
@@ -1342,6 +1450,29 @@ mod tests {
         st.up_since = Instant::now().checked_sub(HEALTHY_SESSION);
         st.ended();
         assert_eq!((st.pause(), st.brief), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn many_new_sessions_in_an_hour_slow_down() {
+        let mut st = SessionState { token: "tok".into(), ..Default::default() };
+        for n in 1..=SESSIONS_AN_HOUR + 3 {
+            assert_eq!(st.pause(), if n > SESSIONS_AN_HOUR { SLOW_SESSIONS } else { 0 }, "before session {n}");
+            st.identify();
+        }
+        assert_eq!(st.started.len(), SESSIONS_AN_HOUR);
+        // A session that can be resumed is, at once.
+        st.session_id = Some("s0".into());
+        assert_eq!(st.pause(), 0);
+        // An hour later there is room again.
+        let ago = |s: u64| SystemTime::now() - Duration::from_secs(s);
+        st.session_id = None;
+        st.started[0] = ago(3601);
+        assert_eq!(st.pause(), 0);
+        // Five minutes count from the last one, and those the PC slept through too.
+        st.started = vec![ago(100); SESSIONS_AN_HOUR].into();
+        assert!((SLOW_SESSIONS - 101..=SLOW_SESSIONS - 100).contains(&st.pause()));
+        st.started = vec![ago(SLOW_SESSIONS); SESSIONS_AN_HOUR].into();
+        assert_eq!(st.pause(), 0);
     }
 
     #[test]

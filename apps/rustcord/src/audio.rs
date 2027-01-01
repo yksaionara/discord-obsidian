@@ -474,7 +474,7 @@ impl Cue {
         Cue::Ringing,
     ];
 
-    /// Every sound RustCord plays: the voice cues above and the message sound.
+    /// The voice cues above and the default message sound.
     pub const FILES: [Cue; 18] = {
         let mut files = [Cue::Message; 18];
         let mut i = 0;
@@ -554,15 +554,19 @@ impl Cue {
         })
     }
 
-    /// The cue whose sound file `url` is.
-    pub fn from_url(url: &str) -> Option<Cue> {
-        Cue::FILES.into_iter().find(|c| c.url() == url)
+    // Both message sounds share the same volume control.
+    fn sounds() -> impl Iterator<Item = (&'static str, String)> {
+        Cue::FILES.into_iter().map(|c| (c.name(), c.url()))
+            .chain(std::iter::once(("message3", "https://discord.com/assets/4f53c2f31ea0cdd8.mp3".to_owned())))
     }
 
-    /// Where the downloaded sound is kept.
-    fn file(self) -> Option<std::path::PathBuf> {
-        crate::paths::cache_dir().map(|d| d.join("sounds").join(format!("{}.mp3", self.asset().0)))
+    pub fn from_url(url: &str) -> Option<&'static str> {
+        Self::sounds().find(|(_, u)| u == url).map(|(name, _)| name)
     }
+}
+
+fn sound_file(name: &str) -> Option<std::path::PathBuf> {
+    crate::paths::cache_dir().map(|d| d.join("sounds").join(format!("{name}.mp3")))
 }
 
 /// A media player's volume: where its slider is (0 to 1) and whether it's
@@ -812,18 +816,21 @@ impl AudioPlayer {
     }
 
     /// Keep a soundboard sound's sender so muting them stops it immediately.
-    pub fn play_user_effect(&mut self, bytes: Arc<[u8]>, volume: f32, user: Option<u64>) {
-        let Ok(mixer) = self.open_output() else { return };
+    pub fn play_user_effect(&mut self, bytes: Arc<[u8]>, volume: f32, user: Option<u64>) -> Option<Duration> {
+        let mixer = self.open_output().ok()?;
         match open(bytes.clone()) {
             Ok(source) => {
                 let sink = Sink::connect_new(&mixer);
                 sink.set_volume(volume.clamp(0.0, 2.0));
+                let duration = source.total_duration().unwrap_or(Duration::from_secs(2));
                 sink.append(source);
                 self.effects.push((user, sink));
+                Some(duration)
             }
             Err(e) => {
                 let magic: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
                 log::warn!("soundboard: can't decode the sound ({} bytes, starts {magic:?}): {e}", bytes.len());
+                None
             }
         }
     }
@@ -843,16 +850,15 @@ impl AudioPlayer {
     /// Load Discord's cached sounds; returns the URLs of those still to download.
     pub fn load_cues(&mut self) -> Vec<String> {
         let mut missing = Vec::new();
-        for cue in Cue::FILES {
-            let name = cue.asset().0;
+        for (name, url) in Cue::sounds() {
             if self.cue_sounds.contains_key(name) {
                 continue;
             }
-            match cue.file().and_then(|p| std::fs::read(p).ok()).filter(|b| b.len() > 256) {
+            match sound_file(name).and_then(|p| std::fs::read(p).ok()).filter(|b| b.len() > 256) {
                 Some(bytes) => {
                     self.cue_sounds.insert(name, Arc::from(bytes));
                 }
-                None if !missing.contains(&cue.url()) => missing.push(cue.url()),
+                None if !missing.contains(&url) => missing.push(url),
                 None => {}
             }
         }
@@ -860,18 +866,18 @@ impl AudioPlayer {
     }
 
     /// A sound arrived from Discord: use it from now on and keep it on disk.
-    pub fn cue_downloaded(&mut self, cue: Cue, bytes: Arc<[u8]>) {
+    pub fn cue_downloaded(&mut self, name: &'static str, bytes: Arc<[u8]>) {
         if decode(bytes.clone()).is_err() {
-            log::warn!("voice cue: Discord's {} sound didn't decode; it stays silent", cue.asset().0);
+            log::warn!("voice cue: Discord's {} sound didn't decode; it stays silent", name);
             return;
         }
-        if let Some(path) = cue.file() {
+        if let Some(path) = sound_file(name) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             let _ = std::fs::write(path, &bytes[..]);
         }
-        self.cue_sounds.insert(cue.asset().0, bytes);
+        self.cue_sounds.insert(name, bytes);
     }
 
     /// The speakers (see [`Output`]), opened if they aren't, for a sound to play on.
@@ -944,13 +950,21 @@ impl AudioPlayer {
     /// Silent until Discord's file has been downloaded.
     /// `volume`: the output volume (1.0 = 100 %).
     pub fn cue(&mut self, cue: Cue, volume: f32) {
+        self.play_cue(cue.name(), cue.gain(volume));
+    }
+
+    pub fn message(&mut self, reading: bool, volume: f32) {
+        self.play_cue(if reading { "message3" } else { Cue::Message.name() }, Cue::Message.gain(volume));
+    }
+
+    fn play_cue(&mut self, name: &str, volume: f32) {
         if volume <= 0.0 {
             return;
         }
-        let Some(decoder) = self.cue_sounds.get(cue.asset().0).cloned().and_then(|bytes| decode(bytes).ok()) else { return };
+        let Some(decoder) = self.cue_sounds.get(name).cloned().and_then(|bytes| decode(bytes).ok()) else { return };
         let Ok(mixer) = self.open_output() else { return };
         let sink = Sink::connect_new(&mixer);
-        sink.set_volume(cue.gain(volume));
+        sink.set_volume(volume);
         sink.append(decoder);
         self.effects.push((None, sink));
     }
@@ -1225,10 +1239,11 @@ mod tests {
             let hash = cue.asset().1;
             assert!(hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{cue:?}");
             assert!(cue.url().starts_with("https://discord.com/assets/") && cue.url().ends_with(".mp3"));
-            assert_eq!(Cue::from_url(&cue.url()).map(|c| c.asset()), Some(cue.asset()));
+            assert_eq!(Cue::from_url(&cue.url()), Some(cue.name()));
         }
         assert_eq!(Cue::FILES[..Cue::ALL.len()], Cue::ALL);
-        assert_eq!(Cue::from_url(&Cue::Message.url()), Some(Cue::Message));
+        assert_eq!(Cue::from_url(&Cue::Message.url()), Some("message1"));
+        assert_eq!(Cue::from_url("https://discord.com/assets/4f53c2f31ea0cdd8.mp3"), Some("message3"));
         assert_eq!(Cue::from_url("https://discord.com/assets/other.mp3"), None);
     }
 

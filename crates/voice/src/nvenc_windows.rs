@@ -26,10 +26,15 @@ mod sys;
 
 use super::{
     capture::gpu::{Device, Picture},
-    hardware::{Config, Output},
+    hardware::{self, CLOSE_WITHIN, Config, Output, PATIENCE, Silence},
 };
-use std::ffi::c_void;
-use std::sync::Arc;
+use std::{
+    ffi::c_void,
+    mem::ManuallyDrop,
+    ops::{Deref, DerefMut},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use windows::Win32::{
     Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Graphics::{
@@ -65,8 +70,6 @@ const CREATE_BITSTREAM_VER: u32 = struct_version(1);
 const EVENT_PARAMS_VER: u32 = struct_version(1);
 const REGISTER_RESOURCE_VER: u32 = struct_version(4);
 const MAP_INPUT_VER: u32 = struct_version(4);
-/// The longest an output is waited for: a picture takes the GPU a few milliseconds.
-const WAIT_MS: u32 = 250;
 
 const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> sys::GUID {
     sys::GUID { Data1: data1, Data2: data2, Data3: data3, Data4: data4 }
@@ -124,7 +127,34 @@ fn refused(api: &sys::NV_ENCODE_API_FUNCTION_LIST, session: *mut c_void, what: &
     Err(FAILED)
 }
 
-pub(crate) struct Encoder {
+/// NVIDIA's encoder; dropping it closes it once the pictures inside are out.
+pub(crate) struct Encoder(ManuallyDrop<Open>);
+
+impl Deref for Encoder {
+    type Target = Open;
+    fn deref(&self) -> &Open {
+        &self.0
+    }
+}
+
+impl DerefMut for Encoder {
+    fn deref_mut(&mut self) -> &mut Open {
+        &mut self.0
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: Taken only here, and not used any more.
+        let mut open = unsafe { ManuallyDrop::take(&mut self.0) };
+        if !open.finish(Duration::ZERO) {
+            hardware::close_later(open, |open| open.finish(CLOSE_WITHIN));
+        }
+    }
+}
+
+/// An open encoder.
+pub(crate) struct Open {
     api: Box<sys::NV_ENCODE_API_FUNCTION_LIST>,
     session: *mut c_void,
     inputs: Vec<sys::NV_ENC_INPUT_PTR>,
@@ -151,13 +181,21 @@ pub(crate) struct Encoder {
     shared: Option<Arc<Device>>,
     _device: ID3D11Device,
     library: HMODULE,
+    silence: Silence,
 }
+
+// SAFETY: what it points at is its own, and NVIDIA's encoder may be called from any thread, one
+// at a time.
+unsafe impl Send for Open {}
 
 impl Encoder {
     /// NVIDIA's encoder for `config`, H.264 or `av1`, on the first NVIDIA graphics card.
     /// Unavailable without one, or with a driver older than SDK 12.0's (or for AV1, a card
     /// before the RTX 40). On `device`, the capture's, when that's an NVIDIA card's.
     pub(crate) fn new(config: Config, av1: bool, device: Option<&Arc<Device>>) -> Result<Self, &'static str> {
+        if !hardware::may_open() {
+            return Err(UNAVAILABLE);
+        }
         // SAFETY: the library is NVIDIA's encoder API (from System32 only); its two exports
         // have the types the SDK declares, and every structure handed to it has the version
         // the SDK asks for and lives until the call returns.
@@ -165,13 +203,16 @@ impl Encoder {
             let library = LoadLibraryExW(w!("nvEncodeAPI64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                 .map_err(|_| UNAVAILABLE)?;
             let shared = device.filter(|device| device.vendor == NVIDIA).cloned();
-            let opened = Self::open(library, config, av1, shared);
+            let opened = Open::open(library, config, av1, shared);
             if opened.is_err() {
                 let _ = FreeLibrary(library);
             }
-            opened
+            opened.map(|open| Self(ManuallyDrop::new(open)))
         }
     }
+}
+
+impl Open {
 
     unsafe fn open(
         library: HMODULE,
@@ -228,6 +269,7 @@ impl Encoder {
                 shared,
                 _device: device,
                 library,
+                silence: Silence::default(),
             };
             encoder.initialize(config)?;
             Ok(encoder)
@@ -525,9 +567,11 @@ impl Encoder {
         // SAFETY: the event and bitstream buffer are this session's, the buffer holding the
         // oldest picture handed in; its bytes are read before the unlock.
         let taken = unsafe {
-            match WaitForSingleObject(self.done[slot], if wait { WAIT_MS } else { 0 }) {
-                WAIT_OBJECT_0 => {}
+            let asked = Instant::now();
+            match WaitForSingleObject(self.done[slot], if wait { PATIENCE.as_millis() as u32 } else { 0 }) {
+                WAIT_OBJECT_0 => self.silence.over(true),
                 WAIT_TIMEOUT if !wait => return Ok(None),
+                WAIT_TIMEOUT => return Err(self.silence.verdict(asked, Instant::now(), FAILED)),
                 _ => return Err(FAILED),
             }
             let mut lock: sys::NV_ENC_LOCK_BITSTREAM = std::mem::zeroed();
@@ -561,9 +605,21 @@ impl Encoder {
     pub(crate) fn in_flight(&self) -> usize {
         self.submitted - self.taken
     }
+
+    /// Waits for the pictures inside. False if they don't come out.
+    fn finish(&mut self, within: Duration) -> bool {
+        while self.in_flight() > 0 {
+            // SAFETY: the event is this session's.
+            if unsafe { WaitForSingleObject(self.done[self.taken % RING], within.as_millis() as u32) } != WAIT_OBJECT_0 {
+                return false;
+            }
+            self.taken += 1;
+        }
+        true
+    }
 }
 
-impl Drop for Encoder {
+impl Drop for Open {
     fn drop(&mut self) {
         for slot in 0..RING {
             self.unmap(slot);

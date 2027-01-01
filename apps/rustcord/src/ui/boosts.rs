@@ -50,7 +50,7 @@ const FEATURE_COST: [(&str, u32); 6] = [
     ("GUILD_TAGS_BADGE_PACK_CREEPY_CRAWLIES", 2),
 ];
 const FAQ_URL: &str = "https://support.discord.com/hc/en-us/articles/360028038352";
-const VIDEO_URL: &str = "https://cdn.discordapp.com/assets/content/f0b9a61f96ee69dc341c22c04fe6458660d9317caae3d381c05cf8348fca5b95.mp4";
+pub const VIDEO_URL: &str = "https://cdn.discordapp.com/assets/content/f0b9a61f96ee69dc341c22c04fe6458660d9317caae3d381c05cf8348fca5b95.mp4";
 const BADGE_PACKS_IMAGE: &str = "https://cdn.discordapp.com/assets/content/8dd1f75ba9ef2e0587c9963de0964edc7577f98385e85372e9dc600d353dd3b1.png";
 
 /// Discord's --guild-boosting-pink-refresh.
@@ -1548,10 +1548,7 @@ impl RustCord {
                 Act::Faq => self.ctx.open_url(egui::OpenUrl::new_tab(FAQ_URL)),
                 Act::Video => {
                     // Discord's explainer, in the app's own video pop-up.
-                    let mut v = crate::quest_video::QuestVideo::start(&self.ctx, Id(0), crate::i18n::tr("How Boosting Works").into(), VIDEO_URL.into(), 30.0, 0.0, (1920, 1080));
-                    v.report = false;
-                    v.plain = true;
-                    self.quest_video = Some(v);
+                    self.play_quest_video(crate::quest_video::QuestVideo::clip(crate::i18n::tr("How Boosting Works").into(), VIDEO_URL.into(), (1920, 1080)));
                 }
                 Act::LevelPerks(n) => self.guild_pages.boosts.modal = Some((gid, Modal::Level(n))),
                 Act::Perk(sku) => self.guild_pages.boosts.modal = Some((gid, Modal::Perk(sku))),

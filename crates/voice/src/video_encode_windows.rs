@@ -9,21 +9,23 @@
 // the transport limit is reported as `OVERSIZED` (dropped) instead of a failed encoder;
 // every hardware encoder Windows lists is tried, the screen's graphics card's first; a
 // picture is handed in (`submit`) and its output taken (`take`) separately, so the next
-// picture is converted while the GPU encodes the last.
+// picture is converted while the GPU encodes the last; a busy graphics card only delays a
+// picture (`LATE`); an encoder that still has one inside is closed once that is out.
 //! Bounded Media Foundation hardware H.264 encoder for Windows screen sharing.
 // Media Foundation is a COM API: every call below goes through the `windows` crate's
 // unsafe bindings. Each block states the invariant it relies on.
 #![allow(unsafe_code)]
 
 use std::{
-    marker::PhantomData,
-    rc::Rc,
+    mem::ManuallyDrop,
+    ops::{Deref, DerefMut},
+    sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
         Media::MediaFoundation::*,
-        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        System::Com::{CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage, CoTaskMemFree},
         System::Variant::VARIANT,
     },
     core::Interface,
@@ -37,30 +39,103 @@ const NOT_STARTED: &str = "the GPU encoder didn't start";
 /// One encoded picture exceeded `Config::max_bytes`; the encoder itself is fine.
 pub(crate) const OVERSIZED: &str = "Encoded screen frame exceeds the sharing limit";
 
-struct Runtime(PhantomData<Rc<()>>);
+/// The graphics card is busy and the encoder hasn't answered yet; it is fine otherwise.
+pub(crate) const LATE: &str = "The graphics card is too busy to encode a picture in time";
+
+/// How long a picture may take before the next one is due.
+pub(crate) const PATIENCE: Duration = Duration::from_millis(250);
+/// How long an encoder that worked may stay silent before it counts as broken: a graphics card
+/// can be busy for a while when a game loads or changes the display mode.
+const SILENT_FOR: Duration = Duration::from_secs(3);
+/// The same for one that hasn't encoded anything yet.
+const FIRST_WITHIN: Duration = Duration::from_secs(1);
+/// How long an encoder with a picture inside is waited for before it is left open for good.
+pub(crate) const CLOSE_WITHIN: Duration = Duration::from_secs(20);
+/// With so many waiting to be closed, or left open, no new one is opened: each keeps memory, and
+/// one of the few encoders a graphics card runs at once.
+const MOST_CLOSING: u32 = 3;
+
+/// How many encoders are waiting to be closed, or were left open.
+static CLOSING: AtomicU32 = AtomicU32::new(0);
+
+/// Whether another encoder may be opened.
+pub(crate) fn may_open() -> bool {
+    CLOSING.load(Ordering::Relaxed) < MOST_CLOSING
+}
+
+/// Closes an encoder once the pictures inside are out (`finish` waits for them, and says
+/// whether they came), on a thread of its own: NVIDIA's encoder works on them in the
+/// background, and takes the whole application down with it when it gets done with nothing
+/// there any more. One that never does stays open.
+pub(crate) fn close_later<T: Send + 'static>(open: T, finish: impl FnOnce(&mut T) -> bool + Send + 'static) {
+    CLOSING.fetch_add(1, Ordering::Relaxed);
+    let mut open = ManuallyDrop::new(open);
+    let closing = std::thread::Builder::new().name("obsidian-encoder-closing".into()).spawn(move || {
+        if !finish(&mut open) {
+            log::warn!("Go Live: the graphics card's encoder didn't finish its last picture");
+            return;
+        }
+        // (And it is out of its own code again.)
+        std::thread::sleep(Duration::from_millis(100));
+        drop(ManuallyDrop::into_inner(open));
+        CLOSING.fetch_sub(1, Ordering::Relaxed);
+    });
+    if closing.is_err() {
+        log::warn!("Go Live: nothing is there to close the graphics card's encoder");
+    }
+}
+
+/// How long an encoder has kept the share waiting.
+#[derive(Default)]
+pub(crate) struct Silence {
+    since: Option<Instant>,
+    /// Whether anything has come out of it yet.
+    proven: bool,
+}
+
+impl Silence {
+    /// What to make of nothing having come between `asked` and `now`: `LATE`, or `broken` once
+    /// it has been too long.
+    pub(crate) fn verdict(&mut self, asked: Instant, now: Instant, broken: &'static str) -> &'static str {
+        let most = if self.proven { SILENT_FOR } else { FIRST_WITHIN };
+        let since = *self.since.get_or_insert(asked);
+        if now.duration_since(since) < most { LATE } else { broken }
+    }
+
+    /// It answered; `picture`: with an encoded one.
+    pub(crate) fn over(&mut self, picture: bool) {
+        self.since = None;
+        self.proven |= picture;
+    }
+}
+
+/// Media Foundation, and the multithreaded apartment of COM that it needs, for whichever thread
+/// has this.
+struct Runtime(CO_MTA_USAGE_COOKIE);
+
+// SAFETY: Both are counted for the whole process, not for a thread.
+unsafe impl Send for Runtime {}
 
 impl Runtime {
     fn open() -> Result<Self, &'static str> {
-        // SAFETY: The screen encoder owns this worker thread and balances both calls in Drop.
+        // SAFETY: `drop` gives back what is taken here.
         unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED)
-                .ok()
-                .map_err(|_| UNAVAILABLE)?;
+            let apartment = CoIncrementMTAUsage().map_err(|_| UNAVAILABLE)?;
             if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
-                CoUninitialize();
+                let _ = CoDecrementMTAUsage(apartment);
                 return Err(UNAVAILABLE);
             }
+            Ok(Self(apartment))
         }
-        Ok(Self(PhantomData))
     }
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        // SAFETY: Balanced with Runtime::open on the same worker thread.
+        // SAFETY: Taken by `Runtime::open`, and given back once.
         unsafe {
             let _ = MFShutdown();
-            CoUninitialize();
+            let _ = CoDecrementMTAUsage(self.0);
         }
     }
 }
@@ -84,7 +159,34 @@ pub(crate) struct Config {
     pub tuned: bool,
 }
 
-pub(crate) struct Encoder {
+/// A graphics card's encoder; dropping it closes it once the pictures inside are out.
+pub(crate) struct Encoder(ManuallyDrop<Open>);
+
+impl Deref for Encoder {
+    type Target = Open;
+    fn deref(&self) -> &Open {
+        &self.0
+    }
+}
+
+impl DerefMut for Encoder {
+    fn deref_mut(&mut self) -> &mut Open {
+        &mut self.0
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: Taken only here, and not used any more.
+        let open = unsafe { ManuallyDrop::take(&mut self.0) };
+        if open.in_flight > open.ready.len() {
+            close_later(open, Open::finish);
+        }
+    }
+}
+
+/// An open encoder.
+pub(crate) struct Open {
     transform: IMFTransform,
     events: IMFMediaEventGenerator,
     codec: ICodecAPI,
@@ -97,10 +199,15 @@ pub(crate) struct Encoder {
     in_flight: usize,
     /// Outputs the encoder gave, oldest first, for `take`.
     ready: std::collections::VecDeque<Output>,
+    silence: Silence,
     provides_samples: bool,
     max_bytes: usize,
     max_buffer_bytes: usize,
 }
+
+// SAFETY: An asynchronous MFT may be called from every thread of the multithreaded apartment,
+// and all that have one are in it. One at a time has it.
+unsafe impl Send for Open {}
 
 /// What the encoder made of one picture.
 pub(crate) enum Output {
@@ -127,16 +234,19 @@ impl Encoder {
     /// registered by a processor's switched-off graphics came first on an NVIDIA PC, and
     /// taking only the first sent every share to OpenH264.
     pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
+        if !may_open() {
+            return Err(UNAVAILABLE);
+        }
         let mut runtime = Some(Runtime::open()?);
         let mut refused = UNAVAILABLE;
         // SAFETY: each candidate is a COM object Media Foundation handed out; it is set up or
         // shut down (Activated's Drop) before the next is tried.
         for (activate, name) in unsafe { hardware_encoders()? } {
             let Some(held) = runtime.take() else { break };
-            match unsafe { Self::open(Activated(activate), config, held) } {
-                Ok(encoder) => {
+            match unsafe { Open::open(Activated(activate), config, held) } {
+                Ok(open) => {
                     log::info!("Go Live: encoding on {name}");
-                    return Ok(encoder);
+                    return Ok(Self(ManuallyDrop::new(open)));
                 }
                 Err((error, held)) => {
                     log::info!("Go Live: {name} refused the share ({error})");
@@ -147,7 +257,9 @@ impl Encoder {
         }
         Err(refused)
     }
+}
 
+impl Open {
     /// Sets one encoder up for `config`; a refusal hands the runtime back for the next.
     unsafe fn open(
         activate: Activated,
@@ -169,6 +281,7 @@ impl Encoder {
                 need_input: 0,
                 in_flight: 0,
                 ready: std::collections::VecDeque::with_capacity(2),
+                silence: Silence::default(),
                 provides_samples,
             }),
             Err(error) => {
@@ -367,10 +480,10 @@ impl Encoder {
     }
 
     /// Answers the encoder's events (an output is taken as soon as it's there) until `done`;
-    /// without `wait`, only those already in. A quarter second without the event awaited is
-    /// a stuck encoder.
+    /// without `wait`, only those already in. Kept waiting for longer than `PATIENCE`, it is
+    /// `LATE`, and broken once that goes on.
     fn pump(&mut self, done: impl Fn(&Self) -> bool, wait: bool) -> Result<(), &'static str> {
-        let deadline = Instant::now() + Duration::from_millis(250);
+        let asked = Instant::now();
         while !done(self) {
             // SAFETY: Event polling stays on the worker that owns this MFT.
             let event = unsafe { self.events.GetEvent(MF_EVENT_FLAG_NO_WAIT) };
@@ -388,6 +501,7 @@ impl Encoder {
                                 Err(error) => return Err(error),
                             };
                             self.ready.push_back(output);
+                            self.silence.over(true);
                         }
                         kind if kind == MEError.0 => return Err(FAILED),
                         _ => {}
@@ -397,8 +511,9 @@ impl Encoder {
                     if !wait {
                         return Ok(());
                     }
-                    if Instant::now() >= deadline {
-                        return Err(FAILED);
+                    let now = Instant::now();
+                    if now.duration_since(asked) >= PATIENCE {
+                        return Err(self.silence.verdict(asked, now, FAILED));
                     }
                     // A frame takes the GPU a couple of milliseconds: a short nap answers
                     // within a tenth of one, where a millisecond's added most of one a frame.
@@ -407,7 +522,23 @@ impl Encoder {
                 Err(_) => return Err(FAILED),
             }
         }
+        if wait {
+            self.silence.over(false);
+        }
         Ok(())
+    }
+
+    /// Waits for the pictures inside. False if they don't come out.
+    fn finish(&mut self) -> bool {
+        let asked = Instant::now();
+        while self.ready.len() < self.in_flight {
+            match self.pump(|open| open.ready.len() >= open.in_flight, false) {
+                Ok(()) if self.ready.len() >= self.in_flight => return true,
+                Ok(()) if asked.elapsed() < CLOSE_WITHIN => std::thread::sleep(Duration::from_millis(5)),
+                Ok(()) | Err(_) => return false,
+            }
+        }
+        true
     }
 
     fn take_output(&self) -> Result<(Vec<u8>, bool), &'static str> {
@@ -457,7 +588,7 @@ fn output_buffer_size(info: &MFT_OUTPUT_STREAM_INFO, limit: usize) -> Result<u32
     Ok(info.cbSize)
 }
 
-impl Drop for Encoder {
+impl Drop for Open {
     fn drop(&mut self) {
         // SAFETY: Stop immediately; unsent video is disposable and flushing avoids blocking teardown.
         unsafe {
@@ -614,6 +745,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_busy_graphics_card_is_late_before_it_is_broken() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut silence = Silence::default();
+        assert_eq!(silence.verdict(start, at(250), FAILED), LATE);
+        assert_eq!(silence.verdict(at(750), at(1000), FAILED), FAILED, "it never worked");
+        silence.over(true);
+        assert_eq!(silence.verdict(at(1000), at(1250), FAILED), LATE, "counted afresh");
+        assert_eq!(silence.verdict(at(3700), at(3950), FAILED), LATE);
+        assert_eq!(silence.verdict(at(3800), at(4050), FAILED), FAILED);
+    }
+
+    /// Closing waits for the pictures inside, and not on the thread that drops the encoder.
+    #[test]
+    fn an_encoder_is_closed_once_its_pictures_are_out() {
+        struct Busy(std::sync::mpsc::Sender<&'static str>);
+        impl Drop for Busy {
+            fn drop(&mut self) {
+                let _ = self.0.send("closed");
+            }
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        close_later(Busy(tell), move |busy| {
+            let out = finished.recv().is_ok();
+            let _ = busy.0.send("out");
+            out
+        });
+        assert!(told.try_recv().is_err());
+        finish.send(()).unwrap();
+        let wait = Duration::from_secs(10);
+        assert_eq!((told.recv_timeout(wait), told.recv_timeout(wait)), (Ok("out"), Ok("closed")));
+    }
+
+    #[test]
     fn encoder_vendors_match_graphics_cards() {
         assert!(vendor_matches("VEN_10DE", 0x10de));
         assert!(vendor_matches("ven_1002", 0x1002));
@@ -643,6 +809,55 @@ mod tests {
         Encoder::new(config).unwrap();
     }
 
+
+    /// Encoders closed with a picture still inside, NVIDIA's called directly and Windows':
+    /// `cargo test -p voice --lib -- --ignored --nocapture encoders_close_with_a_picture_inside`.
+    #[test]
+    #[ignore = "needs a GPU with an H.264 encoder"]
+    fn encoders_close_with_a_picture_inside() {
+        let (width, height) = (2560u32, 1440u32);
+        let config = Config {
+            width,
+            height,
+            fps: 240,
+            bit_rate: 17_500_000,
+            max_bytes: crate::screen::MAX_ENCODED_BYTES,
+            keyframe_interval: 240 * 60,
+            buffer_bits: 17_500_000 / 4,
+            tuned: true,
+        };
+        let length = (width * height * 3 / 2) as usize;
+        let grey = |nv12: &mut [u8]| {
+            nv12.fill(128);
+            Ok(())
+        };
+        let mut late = 0;
+        for round in 0..20 {
+            while !may_open() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if let Ok(mut encoder) = crate::screen::nvenc::Encoder::new(config, false, None) {
+                encoder.submit(length, true, grey).unwrap();
+            } else if round == 0 {
+                eprintln!("no NVIDIA encoder here");
+            }
+            late = late.max(CLOSING.load(Ordering::Relaxed));
+            while !may_open() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut encoder = Encoder::new(config).unwrap();
+            encoder.submit(length, true, grey).unwrap();
+            drop(encoder);
+            late = late.max(CLOSING.load(Ordering::Relaxed));
+        }
+        eprintln!("up to {late} were closed later");
+        let asked = Instant::now();
+        while CLOSING.load(Ordering::Relaxed) > 0 {
+            assert!(asked.elapsed() < CLOSE_WITHIN, "one was left open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(late > 0, "none had a picture inside");
+    }
 
     /// How fast the GPU encoder takes a share's frames:
     /// `cargo test -p voice --lib --release -- --ignored --nocapture gpu_encoder_speed`.

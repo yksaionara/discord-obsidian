@@ -72,14 +72,26 @@ impl InputGate {
         // Voice Isolation leaves nothing but the voice, so the quiet end of a sentence can
         // hold the gate open where it would otherwise be the room.
         let (slack, release) = if speech.is_some() { (15.0, 15) } else { (3.0, 10) };
+        // Push to Talk let go: closed at once, without the gate's release (its release
+        // delay has run out by now).
+        let shut = threshold == i16::MAX;
         // (Never under the quietest level there is, or digital silence would hold it open.)
         let threshold = (f32::from(threshold.clamp(-100, 0)) - if closing { slack } else { 0.0 }).max(-100.0);
-        if speech != Some(false) && level_db(frame) > threshold {
+        if shut {
+            self.remaining = 0;
+        } else if speech != Some(false) && level_db(frame) > threshold {
             self.remaining = release;
         } else {
             self.remaining = self.remaining.saturating_sub(1);
         }
         let open = self.remaining > 0;
+        if shut && self.gain == 0.0 {
+            // (Nor is any of it kept: it must not go out as a lead-in once the key is held.)
+            self.forget();
+            frame.fill(0.0);
+            self.effects.reset();
+            return false;
+        }
         if !open && self.gain == 0.0 {
             self.previous.copy_within(1.., 0);
             self.previous[KEPT - 1] = *frame;
@@ -156,6 +168,22 @@ mod tests {
         assert!(level_db(&[0.0; 960]) <= -100.0);
         assert!((level_db(&[1.0; 960])).abs() < 0.001);
         assert!(level_db(&[f32::NAN; 960]).is_finite());
+    }
+
+    #[test]
+    fn a_key_let_go_closes_the_gate_at_once_and_leaves_nothing_behind() {
+        for before in [i16::MIN, -55] {
+            let mut gate = InputGate::default();
+            assert!(gate.apply(&mut [0.1; 960], Some(before), None));
+            // The frame the key changes on fades out in 5 ms, and that was it.
+            let mut last = [0.1; 960];
+            assert!(gate.apply(&mut last, Some(i16::MAX), None));
+            assert!(last[0] > 0.09 && last[240..] == [0.0; 720]);
+            let mut cough = [0.5; 960];
+            assert!(!gate.apply(&mut cough, Some(i16::MAX), Some(true)) && cough == [0.0; 960]);
+            // Back to voice activity: the cough isn't sent as the next word's start.
+            assert!(gate.apply(&mut [0.1; 960], Some(-55), None) && gate.take_lead().is_empty());
+        }
     }
 
     #[test]

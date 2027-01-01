@@ -29,7 +29,11 @@
             version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
             src = self;
 
-            cargoLock.lockFile = ./Cargo.lock;
+            cargoLock = {
+              lockFile = ./Cargo.lock;
+              # btls (BoringSSL for Rust) comes from its repository, at the commit Cargo.lock names.
+              allowBuiltinFetchGit = true;
+            };
             cargoBuildFlags = [ "-p" "rustcord" ];
             doCheck = false;
 

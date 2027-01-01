@@ -76,8 +76,8 @@ fn sent(sound: &Sound, emoji: Option<String>) -> Value {
 }
 
 /// A downloaded sound keeps its sender and call until it is actually played.
-#[derive(Clone, Copy)]
 struct PendingSound {
+    emoji: Option<String>,
     gain: f32,
     user: Option<Id>,
     /// The call it was played in: its channel and when you joined it (`None`:
@@ -86,7 +86,7 @@ struct PendingSound {
 }
 
 impl PendingSound {
-    fn allowed(self, call: Option<(Id, Option<Instant>)>, deafened: bool, muted: bool) -> bool {
+    fn allowed(&self, call: Option<(Id, Option<Instant>)>, deafened: bool, muted: bool) -> bool {
         self.call.is_none() || (self.call == call && !deafened && !muted)
     }
 }
@@ -95,8 +95,23 @@ impl PendingSound {
 /// (`VoiceSession::gen`) and channel. A moderator may move you on the same one.
 type MicCall = (u64, Id);
 
+struct Effect {
+    call: MicCall,
+    user: Id,
+    emoji: Option<String>,
+    start: Instant,
+    duration: Duration,
+    sound: bool,
+    premium: bool,
+}
+
+fn reaction_body(emoji: &str) -> Value {
+    serde_json::json!({ "emoji_id": null, "emoji_name": emoji, "animation_type": 1, "animation_id": 0 })
+}
+
 #[derive(Default)]
 pub struct Soundboard {
+    effects: Vec<Effect>,
     /// The picker: the button it hangs from and the frame it opened.
     pub open: Option<(Rect, u64)>,
     pub search: String,
@@ -316,7 +331,7 @@ impl RustCord {
             return;
         }
         self.soundboard.last_sent = Some((sound.id, Instant::now()));
-        self.play_sound_from(sound.id, sound.volume, Some(me));
+        self.play_sound_from(sound.id, sound.volume, Some(me), super::emoji_image(sound.emoji_id, sound.emoji_name.as_deref(), false));
         // Discord's premium entrance animation, one of ids 10-15 at random.
         let body = serde_json::json!({ "animation_type": 0, "animation_id": 10 + rand::random::<u8>() % 6 });
         self.api("entrance-sound", reqwest::Method::POST, format!("/channels/{channel}/custom-call-sounds"), Some(body));
@@ -501,13 +516,20 @@ impl RustCord {
             }
             // Someone (maybe you) played a sound in a call.
             "VOICE_CHANNEL_EFFECT_SEND" => {
-                let Some(sound) = Id::from_value(&d["sound_id"]) else { return };
                 let Some(channel) = Id::from_value(&d["channel_id"]) else { return };
-                if self.voice.as_ref().map(|v| v.channel) != Some(channel) || self.self_deaf {
+                if self.voice.as_ref().map(|v| v.channel) != Some(channel) {
                     return;
                 }
                 let Some(user) = Id::from_value(&d["user_id"]) else { return };
-                if self.voice_ui.locally_muted(user) || self.voice_ui.soundboard_muted(user) {
+                let emoji = super::emoji_image(Id::from_value(&d["emoji"]["id"]), d["emoji"]["name"].as_str(), false);
+                let Some(sound) = Id::from_value(&d["sound_id"]) else {
+                    if emoji.is_some() && !self.store.shunned(user).0 {
+                        let premium = d["animation_type"].as_u64() == Some(0);
+                        self.add_call_effect(user, emoji, false, premium, Duration::from_millis(if premium { 1650 } else { 1320 }));
+                    }
+                    return;
+                };
+                if self.self_deaf || self.voice_ui.locally_muted(user) || self.voice_ui.soundboard_muted(user) {
                     return;
                 }
                 let ours = Some(user) == self.store.me_id();
@@ -515,7 +537,7 @@ impl RustCord {
                     return;
                 }
                 let volume = d["sound_volume"].as_f64().unwrap_or(1.0) as f32;
-                self.play_sound_from(sound, volume, Some(user));
+                self.play_sound_from(sound, volume, Some(user), emoji);
             }
             _ => {}
         }
@@ -523,7 +545,7 @@ impl RustCord {
 
     /// Play a sound locally at Discord's volume × the soundboard and output volumes.
     pub fn play_sound(&mut self, id: Id, volume: f32) {
-        self.play_sound_from(id, volume, None);
+        self.play_sound_from(id, volume, None, None);
     }
 
     /// The call you're in, as [`PendingSound`] keeps it.
@@ -532,24 +554,108 @@ impl RustCord {
     }
 
     /// `user`: who played it in the call you're in (`None`: a preview).
-    fn play_sound_from(&mut self, id: Id, volume: f32, user: Option<Id>) {
+    fn play_sound_from(&mut self, id: Id, volume: f32, user: Option<Id>, emoji: Option<String>) {
         let gain = volume.clamp(0.0, 1.0) * self.voice_ui.prefs.soundboard_volume / 100.0 * self.voice_ui.prefs.output_volume / 100.0;
         let url = Sound::url(id);
         match self.audio.cache.get(&url).cloned() {
-            Some(bytes) => self.audio.play_user_effect(bytes, gain, user.map(|u| u.0)),
+            Some(bytes) => self.play_board_clip(bytes, gain, user, emoji),
             None => {
                 let call = user.and_then(|_| self.sound_call());
                 let waiting = self.soundboard.pending.entry(url.clone()).or_default();
                 // (Pressed again and again while it downloads, it plays once.)
                 waiting.retain(|s| s.user != user);
-                waiting.push(PendingSound { gain, user, call });
+                waiting.push(PendingSound { gain, user, call, emoji });
                 self.backend.send(crate::backend::Command::FetchBytes(url));
             }
         }
     }
 
+    fn play_board_clip(&mut self, bytes: std::sync::Arc<[u8]>, gain: f32, user: Option<Id>, emoji: Option<String>) {
+        let duration = self.audio.play_user_effect(bytes, gain, user.map(|u| u.0));
+        if let (Some(user), Some(duration)) = (user, duration) {
+            self.add_call_effect(user, emoji, true, false, duration);
+        }
+    }
+
+    fn add_call_effect(&mut self, user: Id, emoji: Option<String>, sound: bool, premium: bool, duration: Duration) {
+        let Some(call) = self.mic_call() else { return };
+        let effects = &mut self.soundboard.effects;
+        effects.retain(|e| e.call == call && e.start.elapsed() < e.duration && (e.user != user || e.sound != sound));
+        effects.push(Effect { call, user, emoji, start: Instant::now(), duration, sound, premium });
+    }
+
+    pub(super) fn call_effects(&self, ui: &Ui, channel: Id, user: Id, rect: Rect, circle: bool, sidebar: bool) {
+        if self.soundboard.effects.is_empty() || !ui.is_rect_visible(rect) {
+            return;
+        }
+        let Some(call) = self.mic_call().filter(|(_, ch)| *ch == channel) else { return };
+        for e in self.soundboard.effects.iter().filter(|e| e.call == call && e.user == user && (!sidebar || e.sound)) {
+            let elapsed = e.start.elapsed();
+            if elapsed >= e.duration {
+                continue;
+            }
+            let (center, size) = if e.sound {
+                let color = Color32::from_rgb(88, 101, 242);
+                let stroke = Stroke::new(if sidebar { 2.0_f32 } else { 3.0 }, color);
+                if circle {
+                    ui.painter().circle_stroke(rect.center(), rect.width() * 0.5 + 1.0, stroke);
+                } else {
+                    ui.painter().rect_stroke(rect.shrink(1.5), 8.0, stroke);
+                }
+                let size = if sidebar { 14.0 } else { 22.0 };
+                let center = if circle { rect.center() + vec2(0.36, -0.36) * rect.width() } else { rect.left_top() + vec2(21.0, 21.0) };
+                ui.painter().circle_filled(center, size * 0.5 + 2.0, color);
+                ui.ctx().request_repaint_after(e.duration - elapsed);
+                (center, size)
+            } else {
+                let moving = super::motion::enabled() && super::animating();
+                let t = if moving {
+                    ui.ctx().request_repaint_after(Duration::from_millis(16));
+                    elapsed.as_secs_f32() / e.duration.as_secs_f32()
+                } else {
+                    ui.ctx().request_repaint_after(e.duration - elapsed);
+                    0.65
+                };
+                let size = (rect.height() * 0.42).clamp(16.0, 64.0);
+                let sway = if e.premium { (t * std::f32::consts::TAU).sin() * size * 0.35 } else { 0.0 };
+                (rect.center() + vec2(sway, (0.5 - t) * (rect.height() - size).max(0.0)), size)
+            };
+            if let Some(url) = &e.emoji {
+                egui::Image::new(url.as_str()).paint_at(ui, Rect::from_center_size(center, vec2(size, size)));
+            } else {
+                ui.painter().text(center, Align2::CENTER_CENTER, SOUNDBOARD, icon_font(size * 0.8), Color32::WHITE);
+            }
+        }
+    }
+
+    pub(super) fn reaction_bar(&mut self, ui: &Ui, button: &egui::Response) {
+        let popup = egui::Id::new(("call_react", ui.ctx().viewport_id()));
+        if button.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+        egui::popup_above_or_below_widget(ui, popup, button, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            ui.set_width(216.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for emoji in ["\u{1f44d}", "\u{2764}\u{fe0f}", "\u{1f602}", "\u{1f62e}", "\u{1f622}", "\u{1f389}"] {
+                    let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 8.0, overlay(0.16));
+                    }
+                    egui::Image::new(crate::emoji::twemoji_url(emoji)).paint_at(ui, r.shrink(8.0));
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        if let Some((_, channel)) = self.mic_call().filter(|_| !self.demo && crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_none()) {
+                            self.api("call-reaction", reqwest::Method::POST, format!("/channels/{channel}/voice-channel-effects"), Some(reaction_body(emoji)));
+                        }
+                    }
+                }
+            });
+        });
+    }
+
     /// Cancel sounds already playing or waiting for a download from this person.
     pub fn stop_user_soundboard(&mut self, user: Id) {
+        self.soundboard.effects.retain(|e| e.user != user || !e.sound);
         self.audio.stop_user_effects(user.0);
         self.soundboard.cancel_pending(user);
     }
@@ -571,7 +677,7 @@ impl RustCord {
         for sound in local.into_iter().flatten() {
             let muted = sound.user.is_some_and(|user| self.voice_ui.locally_muted(user) || self.voice_ui.soundboard_muted(user));
             if sound.allowed(self.sound_call(), self.self_deaf, muted) {
-                self.audio.play_user_effect(b.clone(), sound.gain, sound.user.map(|u| u.0));
+                self.play_board_clip(b.clone(), sound.gain, sound.user, sound.emoji);
             }
         }
         true
@@ -715,7 +821,7 @@ impl RustCord {
         *self.voice_ui.prefs.sound_uses.entry(sound.id.0).or_default() += 1;
         self.voice_ui.changed();
         // (From you: heard in this call only, like everyone's.)
-        self.play_sound_from(sound.id, sound.volume, self.store.me_id());
+        self.play_sound_from(sound.id, sound.volume, self.store.me_id(), super::emoji_image(sound.emoji_id, sound.emoji_name.as_deref(), false));
         if let (Route::Mic, Some(o)) = (route, plugin) {
             self.sound_to_mic(sound, &o);
         }
@@ -750,6 +856,10 @@ impl RustCord {
     /// Discord's defaults, three to a row.
     pub fn soundboard_ui(&mut self, ctx: &egui::Context) {
         self.mic_app_sync();
+        if !self.soundboard.effects.is_empty() {
+            let call = self.mic_call();
+            self.soundboard.effects.retain(|e| Some(e.call) == call && e.start.elapsed() < e.duration);
+        }
         if let Some(Err(e)) = self.api_take("soundboard-send") {
             self.toast(crate::i18n::trf("Couldn't play the sound: {e}", &[("e", &e)]), true);
         }
@@ -1137,9 +1247,19 @@ mod mute_tests {
     use super::*;
 
     #[test]
+    fn a_unicode_reaction_uses_the_basic_animation_without_a_sound() {
+        let emoji = "\u{1f44d}";
+        let body = reaction_body(emoji);
+        assert_eq!(body["emoji_name"], emoji);
+        assert_eq!(body["animation_type"], 1);
+        assert_eq!(body["animation_id"], 0);
+        assert!(body.get("sound_id").is_none());
+    }
+
+    #[test]
     fn cancelling_one_sender_preserves_other_senders_of_the_same_sound() {
         let mut board = Soundboard::default();
-        let sound = |user| PendingSound { gain: 1.0, user: Some(Id(user)), call: Some((Id(10), None)) };
+        let sound = |user| PendingSound { emoji: None, gain: 1.0, user: Some(Id(user)), call: Some((Id(10), None)) };
         board.pending.insert("shared.mp3".into(), vec![sound(7), sound(8)]);
         board.pending.insert("only-muted.mp3".into(), vec![sound(7)]);
         board.cancel_pending(Id(7));
@@ -1164,7 +1284,7 @@ mod mute_tests {
     fn downloaded_soundboard_sound_checks_mute_and_call_again() {
         let joined = Instant::now();
         let call = Some((Id(10), Some(joined)));
-        let sound = PendingSound { gain: 1.0, user: Some(Id(7)), call };
+        let sound = PendingSound { emoji: None, gain: 1.0, user: Some(Id(7)), call };
         assert!(sound.allowed(call, false, false));
         assert!(!sound.allowed(call, false, true));
         assert!(!sound.allowed(call, true, false));
@@ -1172,7 +1292,7 @@ mod mute_tests {
         assert!(!sound.allowed(Some((Id(11), Some(joined))), false, false));
         // Left and joined again before it was downloaded.
         assert!(!sound.allowed(Some((Id(10), Some(joined + Duration::from_secs(5)))), false, false));
-        let preview = PendingSound { gain: 1.0, user: None, call: None };
+        let preview = PendingSound { emoji: None, gain: 1.0, user: None, call: None };
         assert!(preview.allowed(None, true, true), "local picker previews are independent of call playback");
     }
 }

@@ -338,6 +338,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
   too long for one message goes as message.txt
 - Discord's message menu and hover toolbar (hold Shift for its extra buttons and a Delete that
   doesn't ask), the red NEW line and the "new messages since…" bar
+- Messages and profiles reported to Discord, with Discord's own form
+- Hebrew, Arabic and other right-to-left messages read from right to left, also while you write them
 - Inbox (Ctrl + I): Unreads, Mentions, Bookmarks, Reminders and Scheduled messages
 - Videos play in the chat; Discord's media viewer, text-file previews and sensitive-media filters
 - Search with Discord's Filters window, sort, history and DM search; keyboard navigation of
@@ -387,6 +389,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
   playing in its tile, or one on the stage with the call in one row under it (click a stream
   there to bring it up; the row hides with its button). A stream's tile has the stream's own
   menu, and your own preview pauses while the window isn't focused, as in Discord. Click
+- Emoji reactions in calls, Ring and Stop Ringing for single people, and a question before you
+  switch calls (which can be turned off)
   your own share's tile to put it on the stage, and double-click it there for full screen
 - While you stream, the share button opens Discord's stream menu: Stop Streaming, Change Stream
   (another screen or window without ending the stream), Stream Quality and Share Stream Audio.
@@ -403,11 +407,12 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
 - On Windows: Push to Talk and Push to Mute (with Discord's sounds), and Toggle Mute / Toggle
   Deafen / Toggle Screen Share / Toggle Streamer Mode keybinds that work in any app, also on
-  Mouse 4, Mouse 5 or the middle button
+  Mouse 4, Mouse 5 or the middle button, and with two keys together. Push to Talk can keep the
+  microphone open for a moment after you let go
 - A game overlay like Discord's desktop app's: voice, chat, notifications and quick actions over
   your game, in see-through windows of Discord Obsidian's own, nothing added to the game (Windows; new on
   Linux and macOS)
-- End-to-end encrypted calls (Discord's DAVE protocol)
+- End-to-end encrypted calls (Discord's DAVE protocol). Discord Obsidian asks before it shows a stream that isn't
 
 </details>
 
@@ -438,6 +443,8 @@ Still stuck? [Report it](https://github.com/yksaionara/discord-obsidian/issues/n
   Privacy)
 - Streamer Mode as in Discord: names cut to their first letter, personal information hidden,
   and on by itself while OBS, XSplit and the like run
+- Quests, from accepting one to its reward: videos (on Windows and Linux), codes, Orbs and
+  decorations. Quests to play or stream a game only count in Discord's desktop app
 - Profile editor for your main and server profiles (Settings → Profiles); Settings → Account →
   Account Standing; Settings → Nitro
 
@@ -580,6 +587,7 @@ memory for raw UTF-8 input at offset zero, without a terminator. Return i64
 zero to leave it alone, or `(offset << 32) | byte_count` for replacement UTF-8.
 For example, this module replaces the first ASCII lowercase a at the start of
 a message with an uppercase A. Compile the WAT to a binary before installing.
+| QuestHelper | (none) | "Watch All" on the Quests page plays all your video quests one after the other, and finished quests are claimed by themselves. It fakes nothing: videos count while they really play in front of you. Discord doesn't allow automating an account, so using it is at your own risk. |
 
 ```wat
 (module
@@ -662,8 +670,8 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   Credential Manager, your Linux desktop's keyring or the macOS Keychain, and only ever sends it
   to discord.com.
 - **No telemetry:** Discord Obsidian sends none and doesn't call Discord's tracking endpoints.
-- **Blending in:** it presents itself to Discord as Discord's own web client, and paces its
-  requests like it, because clients that stand out risk being flagged by Discord's anti-spam.
+- **Blending in:** it presents itself to Discord as Discord's own web client, opens its
+  connections as a current browser does, and paces its requests like it, because clients that stand out risk being flagged by Discord's anti-spam.
   That includes your PC's language and time zone, which Discord's login page sends anyway: a
   login that changes them a second after sign-in is one Discord ends.
 - **Local data:** so your account opens instantly, a snapshot of it (servers, channels, DMs,
@@ -686,7 +694,9 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   aren't supported by these connections. Windows bypass rules have limited
   support (no `<local>`), and the API and gateway ignore the macOS bypass list.
   The login browser uses its own system settings, so its route may differ.
-  Voice sockets and UDP traffic connect directly.
+  Voice sockets and UDP traffic connect directly. As in a browser, a certificate authority that
+  your system trusts is trusted here too: an antivirus or a company's proxy that looks into
+  encrypted traffic adds one
 - Discord's voice latency test, as Discord's desktop app runs it: 1–31 s after RustCord connects
   and every 6 hours, it asks latency.discord.media for the nearest voice regions and pings the
   test servers listed there (a few dozen small UDP packets), so calls start in the region that
@@ -769,7 +779,7 @@ login stay. For scripts: `Discord-Setup.exe /VERYSILENT` installs silently.
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
 | `crates/egui-d3d11` | Draws the windows with Direct3D 11 on Windows (Linux and macOS draw them with OpenGL) |
-| `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with fixes for virtual microphones and unplugged devices |
+| `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with fixes for virtual microphones and unplugged devices, wreq (the connection to Discord) with what Chrome's newest handshake needs, and arboard (the clipboard) with a fix for pasting into Wayland programs |
 | `server` | The optional registry behind the Discord Obsidian badge (a Cloudflare Worker) |
 
 <a id="faq"></a>
@@ -780,7 +790,7 @@ login stay. For scripts: `Discord-Setup.exe /VERYSILENT` installs silently.
 
 Any third-party client is against Discord's Terms of Service, so it's possible. Discord Obsidian does
 what it can to look like Discord's own web client: the same identity, the same request pacing
-and no automation. It can't make guarantees, though.
+and no automation (the QuestHelper plugin does some; it's off until you turn it on). It can't make guarantees, though.
 
 </details>
 

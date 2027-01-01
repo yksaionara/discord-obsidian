@@ -75,6 +75,10 @@ pub(super) fn parse<'a>(css: &'a str, switches: Option<&HashMap<String, String>>
         }
         i += 1;
     }
+    // (A rule still open at the end of the file ends there, as in a browser.)
+    if let Some(of) = open.last() {
+        push(&mut out, of, &css[from..]);
+    }
     out
 }
 
@@ -190,6 +194,14 @@ mod tests {
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn a_rule_left_open_ends_with_the_file() {
+        assert_eq!(flat(".a { color: red } .b { color: blue"), pairs(&[(".a", "color: red"), (".b", "color: blue")]));
+        assert_eq!(flat(".a { color: red; &:hover { color: blue;"), pairs(&[(".a", "color: red;"), (".a:hover", "color: blue;")]));
+        assert_eq!(flat(".a { color: red } @media (min-width: 1px) {"), pairs(&[(".a", "color: red")]));
+        assert_eq!(flat(".a { color: red } \\"), pairs(&[(".a", "color: red")]));
     }
 
     #[test]

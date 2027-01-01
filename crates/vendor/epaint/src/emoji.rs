@@ -38,7 +38,20 @@ pub(crate) fn texture(seq: &str) -> Option<TextureId> {
             asked.push(seq.to_owned());
         }
     });
+    if let Some(own) = HERE.with_borrow(|own| own.as_ref().map(|source| source(seq))) {
+        return own;
+    }
     SOURCE.get().and_then(|s| s(seq))
+}
+
+thread_local! {
+    static HERE: RefCell<Option<Box<dyn Fn(&str) -> Option<TextureId>>>> = const { RefCell::new(None) };
+}
+
+/// This thread's own source of pictures: for a context of its own, which the
+/// application's textures don't belong to. `None`: the application's again.
+pub fn set_source_here(source: Option<Box<dyn Fn(&str) -> Option<TextureId>>>) {
+    HERE.set(source);
 }
 
 // The source is told of an emoji every time it is drawn: that is how the

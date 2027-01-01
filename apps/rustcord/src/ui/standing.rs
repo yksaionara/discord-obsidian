@@ -284,7 +284,7 @@ fn marked(ui: &Ui, text: &str, width: f32, plain: TextFormat, hook: TextFormat, 
     (ui.fonts(|f| f.layout_job(job)), links)
 }
 
-fn format(font: FontId, color: Color32, line: f32) -> TextFormat {
+pub(super) fn format(font: FontId, color: Color32, line: f32) -> TextFormat {
     TextFormat { font_id: font, color, line_height: Some(line), ..Default::default() }
 }
 
@@ -333,7 +333,7 @@ fn svg(ui: &Ui, key: &str, bytes: &'static [u8], color: Color32, rect: Rect) {
 
 /// [`marked_text`] as the next thing in `ui`.
 #[allow(clippy::too_many_arguments)]
-fn marked_row(ui: &mut Ui, key: &str, text: &str, width: f32, plain: TextFormat, hook: TextFormat, link: Color32, urls: &[(&str, &str)]) {
+pub(super) fn marked_row(ui: &mut Ui, key: &str, text: &str, width: f32, plain: TextFormat, hook: TextFormat, link: Color32, urls: &[(&str, &str)]) {
     let at = ui.cursor().min;
     let (h, _) = marked_text(ui, ui.id().with(key), at, text, width, plain, hook, link, urls);
     ui.allocate_exact_size(vec2(width, h), Sense::hover());

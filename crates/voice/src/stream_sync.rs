@@ -3,7 +3,7 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: none apart from the header (its statistics are read by the tests only).
+// RustCord reserves part of the audio delay budget for the call mixer.
 //! Watched-stream timing. Audio is the master; authenticated sender reports relate
 //! independent 48 kHz audio and 90 kHz video RTP epochs without trusting wall-clock time.
 use crate::presentation::{Clock, Delay, MAX_AHEAD, MAX_LATE, difference, shift};
@@ -314,7 +314,8 @@ impl Sync {
         self.tracks
             .iter()
             .find(|track| track.ssrc == ssrc)
-            .map_or(BUFFER, |track| track.delay.target())
+            // The call bridge can hold another 80 ms before speaker playback.
+            .map_or(BUFFER, |track| track.delay.target().min(Duration::from_millis(120)))
     }
     pub fn presentation(&self, user: u64, at: Instant) -> Option<crate::Presentation> {
         self.tracks

@@ -70,6 +70,7 @@ mod overlay;
 mod lottie;
 mod narrator;
 mod palette;
+mod passkey;
 mod paths;
 mod play_time;
 mod picture_text;
@@ -187,6 +188,9 @@ fn main() -> eframe::Result<()> {
     if updater::install_pending_at_start() {
         return Ok(());
     }
+    // (Beside the start, which it would hold up by a few ms.)
+    #[cfg(windows)]
+    std::thread::spawn(voice::note_what_started_this);
     #[cfg(target_os = "linux")]
     linux::init();
     diagnostics::close_other_instances();
@@ -199,7 +203,8 @@ fn main() -> eframe::Result<()> {
     // (Asked for now, while the key that asks for it is still held.)
     let safe = safe_mode::on();
     let demo = deep_links::flag("--demo");
-    if deep_links::flag(app::OPENGL) {
+    let saved = features::WindowPrefs::load(paths::config_dir().as_deref());
+    if deep_links::flag(app::OPENGL) || saved.opengl() {
         eframe::OPENGL.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // The graphics card, the network thread and the saved login's session
@@ -223,7 +228,7 @@ fn main() -> eframe::Result<()> {
     // window's traffic lights, over the left end of that bar. On Windows it
     // can be Windows' own instead (see window_frame.rs).
     #[cfg(not(target_os = "macos"))]
-    let viewport = viewport.with_decorations(cfg!(windows) && features::windows_title_bar(paths::config_dir().as_deref()));
+    let viewport = viewport.with_decorations(saved.windows_title_bar());
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     // (Windows' can turn see-through at any time, see backdrop.rs.)

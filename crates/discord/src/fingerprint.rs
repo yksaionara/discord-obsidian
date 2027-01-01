@@ -21,9 +21,7 @@
 //! requests without it read as a script borrowing a browser's name: the
 //! client hints ([`client_hints`], which only restate the user agent's
 //! browser and version), the fetch metadata of a page calling its own API,
-//! and, on macOS, HTTP/2, which browsers use wherever the server offers it.
-//! (On Windows and Linux the API is spoken to over HTTP/1.1: see
-//! `http::discord_client` for why.)
+//! and HTTP/2, which browsers use wherever the server offers it.
 //!
 //! So is the connection itself, for Discord's API: the TLS handshake and
 //! HTTP/2 settings of the browser named ([`browser_emulation`]). Fresh logins
@@ -32,7 +30,14 @@
 //! system's (SChannel on Windows, OpenSSL on Linux) under a Chrome user agent:
 //! the one thing left that a browser's requests never look like. (The
 //! maintainer's decision, 2026-12-10; until then the connection was left as
-//! the system makes it.)
+//! the system makes it.) It has to be the handshake of the version named,
+//! too: Chrome's changes every few versions, and once no browser made the one
+//! of Chrome 149 any more, Discord's edge turned it away over HTTP/2
+//! (2026-12-23). RustCord then spoke HTTP/1.1 to it, as no browser does to
+//! discord.com, and far more accounts were reported suspended from then on
+//! than before. Whether that was why is not known; since 0.4.66 the handshake
+//! is today's again and the requests go over HTTP/2. HTTP/1.1 is what is left
+//! if the edge turns that away one day (`http::Line`).
 //!
 //! A stale identity stands out too: Discord ships a new web build every day
 //! or two, and a client still claiming last month's build is a custom one.
@@ -60,10 +65,12 @@
 //! jar kept in memory as a browser tab keeps it, signs in and then uses the
 //! login, and [`properties`] are written in the web client's order.
 
+use crate::http::Wire;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::time::Duration;
 
 /// Chrome version advertised on Windows and Linux when the PC's own isn't
 /// known (stable on 2026-11-22).
@@ -360,6 +367,9 @@ pub fn accept_encoding() -> &'static str {
     }
 }
 
+/// The compression a browser offers with every WebSocket it opens.
+pub(crate) const WEBSOCKET_COMPRESSION: (&str, &str) = ("Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits");
+
 /// Headers a browser sends when it opens the gateway's WebSocket from
 /// discord.com (besides the handshake's own).
 pub fn websocket_headers() -> [(&'static str, String); 6] {
@@ -378,7 +388,7 @@ pub fn websocket_headers() -> [(&'static str, String); 6] {
 /// front of the gateway answers 403 to a handshake from origin discord.com
 /// whose headers come in another order (Host last, as the HTTP library
 /// writes them by default), whatever the TLS handshake.
-pub const WEBSOCKET_HEADER_ORDER: [&str; 11] = [
+pub const WEBSOCKET_HEADER_ORDER: [&str; 12] = [
     "Host",
     "Connection",
     "Pragma",
@@ -390,16 +400,17 @@ pub const WEBSOCKET_HEADER_ORDER: [&str; 11] = [
     "Accept-Encoding",
     "Accept-Language",
     "Sec-WebSocket-Key",
+    "Sec-WebSocket-Extensions",
 ];
 
 /// The same for a request to the API: recorded from Chromium 159 on
 /// 2026-12-28 for every kind of request the web client makes (they all fit
-/// this one order). Left to itself the HTTP library writes the names in
-/// lower case, in the order they were added and the host near the end, which
-/// no browser does; RustCord's requests looked like that from 0.4.54 (when
-/// they went back to HTTP/1.1) to 0.4.62. (`X-Installation-ID` is only ever
-/// the login page's own, should Discord give out such IDs.)
-pub const REQUEST_HEADER_ORDER: [&str; 31] = [
+/// this one order), and on 2026-12-31 over HTTP/2, where the order is the
+/// same, the names are in lower case, there is no `Host` or `Connection`,
+/// and `Priority` comes last. Left to itself the HTTP library writes the
+/// names in the order they were added. (`X-Installation-ID` is only ever the
+/// login page's own, should Discord give out such IDs.)
+pub const REQUEST_HEADER_ORDER: [&str; 32] = [
     "Host",
     "Connection",
     "Content-Length",
@@ -431,6 +442,7 @@ pub const REQUEST_HEADER_ORDER: [&str; 31] = [
     "Accept-Encoding",
     "Accept-Language",
     "Cookie",
+    "Priority",
 ];
 
 /// `names` as the HTTP library takes an order and spelling. (A name a request
@@ -443,15 +455,21 @@ pub(crate) fn header_order(names: &[&'static str]) -> wreq::header::OrigHeaderMa
     order
 }
 
+/// The signatures Chrome accepts since version 150: the post-quantum ones
+/// (ML-DSA) first, then those it had before.
+const CHROME_SIGNATURES: &str = "mldsa44:mldsa65:mldsa87:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
+    ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512";
+
 /// The TLS handshake and HTTP/2 settings of the browser [`user_agent`]
 /// names, for connections to discord.com: Chrome's on Windows and Linux,
 /// Safari's on macOS. The profile's own headers are left out: RustCord sends
 /// the web client's, with the version it names.
 ///
-/// Chrome 149 is wreq-util's newest profile; every one of its Chrome profiles
-/// since 132 has the same handshake and settings, which is why one that is
-/// a few versions behind the user agent still matches it.
-pub(crate) fn browser_emulation() -> wreq_util::Emulation {
+/// Chrome 149 is wreq-util's newest profile. What Chrome changed since is
+/// added here: its signatures ([`CHROME_SIGNATURES`]) and the random value in
+/// front of them (since 152). The tests compare the result with what
+/// Chromium 159 sent on 2026-12-31.
+pub(crate) fn browser_emulation(wire: Wire) -> wreq::Emulation {
     use wreq_util::{Emulation, Platform, Profile};
     let (profile, platform) = if cfg!(target_os = "macos") {
         (Profile::Safari18_5, Platform::MacOS)
@@ -460,13 +478,31 @@ pub(crate) fn browser_emulation() -> wreq_util::Emulation {
     } else {
         (Profile::Chrome149, Platform::Windows)
     };
-    Emulation::builder().profile(profile).platform(platform).headers(false).build()
+    let profile = Emulation::builder().profile(profile).platform(platform).headers(false).build();
+    let mut browser = wreq::IntoEmulation::into_emulation(profile);
+    if let (false, Some(tls)) = (cfg!(target_os = "macos"), &mut browser.tls_options) {
+        tls.sigalgs_list = Some(CHROME_SIGNATURES.into());
+        tls.grease_sigalgs_enabled = Some(true);
+        // (Settings for HTTP/2 go only where HTTP/2 is on offer.)
+        if wire == Wire::Http1 {
+            tls.alps_protocols = None;
+        }
+    }
+    // A connection that has gone quiet with a request out on it is asked
+    // whether it is still there, as Chrome asks: after the PC slept or changed
+    // its network it isn't, and every request would wait for its answer.
+    if let Some(http2) = &mut browser.http2_options {
+        http2.keep_alive_interval = Some(Duration::from_secs(10));
+        http2.keep_alive_timeout = Duration::from_secs(10);
+    }
+    browser
 }
 
 /// The order and spelling of the headers with which a browser opens a page
 /// from its address bar, and of those with which that page then loads one of
-/// its scripts: recorded from Chromium 159 on 2026-12-30.
-const PAGE_HEADER_ORDER: [&str; 15] = [
+/// its scripts: recorded from Chromium 159 on 2026-12-30 (and a day later
+/// over HTTP/2, with the same difference as in [`REQUEST_HEADER_ORDER`]).
+const PAGE_HEADER_ORDER: [&str; 16] = [
     "Host",
     "Connection",
     "sec-ch-ua",
@@ -482,6 +518,7 @@ const PAGE_HEADER_ORDER: [&str; 15] = [
     "Accept-Encoding",
     "Accept-Language",
     "Cookie",
+    "Priority",
 ];
 const SCRIPT_HEADER_ORDER: [&str; 14] = [
     "Host",
@@ -500,13 +537,54 @@ const SCRIPT_HEADER_ORDER: [&str; 14] = [
     "Cookie",
 ];
 
-/// The request for one of Discord's pages, or for a script `of` one, the way
-/// a browser makes it.
-pub(crate) fn page_load(client: &wreq::Client, url: &str, of: Option<&str>) -> wreq::RequestBuilder {
+/// The same for a picture that a page shows from another site.
+const PICTURE_HEADER_ORDER: [&str; 16] = [
+    "Host",
+    "Connection",
+    "sec-ch-ua-platform",
+    "User-Agent",
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "Accept",
+    "Sec-Fetch-Site",
+    "Sec-Fetch-Mode",
+    "Sec-Fetch-Dest",
+    "Sec-Fetch-Storage-Access",
+    "Referer",
+    "Accept-Encoding",
+    "Accept-Language",
+    "Cookie",
+    "Priority",
+];
+
+/// A request for `url` with what a browser says about itself in every one.
+fn as_browser(client: &wreq::Client, url: &str) -> wreq::RequestBuilder {
     let mut req = client.get(url).header("user-agent", user_agent()).header("accept-language", accept_language()).header("accept-encoding", accept_encoding());
     for (name, value) in client_hints().into_iter().flatten() {
         req = req.header(name, value);
     }
+    req
+}
+
+/// The request for a picture on one of Discord's own servers, the way the
+/// browser with Discord open makes it. (But for AVIF, which RustCord can't
+/// show: it isn't among the kinds this asks for.)
+pub(crate) fn picture_load(client: &wreq::Client, url: &str) -> wreq::RequestBuilder {
+    let mut req = as_browser(client, url);
+    let accept = if cfg!(target_os = "macos") { "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5" } else { "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8" };
+    for (name, value) in [("accept", accept), ("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "image"), ("referer", "https://discord.com/")] {
+        req = req.header(name, value);
+    }
+    if cfg!(target_os = "macos") {
+        return req;
+    }
+    req.header("sec-fetch-storage-access", "active").header("priority", "i").orig_headers(header_order(&PICTURE_HEADER_ORDER))
+}
+
+/// The request for one of Discord's pages, or for a script `of` one, the way
+/// a browser makes it.
+pub(crate) fn page_load((client, wire): &(wreq::Client, Wire), url: &str, of: Option<&str>) -> wreq::RequestBuilder {
+    let mut req = as_browser(client, url);
     let what = match of {
         Some(page) => [("accept", "*/*"), ("sec-fetch-site", "same-origin"), ("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "script"), ("referer", page)],
         None => {
@@ -527,8 +605,14 @@ pub(crate) fn page_load(client: &wreq::Client, url: &str, of: Option<&str>) -> w
     if of.is_none() {
         req = req.header("sec-fetch-user", "?1");
     }
+    req = match (wire, of) {
+        (Wire::Http1, _) => req.header("connection", "keep-alive"),
+        (Wire::Http2, None) => req.header("priority", "u=0, i"),
+        // (A script the page can wait for has none.)
+        (Wire::Http2, Some(_)) => req,
+    };
     let order: &[&str] = if of.is_some() { &SCRIPT_HEADER_ORDER } else { &PAGE_HEADER_ORDER };
-    req.header("connection", "keep-alive").orig_headers(header_order(order))
+    req.orig_headers(header_order(order))
 }
 
 /// The current stable web client's build number, read the way a browser
@@ -538,12 +622,20 @@ pub(crate) fn page_load(client: &wreq::Client, url: &str, of: Option<&str>) -> w
 /// a browser loads the page in the tab it then uses.
 pub async fn fetch_client_build_number() -> anyhow::Result<u64> {
     const PAGE: &str = "https://discord.com/app";
-    let client = crate::http::discord_client();
-    let get = |url: String, of: Option<&'static str>| {
-        let req = page_load(&client, &url, of).timeout(std::time::Duration::from_secs(20));
-        async move {
-            let _connection = crate::http::connection().await;
-            anyhow::Ok(req.send().await?.error_for_status()?.text().await?)
+    let line = crate::http::discord_line();
+    let get = |url: String, of: Option<&'static str>| async move {
+        let _connection = crate::http::connection().await;
+        let mut on = line.now();
+        loop {
+            let answer = page_load(&on, &url, of).timeout(Duration::from_secs(20)).send().await?;
+            let status = answer.status();
+            let text = answer.text().await?;
+            if let Some(other) = line.turned_away(on.1, status, &text) {
+                on = other;
+                continue;
+            }
+            anyhow::ensure!(status.is_success(), "{url} answered {status}");
+            return Ok(text);
         }
     };
     let html = get(PAGE.into(), None).await?;
@@ -592,10 +684,111 @@ mod tests {
         assert!(plausible_build(build));
     }
 
-    #[test]
-    fn the_connection_is_the_named_browsers() {
-        // browser_emulation picks wreq-util's Safari 18.5 profile on macOS.
-        assert_eq!(SAFARI_VERSION, "18.5", "browser_emulation's Safari profile names another version");
+    /// What a TLS ClientHello says, without what is different every time:
+    /// the random values (GREASE, all written 0x0a0a here) and, since Chrome
+    /// shuffles them, the order of the extensions.
+    #[derive(Debug, Default, PartialEq)]
+    struct Hello {
+        ciphers: Vec<u16>,
+        extensions: Vec<u16>,
+        groups: Vec<u16>,
+        shares: Vec<u16>,
+        signatures: Vec<u16>,
+        versions: Vec<u16>,
+        protocols: Vec<u8>,
+        settings: Vec<u8>,
+        compression: Vec<u8>,
+    }
+
+    impl Hello {
+        fn read(message: &[u8]) -> Self {
+            let long = |at: usize| usize::from(u16::from_be_bytes([message[at], message[at + 1]]));
+            let numbers = |bytes: &[u8]| {
+                let grease = |n: u16| if n & 0x0f0f == 0x0a0a && n >> 8 == n & 0xff { 0x0a0a } else { n };
+                bytes.chunks_exact(2).map(|b| grease(u16::from_be_bytes([b[0], b[1]]))).collect::<Vec<_>>()
+            };
+            // The type and length, the version, the random bytes; then the session's ID, the ciphers, the compression.
+            let mut at = 4 + 2 + 32;
+            at += 1 + usize::from(message[at]);
+            let mut hello = Self { ciphers: numbers(&message[at + 2..at + 2 + long(at)]), ..Self::default() };
+            at += 2 + long(at);
+            at += 1 + usize::from(message[at]);
+            let end = at + 2 + long(at);
+            at += 2;
+            while at < end {
+                let (kind, body) = (numbers(&message[at..at + 2])[0], &message[at + 4..at + 4 + long(at + 2)]);
+                match kind {
+                    10 => hello.groups = numbers(&body[2..]),
+                    13 => hello.signatures = numbers(&body[2..]),
+                    16 => hello.protocols = body[2..].to_vec(),
+                    17613 => hello.settings = body[2..].to_vec(),
+                    27 => hello.compression = body.to_vec(),
+                    43 => hello.versions = numbers(&body[1..]),
+                    51 => {
+                        let mut share = 2;
+                        while share < body.len() {
+                            hello.shares.push(numbers(&body[share..share + 2])[0]);
+                            share += 4 + usize::from(u16::from_be_bytes([body[share + 2], body[share + 3]]));
+                        }
+                    }
+                    _ => {}
+                }
+                hello.extensions.push(kind);
+                at += 4 + body.len();
+            }
+            hello.extensions.sort_unstable();
+            hello
+        }
+
+        /// The first message of whoever connects to `listener`.
+        async fn from(listener: &tokio::net::TcpListener) -> Self {
+            use tokio::io::AsyncReadExt;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut message = Vec::new();
+            while message.len() < 4 || message.len() < 4 + usize::from(u16::from_be_bytes([message[2], message[3]])) {
+                let mut record = [0; 5];
+                socket.read_exact(&mut record).await.unwrap();
+                let mut part = vec![0; usize::from(u16::from_be_bytes([record[3], record[4]]))];
+                socket.read_exact(&mut part).await.unwrap();
+                message.extend(part);
+            }
+            Self::read(&message)
+        }
+    }
+
+    /// The handshake is the one Chromium 159 opened its connections with on
+    /// 2026-12-31: to the API, and for a WebSocket (which only ever is
+    /// HTTP/1.1 there).
+    #[tokio::test]
+    async fn the_connection_is_the_named_browsers() {
+        if cfg!(target_os = "macos") {
+            // browser_emulation picks wreq-util's Safari 18.5 profile there.
+            assert_eq!(SAFARI_VERSION, "18.5", "browser_emulation's Safari profile names another version");
+            return;
+        }
+        const ANY: u16 = 0x0a0a;
+        let chromes = || Hello {
+            ciphers: vec![ANY, 0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x9c, 0x9d, 0x2f, 0x35],
+            extensions: vec![0, 5, 10, 11, 13, 16, 18, 23, 27, 35, 43, 45, 51, ANY, ANY, 17613, 0xfe0d, 0xff01],
+            groups: vec![ANY, 0x11ec, 0x1d, 0x17, 0x18],
+            shares: vec![ANY, 0x11ec, 0x1d],
+            signatures: vec![ANY, 0x904, 0x905, 0x906, 0x403, 0x804, 0x401, 0x503, 0x805, 0x501, 0x806, 0x601],
+            versions: vec![ANY, 0x304, 0x303],
+            protocols: b"\x02h2\x08http/1.1".to_vec(),
+            settings: b"\x02h2".to_vec(),
+            compression: vec![2, 0, 2],
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let there = listener.local_addr().unwrap();
+        let client = |wire| wreq::Client::builder().emulation(browser_emulation(wire)).no_proxy().resolve("discord.com", there).build().unwrap();
+        // (Nobody answers: only how it begins counts.)
+        let page = client(Wire::Http2).get(format!("https://discord.com:{}/", there.port())).send();
+        let hello = tokio::select! { hello = Hello::from(&listener) => hello, _ = page => panic!("it needs an answer") };
+        assert_eq!(hello, chromes());
+        let socket = client(Wire::Http1).websocket(format!("wss://discord.com:{}/", there.port())).send();
+        let hello = tokio::select! { hello = Hello::from(&listener) => hello, _ = socket => panic!("it needs an answer") };
+        let extensions = chromes().extensions.into_iter().filter(|kind| *kind != 17613).collect();
+        assert_eq!(hello, Hello { protocols: b"\x08http/1.1".to_vec(), settings: Vec::new(), extensions, ..chromes() });
     }
 
     #[test]
@@ -606,6 +799,7 @@ mod tests {
         for (name, _) in websocket_headers() {
             assert!(WEBSOCKET_HEADER_ORDER.contains(&name), "{name} has no place in the handshake's order");
         }
+        assert_eq!(WEBSOCKET_HEADER_ORDER.last(), Some(&WEBSOCKET_COMPRESSION.0));
     }
 
     #[test]
