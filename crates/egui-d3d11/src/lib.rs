@@ -25,12 +25,22 @@ use windows::Win32::Graphics::Dxgi::*;
 
 pub use windows::core::{Error, Result};
 
+#[cfg(target_arch = "x86_64")]
+mod capture;
 #[cfg(test)]
 mod tests;
 
 /// shader.hlsl, compiled.
 const VERTEX_SHADER: &[u8] = include_bytes!("vertex.cso");
 const PIXEL_SHADER: &[u8] = include_bytes!("pixel.cso");
+
+/// Has NVIDIA's clip recorder not take this program for a game (see
+/// capture.rs). [`Device::new`] does it itself; a program that draws with
+/// OpenGL instead calls it first.
+pub fn refuse_capture() {
+    #[cfg(target_arch = "x86_64")]
+    capture::refuse();
+}
 
 /// A [`Device`] that is being made on a thread of its own: that takes the
 /// driver a good 200 ms, in which there is a window to make.
@@ -75,6 +85,7 @@ impl Device {
     /// The card Windows gives RustCord. An error where there is none with
     /// Direct3D 10's features or later.
     pub fn new() -> Result<Self> {
+        refuse_capture();
         // The driver's own helper threads take more than they give here: a
         // frame's few hundred calls cost a third of the CPU time without
         // them, and wake no other core.

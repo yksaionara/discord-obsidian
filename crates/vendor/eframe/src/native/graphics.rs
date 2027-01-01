@@ -110,6 +110,8 @@ impl Graphics {
             };
             return Ok((Self::D3d11(device), Some(window)));
         }
+        #[cfg(target_os = "windows")]
+        egui_d3d11::refuse_capture();
         let (gl, window) =
             unsafe { Gl::new(egui_ctx, viewport_builder, native_options, event_loop)? };
         Ok((Self::Gl(gl), window))

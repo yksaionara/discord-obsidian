@@ -21,6 +21,9 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    # NVIDIA's clip recorder is told to leave the window alone (src/capture.rs).
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
